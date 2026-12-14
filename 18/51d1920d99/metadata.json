@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "1851d1920d99",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-941-release-iam-console-0-7-1",
+  "checkpoints_count": 11,
+  "files_touched": [
+    "charts/paigasus/tests/golden/agent-host.yaml",
+    "charts/paigasus/tests/golden/iam-and-gateway-httproute.yaml",
+    "charts/paigasus/tests/golden/iam-and-gateway.yaml",
+    "charts/paigasus/tests/golden/iam-dpop.yaml",
+    "charts/paigasus/tests/golden/iam-history-conditions.yaml",
+    "charts/paigasus/tests/golden/iam-only.yaml",
+    "charts/paigasus/values.yaml",
+    "ts/apps/iam-console/CHANGELOG.md",
+    "ts/apps/iam-console/package.json"
+  ],
+  "sessions": [
+    {
+      "metadata": "/18/51d1920d99/0/metadata.json",
+      "transcript": "/18/51d1920d99/0/full.jsonl",
+      "compact_transcript": "/18/51d1920d99/0/transcript.jsonl",
+      "content_hash": "/18/51d1920d99/0/content_hash.txt",
+      "prompt": "/18/51d1920d99/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 42,
+    "cache_creation_tokens": 26055,
+    "cache_read_tokens": 4396280,
+    "output_tokens": 6398,
+    "api_call_count": 20
+  },
+  "redaction": {
+    "replacements": 45,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 43,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
