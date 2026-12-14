@@ -12,6 +12,7 @@ export { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 export { Combobox, type ComboboxItem, type ComboboxProps } from './components/combobox';
 export { Label, Input, Field, type FieldProps } from './components/form';
 export { Pager, type PagerProps } from './components/pager';
+export { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter, type CardProps } from './components/card';
 export { Badge, type BadgeProps, type BadgeTone } from './components/badge';
 export { SettingsList, SettingsListItem, type SettingsListProps, type SettingsListItemProps } from './components/settings-list';
 export { EmptyState, type EmptyStateProps } from './components/empty-state';

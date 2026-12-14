@@ -55,6 +55,7 @@ test('R3: a first-time identity that IAM has never seen lands on the same screen
   await expect(scopes.getByText('You have no organizations yet')).toBeVisible();
   await expect(page.getByRole('region', { name: 'All organizations' })).toHaveCount(0);
   await expect(page.getByRole('form', { name: 'Create organization' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add organization' })).toHaveCount(0);
 });
 
 test('R12: sign out posts /iam/auth/logout, and /iam/orgs then redirects to login again (AC 1)', async ({ page, harness }) => {

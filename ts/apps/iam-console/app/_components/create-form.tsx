@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useId, type ReactElement } from 'react';
+import { useActionState, useEffect, useId, useRef, type ReactElement } from 'react';
 import { Field, Input, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 // A TYPE import: verbatimModuleSyntax erases it, so no server-only module reaches the client bundle.
 import type { ActionState } from '@paigasus/console-core';
@@ -18,14 +18,30 @@ export type CreateFormProps = {
   readonly submitLabel: string;
   readonly action: (previous: ActionState, form: FormData) => Promise<ActionState>;
   readonly hidden?: Readonly<Record<string, string>>;
+  /** Hide the visible `<h3>`: a dialog already shows the title. The form keeps its accessible name. */
+  readonly hideTitle?: boolean;
+  /** Called once per `{ ok: true }` result. */
+  readonly onCreated?: () => void;
 };
 
-export function CreateForm({ testId, title, submitLabel, action, hidden = {} }: CreateFormProps): ReactElement {
+export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hideTitle = false, onCreated }: CreateFormProps): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   const id = useId();
+  // React 19 resets a form before every action, so the result is read from the state, once per result object.
+  const handledRef = useRef<unknown>(null);
+  const onCreatedRef = useRef(onCreated);
+  useEffect(() => {
+    onCreatedRef.current = onCreated;
+  });
+  useEffect(() => {
+    if (state?.ok === true && handledRef.current !== state) {
+      handledRef.current = state;
+      onCreatedRef.current?.();
+    }
+  }, [state]);
   return (
     <form action={formAction} aria-label={title} data-testid={testId} className="flex max-w-md flex-col gap-3">
-      <h3 className="text-sm font-medium">{title}</h3>
+      {hideTitle ? null : <h3 className="text-sm font-medium">{title}</h3>}
       {Object.entries(hidden).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}

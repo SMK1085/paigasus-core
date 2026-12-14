@@ -193,11 +193,13 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   await page.waitForURL((url) => url.pathname.startsWith('/iam/orgs/'));
   await page.goto(harness.url('/iam/orgs'));
   await waitForHydration(page);
-  const form = page.getByRole('form', { name: 'Create organization' });
+  await page.getByRole('button', { name: 'Add organization' }).click();
+  const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
   await form.getByLabel('Slug').fill('leak-check');
   await form.getByLabel('Name').fill('Leak Check');
   await form.getByRole('button', { name: 'Create' }).click();
-  await expect(form.getByRole('status')).toHaveText('Created.');
+  // The dialog closes when the action succeeds (the form's own "Created." status unmounts with it).
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.waitForLoadState('networkidle');
   // SMA-629: one replay, so the dead-letters Server Action result is scanned too.
   await page.goto(harness.url('/iam/dead-letters'));
