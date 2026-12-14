@@ -328,6 +328,11 @@ impl RefreshService {
         })
     }
 
+    /// True when the upstream refused the token `stamp` of credential `id` (its stamp is barred now).
+    fn is_barred(&self, id: Uuid, stamp: TokenStamp) -> bool {
+        self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).barred(id).contains(&stamp)
+    }
+
     fn state_of(&self, id: Uuid) -> Arc<tokio::sync::Mutex<TokenState>> {
         self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(id, Instant::now())
     }
@@ -460,6 +465,15 @@ impl RefreshService {
                 // any other path the cached token is gone or not usable.
                 count(counted, "error");
                 tracing::warn!(credential_id = %cred.id, "the token endpoint gave a token that is already expired; back-off");
+                st.backoff_until = Some(Instant::now() + BACKOFF);
+                Err(RefreshError::Failed)
+            }
+            Ok((token, _)) if self.is_barred(cred.id, token.stamp) => {
+                // The upstream refused this token after the snapshot of `barred`: a 401 that took
+                // another state of the credential (after `forget`) barred it meanwhile. The token is
+                // not cached and not returned (fail closed). Its stamp stays barred.
+                count(counted, "error");
+                tracing::warn!(credential_id = %cred.id, "the token of the refresh was refused meanwhile; back-off");
                 st.backoff_until = Some(Instant::now() + BACKOFF);
                 Err(RefreshError::Failed)
             }

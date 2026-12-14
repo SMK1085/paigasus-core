@@ -178,6 +178,8 @@ host.
   token. When a refresh reads the row, the stamp stays until the row expires. Without such a read,
   the stamp stays for the life of the token, or for one hour when the sidecar does not know that
   life. Another sidecar can still use the row until it expires.
+- A refresh checks the refused stamps again before it gives out its token. If the upstream refused
+  that token during the refresh, the refresh does not keep it and gives 502, with a back-off.
 - A 401 without `invalid_token` on a token older than 60 s does not refuse the token. The token
   stays in memory and its row stays live. The old token serves until a new token arrives. A
   request that comes during the refresh waits for it, as for any refresh. A failed refresh does not
