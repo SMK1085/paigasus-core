@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "63400a80d14a",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-941-dialog-spacing",
+  "checkpoints_count": 15,
+  "files_touched": [
+    "ts/apps/iam-console/app/_components/create-form.tsx"
+  ],
+  "sessions": [
+    {
+      "metadata": "/63/400a80d14a/0/metadata.json",
+      "transcript": "/63/400a80d14a/0/full.jsonl",
+      "compact_transcript": "/63/400a80d14a/0/transcript.jsonl",
+      "content_hash": "/63/400a80d14a/0/content_hash.txt",
+      "prompt": "/63/400a80d14a/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 124,
+    "cache_creation_tokens": 320648,
+    "cache_read_tokens": 7800755,
+    "output_tokens": 17296,
+    "api_call_count": 57
+  },
+  "redaction": {
+    "replacements": 41,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 39,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
