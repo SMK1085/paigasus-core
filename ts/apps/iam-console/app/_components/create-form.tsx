@@ -18,7 +18,10 @@ export type CreateFormProps = {
   readonly submitLabel: string;
   readonly action: (previous: ActionState, form: FormData) => Promise<ActionState>;
   readonly hidden?: Readonly<Record<string, string>>;
-  /** Hide the visible `<h3>`: a dialog already shows the title. The form keeps its accessible name. */
+  /**
+   * For a form in a dialog. The dialog already shows the title, so the visible `<h3>` is hidden. The dialog also
+   * sets the width, so the form fills it. The form keeps its accessible name.
+   */
   readonly hideTitle?: boolean;
   /** Called once per `{ ok: true }` result. */
   readonly onCreated?: () => void;
@@ -40,7 +43,7 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hi
     }
   }, [state]);
   return (
-    <form action={formAction} aria-label={title} data-testid={testId} className="flex max-w-md flex-col gap-3">
+    <form action={formAction} aria-label={title} data-testid={testId} className={`flex flex-col gap-3 ${hideTitle ? '' : 'max-w-md'}`}>
       {hideTitle ? null : <h3 className="text-sm font-medium">{title}</h3>}
       {Object.entries(hidden).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
@@ -59,7 +62,7 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hi
           Created.
         </p>
       ) : null}
-      <div data-testid={`${testId}-error`}>
+      <div data-testid={`${testId}-error`} className="empty:hidden">
         <FormError error={state?.ok === false ? state.error : null} />
       </div>
     </form>
