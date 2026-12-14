@@ -8,15 +8,20 @@
 // grants; the RPC needs the capability).
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
+import type { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { IamClients } from './iam-clients';
 import type { Principal } from './principal';
 import { callIam, type IamResult } from './errors';
 import { organizationPrn, parseTenancyPrn, projectPrn, teamPrn, type TenancyRef } from './prn-tenancy';
 
+/** The two NodeStatus values that IAM sends per node: the node itself, and the node with its ancestors. */
+export type ScopeLifecycle = { readonly status: NodeStatus; readonly effectiveStatus: NodeStatus };
+
+/** `lifecycle` is null when the read of the node failed, as `label` is. An archived node stays in the list. */
 export type ScopeEntry =
-  | { kind: 'organization'; prn: string; orgId: string; label: string | null; denied: boolean }
-  | { kind: 'team'; prn: string; orgId: string; teamId: string; label: string | null; denied: boolean }
-  | { kind: 'project'; prn: string; orgId: string; teamId: string | null; projectId: string; label: string | null; denied: boolean };
+  | { kind: 'organization'; prn: string; orgId: string; label: string | null; lifecycle: ScopeLifecycle | null; denied: boolean }
+  | { kind: 'team'; prn: string; orgId: string; teamId: string; label: string | null; lifecycle: ScopeLifecycle | null; denied: boolean }
+  | { kind: 'project'; prn: string; orgId: string; teamId: string | null; projectId: string; label: string | null; lifecycle: ScopeLifecycle | null; denied: boolean };
 
 export type MyScopes = { entries: ScopeEntry[]; hiddenCount: number; grantsListed: boolean };
 
@@ -63,17 +68,23 @@ function collectScopes(prns: readonly string[]): Scope[] {
   return [...byKey.values()].sort((a, b) => compare(a.orgId, b.orgId) || KIND_ORDER[a.ref.kind] - KIND_ORDER[b.ref.kind] || compare(a.id, b.id));
 }
 
+function scopeLifecycle(node: ScopeLifecycle | undefined): ScopeLifecycle | null {
+  return node === undefined ? null : { status: node.status, effectiveStatus: node.effectiveStatus };
+}
+
 /** One call per shown scope. A failed call never fails the page: the row loses its label. */
 async function describeScope(tenancy: Pick<IamClients['tenancy'], 'getOrganization' | 'getTeam' | 'getProject'>, scope: Scope): Promise<ScopeEntry> {
   const { prn, orgId, id } = scope;
   if (scope.ref.kind === 'organization') {
     const result = await callIam(() => tenancy.getOrganization({ prn }));
-    return { kind: 'organization', prn, orgId, label: result.ok ? (result.value.organization?.name ?? null) : null, denied: !result.ok && result.error.presentation === 'forbidden' };
+    const node = result.ok ? result.value.organization : undefined;
+    return { kind: 'organization', prn, orgId, label: node?.name ?? null, lifecycle: scopeLifecycle(node), denied: !result.ok && result.error.presentation === 'forbidden' };
   }
   if (scope.ref.kind === 'team') {
     // Both UUIDs are in a team PRN, so the row links straight to the team (spec § 5.1 step 3).
     const result = await callIam(() => tenancy.getTeam({ prn }));
-    return { kind: 'team', prn, orgId, teamId: id, label: result.ok ? (result.value.team?.name ?? null) : null, denied: !result.ok && result.error.presentation === 'forbidden' };
+    const node = result.ok ? result.value.team : undefined;
+    return { kind: 'team', prn, orgId, teamId: id, label: node?.name ?? null, lifecycle: scopeLifecycle(node), denied: !result.ok && result.error.presentation === 'forbidden' };
   }
   // A project PRN holds the org and the project, not the team. GetProject carries team_prn.
   const result = await callIam(() => tenancy.getProject({ prn }));
@@ -86,6 +97,7 @@ async function describeScope(tenancy: Pick<IamClients['tenancy'], 'getOrganizati
     teamId: teamRef?.kind === 'team' ? teamRef.id.toLowerCase() : null,
     projectId: id,
     label: project?.name ?? null,
+    lifecycle: scopeLifecycle(project),
     denied: !result.ok && result.error.presentation === 'forbidden',
   };
 }
