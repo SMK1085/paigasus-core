@@ -55,7 +55,8 @@ pub const BACKOFF: Duration = Duration::from_secs(30);
 pub const UNAUTHORIZED_MIN_AGE: Duration = Duration::from_secs(60);
 /// The least time between two sweeps of the idle credential states.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
-/// How long the stamp of a refused token is kept when its expiry is not known.
+/// The first deadline of the stamp of a refused token when its expiry is not known. The stamp is
+/// not removed at this deadline while it is unresolved (see [`RefusedToken::resolved`]).
 pub const REFUSED_KEEP: Duration = Duration::from_secs(3600);
 
 /// The writer name in `credential.updated_by`.
@@ -128,13 +129,14 @@ struct TokenState {
 /// older token does not remove the stamp of a newer one. True when the stamp is new to the list.
 fn bar(list: &mut Vec<RefusedToken>, stamp: TokenStamp, known: Option<DateTime<Utc>>) -> bool {
     let now = Utc::now();
-    list.retain(|r| r.until > now);
+    list.retain(|r| r.kept(now));
     if list.iter().any(|r| r.stamp == stamp) {
         return false;
     }
     list.push(RefusedToken {
         stamp,
         until: known.unwrap_or(now + REFUSED_KEEP),
+        resolved: known.is_some(),
     });
     true
 }
@@ -145,6 +147,18 @@ struct RefusedToken {
     stamp: TokenStamp,
     /// The expiry of the token when it is known; else [`REFUSED_KEEP`] after the refusal.
     until: DateTime<Utc>,
+    /// False while the token row can still hold the refused token after `until`: the expiry is
+    /// not known, and the mark of the row did not apply. An unresolved stamp stays barred after
+    /// `until`. It is resolved when a refresh reads the row (the deadline moves to the expiry of
+    /// the row, or the row holds a replacement), or when the mark of the row succeeds.
+    resolved: bool,
+}
+
+impl RefusedToken {
+    /// True while the stamp must stay in the list.
+    fn kept(&self, now: DateTime<Utc>) -> bool {
+        !self.resolved || self.until > now
+    }
 }
 
 impl TokenState {
@@ -174,6 +188,14 @@ struct StateMap {
     /// could not mark it, so that no refresh reuses its row. It is kept apart from the state, so
     /// that [`RefreshService::forget`] and the sweep do not remove it. A replacement has another
     /// stamp, and a successful refresh clears the list.
+    ///
+    /// The map stays small although an unresolved stamp has no deadline. A credential has one
+    /// token row, and every refresh that reads it resolves each stamp that it saw: the stamp of
+    /// the row gets the expiry of the row, and every other stamp is obsolete. A 401 starts such a
+    /// refresh unless a back-off holds. So a credential holds about one unresolved stamp (the
+    /// token of its row), and only while the mark of that row fails. A credential that is no
+    /// longer used keeps at most that one entry, so the map is bounded by the credentials that the
+    /// process used.
     refused: HashMap<Uuid, Vec<RefusedToken>>,
     /// The time of the last sweep.
     swept: Instant,
@@ -195,7 +217,7 @@ impl StateMap {
             evict_idle(&mut self.by_id);
             let wall = Utc::now();
             self.refused.retain(|_, list| {
-                list.retain(|r| r.until > wall);
+                list.retain(|r| r.kept(wall));
                 !list.is_empty()
             });
             self.swept = now;
@@ -210,11 +232,23 @@ impl StateMap {
         bar(self.refused.entry(id).or_default(), stamp, known)
     }
 
-    /// Keep the stamp `stamp` of `id` at least until `until`. A stamp that is not barred stays
-    /// out, and a later deadline is never shortened.
+    /// Keep the stamp `stamp` of `id` at least until `until`, the expiry of its row. The stamp is
+    /// then resolved. A stamp that is not barred stays out, and a later deadline is never
+    /// shortened.
     fn hold_until(&mut self, id: Uuid, stamp: TokenStamp, until: DateTime<Utc>) {
         if let Some(r) = self.refused.get_mut(&id).and_then(|list| list.iter_mut().find(|r| r.stamp == stamp)) {
             r.until = r.until.max(until);
+            r.resolved = true;
+        }
+    }
+
+    /// Resolve the stamps of `id` for which `done` is true: the mark of the row applied, or the
+    /// row holds another token. Each one then stays until its deadline.
+    fn resolve(&mut self, id: Uuid, done: impl Fn(TokenStamp) -> bool) {
+        if let Some(list) = self.refused.get_mut(&id) {
+            for r in list.iter_mut().filter(|r| done(r.stamp)) {
+                r.resolved = true;
+            }
         }
     }
 
@@ -352,6 +386,18 @@ impl RefreshService {
         states.refused.get(&credential_id).map(|list| list.iter().map(|r| (r.stamp, r.until)).collect()).unwrap_or_default()
     }
 
+    /// The refused stamps of a credential that are not resolved yet. For the tests: no production
+    /// path reads it.
+    #[doc(hidden)]
+    pub fn unresolved_refusals(&self, credential_id: Uuid) -> Vec<TokenStamp> {
+        let states = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        states
+            .refused
+            .get(&credential_id)
+            .map(|list| list.iter().filter(|r| !r.resolved).map(|r| r.stamp).collect())
+            .unwrap_or_default()
+    }
+
     /// The access token of an OAuth credential of a run, and its stamp (ruling F6). The refresh
     /// runs in a detached task: a caller that drops its future cannot roll back a transaction
     /// after the token endpoint rotated the refresh token.
@@ -414,7 +460,10 @@ impl RefreshService {
                     // Only the first 401 of a token writes the mark, and without the credential
                     // lock: a slow store must not make a token request wait for it.
                     drop(st);
-                    this.mark_refused(cred.id, used).await;
+                    if this.mark_refused(cred.id, used).await {
+                        // The row of the token expired (or holds a replacement): resolved.
+                        this.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).resolve(cred.id, |stamp| stamp == used);
+                    }
                     st = state.lock().await;
                     if replaced(&st) {
                         return Ok(());
@@ -453,9 +502,14 @@ impl RefreshService {
         };
         // The row of a barred stamp is live until its `expires_at`: the stamp must stay that long,
         // also when its first deadline was a guess (the mark of the row may have failed).
-        if let Some(row) = observed.filter(|row| barred.iter().any(|b| b.refreshed_at == row.refreshed_at)) {
-            let stamp = TokenStamp { refreshed_at: row.refreshed_at };
-            self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).hold_until(cred.id, stamp, row.expires_at);
+        if let Some(row) = observed {
+            let mut states = self.states.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if barred.iter().any(|b| b.refreshed_at == row.refreshed_at) {
+                states.hold_until(cred.id, TokenStamp { refreshed_at: row.refreshed_at }, row.expires_at);
+            }
+            // The row holds another token than each other stamp of the snapshot: no row holds
+            // those tokens any more. A stamp that came after the snapshot is not touched.
+            states.resolve(cred.id, |stamp| stamp.refreshed_at != row.refreshed_at && barred.contains(&stamp));
         }
         match result {
             Ok((token, _)) if token.expires_at <= Utc::now() => {
@@ -745,14 +799,19 @@ impl RefreshService {
 
     /// Expire the stored token that the upstream refused ([`REFUSED_SQL`]). Best effort, with the
     /// limit of a store call: on a failure the row stays, and only the memory bars the token (its stamp stays in the state of the credential).
-    async fn mark_refused(&self, id: Uuid, used: TokenStamp) {
+    /// True when the write applied: the row no longer gives the token.
+    async fn mark_refused(&self, id: Uuid, used: TokenStamp) -> bool {
         let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, REFUSED_SQL, [id.into(), used.refreshed_at.into()]);
         match tokio::time::timeout(STORE_CALL_TIMEOUT, self.db.execute_raw(stmt)).await {
-            Ok(Ok(_)) => {}
+            Ok(Ok(_)) => true,
             Ok(Err(e)) => {
                 store_failed("mark_refused", &e);
+                false
             }
-            Err(_) => tracing::warn!(credential_id = %id, "the refused token could not be marked in time"),
+            Err(_) => {
+                tracing::warn!(credential_id = %id, "the refused token could not be marked in time");
+                false
+            }
         }
     }
 
@@ -1089,6 +1148,37 @@ mod tests {
         assert_eq!(map.barred(id), vec![stamp], "the sweep leaves the live stamp");
         assert!(map.barred(Uuid::from_u128(2)).is_empty(), "the sweep removes the expired stamp");
         assert!(!map.refused.contains_key(&Uuid::from_u128(2)));
+    }
+
+    #[test]
+    fn an_unresolved_stamp_stays_after_its_first_deadline_until_it_is_resolved() {
+        let id = Uuid::from_u128(1);
+        let at = |s: i64| TokenStamp {
+            refreshed_at: Utc::now() + chrono::Duration::seconds(s),
+        };
+        let (a, b, c, d) = (at(0), at(10), at(20), at(30));
+        let mut map = StateMap::new();
+        // No known expiry, and (by the caller) no applied mark: unresolved.
+        map.bar(id, a, None);
+        map.bar(id, b, None);
+        map.bar(id, c, None);
+        // `REFUSED_KEEP` passes and nothing reads the row.
+        for r in map.refused.get_mut(&id).unwrap() {
+            r.until = Utc::now() - chrono::Duration::seconds(1);
+        }
+        let start = map.swept;
+        map.get(Uuid::from_u128(9), start + SWEEP_INTERVAL);
+        // Another refusal of the credential prunes its list too.
+        map.bar(id, d, Some(Utc::now() + chrono::Duration::hours(1)));
+        assert_eq!(map.barred(id).len(), 4, "an unresolved stamp is not removed at its first deadline");
+        // The mark of `a` applied; a refresh read the row of `b` (it expired a second ago); a
+        // refresh found a replacement in the row instead of `c`.
+        map.resolve(id, |stamp| stamp == a);
+        map.hold_until(id, b, Utc::now() - chrono::Duration::seconds(1));
+        map.resolve(id, |stamp| stamp == c);
+        let start = map.swept;
+        map.get(Uuid::from_u128(9), start + SWEEP_INTERVAL);
+        assert_eq!(map.barred(id), vec![d], "a resolved stamp goes at its deadline");
     }
 
     #[test]

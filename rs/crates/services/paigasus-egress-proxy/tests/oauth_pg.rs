@@ -836,6 +836,58 @@ async fn a_refused_stamp_of_unknown_expiry_stays_until_its_row_expires() {
     assert!(until >= expires_at, "the stamp stays until the row expires: {until} < {expires_at}");
 }
 
+/// The setup of a refusal that no refresh reads: token 1 is under the margin, a refresh of a
+/// sidecar with no memory fails, and the back-off then stops the refresh after the 401. With
+/// `fail_marks`, every UPDATE of a token row fails, so the mark of the refusal fails too.
+async fn a_refusal_in_the_back_off(h: &Harness, fail_marks: bool) -> (Arc<RefreshService>, Arc<BoundCredential>, paigasus_egress_core::TokenStamp) {
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    if fail_marks {
+        for sql in [
+            "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+            "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+        ] {
+            h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+        }
+    }
+    // The refusal reaches a sidecar that holds no token 1 in memory: it does not know the expiry.
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while b.refused_deadlines(cred.id).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(b.refused_deadlines(cred.id).len(), 1, "token 1 is barred");
+    (b, cred, first)
+}
+
+#[tokio::test]
+async fn a_refusal_whose_mark_fails_stays_unresolved_in_the_back_off() {
+    let Some(h) = harness().await else { return };
+    let (b, cred, first) = a_refusal_in_the_back_off(&h, true).await;
+    // The back-off holds, so no refresh reads the row.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 2, "the back-off stops the refresh after the 401");
+    assert_eq!(b.unresolved_refusals(cred.id), vec![first], "no expiry, no mark, no read: unresolved");
+}
+
+#[tokio::test]
+async fn a_refusal_whose_mark_applies_is_resolved() {
+    let Some(h) = harness().await else { return };
+    let (b, cred, _) = a_refusal_in_the_back_off(&h, false).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !b.unresolved_refusals(cred.id).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(b.unresolved_refusals(cred.id).is_empty(), "the applied mark resolves the stamp");
+    assert_eq!(h.server.token_calls(), 2, "the back-off stops the refresh after the 401");
+}
+
 /// Wait up to 10 s until a backend of the database waits for a row lock.
 async fn wait_for_a_lock_waiter(db: &DatabaseConnection) {
     let deadline = Instant::now() + Duration::from_secs(10);
