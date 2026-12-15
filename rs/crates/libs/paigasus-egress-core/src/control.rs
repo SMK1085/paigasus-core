@@ -22,7 +22,7 @@ pub const MAX_FRAME_BYTES: usize = 1 << 20;
 /// The length prefix of a frame: 4 bytes, big endian.
 pub const FRAME_LENGTH_BYTES: usize = 4;
 /// The sidecar starts only when the agent-host database has this migration.
-pub const REQUIRED_MIGRATION: &str = "m0012_create_credential";
+pub const REQUIRED_MIGRATION: &str = "m0013_create_pending_tool_call";
 
 /// A request from the agent host.
 #[derive(Debug, Serialize, Deserialize)]
@@ -354,6 +354,6 @@ mod tests {
     fn the_frame_constants_are_4_bytes_and_1_mib() {
         assert_eq!(FRAME_LENGTH_BYTES, 4);
         assert_eq!(MAX_FRAME_BYTES, 1_048_576);
-        assert_eq!(REQUIRED_MIGRATION, "m0012_create_credential");
+        assert_eq!(REQUIRED_MIGRATION, "m0013_create_pending_tool_call");
     }
 }

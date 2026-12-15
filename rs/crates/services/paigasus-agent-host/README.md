@@ -737,6 +737,50 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0013: pending tool calls
+
+Migration `m0013_create_pending_tool_call` makes the table `pending_tool_call`. It adds the column
+`timer.deferral_id` and the column `inbox_event.parked_on`. It also lets a run with the status
+`deferred` hold a report. An old pod that RESTARTS after m0013 does not start, for the same
+reason as with m0012. An old host also does not know the rows of the table. It would run a
+deferred thread without the resolutions of its open tool calls.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Do not start the old pods until the block below has run. Stop every pod of the new version
+   and the egress-proxy sidecar first.
+2. The block clears the report of each deferred run, because the old `run_report_check` does not
+   allow the status `deferred`.
+3. The block closes each thread with an open deferral. A session with an open deferral cannot
+   run again without resolutions. The block also unparks each parked event. The thread of an open
+   approval is closed, and the open approvals are lost.
+4. The block cancels the active system timers that carry a deferral id. Then it drops the table,
+   the two columns with their indexes, and it restores `run_report_check` of m0009.
+5. The block deletes the m0013 row of `agent_host_migrations`.
+
+The old egress-proxy sidecar waits for m0012, so it starts after step 5. If you also roll back
+m0012 or an older migration, do their steps after these.
+
+```sql
+BEGIN;
+UPDATE run SET report = NULL WHERE status = 'deferred';
+UPDATE thread SET closed = true, open_deferral = false WHERE open_deferral;
+UPDATE inbox_event SET not_before = now() WHERE parked_on IS NOT NULL AND status = 'pending';
+UPDATE timer SET status = 'cancelled' WHERE deferral_id IS NOT NULL AND status = 'active';
+DROP TABLE pending_tool_call;
+DROP INDEX timer_deferral_active;
+ALTER TABLE timer DROP COLUMN deferral_id;
+DROP INDEX inbox_event_parked;
+ALTER TABLE inbox_event DROP COLUMN parked_on;
+ALTER TABLE run DROP CONSTRAINT run_report_check;
+ALTER TABLE run ADD CONSTRAINT run_report_check CHECK (report IS NULL OR (report IN ('message', 'silent') AND status IN ('completed', 'stopped')));
+DELETE FROM agent_host_migrations WHERE version = 'm0013_create_pending_tool_call';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0013_in_the_readme_works` in `tests/schema_pg.rs` runs the SQL
+block above.
+
 #### m0012: the credential vault
 
 Migration `m0012_create_credential` makes the tables `credential` and `credential_token`. It also
