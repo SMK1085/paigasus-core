@@ -7,8 +7,9 @@
 //! `WHERE id = $1 AND state = <expected>`.
 //!
 //! At most once (D4): the planner gives [`ResumeResolution::Approved`] only for a row that this
-//! run marks `executing`, or that this run marked before. An `executing` row of an earlier run
-//! gets "outcome unknown". The planner never makes it run again.
+//! plan moves from `decided` to `executing`. Every row that is already `executing` when the
+//! planner starts gets "outcome unknown", whatever its `executing_run`. So no plan can start an
+//! approved call a second time, and this holds without any rule outside the planner.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -97,8 +98,12 @@ pub struct ResolutionPlan {
 ///
 /// A row that breaks the second precondition, or a `decided` row with no decision, is a
 /// defect of the thread. The plan then closes the thread, and no tool runs.
+///
+/// The planner does not read `_run`. The adapter writes it as `executing_run_id` of each row
+/// that the marker changes. A row that is `executing` before the plan gets "outcome unknown",
+/// also when its `executing_run` is this run.
 #[must_use]
-pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &SessionFacts, now: Timestamp, run: RunId) -> ResolutionPlan {
+pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &SessionFacts, now: Timestamp, _run: RunId) -> ResolutionPlan {
     debug_assert!(!rows.is_empty(), "the planner needs at least one live row");
 
     // Step 4: expiry. A named row, or an open row that is overdue (C16).
@@ -114,7 +119,9 @@ pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &Session
         .map(|r| {
             let open = r.status.state == PendingToolCallState::Open;
             if open && (named.contains(&r.deferral_id) || r.expires_at <= now) {
-                r.status.expire().unwrap_or(r.status)
+                let to = r.status.expire();
+                debug_assert!(to.is_ok(), "an open row can expire");
+                to.unwrap_or(r.status)
             } else {
                 r.status
             }
@@ -125,7 +132,9 @@ pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &Session
     if batch.contains(&EventClass::Superseding) {
         for s in &mut next {
             if s.state == PendingToolCallState::Open {
-                *s = s.supersede().unwrap_or(*s);
+                let to = s.supersede();
+                debug_assert!(to.is_ok(), "an open row can be superseded");
+                *s = to.unwrap_or(*s);
             }
         }
     }
@@ -155,7 +164,9 @@ pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &Session
     // Step 8: the marker. Every approved, decided row goes to executing in this commit.
     for s in &mut next {
         if s.state == PendingToolCallState::Decided && s.decision == Some(Decision::Approve) {
-            *s = s.start_executing().unwrap_or(*s);
+            let to = s.start_executing();
+            debug_assert!(to.is_ok(), "an approved, decided row can start executing");
+            *s = to.unwrap_or(*s);
         }
     }
 
@@ -164,8 +175,10 @@ pub fn plan_resolution(rows: &[LiveRow], batch: &[EventClass], session: &Session
         .iter()
         .zip(&next)
         .map(|(r, s)| {
+            // Only a row that this plan marks is approved. A row that was `executing` before
+            // the plan may have run already.
             let marked_now = r.status.state != PendingToolCallState::Executing;
-            let (resolution, outcome) = resolution_of(*s, marked_now || r.executing_run.as_ref() == Some(&run));
+            let (resolution, outcome) = resolution_of(*s, marked_now);
             (r.deferral_id.clone(), resolution, outcome)
         })
         .collect();
@@ -183,18 +196,19 @@ pub fn executed_or_refused(invoked: bool) -> ResolutionOutcome {
     if invoked { ResolutionOutcome::Executed } else { ResolutionOutcome::Refused }
 }
 
-/// The resume table of §6.11 for one row after the plan. `this_run` is true when this run
-/// owns the `executing` marker.
-fn resolution_of(s: CallStatus, this_run: bool) -> (ResumeResolution, ResolutionOutcome) {
+/// The resume table of §6.11 for one row after the plan. `marked_now` is true when this plan
+/// moved the row to `executing`.
+fn resolution_of(s: CallStatus, marked_now: bool) -> (ResumeResolution, ResolutionOutcome) {
     use PendingToolCallState::{Decided, Executing, Expired, Superseded};
-    match s.state {
-        Executing if this_run => (ResumeResolution::Approved, ResolutionOutcome::Executed),
-        Executing => (ResumeResolution::Denied(OUTCOME_UNKNOWN), ResolutionOutcome::OutcomeUnknown),
-        Decided => (ResumeResolution::Denied(DENIED_BY_APPROVER), ResolutionOutcome::Denied),
-        Expired => (ResumeResolution::Denied(APPROVAL_EXPIRED), ResolutionOutcome::Expired),
-        Superseded => (ResumeResolution::Denied(SUPERSEDED), ResolutionOutcome::Superseded),
-        // Step 6 and step 7 exclude `open`, `resolved` and an approved `decided` row here.
-        // Deny is the safe answer: no tool runs.
+    match (s.state, s.decision) {
+        (Executing, _) if marked_now => (ResumeResolution::Approved, ResolutionOutcome::Executed),
+        (Executing, _) => (ResumeResolution::Denied(OUTCOME_UNKNOWN), ResolutionOutcome::OutcomeUnknown),
+        (Decided, Some(Decision::Deny)) => (ResumeResolution::Denied(DENIED_BY_APPROVER), ResolutionOutcome::Denied),
+        (Expired, _) => (ResumeResolution::Denied(APPROVAL_EXPIRED), ResolutionOutcome::Expired),
+        (Superseded, _) => (ResumeResolution::Denied(SUPERSEDED), ResolutionOutcome::Superseded),
+        // Step 6 excludes `open`. Step 7 excludes `resolved` and a `decided` row with no
+        // decision. Step 8 moves every approved `decided` row to `executing`. So this arm is
+        // not reached. Deny is the safe answer: no tool runs.
         _ => (ResumeResolution::Denied(OUTCOME_UNKNOWN), ResolutionOutcome::OutcomeUnknown),
     }
 }
@@ -411,11 +425,17 @@ mod tests {
     }
 
     #[test]
-    fn an_executing_row_of_this_run_is_approved() {
+    fn an_executing_row_of_this_run_gives_outcome_unknown() {
+        // A row that is `executing` before the plan may have run already, also when the
+        // marker names this run. The plan never approves it again.
         let mut mine = row(0, status(Executing, Some(Decision::Approve)));
         mine.executing_run = Some(run(9));
         let p = plan(&[mine], &[]);
-        assert_eq!(p.verdict, PlanVerdict::Resume(vec![(d(0), ResumeResolution::Approved, ResolutionOutcome::Executed)]));
+        assert!(p.changes.is_empty());
+        assert_eq!(
+            p.verdict,
+            PlanVerdict::Resume(vec![(d(0), ResumeResolution::Denied(OUTCOME_UNKNOWN), ResolutionOutcome::OutcomeUnknown)])
+        );
     }
 
     #[test]
@@ -636,7 +656,7 @@ mod tests {
             }
         }
 
-        /// At most once: an approved call that an earlier run marked is never approved again,
+        /// At most once: a row that was `executing` before the plan is never approved again,
         /// and a plan that waits or closes the thread marks nothing.
         #[test]
         fn an_earlier_marker_is_never_approved_again(
@@ -648,9 +668,7 @@ mod tests {
                 PlanVerdict::Resume(list) => {
                     for (r, (_, res, _)) in rows.iter().zip(list) {
                         if *res == ResumeResolution::Approved {
-                            let fresh = r.status == approved();
-                            let mine = r.status.state == Executing && r.executing_run == Some(run(9));
-                            prop_assert!(fresh || mine, "{:?}", r);
+                            prop_assert_eq!(r.status, approved(), "only a row that this plan marks");
                         }
                     }
                 }
