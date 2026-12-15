@@ -142,10 +142,10 @@ pub struct IamClient {
 impl IamClient {
     /// Build the IAM channel from config and return a client over it. Uses `connect_lazy` so IAM
     /// being unreachable at gateway boot does NOT block startup — the first RPC then surfaces
-    /// `Status::Unavailable` (→ 503) and `/readyz` reads IAM's gRPC health (SMA-937), not reachability only. TLS (D8) is derived
-    /// from `cfg.tls`; see [`build_channel`]. `cfg.call_timeout_ms` bounds each whole call: the wait
-    /// for a connection, the response headers, the response message and the trailers ([`bounded`]).
-    /// It also bounds the TCP connect and the TLS handshake one by one.
+    /// `Status::Unavailable` (→ 503) and `/readyz` reads IAM's gRPC health (SMA-937), not
+    /// reachability only. TLS (D8) is derived from `cfg.tls`; see [`build_channel`].
+    /// `cfg.call_timeout_ms` bounds each whole call: the wait for a connection, the response
+    /// headers, the response message and the trailers ([`bounded`]). It also bounds the TCP connect and the TLS handshake one by one.
     ///
     /// `async` even though `connect_lazy` performs no I/O: the signature is what G7 awaits, and a
     /// future eager-connect variant would slot in without a call-site change.

@@ -797,7 +797,7 @@ fn proof_header(headers: &HeaderMap) -> ProofHeader {
 /// `introspect_token`, SMA-635) to a [`GatewayError`]. `PermissionDenied` here is an inactive or
 /// unprovisioned principal — a client-auth failure (401), NOT a 403. Transport / backend codes are
 /// retryable (503); a connect-time failure is likewise 503. Every other code is 503 too. The
-/// `/readyz` probe reads this mapping: it is not ready exactly when the result is `IamUnavailable`.
+/// `/readyz` probe does not use this mapping. It reads the IAM gRPC health status (SMA-937).
 pub(super) fn introspect_error(err: IamError) -> GatewayError {
     match err {
         IamError::Connect(_) => GatewayError::IamUnavailable,
