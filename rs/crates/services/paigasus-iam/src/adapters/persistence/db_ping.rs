@@ -27,7 +27,16 @@ impl PgDatabasePing {
     /// Builds a pool of at most one connection. The pool opens no connection until the first ping.
     pub async fn connect_lazy(database_url: &str, ping_timeout: Duration) -> Result<Self, DbErr> {
         let mut options = ConnectOptions::new(database_url.to_owned());
-        options.max_connections(1).min_connections(0).acquire_timeout(ping_timeout).connect_lazy(true);
+        // sea-orm feeds both setters into the sqlx pool's acquire timeout (`sqlx_common.rs:68-75`).
+        // The margin makes the monitor's own `timeout(ping_timeout)` fire first, so a hung or
+        // refused connection always logs `kind="timeout"` and never races with a pool error.
+        let pool_deadline = ping_timeout + Duration::from_secs(1);
+        options
+            .max_connections(1)
+            .min_connections(0)
+            .connect_timeout(pool_deadline)
+            .acquire_timeout(pool_deadline)
+            .connect_lazy(true);
         Ok(Self {
             db: Database::connect(options).await?,
         })
@@ -92,7 +101,9 @@ mod tests {
         let _ = handle.await;
         assert_eq!(sink.0.lock().unwrap().as_slice(), &[DbHealth::NotServing]);
         let text = logs.text();
-        assert!(text.contains("gRPC health is NOT_SERVING"), "{text}");
+        let not_serving: Vec<&str> = text.lines().filter(|l| l.contains("gRPC health is NOT_SERVING")).collect();
+        assert!(!not_serving.is_empty(), "{text}");
+        assert!(not_serving.iter().any(|l| l.contains("kind=\"timeout\"")), "{text}");
         assert!(!text.contains("hunter2") && !text.contains("postgres://"), "{text}");
     }
 }
