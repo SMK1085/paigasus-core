@@ -10,6 +10,13 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-15
+
+### Fixed
+
+- The organization switcher no longer lists an archived organization. The organization cards
+  still show it with its status badge, so you can open it and restore it (SMA-941, #641).
+
 ## [0.7.1] - 2026-12-14
 
 ### Fixed
