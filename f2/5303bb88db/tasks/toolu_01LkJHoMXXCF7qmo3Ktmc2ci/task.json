@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01LkJHoMXXCF7qmo3Ktmc2ci",
+  "agent_id": "ae1c2a83cbb8c37c2",
+  "task_description": "Gateway console changes since 0.4.0",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 81804,
+    "cache_read_tokens": 364369,
+    "output_tokens": 3805,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-15T19:04:34.497088+01:00",
+  "completed_at": "2026-12-15T19:05:07.543278+01:00"
+}

@@ -1,0 +1,52 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "f25303bb88db",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-941-release-gateway-console-0-4-1",
+  "checkpoints_count": 18,
+  "files_touched": [
+    "charts/paigasus/tests/golden/iam-and-gateway-httproute.yaml",
+    "charts/paigasus/tests/golden/iam-and-gateway.yaml",
+    "charts/paigasus/values.yaml",
+    "ts/apps/gateway-console/CHANGELOG.md",
+    "ts/apps/gateway-console/package.json"
+  ],
+  "sessions": [
+    {
+      "metadata": "/f2/5303bb88db/0/metadata.json",
+      "transcript": "/f2/5303bb88db/0/full.jsonl",
+      "compact_transcript": "/f2/5303bb88db/0/transcript.jsonl",
+      "content_hash": "/f2/5303bb88db/0/content_hash.txt",
+      "prompt": "/f2/5303bb88db/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 104,
+    "cache_creation_tokens": 175249,
+    "cache_read_tokens": 7819853,
+    "output_tokens": 12632,
+    "api_call_count": 50,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 81804,
+      "cache_read_tokens": 364369,
+      "output_tokens": 3805,
+      "api_call_count": 6
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 65,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 63,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
