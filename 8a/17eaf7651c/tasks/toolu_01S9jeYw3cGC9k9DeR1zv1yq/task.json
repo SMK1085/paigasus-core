@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01S9jeYw3cGC9k9DeR1zv1yq",
+  "agent_id": "aa14e468fc66b3024",
+  "subagent_type": "Explore",
+  "task_description": "Survey iam-console TS code",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 88500,
+    "cache_read_tokens": 662980,
+    "output_tokens": 11893,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-10T19:19:46.839462+01:00",
+  "completed_at": "2026-12-10T19:21:08.024822+01:00"
+}

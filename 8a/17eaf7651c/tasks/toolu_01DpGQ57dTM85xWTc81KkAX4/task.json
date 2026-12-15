@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01DpGQ57dTM85xWTc81KkAX4",
+  "agent_id": "a208f7737248fcacb",
+  "subagent_type": "Explore",
+  "task_description": "Survey IAM console state",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 56271,
+    "cache_read_tokens": 415789,
+    "output_tokens": 4197,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-10T17:22:26.295056+01:00",
+  "completed_at": "2026-12-10T17:23:11.194795+01:00"
+}

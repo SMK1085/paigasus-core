@@ -1,0 +1,18 @@
+{
+  "tool_use_id": "toolu_01XjWVswQPk2ZYYxkXzfRX8x",
+  "agent_id": "a4cb17b7ff5b68d6b",
+  "subagent_type": "general-purpose",
+  "task_description": "Write user search implementation plan",
+  "files": [
+    "docs/superpowers/plans/2026-12-10-iam-console-user-search.md"
+  ],
+  "token_usage": {
+    "input_tokens": 148,
+    "cache_creation_tokens": 275664,
+    "cache_read_tokens": 14131927,
+    "output_tokens": 59445,
+    "api_call_count": 72
+  },
+  "started_at": "2026-12-10T19:19:26.106854+01:00",
+  "completed_at": "2026-12-10T19:28:55.09265+01:00"
+}

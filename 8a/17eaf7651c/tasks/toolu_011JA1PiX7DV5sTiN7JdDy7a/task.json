@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011JA1PiX7DV5sTiN7JdDy7a",
+  "agent_id": "ac8b52787665956cd",
+  "subagent_type": "general-purpose",
+  "task_description": "Builder check on user search design",
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 65207,
+    "cache_read_tokens": 150385,
+    "output_tokens": 2046,
+    "api_call_count": 3
+  },
+  "started_at": "2026-12-10T17:44:34.845662+01:00",
+  "completed_at": "2026-12-10T17:44:54.826356+01:00"
+}
