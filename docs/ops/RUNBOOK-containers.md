@@ -278,24 +278,25 @@ build itself — they bite the first operator who deploys without reading this s
   envelope, so an existing client decoder handles it unchanged — while `/readyz` returns
   `503 {"status":"migrating"}` (see the probe budgets above for why the two differ); gRPC returns a
   well-formed `UNAVAILABLE` (HTTP 200 with
-  `grpc-status: 14`), and gRPC health reports `NOT_SERVING`. The gateway needs no change: its
-  readiness classification already treats `Unavailable` as not-ready, and its channel is built with
-  `connect_lazy`, so a dead IAM has always surfaced as `Rpc(Status::Unavailable)` rather than a
-  connect error. Since SMA-937 the gateway reads the IAM health status, not an introspect call.
-  It treats `NOT_SERVING` and every error as not ready. This includes `Unauthenticated` and
-  `PermissionDenied`, which now give 503. One caveat for a future topology: if IAM is ever fronted by a headless Service with
-  client-side load balancing, a subchannel to a migrating replica stays READY and returns per-RPC
-  `UNAVAILABLE` instead of being evicted on TRANSIENT_FAILURE — correct, but worth knowing before
-  adopting that shape.
+  `grpc-status: 14`), and gRPC health reports `NOT_SERVING`. Since SMA-937 the gateway reads the
+  IAM health status, not an introspect call. It treats `NOT_SERVING` and every error as not
+  ready. This includes `Unauthenticated` and `PermissionDenied`, which now give 503. The gateway
+  channel is built with `connect_lazy`, so a dead IAM has always surfaced as
+  `Rpc(Status::Unavailable)` rather than a connect error. One caveat for a future topology: if IAM
+  is ever fronted by a headless Service with client-side load balancing, a subchannel to a
+  migrating replica stays READY and returns per-RPC `UNAVAILABLE` instead of being evicted on
+  TRANSIENT_FAILURE — correct, but worth knowing before adopting that shape.
 - **gRPC health follows the database, but it is not identical to HTTP `/readyz`** (SMA-937).
   `grpc.health.v1.Health` reports `NOT_SERVING` during the migration and `SERVING` once installed.
   After that, an IAM monitor pings the database. It sets `NOT_SERVING` after
   `health.db_failure_threshold` failed pings (default 3) at `health.db_ping_interval_ms`
   (default 5000 ms). This takes 10 s to 15 s, plus up to 2 s for the ping timeout. One good ping
-  sets `SERVING` again, within 5 s. HTTP `/readyz` pings the database on each call. gRPC health
+  sets `SERVING` again at IAM, within 5 s. HTTP `/readyz` pings the database on each call. gRPC health
   answers from the monitor state. The monitor uses one extra database connection per replica.
   It logs `database health ping failed` (WARN), and `gRPC health is NOT_SERVING` when the status
   changes.
+  A refused connection, a DNS failure and a hung database all log `kind="timeout"`. See
+  RUNBOOK-observability section 4, `IamGrpcHealthNotServing`.
 - **Before you deploy the new gateway.** Call `/grpc.health.v1.Health/Check` through the same
   proxy that the gateway uses. Use `grpcurl` or `grpc_health_probe`. Expect `SERVING` from IAM
   itself. A proxy that routes by service or method must route `/grpc.health.v1.Health/`. A proxy

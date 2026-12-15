@@ -1210,7 +1210,8 @@ database returns. Then the probe needs `successThreshold` good polls.
 
 A refused connection, a DNS failure and a paused or hung database all log `kind="timeout"`. The
 connection pool retries inside, so the real cause does not reach this log. Find the cause in the
-database itself and in the IAM HTTP `/readyz` response.
+database itself and in the IAM WARN log line `readiness check failed: database ping error`
+(field `error`). IAM HTTP `/readyz` answers `{"status":"unready"}` only.
 
 **Log lines on the gateway:**
 
@@ -1222,7 +1223,9 @@ The gateway writes one line for each change of state, not one line for each poll
 
 **First checks.**
 
-1. Call IAM HTTP `/readyz`. It pings the database on each call and shows the cause.
+1. Call IAM HTTP `/readyz`. It pings the database on each call and shows if the ping fails now.
+   The cause is in the IAM WARN log line `readiness check failed: database ping error`, field
+   `error`.
 2. Check the database: is it up, reachable, and not paused or out of connections?
 3. Check whether IAM is migrating. A migration also gives `NOT_SERVING`.
 4. Check `iam_grpc_health_serving` for each `instance`.
