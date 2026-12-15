@@ -20,7 +20,7 @@ use paigasus_iam::application::error::TenancyError;
 use paigasus_iam_core::{PrincipalId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
-use paigasus_proto::paigasus::iam::v1::{CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, CheckPrincipalBindResponse};
+use paigasus_proto::paigasus::iam::v1::{CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, CheckPrincipalBindResponse, PrincipalKind};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use support::MockIdp;
 use testcontainers_modules::postgres::Postgres;
@@ -278,6 +278,42 @@ async fn a_service_account_owned_by_a_team_of_the_org_is_in_the_org() {
     let team = env.team_of(&env.org_a, "builders").await;
     let sa = env.service_account(team, "builder-bot").await;
     assert_eq!(env.check(&sa, &env.org_a).await, (true, true));
+}
+
+/// The kind that IAM stores is part of the answer (the approval gate reads it at run start).
+#[tokio::test]
+async fn the_check_returns_the_user_kind() {
+    let Some(env) = setup().await else { return };
+    let (_, member) = env.user("kind-user").await;
+    env.member_of(&member, &env.org_a).await;
+    let out = env.check_as(&env.host_key, &member, &env.org_a).await.expect("the check is answered");
+    assert!(out.in_org);
+    assert_eq!(out.principal_kind, PrincipalKind::User as i32);
+}
+
+#[tokio::test]
+async fn the_check_returns_the_service_account_kind() {
+    let Some(env) = setup().await else { return };
+    let sa = env.service_account(env.org_a.clone(), "kind-bot").await;
+    let out = env.check_as(&env.host_key, &sa, &env.org_a).await.expect("the check is answered");
+    assert!(out.in_org);
+    assert_eq!(out.principal_kind, PrincipalKind::ServiceAccount as i32);
+}
+
+/// A principal outside the org, and a missing principal, give no kind (C47).
+#[tokio::test]
+async fn a_principal_outside_the_org_has_an_unspecified_kind() {
+    let Some(env) = setup().await else { return };
+    let (_, other) = env.user("kind-other").await;
+    env.member_of(&other, &env.org_b).await;
+    let foreign = env.check_as(&env.host_key, &other, &env.org_a).await.expect("the check is answered");
+    assert!(!foreign.in_org);
+    assert_eq!(foreign.principal_kind, PrincipalKind::Unspecified as i32);
+    let sa = env.service_account(env.org_b.clone(), "kind-other-bot").await;
+    let foreign_sa = env.check_as(&env.host_key, &sa, &env.org_a).await.expect("the check is answered");
+    assert_eq!(foreign_sa.principal_kind, PrincipalKind::Unspecified as i32);
+    let missing = env.check_as(&env.host_key, &missing_principal(), &env.org_a).await.expect("the check is answered");
+    assert_eq!(missing.principal_kind, PrincipalKind::Unspecified as i32);
 }
 
 #[tokio::test]

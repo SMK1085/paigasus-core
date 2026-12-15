@@ -90,6 +90,16 @@ fn parse_policy_kind(raw: &str) -> Result<PolicyKind, TenancyError> {
     }
 }
 
+/// The wire kind of a stored principal kind. `None` is `UNSPECIFIED`: the principal is not in the org.
+fn kind_to_pb(kind: Option<paigasus_iam_core::PrincipalKind>) -> paigasus_proto::paigasus::iam::v1::PrincipalKind {
+    use paigasus_proto::paigasus::iam::v1::PrincipalKind as Wire;
+    match kind {
+        None => Wire::Unspecified,
+        Some(paigasus_iam_core::PrincipalKind::User) => Wire::User,
+        Some(paigasus_iam_core::PrincipalKind::ServiceAccount) => Wire::ServiceAccount,
+    }
+}
+
 /// SMA-505: policy/role-grant ADMINISTRATION is gated by `authz.admin_enabled`. `IsAuthorized`
 /// is deliberately not — it is the gateway's per-request primitive, and no capability toggle
 /// may break it. `UNIMPLEMENTED` is what a client would get from a server that never registered
@@ -147,7 +157,7 @@ impl AuthorizationService for AuthzGrpc {
             Ok(Response::new(CheckAgentPrincipalResponse {
                 in_org: standing.in_org,
                 active: standing.active,
-                principal_kind: paigasus_proto::paigasus::iam::v1::PrincipalKind::Unspecified.into(),
+                principal_kind: kind_to_pb(standing.kind).into(),
             }))
         }
         .await;
