@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_iam::adapters::boot;
+use paigasus_iam::adapters::db_health::{DbHealthMonitor, DbHealthSettings};
 use paigasus_iam::adapters::events::{NatsEventPublisher, OutboxRelay, TracingEventPublisher};
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::{AppState, serve_http};
-use paigasus_iam::adapters::persistence::{OutboxRetentionPolicy, PgOutboxListener, PgOutboxMaintainer, PgPartitionMaintainer, RetentionPolicy, migrate_under_lock};
+use paigasus_iam::adapters::persistence::{OutboxRetentionPolicy, PgDatabasePing, PgOutboxListener, PgOutboxMaintainer, PgPartitionMaintainer, RetentionPolicy, migrate_under_lock};
 use paigasus_iam::application::tool_policies::{RECOMPILE_RESULT_LABELS, RecompileRun, RecompileTasks};
 use paigasus_iam::config::{IamConfig, PublisherBackend};
 use paigasus_iam_core::EventPublisher;
@@ -127,9 +128,10 @@ async fn serve() -> anyhow::Result<()> {
     let (health_reporter, health_server) = grpc::health_service().await;
     // `health_service` hands the reporter back already flipped to SERVING (its M0 static
     // posture). Lower it before anything is bound: for the whole deferred window a
-    // `grpc_health_probe` readiness check is the gRPC-side twin of `/readyz` 503 `migrating`,
-    // and `BootSlot::install` is the ONLY thing that raises it again — see `boot.rs`.
+    // `grpc_health_probe` readiness check is the gRPC-side twin of `/readyz` 503 `migrating`.
+    // `BootSlot::install` raises it the first time. After that, only its handle changes it.
     health_reporter.set_service_status("", tonic_health::ServingStatus::NotServing).await;
+    metrics::gauge!(names::IAM_GRPC_HEALTH_SERVING).set(0.0);
     let slot = boot::BootSlot::new(health_reporter);
 
     let http_listener = tokio::net::TcpListener::bind(config.http_addr).await?;
@@ -726,9 +728,26 @@ async fn boot_deferred(
         });
     }
 
-    // Task 5 of SMA-937 passes the handle to the database monitor.
-    let _health = slot.install(boot::Serving::new(state, request_timeout).await).await?;
+    let health = slot.install(boot::Serving::new(state, request_timeout).await).await?;
     tracing::info!("boot slot installed; serving");
+
+    // SMA-937: gRPC health follows the database. The ping pool opens no connection here, so a
+    // database outage at this point cannot fail the boot.
+    if config.health.db_monitor_enabled {
+        let ping = PgDatabasePing::connect_lazy(config.database_url.as_str(), config.health.db_ping_timeout()).await?;
+        let monitor = DbHealthMonitor::new(Arc::new(ping), Arc::new(health), DbHealthSettings::from(&config.health));
+        let mut rx = rx.clone();
+        servers.spawn(async move {
+            monitor
+                .run(async move {
+                    let _ = rx.changed().await;
+                })
+                .await;
+            Ok(())
+        });
+    } else {
+        tracing::warn!("health.db_monitor_enabled = false: gRPC health does not follow the database");
+    }
 
     // SMA-781: the boot run of the re-compile job. It starts after the last fallible boot step:
     // if an earlier step fails, `main` drops the JoinSet, and that would end the job in the
