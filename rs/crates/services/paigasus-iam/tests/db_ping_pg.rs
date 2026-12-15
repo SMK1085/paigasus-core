@@ -44,3 +44,16 @@ async fn ping_database_is_the_readiness_statement() {
     };
     ping_database(&db).await.unwrap();
 }
+
+#[tokio::test]
+async fn the_own_pool_does_not_log_its_sql() {
+    let Some((node, _db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let url = support::connection_url(&node).await;
+    let (logs, _logs_guard) = paigasus_logging::test_support::capture_logs();
+    let ping = PgDatabasePing::connect_lazy(&url, Duration::from_secs(2)).await.unwrap();
+    assert!(ping.ping().await.is_ok());
+    let text = logs.text();
+    assert!(!text.contains("SELECT 1"), "the monitor pool logged its SQL: {text}");
+}

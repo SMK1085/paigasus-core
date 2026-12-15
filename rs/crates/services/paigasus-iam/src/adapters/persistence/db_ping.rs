@@ -36,7 +36,9 @@ impl PgDatabasePing {
             .min_connections(0)
             .connect_timeout(pool_deadline)
             .acquire_timeout(pool_deadline)
-            .connect_lazy(true);
+            .connect_lazy(true)
+            // The monitor logs its own failures. A SQL line every interval per replica is noise.
+            .sqlx_logging(false);
         Ok(Self {
             db: Database::connect(options).await?,
         })
