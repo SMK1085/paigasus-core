@@ -8,7 +8,7 @@
 // grants; the RPC needs the capability).
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
-import type { NodeStatus } from '@paigasus/sdk/iam/types';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { IamClients } from './iam-clients';
 import type { Principal } from './principal';
 import { callIam, type IamResult } from './errors';
@@ -134,8 +134,16 @@ export function cedarCapabilityOf(state: ServiceState): boolean {
  * myScopes() result the page shows. A row with no name shows its UUID. A failed myScopes() gives
  * no switcher, not a failed layout. Plain data: OrgSwitcherShell (a client component) builds the
  * hrefs. The shape is app/_components/org-switcher.tsx's OrgSwitcherOrg; this package's src/ does not import app/.
+ *
+ * An archived organization is not in the switcher. The "Your organizations" cards still show it,
+ * with its badge, because its page is the way to restore it. A row whose lifecycle is unknown (its
+ * read failed) stays in the switcher.
  */
 export function switcherOrgs(scopes: IamResult<MyScopes>): { orgId: string; label: string }[] {
   if (!scopes.ok) return [];
-  return scopes.value.entries.flatMap((entry) => (entry.kind === 'organization' ? [{ orgId: entry.orgId, label: entry.label ?? entry.orgId }] : []));
+  return scopes.value.entries.flatMap((entry) => (entry.kind === 'organization' && !isArchived(entry.lifecycle) ? [{ orgId: entry.orgId, label: entry.label ?? entry.orgId }] : []));
+}
+
+function isArchived(lifecycle: ScopeLifecycle | null): boolean {
+  return lifecycle !== null && (lifecycle.status === NodeStatus.ARCHIVED || lifecycle.effectiveStatus === NodeStatus.ARCHIVED);
 }
