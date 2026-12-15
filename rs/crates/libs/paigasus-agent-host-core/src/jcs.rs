@@ -47,8 +47,7 @@ fn write_value(value: &Value, out: &mut String) {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
-        // `as_f64` always gives a value without the `arbitrary_precision` feature.
-        Value::Number(n) => write_number(n.as_f64().unwrap_or(0.0), out),
+        Value::Number(n) => write_number(n.as_f64().expect("a serde_json number converts to f64 without `arbitrary_precision`"), out),
         Value::String(s) => write_string(s, out),
         Value::Array(items) => {
             out.push('[');
@@ -107,8 +106,8 @@ fn write_number(x: f64, out: &mut String) {
     }
     // Rust gives the shortest round-trip digits: `d.ddde<exp>`.
     let sci = format!("{:e}", x.abs());
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
+    let (mantissa, exp) = sci.split_once('e').expect("`{:e}` always writes an exponent");
+    let exp: i32 = exp.parse().expect("the `{:e}` exponent is an integer");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let k = digits.len() as i32;
     // `n` is the position of the decimal point, as in the ECMAScript algorithm.
@@ -189,10 +188,8 @@ mod tests {
             map.insert(key.to_string(), Value::Null);
         }
         let text = to_jcs(&Value::Object(map));
-        let expected = format!(
-            "{{\"\\r\":null,\"1\":null,\"\u{80}\":null,\"ö\":null,\"\u{20ac}\":null,\
-             \"\u{1f600}\":null,\"\u{fb33}\":null}}"
-        );
+        let expected = "{\"\\r\":null,\"1\":null,\"\u{80}\":null,\"ö\":null,\"\u{20ac}\":null,\
+             \"\u{1f600}\":null,\"\u{fb33}\":null}";
         assert_eq!(text, expected);
     }
 
