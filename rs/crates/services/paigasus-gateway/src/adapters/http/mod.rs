@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! axum HTTP surface: `/healthz` (liveness, no dependency checks) and `/readyz` (a real
-//! readiness probe — IAM reachability via a sentinel introspect; the upstream is validated by
+//! readiness probe — IAM gRPC health; the upstream is validated by
 //! config-presence at boot) stay public; the protected `/v1/chat/completions` proxy ([`chat`]) is
 //! fronted by the auth middleware ([`auth`]) plus a request-body size limit and renders failures
 //! through the OpenAI-compatible error envelope ([`error`]). The inbound chat-completion request
@@ -36,7 +36,9 @@ pub use auth::{AuthState, require_authenticated, require_iam_auth};
 pub use dto::ChatCompletionRequest;
 pub use error::GatewayError;
 
+use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, State};
@@ -45,15 +47,9 @@ use axum::{Json, Router, http::StatusCode, routing::any, routing::get, routing::
 use serde_json::json;
 
 use crate::adapters::anthropic::AnthropicClient;
-use crate::adapters::iam::Iam;
+use crate::adapters::iam::{Iam, IamError, IamHealth};
 use crate::adapters::openai::OpenAiClient;
 use crate::application::limits::Limits;
-
-/// Deliberately-INVALID sentinel token for the `/readyz` IAM-reachability probe. It has no
-/// `pgs_sk_` prefix, so a REACHABLE IAM parses and rejects it (an application-level `Status`, e.g.
-/// `Unauthenticated`) while an UNREACHABLE IAM fails at the transport. It authenticates nothing —
-/// the introspect is a cheap, unaudited parse-reject, never a real credential.
-const READYZ_PROBE_TOKEN: &str = "readyz-probe";
 
 /// Shared handler state: the IAM port (an `Arc<dyn Iam>` so tests inject a fake and the binary
 /// injects the real `IamClient`), the OpenAI egress client, and the inbound body-size cap. `Clone`
@@ -310,9 +306,18 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // One router serves the process, so the last readiness result lives here, not in `AppState`.
+    let readiness = ReadinessLog::default();
+
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/readyz", get(readyz))
+        .route(
+            "/readyz",
+            get(move |State(state): State<AppState>| {
+                let log = readiness.clone();
+                async move { readyz(state, log).await }
+            }),
+        )
         .merge(protected)
         .merge(responses)
         .merge(messages)
@@ -335,27 +340,47 @@ async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
 
+/// The last readiness result, for the change log lines (SMA-937). `true` = last answer not ready.
+/// The start value is "ready", so a healthy start writes no line.
+#[derive(Clone, Default)]
+struct ReadinessLog(Arc<AtomicBool>);
+
+impl ReadinessLog {
+    /// Logs only when `swap` returns a different value, so two probes on one change write one line.
+    /// The `Err` value is the cause: `not_serving`, `connect`, or the `tonic::Code` in Debug form.
+    fn record(&self, outcome: &Result<(), Cow<'static, str>>) {
+        let not_ready = outcome.is_err();
+        if self.0.swap(not_ready, Ordering::SeqCst) == not_ready {
+            return;
+        }
+        match outcome {
+            Err(cause) => tracing::warn!(cause = cause.as_ref(), "gateway readiness: not ready, IAM health check failed"),
+            Ok(()) => tracing::info!("gateway readiness: ready again, IAM health is SERVING"),
+        }
+    }
+}
+
 /// Readiness probe: `200 {"status":"ready"}` only when the gateway can actually serve. For M0 the
 /// meaningful hard dependency is IAM (every request introspects + authorizes against it), so
-/// readiness turns on IAM reachability; a transient upstream blip must NOT flap readiness, so the
+/// readiness turns on IAM health; a transient upstream blip must NOT flap readiness, so the
 /// OpenAI and Anthropic upstreams are checked by config-presence only (see below), never a
 /// per-poll network probe.
 ///
-/// ## IAM reachability via a sentinel introspect (a dedicated gRPC health RPC is a follow-up)
-/// The M0 [`Iam`] port exposes no health RPC, so reachability is inferred from a cheap sentinel
-/// `IntrospectApiKey` with the deliberately-invalid [`READYZ_PROBE_TOKEN`]: a REACHABLE IAM parses
-/// and rejects it, returning an application-level `Status` (e.g. `Unauthenticated`); an UNREACHABLE
-/// IAM fails at the transport ([`IamError::Connect`], or an `Rpc` `Status` that
-/// `auth::introspect_error` maps to `IamUnavailable`). The probe is a plain parse-reject — cheap and NOT
-/// audited (it authenticates nothing). A dedicated IAM gRPC health RPC is the documented follow-up.
+/// ## IAM health (SMA-937)
+/// The check calls `grpc.health.v1.Health/Check` for the service `""` on the IAM channel
+/// ([`Iam::health`]). `SERVING` is ready. `NOT_SERVING` is not ready. EVERY error is not ready
+/// too: a verdict about one caller (`Unauthenticated`, `PermissionDenied`, a DPoP quota) has no
+/// meaning for a health call, so there is no error that proves IAM is well.
 ///
-/// Classification: the probe is NOT ready (`503`) exactly when `auth::introspect_error` maps the
-/// error to `GatewayError::IamUnavailable`. That is `Connect` and every `Rpc` code except
-/// `Unauthenticated`, `PermissionDenied` and a `ResourceExhausted` with the DPoP quota reason.
-/// So the probe and a real request read the same IAM error in the same way, for example `Cancelled`,
-/// `Unknown` and `Unimplemented`. Any other outcome (an application-level verdict, or an `Ok`)
-/// proves IAM answered → ready (`200`). The probe token fails IAM's parse step, before any database
-/// read. So the probe does not see an IAM whose database is down.
+/// - D1: IAM sets `NOT_SERVING` while its database is down, so all gateway replicas leave
+///   readiness together while the IAM database is down.
+/// - D4: an older IAM serves health without the database check. It answers `SERVING` while its
+///   database is down, so the gateway cannot see that outage on such an IAM.
+/// - D9: the gateway follows the one IAM replica its connection is on, not the whole IAM
+///   deployment.
+///
+/// The health call is not counted in `gateway_iam_calls_total` and carries no correlation id
+/// (D10). The handler logs one line on each change of the result, and none on a repeat.
 ///
 /// ## Upstreams — config-presence only for M0 (a live probe is a follow-up)
 /// Both upstreams are checked by config presence only. `upstream.openai.{base_url,api_key}` are
@@ -364,15 +389,17 @@ async fn healthz() -> impl IntoResponse {
 /// `api_key` fails the boot. So there is nothing further to check here without a live network
 /// probe on every poll (flaky + rate-costly). A live upstream-reachability probe is a documented
 /// follow-up; deliberately NOT added here.
-async fn readyz(State(state): State<AppState>) -> Response {
-    match state.iam.introspect_api_key(READYZ_PROBE_TOKEN).await {
-        // One mapping for the request path and the probe: not ready exactly when this error would
-        // give a real request `IamUnavailable` (503).
-        Err(err) => match auth::introspect_error(err) {
-            GatewayError::IamUnavailable => iam_not_ready(),
-            _ => ready(),
-        },
-        Ok(_) => ready(),
+async fn readyz(state: AppState, log: ReadinessLog) -> Response {
+    let outcome: Result<(), Cow<'static, str>> = match state.iam.health().await {
+        Ok(IamHealth::Serving) => Ok(()),
+        Ok(IamHealth::NotServing) => Err(Cow::Borrowed("not_serving")),
+        Err(IamError::Connect(_)) => Err(Cow::Borrowed("connect")),
+        Err(IamError::Rpc(status)) => Err(Cow::Owned(format!("{:?}", status.code()))),
+    };
+    log.record(&outcome);
+    match outcome {
+        Ok(()) => ready(),
+        Err(_) => iam_not_ready(),
     }
 }
 
@@ -437,52 +464,53 @@ mod tests {
         }
     }
 
-    /// The introspect outcome a [`ProbeIam`] returns for the `/readyz` sentinel probe. The route
-    /// is not ready exactly when `auth::introspect_error` maps the outcome to `IamUnavailable`.
-    /// REACHABLE: an `Ok`, an `Unauthenticated`, a `PermissionDenied`, or a `ResourceExhausted`
-    /// with the DPoP quota reason (a verdict about one client). UNREACHABLE: `Connect`, and every
-    /// other `Rpc` code, for example `Unavailable`, `DeadlineExceeded`, `Internal`, `Cancelled`,
-    /// `Unknown`, `Unimplemented` and a `ResourceExhausted` without the quota reason.
+    /// The `health` outcome a [`ProbeIam`] returns for `/readyz`. Every error outcome is not
+    /// ready: a verdict about one caller has no meaning for a health call.
     #[derive(Clone, Copy)]
     enum Probe {
-        ReachableOk,
-        ReachableUnauthenticated,
-        UnreachableUnavailable,
-        UnreachableDeadline,
-        UnreachableInternal,
-        UnreachableConnect,
-        UnreachableCancelled,
-        UnreachableUnknown,
-        UnreachableUnimplemented,
-        UnreachableExhausted,
-        ReachablePermissionDenied,
-        ReachableQuota,
+        Serving,
+        NotServing,
+        Connect,
+        Unavailable,
+        DeadlineExceeded,
+        Unauthenticated,
+        PermissionDenied,
+        DpopQuota,
+        NotFound,
+        Unimplemented,
     }
 
-    /// A configurable `Iam` for the readiness tests: `introspect_api_key` yields the selected
-    /// [`Probe`] outcome so `/readyz`'s reachable/unreachable classification is exercised.
+    /// The eight error outcomes of [`Probe`].
+    const ERROR_PROBES: [Probe; 8] = [
+        Probe::Connect,
+        Probe::Unavailable,
+        Probe::DeadlineExceeded,
+        Probe::Unauthenticated,
+        Probe::PermissionDenied,
+        Probe::DpopQuota,
+        Probe::NotFound,
+        Probe::Unimplemented,
+    ];
+
+    /// A configurable `Iam` for the readiness tests: `health` yields the selected [`Probe`]
+    /// outcome. `introspect_api_key` panics, so a return to the old sentinel probe fails.
     struct ProbeIam(Probe);
 
     #[async_trait::async_trait]
     impl Iam for ProbeIam {
         async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
-            // Task 8 replaces ProbeIam.
-            Ok(crate::adapters::iam::IamHealth::Serving)
-        }
-        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            use crate::adapters::iam::IamHealth;
             match self.0 {
-                Probe::ReachableOk => Ok(IntrospectApiKeyResponse::default()),
-                Probe::ReachableUnauthenticated => Err(IamError::Rpc(Status::unauthenticated("invalid key"))),
-                Probe::UnreachableUnavailable => Err(IamError::Rpc(Status::unavailable("iam is down"))),
-                Probe::UnreachableDeadline => Err(IamError::Rpc(Status::deadline_exceeded("iam timed out"))),
-                Probe::UnreachableInternal => Err(IamError::Rpc(Status::internal("iam internal error"))),
-                Probe::UnreachableConnect => Err(IamError::Connect("channel build failed".to_string())),
-                Probe::UnreachableCancelled => Err(IamError::Rpc(Status::cancelled("call cancelled"))),
-                Probe::UnreachableUnknown => Err(IamError::Rpc(Status::unknown("unknown"))),
-                Probe::UnreachableUnimplemented => Err(IamError::Rpc(Status::unimplemented("old iam"))),
-                Probe::UnreachableExhausted => Err(IamError::Rpc(Status::resource_exhausted("pool full"))),
-                Probe::ReachablePermissionDenied => Err(IamError::Rpc(Status::permission_denied("inactive"))),
-                Probe::ReachableQuota => {
+                Probe::Serving => Ok(IamHealth::Serving),
+                Probe::NotServing => Ok(IamHealth::NotServing),
+                Probe::Connect => Err(IamError::Connect("channel build failed".to_string())),
+                Probe::Unavailable => Err(IamError::Rpc(Status::unavailable("iam is down"))),
+                Probe::DeadlineExceeded => Err(IamError::Rpc(Status::deadline_exceeded("iam timed out"))),
+                Probe::Unauthenticated => Err(IamError::Rpc(Status::unauthenticated("invalid key"))),
+                Probe::PermissionDenied => Err(IamError::Rpc(Status::permission_denied("inactive"))),
+                Probe::NotFound => Err(IamError::Rpc(Status::not_found("no such service"))),
+                Probe::Unimplemented => Err(IamError::Rpc(Status::unimplemented("old iam"))),
+                Probe::DpopQuota => {
                     use paigasus_proto::paigasus::common::v1::ErrorReason;
                     use tonic_types::StatusExt;
                     let details = tonic_types::ErrorDetails::with_error_info(
@@ -493,6 +521,9 @@ mod tests {
                     Err(IamError::Rpc(Status::with_error_details(tonic::Code::ResourceExhausted, "quota", details)))
                 }
             }
+        }
+        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!("readiness must not introspect")
         }
         async fn authorize_audited(
             &self,
@@ -505,6 +536,35 @@ mod tests {
             unreachable!("this route never exports")
         }
 
+        async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+            unreachable!("the readiness probe never authorizes")
+        }
+        async fn introspect_token(&self, _token: &str, _dpop: Option<DpopContext>) -> Result<paigasus_proto::paigasus::iam::v1::IntrospectResponse, IamError> {
+            unreachable!("the readiness probe never introspects a token")
+        }
+    }
+
+    /// An `Iam` whose `health` pops its answers from a queue, in order.
+    struct SequenceIam(std::sync::Mutex<std::collections::VecDeque<Result<crate::adapters::iam::IamHealth, IamError>>>);
+
+    #[async_trait::async_trait]
+    impl Iam for SequenceIam {
+        async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
+            self.0.lock().unwrap().pop_front().expect("the sequence has an answer left")
+        }
+        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!("readiness must not introspect")
+        }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("the readiness probe never authorizes")
+        }
         async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
             unreachable!("the readiness probe never authorizes")
         }
@@ -567,17 +627,88 @@ mod tests {
     #[tokio::test]
     async fn healthz_stays_200_even_when_iam_is_unreachable() {
         // Liveness must not flap on a dependency outage: `/healthz` is 200 regardless of IAM.
-        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::UnreachableUnavailable))));
+        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::Unavailable))));
         assert_eq!(get_status(app, "/healthz").await, StatusCode::OK);
     }
 
+    async fn get_body(app: Router, uri: &str) -> (StatusCode, serde_json::Value) {
+        let resp = app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
     #[tokio::test]
-    async fn readyz_is_200_when_iam_is_reachable() {
-        // Both a reachable-Ok and a reachable-but-rejecting (`Unauthenticated`) IAM prove IAM
-        // answered → ready.
-        for probe in [Probe::ReachableOk, Probe::ReachableUnauthenticated] {
+    async fn readyz_is_200_when_iam_health_is_serving() {
+        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::Serving))));
+        let (status, body) = get_body(app, "/readyz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({ "status": "ready" }));
+    }
+
+    #[tokio::test]
+    async fn readyz_is_503_when_iam_health_is_not_serving() {
+        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::NotServing))));
+        let (status, body) = get_body(app, "/readyz").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, json!({ "status": "not_ready", "dependency": "iam" }));
+    }
+
+    #[tokio::test]
+    async fn readyz_is_503_for_every_iam_error() {
+        for probe in ERROR_PROBES {
             let app = router(state_with_iam(Arc::new(ProbeIam(probe))));
-            assert_eq!(get_status(app, "/readyz").await, StatusCode::OK, "reachable IAM must be ready");
+            let (status, body) = get_body(app, "/readyz").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body, json!({ "status": "not_ready", "dependency": "iam" }));
+        }
+    }
+
+    #[tokio::test]
+    async fn readyz_logs_one_line_on_each_change_and_none_on_a_repeat() {
+        use crate::adapters::iam::IamHealth;
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let answers = [
+            Ok(IamHealth::Serving),
+            Ok(IamHealth::NotServing),
+            Ok(IamHealth::NotServing),
+            Err(IamError::Rpc(Status::unavailable("iam is down"))),
+            Ok(IamHealth::Serving),
+            Ok(IamHealth::Serving),
+        ];
+        let app = router(state_with_iam(Arc::new(SequenceIam(std::sync::Mutex::new(answers.into())))));
+        for _ in 0..6 {
+            get_status(app.clone(), "/readyz").await;
+        }
+        let text = logs.text();
+        let not_ready: Vec<&str> = text.lines().filter(|l| l.contains("gateway readiness: not ready")).collect();
+        assert_eq!(not_ready.len(), 1, "{text}");
+        assert!(not_ready[0].contains("WARN") && not_ready[0].contains("cause=\"not_serving\""), "{text}");
+        let again: Vec<&str> = text.lines().filter(|l| l.contains("gateway readiness: ready again")).collect();
+        assert_eq!(again.len(), 1, "{text}");
+        assert!(again[0].contains("INFO"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn two_probes_on_one_change_log_one_line() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::NotServing))));
+        let (a, b) = tokio::join!(get_status(app.clone(), "/readyz"), get_status(app, "/readyz"));
+        assert_eq!((a, b), (StatusCode::SERVICE_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE));
+        let text = logs.text();
+        assert_eq!(text.lines().filter(|l| l.contains("gateway readiness: not ready")).count(), 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn readyz_names_the_grpc_code_as_the_cause() {
+        for (probe, cause) in [(Probe::Unavailable, "cause=\"Unavailable\""), (Probe::Connect, "cause=\"connect\"")] {
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+            let app = router(state_with_iam(Arc::new(ProbeIam(probe))));
+            get_status(app, "/readyz").await;
+            let text = logs.text();
+            let lines: Vec<&str> = text.lines().filter(|l| l.contains("gateway readiness: not ready")).collect();
+            assert_eq!(lines.len(), 1, "{text}");
+            assert!(lines[0].contains("WARN") && lines[0].contains(cause), "{text}");
         }
     }
 
@@ -625,34 +756,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readyz_is_503_when_iam_is_unreachable() {
-        // Every outcome that `introspect_error` maps to `IamUnavailable` is not ready. That is
-        // `Connect` and every `Rpc` code except the three application verdicts.
-        for probe in [
-            Probe::UnreachableUnavailable,
-            Probe::UnreachableDeadline,
-            Probe::UnreachableInternal,
-            Probe::UnreachableConnect,
-            Probe::UnreachableCancelled,
-            Probe::UnreachableUnknown,
-            Probe::UnreachableUnimplemented,
-            Probe::UnreachableExhausted,
-        ] {
-            let app = router(state_with_iam(Arc::new(ProbeIam(probe))));
-            assert_eq!(get_status(app, "/readyz").await, StatusCode::SERVICE_UNAVAILABLE, "unreachable IAM must be not-ready");
-        }
-    }
-
-    #[tokio::test]
-    async fn readyz_is_200_for_an_iam_verdict_about_one_caller() {
-        // `PermissionDenied` and the DPoP quota are answers of a live IAM, not an outage.
-        for probe in [Probe::ReachablePermissionDenied, Probe::ReachableQuota] {
-            let app = router(state_with_iam(Arc::new(ProbeIam(probe))));
-            assert_eq!(get_status(app, "/readyz").await, StatusCode::OK, "an IAM verdict must be ready");
-        }
-    }
-
-    #[tokio::test]
     async fn chat_route_requires_auth_missing_bearer_is_401() {
         // The protected route is behind the auth middleware; with no bearer it 401s before any
         // IAM/upstream call (proves the layer is wired, without needing a live upstream). `UnusedIam`
@@ -689,7 +792,7 @@ mod tests {
     /// match IAM's opposite choice.
     #[tokio::test]
     async fn healthz_and_readyz_carry_ids_too() {
-        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::ReachableOk))));
+        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::Serving))));
 
         let resp = app.clone().oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
