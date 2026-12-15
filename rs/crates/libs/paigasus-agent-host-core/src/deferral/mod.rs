@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::{CallId, DeferralId, InboxId, PendingCallId, RunId, ThreadId};
 
+pub mod approval;
 pub mod classify;
 pub mod plan;
 
