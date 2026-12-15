@@ -140,6 +140,11 @@ uuid_id!(
     "thread"
 );
 uuid_id!(
+    /// The host id of a pending tool call. The token carries it.
+    PendingCallId,
+    "pending_tool_call"
+);
+uuid_id!(
     /// The identity of an event.
     EventId,
     "event"
