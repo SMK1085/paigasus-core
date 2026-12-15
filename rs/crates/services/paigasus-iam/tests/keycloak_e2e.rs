@@ -384,6 +384,7 @@ fn keycloak_config(issuer: &str) -> IamConfig {
         tool_policies: ToolPoliciesConfig::default(),
         metrics: MetricsConfig::default(),
         migration: MigrationConfig::default(),
+        health: paigasus_iam::config::HealthConfig::default(),
     }
 }
 

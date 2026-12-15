@@ -30,6 +30,8 @@ pub struct IamConfig {
     pub metrics: MetricsConfig,
     #[serde(default)]
     pub migration: MigrationConfig,
+    #[serde(default)]
+    pub health: HealthConfig,
 }
 
 /// A connection URL that may embed credentials (`postgres://user:pass@host/db`,
@@ -879,6 +881,47 @@ impl Default for MigrationConfig {
     }
 }
 
+/// `[health]` (SMA-937). The gRPC health service of IAM follows the database: a monitor pings
+/// the database through its own pool and reports `NOT_SERVING` after `db_failure_threshold`
+/// failed pings in sequence. Every field has a default, so a partial table, or a single
+/// `IAM_HEALTH__*` env var, is valid. The `DpopConfig` pattern.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct HealthConfig {
+    /// `false` is the emergency switch: no monitor runs, and IAM reports `SERVING` after the
+    /// boot for good.
+    pub db_monitor_enabled: bool,
+    /// The time between two pings, in milliseconds. 1000 to 60000.
+    pub db_ping_interval_ms: u64,
+    /// The time bound of one ping, in milliseconds. 100 to 10000, and less than the interval.
+    pub db_ping_timeout_ms: u64,
+    /// The failed pings in sequence that make the state `NOT_SERVING`. 1 to 100.
+    pub db_failure_threshold: u32,
+}
+
+impl Default for HealthConfig {
+    fn default() -> Self {
+        HealthConfig {
+            db_monitor_enabled: true,
+            db_ping_interval_ms: 5000,
+            db_ping_timeout_ms: 2000,
+            db_failure_threshold: 3,
+        }
+    }
+}
+
+impl HealthConfig {
+    /// The time between two pings.
+    pub fn db_ping_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.db_ping_interval_ms)
+    }
+
+    /// The time bound of one ping.
+    pub fn db_ping_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.db_ping_timeout_ms)
+    }
+}
+
 impl MigrationConfig {
     /// The configured wait as a `Duration`.
     pub fn lock_wait(&self) -> std::time::Duration {
@@ -901,6 +944,7 @@ struct Defaults {
     tool_policies: ToolPoliciesDefaults,
     metrics: MetricsConfig,
     migration: MigrationConfig,
+    health: HealthConfig,
 }
 
 // Mirrors `AuthnConfig` minus TWO fields, for different reasons. `issuers` is absent so a missing
@@ -1006,6 +1050,7 @@ impl Default for Defaults {
             tool_policies: ToolPoliciesDefaults::default(),
             metrics: MetricsConfig::default(),
             migration: MigrationConfig::default(),
+            health: HealthConfig::default(),
         }
     }
 }
@@ -1289,6 +1334,8 @@ impl IamConfig {
     /// Also (SMA-700): the `[authn.dpop]`
     /// rules: a non-empty URL list when enabled, each URL https (or http on a loopback host) with
     /// no query, fragment or user info, a window of 1 to 300 s, and quotas from 1 to the capacity.
+    /// Also (SMA-937): the `[health]` rules: an interval of 1000 to 60000 ms, a timeout of 100 to
+    /// 10000 ms and less than the interval, and a threshold of 1 to 100.
     pub fn validate(&self) -> Result<(), String> {
         if self.authn.issuers.is_empty() {
             return Err("authn.issuers must contain at least one issuer".to_string());
@@ -1724,6 +1771,24 @@ impl IamConfig {
             if value > dpop.replay_capacity {
                 return Err(format!("authn.dpop.{name} ({value}) must not exceed authn.dpop.replay_capacity ({})", dpop.replay_capacity));
             }
+        }
+
+        // --- SMA-937: `[health]` ----------------------------------------------------------------
+        let health = &self.health;
+        if !(1000..=60_000).contains(&health.db_ping_interval_ms) {
+            return Err(format!("health.db_ping_interval_ms must be between 1000 and 60000 (got {})", health.db_ping_interval_ms));
+        }
+        if !(100..=10_000).contains(&health.db_ping_timeout_ms) {
+            return Err(format!("health.db_ping_timeout_ms must be between 100 and 10000 (got {})", health.db_ping_timeout_ms));
+        }
+        if health.db_ping_timeout_ms >= health.db_ping_interval_ms {
+            return Err(format!(
+                "health.db_ping_timeout_ms ({}) must be less than health.db_ping_interval_ms ({})",
+                health.db_ping_timeout_ms, health.db_ping_interval_ms
+            ));
+        }
+        if !(1..=100).contains(&health.db_failure_threshold) {
+            return Err(format!("health.db_failure_threshold must be between 1 and 100 (got {})", health.db_failure_threshold));
         }
 
         // --- SMA-774: `[tool_policies]` ------------------------------------------------------
@@ -3535,6 +3600,111 @@ mod tests {
                 cfg.validate().unwrap_or_else(|e| panic!("{value} must be accepted: {e}"));
                 Ok(())
             });
+        }
+    }
+
+    // ---- SMA-937: `[health]` -----------------------------------------------------------------
+
+    fn health_defaults() -> HealthConfig {
+        HealthConfig {
+            db_monitor_enabled: true,
+            db_ping_interval_ms: 5000,
+            db_ping_timeout_ms: 2000,
+            db_failure_threshold: 3,
+        }
+    }
+
+    #[test]
+    fn health_defaults_land_when_the_table_is_absent() {
+        let cfg = load_minimal_config();
+        assert_eq!(cfg.health, health_defaults());
+        assert_eq!(cfg.health.db_ping_interval(), std::time::Duration::from_millis(5000));
+        assert_eq!(cfg.health.db_ping_timeout(), std::time::Duration::from_millis(2000));
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn a_partial_health_table_keeps_the_other_defaults() {
+        let cfg = load_config_with("[health]\ndb_failure_threshold = 5\n");
+        assert_eq!(
+            cfg.health,
+            HealthConfig {
+                db_failure_threshold: 5,
+                ..health_defaults()
+            }
+        );
+    }
+
+    #[test]
+    fn a_single_health_env_var_reaches_the_table() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_HEALTH__DB_PING_INTERVAL_MS", "10000");
+            jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"\n", minimal_issuer_toml(), valid_pepper_b64()))?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(
+                cfg.health,
+                HealthConfig {
+                    db_ping_interval_ms: 10000,
+                    ..health_defaults()
+                }
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_health_switch_reads_false() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_HEALTH__DB_MONITOR_ENABLED", "false");
+            jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"\n", minimal_issuer_toml(), valid_pepper_b64()))?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert!(!cfg.health.db_monitor_enabled);
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn validate_refuses_each_bad_health_value_and_names_the_key() {
+        let cases: [(&str, &str, &str); 9] = [
+            ("interval 999", "db_ping_interval_ms = 999", "health.db_ping_interval_ms"),
+            ("interval 60001", "db_ping_interval_ms = 60001", "health.db_ping_interval_ms"),
+            ("timeout 99", "db_ping_timeout_ms = 99", "health.db_ping_timeout_ms"),
+            ("timeout 10001", "db_ping_interval_ms = 60000\ndb_ping_timeout_ms = 10001", "health.db_ping_timeout_ms"),
+            (
+                "timeout equals interval",
+                "db_ping_interval_ms = 5000\ndb_ping_timeout_ms = 5000",
+                "less than health.db_ping_interval_ms",
+            ),
+            (
+                "timeout above interval",
+                "db_ping_interval_ms = 3000\ndb_ping_timeout_ms = 4000",
+                "less than health.db_ping_interval_ms",
+            ),
+            ("timeout above interval, key", "db_ping_interval_ms = 3000\ndb_ping_timeout_ms = 4000", "health.db_ping_timeout_ms"),
+            ("threshold 0", "db_failure_threshold = 0", "health.db_failure_threshold"),
+            ("threshold 101", "db_failure_threshold = 101", "health.db_failure_threshold"),
+        ];
+        for (label, body, needle) in cases {
+            let err = validate_err(&format!("[health]\n{body}\n"));
+            assert!(err.contains(needle), "{label}: error {err:?} lacks {needle:?}");
+        }
+    }
+
+    #[test]
+    fn validate_accepts_the_health_boundaries() {
+        for body in [
+            "db_ping_interval_ms = 1000\ndb_ping_timeout_ms = 999",
+            "db_ping_interval_ms = 60000",
+            "db_ping_interval_ms = 10000\ndb_ping_timeout_ms = 100",
+            "db_ping_interval_ms = 10000\ndb_ping_timeout_ms = 9999",
+            "db_failure_threshold = 1",
+            "db_failure_threshold = 100",
+        ] {
+            let r = validate_result(&format!("[health]\n{body}\n"));
+            assert!(r.is_ok(), "{body:?}: {r:?}");
         }
     }
 

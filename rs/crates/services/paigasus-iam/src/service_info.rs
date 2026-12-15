@@ -234,6 +234,7 @@ mod tests {
             tool_policies: ToolPoliciesConfig::default(),
             metrics: MetricsConfig::default(),
             migration: MigrationConfig::default(),
+            health: crate::config::HealthConfig::default(),
         }
     }
 

@@ -1164,6 +1164,7 @@ fn zitadel_config_with_rules(issuer: &str, project_id: &str, markers: &[&str], r
         tool_policies: ToolPoliciesConfig::default(),
         metrics: MetricsConfig::default(),
         migration: MigrationConfig::default(),
+        health: paigasus_iam::config::HealthConfig::default(),
     }
 }
 
