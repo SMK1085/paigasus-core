@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::{CallId, DeferralId, InboxId, PendingCallId, RunId, ThreadId};
 
+pub mod classify;
+pub mod plan;
+
 /// The progress of a pending tool call. The decision of the person is not part of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

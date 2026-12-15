@@ -14,10 +14,8 @@ use serde_json::{Value, json};
 
 /// The CloudEvents `type` of a timer event.
 pub const TIMER_FIRED_TYPE: &str = "agents.timer.fired";
-/// The `source` of the event of a timer that the agent made.
-pub const SOURCE_AGENT: &str = "urn:paigasus:agents:timer:agent";
-/// The `source` of the event of a timer that the system made.
-pub const SOURCE_SYSTEM: &str = "urn:paigasus:agents:timer:system";
+/// The `source` values of timer events. The core holds the one copy of each value.
+pub use paigasus_agent_host_core::timer::{TIMER_SOURCE_AGENT as SOURCE_AGENT, TIMER_SOURCE_SYSTEM as SOURCE_SYSTEM};
 
 /// The `source` of the event of a timer with this origin.
 #[must_use]

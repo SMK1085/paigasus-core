@@ -27,6 +27,11 @@ pub use workspace::{FollowUpDue, FollowUpSet, ListedTimer, ScheduleSet, TimerDep
 
 use crate::ids::{InboxId, ThreadId, TimerId};
 
+/// The `source` of the event of a timer that the system made.
+pub const TIMER_SOURCE_SYSTEM: &str = "urn:paigasus:agents:timer:system";
+/// The `source` of the event of a timer that the agent made.
+pub const TIMER_SOURCE_AGENT: &str = "urn:paigasus:agents:timer:agent";
+
 /// The most characters of a timer note.
 pub const NOTE_MAX_CHARS: usize = 1000;
 
