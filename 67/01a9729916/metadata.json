@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.7",
+  "checkpoint_id": "6701a9729916",
+  "strategy": "manual-commit",
+  "branch": "feature/sma-941-switcher-hide-archived",
+  "checkpoints_count": 10,
+  "files_touched": [
+    "ts/packages/paigasus-console-core/src/scopes.ts",
+    "ts/packages/paigasus-console-core/tests/unit/switcher-orgs.test.ts"
+  ],
+  "sessions": [
+    {
+      "metadata": "/67/01a9729916/0/metadata.json",
+      "transcript": "/67/01a9729916/0/full.jsonl",
+      "compact_transcript": "/67/01a9729916/0/transcript.jsonl",
+      "content_hash": "/67/01a9729916/0/content_hash.txt",
+      "prompt": "/67/01a9729916/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 70,
+    "cache_creation_tokens": 214888,
+    "cache_read_tokens": 5871971,
+    "output_tokens": 13466,
+    "api_call_count": 34,
+    "subagent_tokens": {
+      "input_tokens": 14,
+      "cache_creation_tokens": 84055,
+      "cache_read_tokens": 433266,
+      "output_tokens": 3773,
+      "api_call_count": 7
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 45,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 43,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

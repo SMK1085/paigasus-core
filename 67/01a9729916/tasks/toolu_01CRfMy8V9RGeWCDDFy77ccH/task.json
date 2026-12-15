@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01CRfMy8V9RGeWCDDFy77ccH",
+  "agent_id": "a902a05e26f0b4ab7",
+  "task_description": "Run TS checks for switcher fix",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 84055,
+    "cache_read_tokens": 433266,
+    "output_tokens": 3773,
+    "api_call_count": 7
+  },
+  "started_at": "2026-12-15T07:12:27.024625+01:00",
+  "completed_at": "2026-12-15T07:13:21.160554+01:00"
+}
