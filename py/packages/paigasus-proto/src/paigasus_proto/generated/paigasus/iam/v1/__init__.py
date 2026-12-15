@@ -1227,6 +1227,13 @@ class CheckAgentPrincipalResponse(betterproto2.Message):
 
     active: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
 
+    principal_kind: "PrincipalKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: PrincipalKind(0)
+    )
+    """
+    The stored kind of the principal. UNSPECIFIED whenever in_org is false.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "CheckAgentPrincipalResponse", CheckAgentPrincipalResponse

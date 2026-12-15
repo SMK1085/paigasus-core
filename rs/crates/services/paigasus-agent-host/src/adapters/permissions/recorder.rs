@@ -171,6 +171,7 @@ pub fn build_record(call: &ToolCall, record: &ToolCallRecord, header: RecordHead
             key_id: digest.key_id.clone(),
         }),
         reason_code: record.reason_code.to_owned(),
+        approver_prn: String::new(),
     };
     let built = from_agent_event(event).map_err(|e| RecordError::Publish(format!("the record could not be built: {e}")))?;
     Ok(built.capped())

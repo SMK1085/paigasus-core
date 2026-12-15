@@ -147,6 +147,7 @@ impl AuthorizationService for AuthzGrpc {
             Ok(Response::new(CheckAgentPrincipalResponse {
                 in_org: standing.in_org,
                 active: standing.active,
+                principal_kind: paigasus_proto::paigasus::iam::v1::PrincipalKind::Unspecified.into(),
             }))
         }
         .await;

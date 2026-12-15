@@ -301,6 +301,7 @@ pub fn to_agent_event(r: &AgentDecisionRecord) -> pb::AgentToolDecisionEvent {
             key_id: a.key_id.clone(),
         }),
         reason_code: r.reason_code.clone(),
+        approver_prn: String::new(),
     }
 }
 

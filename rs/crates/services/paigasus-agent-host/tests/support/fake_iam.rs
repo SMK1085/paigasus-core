@@ -230,7 +230,11 @@ impl AuthorizationService for Svc {
         let request = request.into_inner();
         self.0.principal_checks.lock().expect("the principal check lock").push((request.principal_prn, request.org_prn));
         let (in_org, active) = *self.0.standing.lock().expect("the standing lock");
-        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse { in_org, active }))
+        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse {
+            in_org,
+            active,
+            principal_kind: paigasus_proto::paigasus::iam::v1::PrincipalKind::Unspecified.into(),
+        }))
     }
 
     async fn check_principal_bind(
