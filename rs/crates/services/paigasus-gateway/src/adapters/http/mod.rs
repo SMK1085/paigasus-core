@@ -689,14 +689,69 @@ mod tests {
         assert!(again[0].contains("INFO"), "{text}");
     }
 
-    #[tokio::test]
-    async fn two_probes_on_one_change_log_one_line() {
+    /// An `Iam` whose `health` spins until two probes have arrived, then answers `NotServing`.
+    /// A spin wait frees both threads within nanoseconds. A sleeping barrier wakes one thread late,
+    /// and that hides the race. Both probes hold their answer before either reaches `record`.
+    struct BarrierIam(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Iam for BarrierIam {
+        async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            while self.0.load(Ordering::SeqCst) < 2 {
+                std::hint::spin_loop();
+            }
+            Ok(crate::adapters::iam::IamHealth::NotServing)
+        }
+        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!("readiness must not introspect")
+        }
+        async fn authorize_audited(
+            &self,
+            _caller: &CallerCredential,
+            _principal_prn: &str,
+            _action: &str,
+            _resource_prn: &str,
+            _detail: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IamError> {
+            unreachable!("the readiness probe never authorizes")
+        }
+        async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, _action: &str, _resource_prn: &str) -> Result<bool, IamError> {
+            unreachable!("the readiness probe never authorizes")
+        }
+        async fn introspect_token(&self, _token: &str, _dpop: Option<DpopContext>) -> Result<paigasus_proto::paigasus::iam::v1::IntrospectResponse, IamError> {
+            unreachable!("the readiness probe never introspects a token")
+        }
+    }
+
+    /// Two probes run on two threads and meet at a barrier inside `health`, so both hold an answer
+    /// before either calls `record`. A separate load and store in `record` lets both log. A
+    /// current-thread `join!` cannot show that, because it runs the two requests one after the
+    /// other. The race window is short, so the test runs many rounds, each on a fresh router.
+    #[test]
+    fn two_probes_on_one_change_log_one_line() {
+        const ROUNDS: usize = 2000;
         let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-        let app = router(state_with_iam(Arc::new(ProbeIam(Probe::NotServing))));
-        let (a, b) = tokio::join!(get_status(app.clone(), "/readyz"), get_status(app, "/readyz"));
-        assert_eq!((a, b), (StatusCode::SERVICE_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE));
+        let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+        for _ in 0..ROUNDS {
+            let app = router(state_with_iam(Arc::new(BarrierIam(std::sync::atomic::AtomicUsize::new(0)))));
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    let app = app.clone();
+                    let dispatch = dispatch.clone();
+                    scope.spawn(move || {
+                        tracing::dispatcher::with_default(&dispatch, || {
+                            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                            let status = rt.block_on(get_status(app, "/readyz"));
+                            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                        });
+                    });
+                }
+            });
+        }
         let text = logs.text();
-        assert_eq!(text.lines().filter(|l| l.contains("gateway readiness: not ready")).count(), 1, "{text}");
+        let count = text.lines().filter(|l| l.contains("gateway readiness: not ready")).count();
+        assert_eq!(count, ROUNDS, "one WARN line for each round, not two");
     }
 
     #[tokio::test]
