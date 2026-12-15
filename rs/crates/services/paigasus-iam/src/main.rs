@@ -726,7 +726,8 @@ async fn boot_deferred(
         });
     }
 
-    slot.install(boot::Serving::new(state, request_timeout).await).await?;
+    // Task 5 of SMA-937 passes the handle to the database monitor.
+    let _health = slot.install(boot::Serving::new(state, request_timeout).await).await?;
     tracing::info!("boot slot installed; serving");
 
     // SMA-781: the boot run of the re-compile job. It starts after the last fallible boot step:
@@ -783,7 +784,7 @@ async fn drain_bounded(servers: &mut JoinSet<anyhow::Result<()>>, budget: Durati
     servers.len()
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 39 metric families `paigasus-iam` emits
+/// Registers `# HELP`/`# TYPE` exposition text for the 40 metric families `paigasus-iam` emits
 /// directly (spec §4.1; includes the SMA-467 audit partition-maintenance families, the
 /// SMA-469 outbox retention/dead-letter families, the SMA-476 Redis circuit-breaker families,
 /// the SMA-481 system-row-retirement family, the SMA-471 NATS publisher families, the
@@ -811,6 +812,10 @@ fn describe_iam_metrics() {
     describe_counter!(
         names::IAM_AUTHZ_DECISIONS_TOTAL,
         "Every CedarAuthorizer::is_authorized outcome, labeled by decision (allow/deny) and cache (hit/miss/bypass)."
+    );
+    describe_gauge!(
+        names::IAM_GRPC_HEALTH_SERVING,
+        "1 when IAM's gRPC health for the service \"\" is SERVING, 0 when it is NOT_SERVING (before and during the migration, or after health.db_failure_threshold failed database pings). Per-replica: use min or max by (job), never sum."
     );
     describe_gauge!(
         names::IAM_REDIS_BREAKER_STATE,
