@@ -728,13 +728,18 @@ async fn boot_deferred(
         });
     }
 
+    // SMA-937: gRPC health follows the database. The ping pool opens no connection, so a
+    // database outage cannot fail this step. It is built before `install` reports SERVING, so
+    // that no fallible step follows the install.
+    let db_ping = if config.health.db_monitor_enabled {
+        Some(PgDatabasePing::connect_lazy(config.database_url.as_str(), config.health.db_ping_timeout()).await?)
+    } else {
+        None
+    };
     let health = slot.install(boot::Serving::new(state, request_timeout).await).await?;
     tracing::info!("boot slot installed; serving");
 
-    // SMA-937: gRPC health follows the database. The ping pool opens no connection here, so a
-    // database outage at this point cannot fail the boot.
-    if config.health.db_monitor_enabled {
-        let ping = PgDatabasePing::connect_lazy(config.database_url.as_str(), config.health.db_ping_timeout()).await?;
+    if let Some(ping) = db_ping {
         let monitor = DbHealthMonitor::new(Arc::new(ping), Arc::new(health), DbHealthSettings::from(&config.health));
         let mut rx = rx.clone();
         servers.spawn(async move {
