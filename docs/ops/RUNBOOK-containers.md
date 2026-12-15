@@ -143,7 +143,7 @@ not just the port number. IAM also accepts an optional, separate `[metrics].addr
 | Probe | Endpoint | Notes |
 | --- | --- | --- |
 | liveness | `GET /healthz` | Never touches a dependency, by construction in both services |
-| readiness | `GET /readyz` | IAM pings Postgres; gateway issues a real gRPC introspect to IAM |
+| readiness | `GET /readyz` | IAM pings Postgres; the gateway calls IAM gRPC health (`grpc.health.v1.Health/Check`) |
 | startup | `GET /healthz` | Since SMA-571 IAM binds before it migrates, so this only covers process start: config load, `Database::connect`, and the binds. A migrating replica is *unready*, not absent — `/readyz` carries the distinction |
 
 The image has no shell, so every probe command must use an **absolute path** and the **exec
@@ -267,7 +267,7 @@ build itself — they bite the first operator who deploys without reading this s
 
   Behind a transaction-mode pooler the lock is safe by construction — it is acquired and released
   within one transaction — but PgBouncer's `idle_transaction_timeout` can kill a long migration.
-- **Gateway `/readyz` issues a real gRPC introspect call to IAM on every poll**, and both of the
+- **Gateway `/readyz` calls `grpc.health.v1.Health/Check` on IAM on every poll**, and both of the
   gateway's health routes sit inside its metrics and correlation layers (deliberately — SMA-504
   D10), so probe traffic is metered and load-bearing. Keep `readinessProbe.periodSeconds` at 30s
   or above, and filter `route!~"/healthz|/readyz"` on dashboards. IAM's health routes sit
@@ -281,16 +281,31 @@ build itself — they bite the first operator who deploys without reading this s
   `grpc-status: 14`), and gRPC health reports `NOT_SERVING`. The gateway needs no change: its
   readiness classification already treats `Unavailable` as not-ready, and its channel is built with
   `connect_lazy`, so a dead IAM has always surfaced as `Rpc(Status::Unavailable)` rather than a
-  connect error. One caveat for a future topology: if IAM is ever fronted by a headless Service with
+  connect error. Since SMA-937 the gateway reads the IAM health status, not an introspect call.
+  It treats `NOT_SERVING` and every error as not ready. This includes `Unauthenticated` and
+  `PermissionDenied`, which now give 503. One caveat for a future topology: if IAM is ever fronted by a headless Service with
   client-side load balancing, a subchannel to a migrating replica stays READY and returns per-RPC
   `UNAVAILABLE` instead of being evicted on TRANSIENT_FAILURE — correct, but worth knowing before
   adopting that shape.
-- **gRPC health is not equivalent to `/readyz` after startup.** `grpc.health.v1.Health` reports
-  `NOT_SERVING` during the migration and `SERVING` once installed, and then stays `SERVING`
-  regardless of later database health, while `/readyz` can go 503 `unready` on a failed ping.
-  A `grpc_health_probe` readiness probe therefore catches the boot case but not a later database
-  outage; use the HTTP probe for readiness. Making gRPC health track `/readyz` is a deferred
-  follow-up.
+- **gRPC health follows the database, but it is not identical to HTTP `/readyz`** (SMA-937).
+  `grpc.health.v1.Health` reports `NOT_SERVING` during the migration and `SERVING` once installed.
+  After that, an IAM monitor pings the database. It sets `NOT_SERVING` after
+  `health.db_failure_threshold` failed pings (default 3) at `health.db_ping_interval_ms`
+  (default 5000 ms). This takes 10 s to 15 s, plus up to 2 s for the ping timeout. One good ping
+  sets `SERVING` again, within 5 s. HTTP `/readyz` pings the database on each call. gRPC health
+  answers from the monitor state. The monitor uses one extra database connection per replica.
+  It logs `database health ping failed` (WARN), and `gRPC health is NOT_SERVING` when the status
+  changes.
+- **Before you deploy the new gateway.** Call `/grpc.health.v1.Health/Check` through the same
+  proxy that the gateway uses. Use `grpcurl` or `grpc_health_probe`. Expect `SERVING` from IAM
+  itself. A proxy that routes by service or method must route `/grpc.health.v1.Health/`. A proxy
+  that answers health checks itself hides a database outage from the gateway. To roll back,
+  deploy the previous gateway image. IAM needs no rollback.
+- **More than one IAM replica.** The gateway follows the replica that its HTTP/2 connection
+  uses. The chart runs one IAM replica.
+- **Emergency switch.** Set `health.db_monitor_enabled = false`
+  (`IAM_HEALTH__DB_MONITOR_ENABLED=false`) if the monitor removes every gateway replica for a
+  wrong reason. gRPC health then no longer follows the database. IAM logs a WARN at boot.
 - **Neither service terminates TLS.** Both require a TLS-terminating ingress in front of them.
 - **A private-CA identity provider is supported (SMA-558), and the routes are not equivalent.**
   Both services' `reqwest` clients now trust the operating-system store (reqwest 0.13, via

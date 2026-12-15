@@ -220,9 +220,10 @@ spec:
             # values.yaml override can never drift from the container's own listener.
             - name: GATEWAY_HTTP_ADDR
               value: {{ printf "0.0.0.0:%d" (int $z.backend.httpPort) | quote }}
-          # 30s floor, not a copy-paste slip. The gateway's /readyz issues a REAL gRPC introspect
-          # call to IAM on every poll, and both its health routes sit inside its metrics and
-          # correlation layers (SMA-504 D10), so probe traffic is metered and load-bearing.
+          # 30s floor, not a copy-paste slip. The gateway's /readyz calls IAM's gRPC health
+          # (grpc.health.v1.Health/Check) on every poll, and both its health routes sit inside its
+          # metrics and correlation layers (SMA-504 D10), so probe traffic is metered and
+          # load-bearing.
           readinessProbe:
             httpGet:
               path: /readyz
