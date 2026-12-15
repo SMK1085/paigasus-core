@@ -6,6 +6,7 @@
 mod support;
 
 use paigasus_agent_host::adapters::persistence::Migrator;
+use paigasus_agent_host_core::deferral::{Decision, PendingToolCallState, ResolutionOutcome};
 use sea_orm::{ConnectionTrait, DatabaseConnection, SqlErr};
 use sea_orm_migration::MigratorTrait;
 use support::inbox::{insert_inbox, migrated_postgres};
@@ -888,8 +889,14 @@ async fn inbox_thread_run(db: &DatabaseConnection) -> (Uuid, Uuid, Uuid) {
 /// A case of `m0013_refuses_a_bad_row`: the rule, the deferral id and the changed columns.
 type BadRow<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
 
-/// The CHECK lists of m0013 equal the `as_str` words of the core types. The rows are valid, so
-/// each insert that fails here fails for the one rule that the case names.
+/// The columns of a valid `decided` row, with the decision word that the caller gives.
+fn decided(decision: &str) -> Vec<(&str, &str)> {
+    vec![("state", "'decided'"), ("decision", decision), ("decided_by", "'prn:x'"), ("decided_at", "now()")]
+}
+
+/// The CHECK lists of m0013 refuse a bad row, and each negative case is otherwise valid, so the
+/// insert fails for the one rule that the case names. Each error must be a CHECK violation (or
+/// the unique key, for the last case).
 #[tokio::test]
 async fn m0013_refuses_a_bad_row() {
     let Some((_node, _url, db)) = migrated_postgres().await else {
@@ -899,39 +906,114 @@ async fn m0013_refuses_a_bad_row() {
     let (inbox, thread, run) = inbox_thread_run(&db).await;
     db.execute_unprepared(&pending_sql(id(700), "d-ok", inbox, thread, run, &[])).await.expect("a valid open row");
     let run_lit = format!("'{run}'");
-    let cases: [BadRow; 8] = [
+    let executing = |decision: Option<&'static str>, with_run: bool| -> Vec<(&'static str, &str)> {
+        let mut c = vec![("state", "'executing'")];
+        if let Some(d) = decision {
+            c.extend([("decision", d), ("decided_by", "'prn:x'"), ("decided_at", "now()")]);
+        }
+        if with_run {
+            c.push(("executing_run_id", run_lit.as_str()));
+        }
+        c
+    };
+    let cases: [BadRow; 12] = [
         ("a decided row with no decision", "d1", vec![("state", "'decided'")]),
         ("a decision with no approver", "d2", vec![("state", "'decided'"), ("decision", "'approve'"), ("decided_at", "now()")]),
-        (
-            "an executing row with a deny",
-            "d3",
-            vec![
-                ("state", "'executing'"),
-                ("decision", "'deny'"),
-                ("decided_by", "'prn:x'"),
-                ("decided_at", "now()"),
-                ("executing_run_id", run_lit.as_str()),
-            ],
-        ),
+        ("an executing row with a deny", "d3", executing(Some("'deny'"), true)),
+        ("an executing row with no decision", "d3a", executing(None, true)),
+        ("an executing row with no executing run", "d3b", executing(Some("'approve'"), false)),
         ("a resolved row with no outcome", "d4", vec![("state", "'resolved'")]),
         ("an expiry with a fraction of a second", "d5", vec![("expires_at", "'2030-01-01 00:00:00.5+00'")]),
         ("an args hash of 31 bytes", "d6", vec![("args_hash", "decode(repeat('ab', 31), 'hex')")]),
         ("a nonce of 15 bytes", "d7", vec![("token_nonce", "decode(repeat('cd', 15), 'hex')")]),
+        ("a state word that is not in the list", "w0", vec![("state", "'paused'")]),
+        ("a decision word that is not in the list", "w1", decided("'maybe'")),
         ("a second row with the same deferral id", "d-ok", vec![]),
     ];
     for (n, (what, deferral, columns)) in cases.iter().enumerate() {
         let sql = pending_sql(id(710 + n as u128), deferral, inbox, thread, run, columns);
-        let err = db.execute_unprepared(&sql).await.expect_err(what);
-        assert!(
-            matches!(err.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) == (*deferral == "d-ok"),
-            "{what}: unexpected error kind {err:?}"
-        );
+        let err = db.execute_unprepared(&sql).await.expect_err(what).to_string();
+        let want = if *deferral == "d-ok" { "violates unique constraint" } else { "violates check constraint" };
+        assert!(err.contains(want), "{what}: expected `{want}`, got {err}");
     }
-    let bad_words = [("state", "'paused'"), ("decision", "'maybe'"), ("outcome", "'lost'")];
-    for (n, (column, value)) in bad_words.iter().enumerate() {
-        let sql = pending_sql(id(730 + n as u128), &format!("w{n}"), inbox, thread, run, &[(column, value)]);
-        db.execute_unprepared(&sql).await.expect_err(column);
+    let mut resolved = vec![("state", "'resolved'"), ("outcome", "'lost'")];
+    resolved.push(("resolved_at", "now()"));
+    let err = db
+        .execute_unprepared(&pending_sql(id(750), "w2", inbox, thread, run, &resolved))
+        .await
+        .expect_err("an outcome word")
+        .to_string();
+    assert!(err.contains("violates check constraint"), "an outcome word that is not in the list: {err}");
+}
+
+/// Every word of the core types is accepted by the CHECK lists of m0013. The words come from the
+/// `as_str` of the core types, not from a copy, so a typo in the migration fails here.
+#[tokio::test]
+async fn m0013_accepts_every_word_of_the_core_types() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let (inbox, thread, run) = inbox_thread_run(&db).await;
+    let run_lit = format!("'{run}'");
+    let mut n = 0u128;
+    let mut insert = |what: String, columns: Vec<(&str, String)>| {
+        n += 1;
+        let pairs: Vec<(&str, &str)> = columns.iter().map(|(c, v)| (*c, v.as_str())).collect();
+        (what, pending_sql(id(800 + n), &format!("ok{n}"), inbox, thread, run, &pairs))
+    };
+    let mut rows = Vec::new();
+    for state in [
+        PendingToolCallState::Open,
+        PendingToolCallState::Decided,
+        PendingToolCallState::Expired,
+        PendingToolCallState::Superseded,
+        PendingToolCallState::Executing,
+        PendingToolCallState::Resolved,
+    ] {
+        let word = state.as_str();
+        let mut c = vec![("state", format!("'{word}'"))];
+        match state {
+            PendingToolCallState::Decided => c.extend(decided_owned("approve")),
+            PendingToolCallState::Expired => c.push(("decided_at", "now()".into())),
+            PendingToolCallState::Executing => {
+                c.extend(decided_owned("approve").into_iter().skip(1));
+                c.push(("executing_run_id", run_lit.clone()));
+            }
+            PendingToolCallState::Resolved => c.push(("outcome", "'executed'".into())),
+            _ => {}
+        }
+        rows.push(insert(format!("state {word}"), c));
     }
+    for decision in [Decision::Approve, Decision::Deny] {
+        let word = decision.as_str();
+        rows.push(insert(format!("decision {word}"), decided_owned(word)));
+    }
+    for outcome in [
+        ResolutionOutcome::Executed,
+        ResolutionOutcome::Denied,
+        ResolutionOutcome::Expired,
+        ResolutionOutcome::Superseded,
+        ResolutionOutcome::OutcomeUnknown,
+        ResolutionOutcome::Refused,
+        ResolutionOutcome::Abandoned,
+    ] {
+        let word = outcome.as_str();
+        rows.push(insert(format!("outcome {word}"), vec![("state", "'resolved'".into()), ("outcome", format!("'{word}'"))]));
+    }
+    for (what, sql) in rows {
+        db.execute_unprepared(&sql).await.unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// The columns of a valid `decided` row, as owned text, for the decision word that is given.
+fn decided_owned(decision: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("state", "'decided'".into()),
+        ("decision", format!("'{decision}'")),
+        ("decided_by", "'prn:x'".into()),
+        ("decided_at", "now()".into()),
+    ]
 }
 
 /// The expiry and the supersede set `decided_at` and no decision. m0013 allows that.
@@ -1019,13 +1101,16 @@ async fn the_manual_rollback_of_m0013_in_the_readme_works() {
 
     assert!(support::scalar_bool(&db, &format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
     assert!(support::scalar_bool(&db, "SELECT status = 'cancelled' AS v FROM timer").await, "the timer must be cancelled");
-    assert!(support::scalar_bool(&db, "SELECT not_before <= now() AS v FROM inbox_event WHERE id = '00000000-0000-0000-0000-000000000384'").await);
+    assert!(support::scalar_bool(&db, &format!("SELECT not_before <= now() AS v FROM inbox_event WHERE id = '{}'", id(900))).await);
     assert!(support::scalar_bool(&db, &format!("SELECT report IS NULL AS v FROM run WHERE id = '{run}'")).await);
     assert!(support::scalar_bool(&db, "SELECT to_regclass('pending_tool_call') IS NULL AS v").await, "the table must be gone");
     let columns = "SELECT count(*) AS n FROM information_schema.columns WHERE (table_name = 'timer' AND column_name = 'deferral_id') OR (table_name = 'inbox_event' AND column_name = 'parked_on')";
     assert_eq!(support::scalar_i64(&db, columns).await, 0, "both columns must be gone");
     let row = "SELECT count(*) AS n FROM agent_host_migrations WHERE version = 'm0013_create_pending_tool_call'";
     assert_eq!(support::scalar_i64(&db, row).await, 0, "the m0013 row must be gone");
+    db.execute_unprepared(&format!("UPDATE run SET status = 'deferred', report = 'message' WHERE id = '{run}'"))
+        .await
+        .expect_err("the restored run_report_check refuses a deferred run with a report");
     Migrator::up(&db, None).await.expect("up applies m0013 again");
     assert_eq!(support::scalar_i64(&db, row).await, 1);
     assert!(support::scalar_bool(&db, "SELECT to_regclass('pending_tool_call') IS NOT NULL AS v").await);

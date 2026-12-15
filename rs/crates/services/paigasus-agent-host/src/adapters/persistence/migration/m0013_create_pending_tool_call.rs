@@ -68,7 +68,9 @@ const UP_REPORT: [&str; 2] = [
     "ALTER TABLE run ADD CONSTRAINT run_report_check CHECK (report IS NULL OR (report IN ('message', 'silent') AND status IN ('completed', 'stopped', 'deferred')))",
 ];
 
-/// The statements of `down`, in order. A report of a deferred run must go first, because the
+/// The statements of `down`, in order. It does less than the README block: it does not close a
+/// thread, unpark an event or cancel a timer, because only tests call it. Operators use the
+/// README block (`#### m0013: pending tool calls`). A report of a deferred run must go first, because the
 /// check of m0009 does not allow it.
 const DOWN: [&str; 8] = [
     "UPDATE run SET report = NULL WHERE status = 'deferred'",
