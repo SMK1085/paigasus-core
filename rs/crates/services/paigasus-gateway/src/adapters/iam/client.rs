@@ -25,6 +25,9 @@ pub use paigasus_proto::paigasus::iam::v1::DpopContext;
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use tonic_health::pb::HealthCheckRequest;
+use tonic_health::pb::health_check_response::ServingStatus;
+use tonic_health::pb::health_client::HealthClient;
 
 use crate::config::{IamClientConfig, IamTlsConfig};
 
@@ -69,6 +72,18 @@ impl std::fmt::Debug for CallerCredential {
     }
 }
 
+/// The answer of IAM's gRPC health for the service "" (SMA-937). Only `SERVING` is `Serving`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IamHealth {
+    Serving,
+    NotServing,
+}
+
+/// `SERVING` is `Serving`. Every other value is `NotServing`, unknown values included.
+pub(crate) fn iam_health_from_status(status: i32) -> IamHealth {
+    if status == ServingStatus::Serving as i32 { IamHealth::Serving } else { IamHealth::NotServing }
+}
+
 /// Port trait for the IAM calls the gateway's auth middleware makes. Deliberately minimal —
 /// exactly the operations G5/G7 need — so it can be faked in the decision-table unit tests (an
 /// `Arc<dyn Iam>`), while G7 injects the real [`IamClient`]. `#[async_trait]` (rather than a
@@ -106,6 +121,10 @@ pub trait Iam: Send + Sync {
     /// [`IamError::Rpc`], so the route can tell `InvalidArgument`, `Unavailable` and
     /// `Unimplemented` (an old IAM) apart. There is NO default body: each fake states its answer.
     async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError>;
+
+    /// IAM's gRPC health for the service "" (SMA-937). Bearer-exempt; carries no correlation id.
+    /// There is NO default body: each fake states its answer.
+    async fn health(&self) -> Result<IamHealth, IamError>;
 }
 
 /// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by both generated
@@ -115,6 +134,7 @@ pub trait Iam: Send + Sync {
 pub struct IamClient {
     authn: AuthnServiceClient<Channel>,
     authz: AuthorizationServiceClient<Channel>,
+    health: HealthClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
 }
@@ -122,7 +142,7 @@ pub struct IamClient {
 impl IamClient {
     /// Build the IAM channel from config and return a client over it. Uses `connect_lazy` so IAM
     /// being unreachable at gateway boot does NOT block startup — the first RPC then surfaces
-    /// `Status::Unavailable` (→ 503) and G8's `/readyz` probes reachability. TLS (D8) is derived
+    /// `Status::Unavailable` (→ 503) and `/readyz` reads IAM's gRPC health (SMA-937), not reachability only. TLS (D8) is derived
     /// from `cfg.tls`; see [`build_channel`]. `cfg.call_timeout_ms` bounds each whole call: the wait
     /// for a connection, the response headers, the response message and the trailers ([`bounded`]).
     /// It also bounds the TCP connect and the TLS handshake one by one.
@@ -133,7 +153,8 @@ impl IamClient {
         let channel = build_channel(cfg)?;
         Ok(Self {
             authn: AuthnServiceClient::new(channel.clone()),
-            authz: AuthorizationServiceClient::new(channel),
+            authz: AuthorizationServiceClient::new(channel.clone()),
+            health: HealthClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }
@@ -165,6 +186,13 @@ impl Iam for IamClient {
         let mut authz = self.authz.clone();
         let resp = bounded(self.call_timeout, AUDIT_WRITE_ALLOWANCE, authz.authorize_audited(req)).await?;
         Ok(resp.into_inner().allowed)
+    }
+
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        let mut health = self.health.clone();
+        // Not `with_correlation`: the health call is not part of a request (SMA-937 D10).
+        let resp = bounded(self.call_timeout, Duration::ZERO, health.check(Request::new(HealthCheckRequest { service: String::new() }))).await?;
+        Ok(iam_health_from_status(resp.into_inner().status))
     }
 }
 
@@ -1023,6 +1051,49 @@ mod tests {
                 assert_eq!(status.message(), "iam is down");
             }
             other => panic!("expected IamError::Rpc, got {other:?}"),
+        }
+    }
+
+    // ---- the health call (SMA-937) -----------------------------------------------------------
+
+    #[test]
+    fn the_health_status_maps_only_serving_to_serving() {
+        use tonic_health::pb::health_check_response::ServingStatus;
+        assert_eq!(iam_health_from_status(ServingStatus::Serving as i32), IamHealth::Serving);
+        for status in [ServingStatus::NotServing as i32, ServingStatus::Unknown as i32, ServingStatus::ServiceUnknown as i32, 99] {
+            assert_eq!(iam_health_from_status(status), IamHealth::NotServing, "status {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_health_call_reads_a_real_health_server() {
+        use tonic_health::ServingStatus;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        let (reporter, service) = tonic_health::server::health_reporter();
+        let server = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder().add_service(service).serve_with_incoming(incoming).await;
+        });
+        let mut cfg = loopback(addr);
+        cfg.call_timeout_ms = 1000;
+        let client = IamClient::connect(&cfg).await.expect("lazy connect");
+
+        reporter.set_service_status("", ServingStatus::Serving).await;
+        assert_eq!(client.health().await.expect("a serving answer"), IamHealth::Serving);
+        reporter.set_service_status("", ServingStatus::NotServing).await;
+        assert_eq!(client.health().await.expect("a not-serving answer"), IamHealth::NotServing);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_hung_health_call_ends_at_the_call_timeout() {
+        let addr = headers_then_stall_server().await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let outcome = tokio::time::timeout(BUDGET, client.health()).await.expect("must end within the budget");
+        match outcome {
+            Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}"),
+            other => panic!("expected a DeadlineExceeded Rpc error, got {other:?}"),
         }
     }
 }

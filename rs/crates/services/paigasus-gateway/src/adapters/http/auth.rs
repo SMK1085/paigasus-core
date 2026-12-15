@@ -951,6 +951,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Iam for FakeIam {
+        async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
+            unreachable!("this test never probes readiness")
+        }
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             self.api_key_calls.fetch_add(1, Ordering::SeqCst);
             match &self.introspect {

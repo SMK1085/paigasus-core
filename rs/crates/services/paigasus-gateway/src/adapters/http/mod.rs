@@ -412,6 +412,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Iam for UnusedIam {
+        async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
+            unreachable!("this test never probes readiness")
+        }
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("this route must never call IAM")
         }
@@ -462,6 +465,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Iam for ProbeIam {
+        async fn health(&self) -> Result<crate::adapters::iam::IamHealth, IamError> {
+            // Task 8 replaces ProbeIam.
+            Ok(crate::adapters::iam::IamHealth::Serving)
+        }
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             match self.0 {
                 Probe::ReachableOk => Ok(IntrospectApiKeyResponse::default()),
