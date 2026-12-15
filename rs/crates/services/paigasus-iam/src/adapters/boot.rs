@@ -102,8 +102,9 @@ impl HealthStatusSink for HealthHandle {
             DbHealth::Serving => (ServingStatus::Serving, 1.0),
             DbHealth::NotServing => (ServingStatus::NotServing, 0.0),
         };
-        self.reporter.set_service_status("", wire).await;
+        // The gauge goes first: a reader that sees the new status also sees the new gauge.
         metrics::gauge!(paigasus_observability::names::IAM_GRPC_HEALTH_SERVING).set(gauge);
+        self.reporter.set_service_status("", wire).await;
     }
 }
 
