@@ -268,6 +268,7 @@ describe('ApprovalPage', () => {
     }
 
     const text = lines.join('\n');
+    expect(text).toContain('agents.call_failed');
     expect(text).not.toContain(T);
     expect(text).not.toContain('/approvals/');
   });

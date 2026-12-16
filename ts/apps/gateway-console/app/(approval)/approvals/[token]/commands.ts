@@ -28,6 +28,9 @@ export async function decideApproval(deps: { readonly client: ApprovalClient }, 
     const view = toApprovalView(approval);
     // A 200 whose decision is not the one sent is not a record of this decision.
     if (view.decision !== input.decision) return { kind: 'failure', failure: 'unavailable', correlationId: null };
+    // After `decided` and `executing` the row can be `resolved`, and then the run may be over, so the
+    // page shows the stored decision and makes no claim about the run.
+    if (view.state !== 'decided' && view.state !== 'executing') return { kind: 'closed', approval: view };
     return { kind: 'recorded', approval: view };
   }
   if (result.error.reason === ErrorReason.APPROVAL_CLOSED) {

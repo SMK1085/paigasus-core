@@ -103,6 +103,20 @@ describe('decideApprovalAction', () => {
     expect(second).toEqual(first);
   });
 
+  it('a matching 200 on a row that has left decided shows the stored decision, not "continues the run" (S1)', async () => {
+    agents.setHandlers({ decideApproval: () => approval(ApprovalDecisionKind.APPROVE, { state: ApprovalState.RESOLVED }) });
+
+    const state = await decideApprovalAction(null, form(T, 'approve'));
+
+    expect(state).toMatchObject({ kind: 'closed', approval: { decision: 'approve', state: 'resolved', decidedAt: DECIDED_AT } });
+  });
+
+  it('a matching 200 on an executing row is a recorded result', async () => {
+    agents.setHandlers({ decideApproval: () => approval(ApprovalDecisionKind.APPROVE, { state: ApprovalState.EXECUTING }) });
+
+    expect(await decideApprovalAction(null, form(T, 'approve'))).toMatchObject({ kind: 'recorded' });
+  });
+
   it.each([
     ['a null decision', ApprovalDecisionKind.UNSPECIFIED],
     ['another decision than the one sent', ApprovalDecisionKind.DENY],
@@ -214,6 +228,7 @@ describe('decideApprovalAction', () => {
     }
 
     const text = lines.join('\n');
+    expect(text).toContain('agents.call_failed');
     expect(text).not.toContain(T);
     expect(text).not.toContain('/approvals/');
   });

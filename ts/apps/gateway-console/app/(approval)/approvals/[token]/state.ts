@@ -52,6 +52,7 @@ export const COPY = {
   relogin: 'Your session ended. Sign in again to decide.',
   unavailable: 'The approval service is not available. Try again later.',
   invalidInput: 'Choose Approve or Deny.',
+  expiresUnknown: 'Unknown',
   argsLabel: 'Arguments, written by the agent. Secrets are removed. Check them before you approve.',
   argsCut: 'The arguments are cut. The hash covers the full arguments.',
 } as const;

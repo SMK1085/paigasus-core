@@ -42,7 +42,7 @@ export function ApprovalDetails({ approval }: { readonly approval: ApprovalView 
         </div>
         <div>
           <dt className="text-muted-foreground">Expires at</dt>
-          <dd data-testid="approval-expires">{approval.expiresAt}</dd>
+          <dd data-testid="approval-expires">{approval.expiresAt === '' ? COPY.expiresUnknown : approval.expiresAt}</dd>
         </div>
         <div>
           <dt className="text-muted-foreground">State</dt>

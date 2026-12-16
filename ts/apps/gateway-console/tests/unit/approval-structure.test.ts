@@ -10,7 +10,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const GROUP_DIR = fileURLToPath(new URL('../../app/(approval)', import.meta.url));
-const BANNED = ['callIam', 'requestPath', 'iamClients', 'myScopes', 'discovery', 'mayI'] as const;
+const BANNED = ['callIam', 'requestPath', 'iamClients', 'myScopes', 'discovery', 'mayI', 'logger', 'requestCorrelationId'] as const;
 
 function sourceFiles(dir: string): string[] {
   const found: string[] = [];
