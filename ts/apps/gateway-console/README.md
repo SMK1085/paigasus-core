@@ -64,7 +64,7 @@ A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The 
   - `Only the owner of this agent inbox can decide.`
   - `This request expired. The agent did not run the tool.`
   - `This request is closed. The agent did not run the tool.`
-  - `This request was approved at <decidedAt>.` and `This request was denied at <decidedAt>.` They also show when a repeated decision finds a row that left `decided` and `executing`.
+  - `This request was approved at <decidedAt>.` and `This request was denied at <decidedAt>.` They also show when a repeated decision finds a row whose state is no longer `decided` or `executing`.
   - `This request is closed. It cannot be decided now.` It shows when a decision is refused as closed and the page cannot read the stored row.
   - `This request was approved.` and `This request was denied.` They show instead of the timed texts when the decision time cannot be read.
   - `Unknown` shows as the expiry value when the expiry time cannot be read.
