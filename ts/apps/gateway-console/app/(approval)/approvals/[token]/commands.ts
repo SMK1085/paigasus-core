@@ -25,7 +25,10 @@ export async function decideApproval(deps: { readonly client: ApprovalClient }, 
   if (result.ok) {
     const { approval } = result.value;
     if (approval === undefined) return { kind: 'failure', failure: 'unavailable', correlationId: null };
-    return { kind: 'recorded', approval: toApprovalView(approval) };
+    const view = toApprovalView(approval);
+    // A 200 whose decision is not the one sent is not a record of this decision.
+    if (view.decision !== input.decision) return { kind: 'failure', failure: 'unavailable', correlationId: null };
+    return { kind: 'recorded', approval: view };
   }
   if (result.error.reason === ErrorReason.APPROVAL_CLOSED) {
     const read = await callAgents('GetApproval', () => client.getApproval({ token }));

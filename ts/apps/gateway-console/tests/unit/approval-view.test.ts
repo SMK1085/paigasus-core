@@ -8,7 +8,7 @@ import { ApprovalDecisionKind, ApprovalState, type Approval } from '@paigasus/sd
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { COPY, failureCopy, phaseOf, type ApprovalStateName, type ApprovalView, type FailureKind } from '../../app/(approval)/approvals/[token]/state';
+import { COPY, failureCopy, phaseOf, storedDecisionText, type ApprovalStateName, type ApprovalView, type FailureKind } from '../../app/(approval)/approvals/[token]/state';
 import { failureOf, toApprovalView } from '../../app/(approval)/approvals/[token]/view';
 
 const STATE_FILE = fileURLToPath(new URL('../../app/(approval)/approvals/[token]/state.ts', import.meta.url));
@@ -211,5 +211,19 @@ describe('state.ts imports no value', () => {
     expect(valueImports("import { a } from 'x';\nimport type { B } from 'y';\nimport z from 'w';\nimport 'side';")).toEqual(['x', 'w', 'side']);
     expect(valueImports("import { type A } from 'x';")).toEqual([]);
     expect(valueImports("export { a } from 'x';\nexport type { B } from 'y';")).toEqual(['x']);
+  });
+});
+
+describe('storedDecisionText', () => {
+  const base = { agentName: 'a', tool: 't', prompt: 'p', displayArgs: '{}', displayArgsTruncated: false, argsHash: 'h', expiresAt: '2026-12-18T10:00:00Z', state: 'decided' } as const;
+  const at = '2026-12-15T09:00:00Z';
+  it.each([
+    ['approve', at, COPY.approvedAt(at)],
+    ['deny', at, COPY.deniedAt(at)],
+    ['approve', null, COPY.approvedNoTime],
+    ['deny', null, COPY.deniedNoTime],
+    [null, null, COPY.closed],
+  ] as const)('%s at %s', (decision, decidedAt, text) => {
+    expect(storedDecisionText({ ...base, decision, decidedAt })).toBe(text);
   });
 });

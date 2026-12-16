@@ -22,6 +22,11 @@ afterEach(() => {
 const T = `v1.${'A'.repeat(43)}.${'b-_'.repeat(14)}c`;
 const RETURN_TO = `/gateway/approvals/${T}`;
 
+it('the return path is the approval path', async () => {
+  const { approvalPath } = await import('../../lib/agents');
+  expect(approvalPath(T)).toBe(RETURN_TO);
+});
+
 const VIEW: ApprovalView = {
   agentName: 'mailer',
   tool: 'send_email',

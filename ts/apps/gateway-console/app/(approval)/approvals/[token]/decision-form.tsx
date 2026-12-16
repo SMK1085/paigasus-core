@@ -6,14 +6,7 @@
 // cannot be sent from this page. Both buttons are disabled while a submit runs.
 import { useActionState, type ReactElement } from 'react';
 import { CorrelationReference, SignInAgain } from '../../../_components/error-reference';
-import { COPY, failureCopy, type ApprovalView, type DecideState } from './state';
-
-// A decision whose time cannot be read has no time to show, so it shows a neutral text.
-function storedDecisionText(approval: ApprovalView): string {
-  if (approval.decision === null) return COPY.closed;
-  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.approvedNoTime : COPY.approvedAt(approval.decidedAt);
-  return approval.decidedAt === null ? COPY.deniedNoTime : COPY.deniedAt(approval.decidedAt);
-}
+import { COPY, failureCopy, storedDecisionText, type DecideState } from './state';
 
 export function DecisionForm({
   token,

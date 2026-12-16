@@ -103,6 +103,17 @@ describe('decideApprovalAction', () => {
     expect(second).toEqual(first);
   });
 
+  it.each([
+    ['a null decision', ApprovalDecisionKind.UNSPECIFIED],
+    ['another decision than the one sent', ApprovalDecisionKind.DENY],
+  ])('a 200 with %s is not a recorded result', async (_name, answered) => {
+    agents.setHandlers({ decideApproval: () => approval(answered) });
+
+    const state = await decideApprovalAction(null, form(T, 'approve'));
+
+    expect(state).toEqual({ kind: 'failure', failure: 'unavailable', correlationId: null });
+  });
+
   it('a closed answer shows the stored decision', async () => {
     agents.setHandlers({
       decideApproval: () => {
@@ -130,6 +141,7 @@ describe('decideApprovalAction', () => {
     const state = await decideApprovalAction(null, form(T, 'approve'));
 
     expect(state).toEqual({ kind: 'closed', approval: null });
+    expect(agents.calls.map((call) => call.method)).toEqual(['DecideApproval', 'GetApproval']);
   });
 
   it.each([

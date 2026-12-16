@@ -19,7 +19,7 @@ import { decideApprovalAction } from './actions';
 import { ApprovalDetails } from './approval-details';
 import { DecisionForm } from './decision-form';
 import { loadApproval } from './load';
-import { COPY, failureCopy, type ApprovalView, type FailureKind } from './state';
+import { COPY, failureCopy, storedDecisionText, type FailureKind } from './state';
 
 export const metadata: Metadata = { title: 'Approval request', referrer: 'no-referrer', robots: { index: false, follow: false } };
 
@@ -41,12 +41,6 @@ function Failure({ failure, correlationId, token }: { failure: FailureKind; corr
   );
 }
 
-// A decision whose time cannot be read has no time to show, so it shows a neutral text.
-function decidedText(approval: ApprovalView): string {
-  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.approvedNoTime : COPY.approvedAt(approval.decidedAt);
-  return approval.decidedAt === null ? COPY.deniedNoTime : COPY.deniedAt(approval.decidedAt);
-}
-
 export default async function ApprovalPage({ params }: { params: Promise<{ token: string }> }): Promise<ReactElement> {
   await connection();
   const { token } = await params;
@@ -60,7 +54,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ token
     <>
       <ApprovalDetails approval={approval} />
       {phase === 'open' ? <DecisionForm token={token} returnTo={approvalPath(token)} action={decideApprovalAction} /> : null}
-      {phase === 'decided' ? <Notice testId="approval-outcome">{decidedText(approval)}</Notice> : null}
+      {phase === 'decided' ? <Notice testId="approval-outcome">{storedDecisionText(approval)}</Notice> : null}
       {phase === 'expired' ? <Notice testId="approval-outcome">{COPY.expired}</Notice> : null}
       {phase === 'closed' ? <Notice testId="approval-outcome">{COPY.closed}</Notice> : null}
     </>

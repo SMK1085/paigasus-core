@@ -89,3 +89,13 @@ export function failureCopy(kind: FailureKind): string {
       return COPY.invalidInput;
   }
 }
+
+/**
+ * The text of a row with a stored decision. A decision whose time cannot be read gets a neutral
+ * text. A row with no decision is a closed row that was read, so it gets `closed`.
+ */
+export function storedDecisionText(approval: ApprovalView): string {
+  if (approval.decision === null) return COPY.closed;
+  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.approvedNoTime : COPY.approvedAt(approval.decidedAt);
+  return approval.decidedAt === null ? COPY.deniedNoTime : COPY.deniedAt(approval.decidedAt);
+}
