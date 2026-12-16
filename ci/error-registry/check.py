@@ -174,6 +174,9 @@ MANIFEST = (
      "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
      "control-socket code, not an API error code; it collides with the registry's reason by "
      "spelling only."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
+     "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
+     "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.
