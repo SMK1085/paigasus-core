@@ -466,7 +466,7 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
 - R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label
   (at most 56 characters); or two entries have one `name`. The `name` `gateway` is reserved.
 - R9. `grpcPort` is set, and it is not an integer from 1 to 65535, or it is 8086 (the http port), or it equals the port of `metrics.addr` in `configToml`.
-- R10. `grpcPort` is set, and `configToml` has no string `grpc_addr` that ends in `:<grpcPort>`.
+- R10. `grpcPort` is set, and `configToml` has no string `grpc_addr` that ends in `:<grpcPort>`, or the `grpc_addr` host is a loopback address (`127.x.x.x`, `localhost` or `[::1]`). `0.0.0.0` and a named host are valid.
 
 R1 to R10 apply only when `agentHost.enabled` is true.
 

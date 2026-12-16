@@ -243,6 +243,10 @@ is true.
 {{- if not (and (kindIs "string" $ga) (hasSuffix (printf ":%d" $port) $ga)) -}}
 {{- fail (printf "agentHost.grpcPort is %d, and agentHost.configToml has no grpc_addr with that port; set grpc_addr = \"0.0.0.0:%d\" (it needs [iam])" $port $port) -}}
 {{- end -}}
+{{- /* R10, loopback. A listener on a loopback address cannot take a connection from the console pod. */ -}}
+{{- if regexMatch "(?i)^(127\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost|\\[::1\\]):" $ga -}}
+{{- fail (printf "agentHost.configToml grpc_addr %q is a loopback address, so the console cannot reach it; set grpc_addr = \"0.0.0.0:%d\"" $ga $port) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
