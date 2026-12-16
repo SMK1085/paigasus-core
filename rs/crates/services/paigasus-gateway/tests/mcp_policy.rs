@@ -25,7 +25,7 @@ use paigasus_gateway::adapters::detectors::BuiltInDetector;
 use paigasus_gateway::adapters::history::memory::MemorySessionStore;
 use paigasus_gateway::adapters::history::{HistoryKey, HmacHistoryDigester};
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::mcp::McpClients;
 use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::application::detectors::DetectorPipeline;
@@ -81,6 +81,9 @@ struct TwoCallers;
 
 #[async_trait::async_trait]
 impl Iam for TwoCallers {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         let (principal, key) = match token {
             ALICE_KEY => (ALICE, "key-alice"),

@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use paigasus_gateway::adapters::decision_log::reader::{ReadResult, ReaderError};
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::openai::OpenAiClient;
 use paigasus_gateway::application::decision_export::TraceQuery;
 use paigasus_gateway::application::decision_source::DecisionSource;
@@ -68,6 +68,9 @@ impl FakeIam {
 
 #[async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         self.introspects.fetch_add(1, Ordering::SeqCst);
         match (self.key_scope, token == KEY) {

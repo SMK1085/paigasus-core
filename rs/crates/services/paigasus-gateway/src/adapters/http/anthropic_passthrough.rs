@@ -218,7 +218,7 @@ mod tests {
 
     use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute};
     use crate::adapters::http::AppState;
-    use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+    use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
     use crate::adapters::openai::OpenAiClient;
     use crate::config::{AnthropicConfig, OpenAiConfig};
     use crate::domain::{CallerContext, Credential};
@@ -228,6 +228,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Iam for UnusedIam {
+        async fn health(&self) -> Result<IamHealth, IamError> {
+            unreachable!("this test never probes readiness")
+        }
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("the handler never calls IAM")
         }
