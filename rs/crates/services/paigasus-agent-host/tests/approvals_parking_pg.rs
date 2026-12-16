@@ -245,3 +245,29 @@ async fn a_dead_event_on_a_deferred_thread_cleans_up() {
     );
     assert_eq!(s.n("SELECT count(*) AS n FROM inbox_event WHERE parked_on IS NOT NULL").await, 0, "no event stays parked");
 }
+
+/// The only live row of the deferred thread is decided, and its `expires_at` is past. The claim
+/// parks the event for at least the minimum wait, so the inbox does not become a candidate again
+/// at once.
+#[tokio::test]
+async fn a_past_expiry_still_parks_for_the_minimum_wait() {
+    let Some(mut s) = setup().await else { return };
+    s.exec(
+        "UPDATE pending_tool_call SET state = 'decided', decision = 'approve', decided_by = 'prn:test', decided_at = now(), \
+         expires_at = date_trunc('second', now()) - interval '1 hour' WHERE deferral_id = 'd1'",
+    )
+    .await;
+    s.exec("UPDATE pending_tool_call SET state = 'resolved', outcome = 'abandoned', resolved_at = now() WHERE deferral_id = 'd2'")
+        .await;
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+
+    assert!(s.claim().await.is_none(), "the event is parked");
+    assert!(
+        s.bool(&format!(
+            "SELECT parked_on = '{}' AND not_before >= now() + interval '59 seconds' AND attempts = 0 AS v FROM inbox_event WHERE id = '{WAITING_EVENT}'",
+            s.thread
+        ))
+        .await,
+        "the parked event waits at least the minimum wait"
+    );
+}

@@ -106,9 +106,17 @@ const DEFERRED_FACTS_SQL: &str = "SELECT t.id, \
        ))::bigint AS park_until \
      FROM thread t WHERE t.inbox_id = $1 AND t.id = ANY($2) AND t.open_deferral AND NOT t.closed";
 
-/// `$1` = inbox, `$2` = the deferred thread, `$3` = `not_before` in Unix seconds, `$4` = the
-/// events. The events wait on the thread. `attempts` does not change: no run claimed them.
-const PARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, not_before = to_timestamp($3::bigint) \
+/// The minimum wait of a parked event, in seconds. The park time can be in the past: the latest
+/// `expires_at` of a decided row whose resume keeps failing, for example. A past `not_before`
+/// makes the inbox a candidate again at once, and each claim then parks the same event again.
+/// The minimum wait stops that loop.
+const PARK_MIN_WAIT_SECS: i64 = 60;
+
+/// `$1` = inbox, `$2` = the deferred thread, `$3` = the park time in Unix seconds, `$4` = the
+/// events, `$5` = `PARK_MIN_WAIT_SECS`. The events wait on the thread until the park time, and at
+/// least `$5` seconds. `attempts` does not change: no run claimed them.
+const PARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, \
+       not_before = GREATEST(to_timestamp($3::bigint), now() + ($5::bigint * interval '1 second')) \
      WHERE inbox_id = $1 AND id = ANY($4) AND status = 'pending'";
 
 /// `$1` = thread, `$2` = thread ttl in microseconds, `$3` = inbox.
@@ -375,7 +383,9 @@ async fn park(txn: &DatabaseTransaction, inbox: Uuid, candidates: &[Candidate], 
     let mut parked = HashSet::new();
     for (thread, (until, events)) in by_thread {
         parked.extend(events.iter().copied());
-        txn.execute_raw(stmt(PARK_SQL, [inbox.into(), thread.into(), until.into(), events.into()])).await.map_err(store)?;
+        txn.execute_raw(stmt(PARK_SQL, [inbox.into(), thread.into(), until.into(), events.into(), PARK_MIN_WAIT_SECS.into()]))
+            .await
+            .map_err(store)?;
     }
     Ok(parked)
 }
