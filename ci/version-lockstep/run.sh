@@ -221,7 +221,7 @@ print(found.pop() if present == names and len(found) == 1 else "")
 PY
       ;;
     napi-glue)
-      # The 27 `bindingPackageVersion !== '<v>'` guards (26 native, 1 WASI). --write's text writer
+      # The 27 `__napiStripBuildMetadata(bindingPackageVersion) !== '<v>'` guards (26 native, 1 WASI). --write's text writer
       # (write_site's napi-glue arm, SMA-684) writes them, and this arm reads them back. A
       # non-uniform set prints "" and reads as MISMATCH; an unreadable or undecodable file exits 2.
       [ -r "$abs" ] || die_infra "cannot read $target"
@@ -232,7 +232,7 @@ try:
     text = open(p, encoding="utf-8").read()
 except Exception as e:
     print(f"malformed {p}: {e}", file=sys.stderr); sys.exit(2)
-vs = set(re.findall(r"bindingPackageVersion !== '([^']+)'", text))
+vs = set(re.findall(r"__napiStripBuildMetadata\(bindingPackageVersion\) !== '([^']+)'", text))
 print(vs.pop() if len(vs) == 1 else "")
 PY
       ;;
@@ -521,7 +521,7 @@ PY
 import sys
 with open(sys.argv[1], encoding="utf-8") as f:
     s = f.read()
-print(s.count("bindingPackageVersion !== '9.9.9'"), s.count("expected 9.9.9 but got"))
+print(s.count("__napiStripBuildMetadata(bindingPackageVersion) !== '9.9.9'"), s.count("expected 9.9.9 but got"))
 PY
 )" || return 2
   [ "${got% *}" -gt 0 ] && [ "${got% *}" = "${got#* }" ] \
@@ -656,7 +656,7 @@ for i in range(n):
         "      try {",
         f"        const binding = require('@paigasus/node-bindings-t{i}')",
         f"        const bindingPackageVersion = require('@paigasus/node-bindings-t{i}/package.json').version",
-        f"        if (bindingPackageVersion !== '{v}' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {{",
+        f"        if (__napiStripBuildMetadata(bindingPackageVersion) !== '{v}' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {{",
         f"          throw new Error(`Native binding package version mismatch, expected {v} but got ${{bindingPackageVersion}}. You can reinstall dependencies to fix this issue.`)",
         "        }",
         "        return binding",
@@ -667,7 +667,7 @@ for i in range(n):
 out += [
     "        if (process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {",
     "          const bindingPackageVersion = require('@paigasus/node-bindings-wasm32-wasi/package.json').version",
-    f"          if (bindingPackageVersion !== '{v}') {{",
+    f"          if (__napiStripBuildMetadata(bindingPackageVersion) !== '{v}') {{",
     f"            throw new Error(`WASI binding package version mismatch, expected {v} but got ${{bindingPackageVersion}}. You can reinstall dependencies to fix this issue.`)",
     "          }",
     "        }",
@@ -748,6 +748,8 @@ PY
   # N5 and N7: shapes the writer must refuse, each with its exit code, leaving the file unchanged.
   _ngw_gen n5.js 0.2.0 26 "// pinned at 0.2.0"         # E6: a decoy <old> outside a guard
   printf 'module.exports = {}\n' >"$tmp/e1.js"           # E1: no G1 guard at all
+  _ngw_gen e1b.js 0.2.0 26                                # E1: the pre-3.12 napi guard form (no strip call)
+  while _ngw_sub e1b.js "__napiStripBuildMetadata(bindingPackageVersion) !==" "bindingPackageVersion !=="; do :; done
   _ngw_gen e2.js 0.2.0 26                                 # E2: one G2 literal lost
   _ngw_sub e2.js "expected 0.2.0 but got" "expected-0.2.0-but got" || die_infra "cannot build fixture e2"
   _ngw_gen e2b.js 0.2.0 26                                # E2: a G1 literal in a form G1 does not read
@@ -758,7 +760,7 @@ PY
   _ngw_gen l1.js 0.3.0 26                                 # L: lowering
   _ngw_gen l2.js 0.10.0 26                                # L: lowering across a length change
   _ngw_gen v1.js 0.2.0 26                                 # V: a non-plain target
-  for entry in n5:0.3.0:2 e1:0.3.0:2 e2:0.3.0:2 e2b:0.3.0:2 e3:0.3.0:3 l1:0.2.0:3 l2:0.9.9:3 v1:0.3.0-rc.1:2; do
+  for entry in n5:0.3.0:2 e1:0.3.0:2 e1b:0.3.0:2 e2:0.3.0:2 e2b:0.3.0:2 e3:0.3.0:3 l1:0.2.0:3 l2:0.9.9:3 v1:0.3.0-rc.1:2; do
     IFS=':' read -r f tgt want <<<"$entry"
     cp "$tmp/$f.js" "$tmp/$f.before"
     _ngw "$f.js" "$tgt"
@@ -1097,7 +1099,7 @@ PY
 # key. This writer compiles nothing.
 #
 # Two literal forms carry the version, and the version is the only capture group:
-#   G1  bindingPackageVersion !== '<X.Y.Z>'
+#   G1  __napiStripBuildMetadata(bindingPackageVersion) !== '<X.Y.Z>'
 #   G2  expected <X.Y.Z> but got
 # Modes:
 #   write <file> <version>         every check in memory, then an in-place write (open for
@@ -1115,9 +1117,9 @@ napi_glue_py() { # write <file> <version> | verify <old-file> <new-file> <versio
 import re, sys
 
 VER = r"[0-9]+\.[0-9]+\.[0-9]+"
-G1 = re.compile(r"bindingPackageVersion !== '(" + VER + r")'")
+G1 = re.compile(r"__napiStripBuildMetadata\(bindingPackageVersion\) !== '(" + VER + r")'")
 G2 = re.compile(r"expected (" + VER + r") but got")
-G1_ANY = "bindingPackageVersion !== '"
+G1_ANY = "__napiStripBuildMetadata(bindingPackageVersion) !== '"
 G2_ANY = re.compile(r"expected \S+ but got")
 MASK = "\x00V\x00"
 
@@ -1148,7 +1150,7 @@ def read_text(p):
 
 
 def masked(s):
-    s = G1.sub(lambda m: "bindingPackageVersion !== '" + MASK + "'", s)
+    s = G1.sub(lambda m: "__napiStripBuildMetadata(bindingPackageVersion) !== '" + MASK + "'", s)
     return G2.sub(lambda m: "expected " + MASK + " but got", s)
 
 
@@ -1171,7 +1173,7 @@ def write(path, target):
     g1, g2 = G1.findall(old), G2.findall(old)
     # E1: at least one G1 literal.
     if not g1:
-        fatal(f"E1: {path} has no `bindingPackageVersion !== '<X.Y.Z>'` guard; the napi format changed")
+        fatal(f"E1: {path} has no `__napiStripBuildMetadata(bindingPackageVersion) !== '<X.Y.Z>'` guard; the napi format changed")
     # E2: G1 and G2 agree in count, and no literal of either form escapes the strict pattern.
     n1_any, n2_any = old.count(G1_ANY), len(G2_ANY.findall(old))
     if len(g1) != len(g2) or n1_any != len(g1) or n2_any != len(g2):
@@ -1191,7 +1193,7 @@ def write(path, target):
     if cur == target:
         print(0)
         raise SystemExit(0)
-    new = G1.sub(lambda m: "bindingPackageVersion !== '" + target + "'", old)
+    new = G1.sub(lambda m: "__napiStripBuildMetadata(bindingPackageVersion) !== '" + target + "'", old)
     new = G2.sub(lambda m: "expected " + target + " but got", new)
     verify(old, new, target)
     with open(path, "wb") as f:
