@@ -1358,3 +1358,27 @@ async fn an_archived_agent_resume_that_defers_again_writes_no_request() {
     );
     assert!(r.b(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
 }
+
+/// The §6.3 re-check of a resume with no rendered event (C55) reads the same facts as the call at
+/// defer time: the screen gets the stored user turn that led to the call, and the turn number is
+/// the turn of the deferring run, not one more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_with_no_rendered_event_re_checks_with_the_stored_user_turn() {
+    let r = rig_or_skip!();
+    let calls = Arc::new(support::permissions::CallRecorder::default());
+    *r.policy.lock().expect("policy") = support::permissions::policy_with_calls(calls.clone());
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let at_defer = calls.calls().pop().expect("the call at defer time");
+    assert!(!at_defer.messages.latest_user.is_empty(), "control: the deferring run screens a user turn");
+    r.approve_with_event(thread, &d1).await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    let resumed = calls.calls().pop().expect("the call of the re-check");
+    assert_ne!(resumed.run.uuid(), at_defer.run.uuid(), "the re-check is a call of the resumed run");
+    assert_eq!(resumed.messages.latest_user, at_defer.messages.latest_user, "the screen reads the stored user turn");
+    assert_eq!(resumed.messages.first_user, at_defer.messages.first_user);
+    assert_eq!(resumed.turn, at_defer.turn, "the resume adds no user turn");
+}

@@ -83,15 +83,22 @@ struct TurnIds<'a> {
 
 /// The user context of a turn (spec §5.5, T15-7, T15-8). `first_user` is the first user message
 /// of the history that the model reads (the summary after a compaction), or `fallback` when the
-/// history has none. `turn` is 1 + the user messages of that history, without the summary: the
-/// user turn since the last compaction.
-fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, latest_user: String, tools: Arc<ToolTiers>) -> Arc<RunCtx> {
+/// history has none. `new_user` is the user message that the turn adds. With `Some`, `turn` is
+/// 1 + the user messages of that history, without the summary: the user turn since the last
+/// compaction. With `None` (a resume with no rendered event, C55) the turn adds no user message:
+/// the screen reads the last stored user message, and `turn` is the turn of that message, so the
+/// re-check of an approved call reads the same facts as the call at defer time (spec §6.3).
+fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, new_user: Option<String>, tools: Arc<ToolTiers>) -> Arc<RunCtx> {
+    let count = i64::try_from(turns.count).unwrap_or(i64::MAX - 1);
+    let (latest_user, turn) = match new_user {
+        Some(text) => (text, count + 1),
+        None => (turns.latest.unwrap_or_default(), count.max(1)),
+    };
     let messages = ScreenMessages {
         instructions: ids.agent.instructions.clone(),
         first_user: turns.first.unwrap_or_else(|| fallback.to_owned()),
         latest_user,
     };
-    let turn = i64::try_from(turns.count).unwrap_or(i64::MAX - 1) + 1;
     Arc::new(RunCtx::new(
         ids.agent.id.clone(),
         ids.principal,
@@ -173,7 +180,9 @@ impl AgentRunner for HelikonAgentRunner {
             defer: Arc::clone(&spec.defer),
         };
         let deferral = spec.defer.deferral_on();
-        let run_ctx = run_ctx(ids, turns, &spec.turn.events, spec.turn.events.clone(), tools);
+        // A resume with no rendered event adds no user message (C55).
+        let adds_user = spec.resume.is_none() || !spec.turn.events.is_empty();
+        let run_ctx = run_ctx(ids, turns, &spec.turn.events, adds_user.then(|| spec.turn.events.clone()), tools);
         let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, deferral);
         if self.content_capture {
             set_content(&span, INPUT_KEY, &spec.turn.events);
@@ -183,7 +192,7 @@ impl AgentRunner for HelikonAgentRunner {
             // holds the resolutions. With no rendered event it holds no user message (C55).
             Some(resume) => {
                 agent.tools = wrap_tools(std::mem::take(&mut agent.tools), resume.log);
-                let turn = (!spec.turn.events.is_empty()).then_some(spec.turn);
+                let turn = adds_user.then_some(spec.turn);
                 resume_input(&resume.resolutions, turn)
             }
             None => {
@@ -250,7 +259,7 @@ impl AgentRunner for HelikonAgentRunner {
             // A flush turn has no approver: it never defers (spec §6.3).
             defer: Arc::new(RunDeferGate::none()),
         };
-        let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, FLUSH_REQUEST.to_owned(), tools);
+        let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, Some(FLUSH_REQUEST.to_owned()), tools);
         let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
@@ -381,9 +390,10 @@ mod tests {
 
         let turns = UserTurns {
             first: Some("the summary".to_owned()),
+            latest: Some("the stored latest".to_owned()),
             count: 2,
         };
-        let ctx = run_ctx(ids(&calls), turns, "the fallback", "the latest".to_owned(), Arc::default());
+        let ctx = run_ctx(ids(&calls), turns.clone(), "the fallback", Some("the latest".to_owned()), Arc::default());
         assert_eq!(ctx.turn, 3, "the third user turn since the compaction");
         assert_eq!((&ctx.principal, &ctx.run, ctx.thread, &ctx.agent), (&principal, &run, thread, &agent.id));
         assert_eq!(ctx.messages.instructions, "the instructions");
@@ -391,9 +401,21 @@ mod tests {
         assert_eq!(ctx.messages.latest_user, "the latest");
         assert_eq!(ctx.next_call_index(), 1, "the context continues the counter of the spec");
 
-        let fresh = run_ctx(ids(&calls), UserTurns { first: None, count: 0 }, "the fallback", "the latest".to_owned(), Arc::default());
+        let fresh = run_ctx(
+            ids(&calls),
+            UserTurns { first: None, latest: None, count: 0 },
+            "the fallback",
+            Some("the latest".to_owned()),
+            Arc::default(),
+        );
         assert_eq!(fresh.turn, 1);
         assert_eq!(fresh.messages.first_user, "the fallback");
+
+        // C55: a resume with no rendered event adds no user turn. The screen reads the stored one.
+        let resumed = run_ctx(ids(&calls), turns, "", None, Arc::default());
+        assert_eq!(resumed.turn, 2, "the turn of the deferring run");
+        assert_eq!(resumed.messages.latest_user, "the stored latest");
+        assert_eq!(resumed.messages.first_user, "the summary");
     }
 
     fn event() -> SessionEvent {

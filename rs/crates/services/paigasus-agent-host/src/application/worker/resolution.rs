@@ -124,6 +124,28 @@ mod tests {
 
     use super::*;
 
+    /// The redaction rule: `{:?}` of a resume call holds no tool name, no args hash and no
+    /// approver PRN.
+    #[test]
+    fn the_debug_output_of_a_resume_call_holds_no_call_facts() {
+        let hash = ArgsHash::from_bytes([0xab; 32]);
+        let call = ResumeCall {
+            id: PendingCallId::from_uuid(Uuid::from_u128(1)),
+            deferral_id: DeferralId::parse("d1").expect("a deferral id"),
+            tool: "send_secret_mail".to_owned(),
+            args_hash: hash,
+            approver_prn: Some("prn:approver-7".to_owned()),
+            state: PendingToolCallState::Executing,
+            resolution: ResumeResolution::Approved,
+            outcome: ResolutionOutcome::Executed,
+        };
+        let text = format!("{call:?}");
+        assert!(text.contains("ResumeCall"), "{text}");
+        for secret in ["send_secret_mail", "prn:approver-7", &hash.to_hex(), "ArgsHash", "171"] {
+            assert!(!text.contains(secret), "{secret} is in {text}");
+        }
+    }
+
     fn thread(n: u128) -> ThreadId {
         ThreadId::from_uuid(Uuid::from_u128(n))
     }

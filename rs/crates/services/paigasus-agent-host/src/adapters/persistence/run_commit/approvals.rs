@@ -316,6 +316,23 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
         // Step 8: the marker. Every approved call of the turn is `executing` by this run before
         // the run starts (D4, C29).
         PlanVerdict::Resume(resume) => {
+            // A plan with no resolution for each row, in row order, is a defect of the planner.
+            // It takes the path of step 7: no marker, and no tool runs.
+            let row_ids: Vec<&DeferralId> = rows.iter().map(|r| &r.deferral_id).collect();
+            let plan_ids: Vec<&DeferralId> = resume.iter().map(|(d, _, _)| d).collect();
+            if !plan_fits_rows(&row_ids, &plan_ids) {
+                let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &[]).await.map_err(db_err)?;
+                tracing::error!(
+                    run = %run,
+                    inbox = %inbox.uuid(),
+                    thread = %thread,
+                    rows = rows.len(),
+                    resolutions = resume.len(),
+                    abandoned = counts.abandoned,
+                    "the resume plan does not give one resolution per row in row order; the thread is closed"
+                );
+                return Ok(Ending::Commit(ResolutionStep::Close { refused: Vec::new() }));
+            }
             apply_changes(txn, &plan.changes, req.run, now).await?;
             let calls = resume_calls(txn, &rows, &plan.changes, resume).await?;
             Ok(Ending::Commit(ResolutionStep::Resume { calls }))
@@ -356,6 +373,11 @@ async fn resume_calls(txn: &DatabaseTransaction, rows: &[LiveRow], changes: &[Ro
 
 /// The error of a plan whose resolutions are not in the order of the rows. It is a defect.
 const PLAN_ORDER: &str = "the resume plan does not follow the order of the rows";
+
+/// True when the plan gives exactly one resolution per row, in the order of the rows.
+fn plan_fits_rows(rows: &[&DeferralId], plan: &[&DeferralId]) -> bool {
+    rows == plan
+}
 
 /// Apply each change with the guarded update. A row count other than 1 is a defect: the caller
 /// rolls back, and the worker drops the claim.
@@ -400,5 +422,26 @@ fn log_stale_triggers(req: &ResolutionRequest<'_>, rows: &[LiveRow]) {
         if !rows.iter().any(|r| &r.deferral_id == deferral) {
             tracing::debug!(run = %req.run.uuid(), thread = %req.thread.uuid(), deferral_id = %deferral.as_str(), "a trigger names no live pending call row; it is stale");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::ids::DeferralId;
+
+    use super::plan_fits_rows;
+
+    fn d(s: &str) -> DeferralId {
+        DeferralId::parse(s).expect("a deferral id")
+    }
+
+    #[test]
+    fn a_plan_fits_only_one_resolution_per_row_in_row_order() {
+        let (a, b) = (d("d1"), d("d2"));
+        assert!(plan_fits_rows(&[&a, &b], &[&a, &b]));
+        assert!(!plan_fits_rows(&[&a, &b], &[&a]), "a row with no resolution");
+        assert!(!plan_fits_rows(&[&a], &[&a, &b]), "a resolution with no row");
+        assert!(!plan_fits_rows(&[&a, &b], &[&b, &a]), "the order of the rows");
+        assert!(!plan_fits_rows(&[&a, &b], &[]), "no resolution");
     }
 }
