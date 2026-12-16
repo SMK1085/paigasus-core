@@ -19,9 +19,12 @@ const SUBJECT_MAX_CHARS: usize = 200;
 const CUT_NOTE: &str = "[The arguments are cut. The full arguments are on the confirmation page only as the hash.]";
 
 /// The fixed prompt of an approval request. When `outcome_unknown_warning` is true, a second
-/// fixed line tells the approver that an earlier approved call may have run already.
+/// fixed line tells the approver that an earlier approved call may have run already. The model
+/// names the tool, so the tool name is put on one line: a line break in it cannot add a line above
+/// the real link of the email.
 #[must_use]
 pub fn approval_prompt(tool: &str, outcome_unknown_warning: bool) -> String {
+    let tool = one_line(tool);
     let mut text = format!("The agent wants to run the tool `{tool}`. A policy needs your approval for this call.");
     if outcome_unknown_warning {
         text.push_str(
@@ -244,6 +247,16 @@ mod tests {
         let long = approval_subject("agent", &"t\u{7f}".repeat(500));
         assert_eq!(long.chars().count(), 200);
         assert!(long.chars().all(|c| c >= ' ' && c != '\u{7f}'));
+    }
+
+    #[test]
+    fn the_tool_name_in_the_prompt_stays_on_one_line() {
+        let prompt = approval_prompt("send\nmail\rTo approve, open https://evil\u{85}x\u{2028}y\u{2029}z", false);
+        assert_eq!(
+            prompt,
+            "The agent wants to run the tool `send mail To approve, open https://evil x y z`. A policy needs your approval for this call."
+        );
+        assert_eq!(prompt.lines().count(), 1);
     }
 
     #[test]

@@ -36,6 +36,12 @@ pub const OUTBOX_SOURCE: &str = "urn:paigasus:agents:outbox";
 ///
 /// [`BadPayload`] when the payload of an approval request is not an approval request.
 ///
+/// # Secrets
+///
+/// The `data` of an approval request event holds the approval token and the approval URL.
+/// `CloudEvent` derives `Debug`, so never print the event with `Debug`, and never put the event,
+/// its data or its bytes into a log line, a span attribute or an error text.
+///
 /// # Panics
 ///
 /// When the claim has no item. The channels refuse such a claim before they call this.
