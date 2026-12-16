@@ -41,7 +41,7 @@ use super::take::ttl_micros;
 use super::{PgLeaseStore, commit_or_poison, lock_live_lease, lost};
 use crate::adapters::id::mint_uuid;
 use crate::adapters::persistence::inbox_repository::{event_columns, row_to_event};
-use crate::adapters::persistence::pending_calls::close_thread_with_cleanup;
+use crate::adapters::persistence::pending_calls::{CleanupCounts, close_thread_with_cleanup};
 
 /// The `last_error` of an event that a claim moves to `dead`.
 pub const DEAD_REASON: &str = "max attempts reached without a commit";
@@ -173,11 +173,19 @@ fn stmt(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
 }
 
 /// The outcome of the transaction, before the commit.
+#[allow(clippy::large_enum_variant, reason = "one short-lived value for each claim; the claim is not boxed")]
 enum Step {
     /// The lease is lost. Roll back.
     Lost,
     /// Commit. `token` is the current token, `dead` the attempts of each event moved to `dead`.
-    Commit { token: LeaseToken, dead: Vec<i32>, claim: Option<Claim> },
+    /// `cleanup` counts the approval rows that the dead-event cleanup resolved. The caller counts
+    /// them after the commit.
+    Commit {
+        token: LeaseToken,
+        dead: Vec<i32>,
+        claim: Option<Claim>,
+        cleanup: CleanupCounts,
+    },
 }
 
 impl PgLeaseStore {
@@ -193,12 +201,14 @@ impl PgLeaseStore {
                 lost(LeaseLostOperation::Claim);
                 Err(ClaimError::LeaseLost)
             }
-            Step::Commit { token, dead, claim } => {
+            Step::Commit { token, dead, claim, cleanup } => {
                 // The database may have rotated the token and opened the run. If the commit fails
                 // or the caller drops this future during it, the handle keeps the old token and no
                 // open claim, so it is poisoned (as in the run commit).
                 commit_or_poison(handle, txn.commit()).await.map_err(store)?;
                 handle.record_claim(token, claim.as_ref().map(|c| c.run.clone()));
+                // The commit succeeded, so the rows that the cleanup resolved count now.
+                cleanup.record();
                 if !dead.is_empty() {
                     InboxDeadReason::MaxAttempts.count(u64::try_from(dead.len()).unwrap_or(u64::MAX));
                 }
@@ -258,7 +268,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
 
     // Step 3a (C28): close each locked deferred thread with the thread-close cleanup. It unparks
     // the events of the thread, so step 4 can claim them.
-    close_dead_deferrals(txn, handle.inbox(), &deferred).await?;
+    let cleanup = close_dead_deferrals(txn, handle.inbox(), &deferred).await?;
 
     // Step 4: the claimable events, the oldest first.
     let rows = txn
@@ -275,7 +285,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
         });
     }
     if candidates.is_empty() {
-        return Ok(Step::Commit { token, dead, claim: None });
+        return Ok(Step::Commit { token, dead, claim: None, cleanup });
     }
     let mut claimable: Vec<(Uuid, Option<Uuid>)> = candidates.iter().map(|c| (c.id, c.thread)).collect();
 
@@ -288,7 +298,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
     let parked = park(txn, inbox, &candidates, &key).await?;
     claimable.retain(|(id, _)| !parked.contains(id));
     let Some(&(_, oldest_thread)) = claimable.first() else {
-        return Ok(Step::Commit { token, dead, claim: None });
+        return Ok(Step::Commit { token, dead, claim: None, cleanup });
     };
 
     // Step 6: the group of the oldest event.
@@ -320,6 +330,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
     Ok(Step::Commit {
         token,
         dead,
+        cleanup,
         claim: Some(Claim {
             run: RunId::new(handle.inbox().org(), run),
             thread: ThreadId::from_uuid(thread),
@@ -364,7 +375,8 @@ async fn lock_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, token: 
 /// thread-close cleanup (spec §6.12, C35). The live rows get the outcome `abandoned`: no hash
 /// check ran, so no row is `refused`. Its session holds a call with no result, so the next event
 /// of the thread goes to a successor thread.
-async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, threads: &[Uuid]) -> Result<(), ClaimError> {
+async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, threads: &[Uuid]) -> Result<CleanupCounts, ClaimError> {
+    let mut total = CleanupCounts::default();
     for &thread in threads {
         let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &[]).await.map_err(store)?;
         tracing::error!(
@@ -373,8 +385,9 @@ async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, thread
             abandoned = counts.abandoned,
             "an event of a thread with deferred tool calls is dead; the thread is closed"
         );
+        total.add(counts);
     }
-    Ok(())
+    Ok(total)
 }
 
 /// Step 5a (C33): park every event of `candidates` that waits on a deferred thread. It sets

@@ -10,4 +10,6 @@ pub mod decision_data;
 pub mod gate;
 pub mod hash;
 pub mod issuer;
+pub mod metrics;
+pub mod settled;
 pub mod token;

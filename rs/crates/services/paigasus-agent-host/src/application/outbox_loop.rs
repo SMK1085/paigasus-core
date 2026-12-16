@@ -56,6 +56,8 @@ use tokio::time::Instant;
 use tracing::Instrument as _;
 use uuid::Uuid;
 
+use crate::adapters::approvals::metrics::set_open_gauges;
+
 /// The settings of the dispatcher. `OutboxConfig` makes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutboxLoopSettings {
@@ -594,6 +596,7 @@ fn record_housekeeping(h: &Housekept) {
     for (kind, n) in &h.expired_by_kind {
         count_dead(*kind, *n);
     }
+    set_open_gauges(h.approvals_open, h.approvals_oldest_open_secs);
 }
 
 /// Counts `n` outbox deliveries of `kind` that went to dead, and sets the last-dead gauge to the
@@ -772,6 +775,8 @@ mod tests {
                 oldest_pending_secs: vec![(ChannelKind::Webhook, 0.0), (ChannelKind::Email, 0.0)],
                 dead: 0,
                 expired_by_kind: vec![],
+                approvals_open: 0,
+                approvals_oldest_open_secs: 0.0,
             }))
         }
     }
@@ -1086,6 +1091,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn housekeeping_sets_the_approval_gauges() {
+        let queue = FakeQueue::new(vec![]);
+        *queue.housekept.lock().unwrap() = Some(Housekept {
+            expired: 0,
+            deleted: 0,
+            oldest_pending_secs: vec![],
+            dead: 0,
+            expired_by_kind: vec![],
+            approvals_open: 2,
+            approvals_oldest_open_secs: 90.0,
+        });
+        let (_tx, rx) = watch::channel(());
+        let d = dispatcher(queue, None, None, false);
+        let recorder = DebuggingRecorder::new();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        d.run_pass(&rx).await;
+        let snapshot = recorder.snapshotter().snapshot().into_vec();
+        let gauge = |name: &str| snapshot.iter().find(|(key, _, _, _)| key.key().name() == name).map(|entry| &entry.3);
+        assert_eq!(gauge(names::AGENT_HOST_APPROVALS_OPEN), Some(&DebugValue::Gauge(2.0.into())));
+        assert_eq!(gauge(names::AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS), Some(&DebugValue::Gauge(90.0.into())));
+    }
+
+    #[tokio::test]
     async fn housekeeping_expiry_counts_as_dead() {
         let queue = FakeQueue::new(vec![]);
         *queue.housekept.lock().unwrap() = Some(Housekept {
@@ -1094,6 +1122,8 @@ mod tests {
             oldest_pending_secs: vec![(ChannelKind::Webhook, 12.0), (ChannelKind::Email, 0.0)],
             dead: 5,
             expired_by_kind: vec![(ChannelKind::Webhook, 2), (ChannelKind::Email, 1)],
+            approvals_open: 0,
+            approvals_oldest_open_secs: 0.0,
         });
         let (_tx, rx) = watch::channel(());
         let d = dispatcher(queue, None, None, false);
@@ -1307,6 +1337,8 @@ mod tests {
             oldest_pending_secs: vec![],
             dead: 0,
             expired_by_kind: vec![],
+            approvals_open: 0,
+            approvals_oldest_open_secs: 0.0,
         });
         // t = 61 s. The run at 120 s changes a full batch, so one more runs at 122 s.
         tokio::time::sleep(Duration::from_secs(62)).await;

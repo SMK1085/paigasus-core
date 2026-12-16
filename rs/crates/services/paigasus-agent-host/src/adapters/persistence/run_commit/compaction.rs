@@ -172,7 +172,8 @@ impl PgRunCommitter {
             }
             Write::Close => {
                 // A guard only: the fence above refuses a thread with an open deferral, so the
-                // cleanup finds no live row here. Every close goes through the one helper (C35).
+                // cleanup finds no live row here, so it resolves nothing and its counts are not
+                // recorded. Every close goes through the one helper (C35).
                 close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
                 Ok(0)
             }

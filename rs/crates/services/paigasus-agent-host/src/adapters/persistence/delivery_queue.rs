@@ -92,6 +92,7 @@ use paigasus_agent_host_core::ports::{RepositoryError, TzResolver};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
+use super::pending_calls::open_stats;
 use super::time::{from_micros, parse_time, to_micros};
 
 /// The most candidate heads that one claim reads.
@@ -804,12 +805,15 @@ impl DeliveryQueue for PgDeliveryQueue {
             .map(|(kind, n)| (kind, n + self.claim_expiries.slot(kind).swap(0, Ordering::Relaxed)))
             .filter(|(_, n)| *n > 0)
             .collect();
+        let (approvals_open, approvals_oldest_open_secs) = open_stats(&self.db).await.map_err(store)?;
         Ok(Housekept {
             expired,
             deleted,
             oldest_pending_secs,
             dead,
             expired_by_kind,
+            approvals_open,
+            approvals_oldest_open_secs,
         })
     }
 }

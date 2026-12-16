@@ -681,8 +681,9 @@ impl RunWorker {
         };
         let ends_a_row = matches!(record.class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
         match keeper.commit(record).await {
-            Ok(_) => {
-                count_run(class);
+            Ok(committed) => {
+                // An archived agent stops a deferred run: the run row says `stopped`, so the metric does.
+                count_run(if committed.agent_archived { "stopped" } else { class });
                 if ends_a_row {
                     self.breaker.record_completed();
                 }
@@ -979,7 +980,7 @@ mod tests {
     use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, RepositoryError};
     use paigasus_agent_host_core::render;
     use paigasus_agent_host_core::retry::RetryPolicy;
-    use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunClass, RunUsage, SessionRow, ThreadGuard, UNENCODABLE_PREFIX};
+    use paigasus_agent_host_core::run::{CommitError, Committed as StoredCommit, LeaseToken, RunClass, RunUsage, SessionRow, ThreadGuard, UNENCODABLE_PREFIX};
     use paigasus_observability::names;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
@@ -1899,6 +1900,34 @@ mod tests {
         assert_eq!(calls[0].redacted_args, json!({"key": "[REDACTED]"}));
         assert_eq!(commits[0].session, vec![row]);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 1);
+    }
+
+    /// An archived agent stops a deferred run: the run row says `stopped`, so the runs counter
+    /// does too, and `deferred` stays at 0.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_run_of_an_archived_agent_counts_as_stopped() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let row = tool_deferred_row("d1", json!({}));
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![row],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            committer: FakeCommitter::with_commit_results(vec![Ok(StoredCommit {
+                run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                done: Vec::new(),
+                agent_archived: true,
+            })]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let counts = Counters::take(&recorder);
+        assert_eq!(counts.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "stopped"))), 1);
+        assert_eq!(counts.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 0);
     }
 
     /// A deferred thread has an open deferral, so its commit starts no compaction. A completed run

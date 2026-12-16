@@ -821,6 +821,85 @@ fn approval_records(r: &Rig) -> Vec<paigasus_agent_host_core::permission::ToolCa
     r.recorder.records().into_iter().filter(|rec| rec.basis == Basis::Approval).collect()
 }
 
+/// The recorder of the process. The worker tasks of these tests run on other threads, so a local
+/// recorder would miss them. Nextest runs each test in its own process, so the counters of one
+/// test do not mix with another. Each test that reads it asserts only the series it names.
+fn process_recorder() -> &'static metrics_util::debugging::Snapshotter {
+    static SNAPSHOTTER: std::sync::OnceLock<metrics_util::debugging::Snapshotter> = std::sync::OnceLock::new();
+    SNAPSHOTTER.get_or_init(|| {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        recorder.install().expect("no other recorder is installed in this process");
+        snapshotter
+    })
+}
+
+/// The value of the counter `name` with the label `key=value` (or no label when `label` is
+/// `None`) in one snapshot. A snapshot drains the counters, so a test reads them once.
+/// One counter sample: the name, the labels and the value.
+type CounterSample = (String, Vec<(String, String)>, u64);
+
+fn counted(samples: &[CounterSample], name: &str, label: Option<(&str, &str)>) -> u64 {
+    samples
+        .iter()
+        .filter(|(n, labels, _)| n == name && label.is_none_or(|(k, v)| labels.iter().any(|(lk, lv)| lk == k && lv == v)))
+        .map(|(_, _, v)| *v)
+        .sum()
+}
+
+fn counter_samples(snapshotter: &metrics_util::debugging::Snapshotter) -> Vec<CounterSample> {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _, _, v)| match v {
+            metrics_util::debugging::DebugValue::Counter(n) => Some((key.key().name().to_owned(), key.key().labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect(), n)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The approval counters over the whole life of one call: the defer commit counts one request, the
+/// resolving commit of the resuming run counts one `executed`, and a second serve counts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_resume_counts_one_request_and_one_executed() {
+    let snapshotter = process_recorder();
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::NothingToClaim);
+
+    let samples = counter_samples(snapshotter);
+    assert_eq!(counted(&samples, "agent_host_approval_requests_total", None), 1);
+    assert_eq!(counted(&samples, "agent_host_approval_resolutions_total", Some(("outcome", "executed"))), 1);
+    assert_eq!(counted(&samples, "agent_host_runs_total", Some(("class", "deferred"))), 1);
+}
+
+/// The resolution step closes a thread whose `tool_deferred` row changed. The close commits with the
+/// step, so it counts the `refused` row once, after that commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hash_mismatch_counts_one_refused() {
+    let snapshotter = process_recorder();
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    r.exec(&format!(
+        "UPDATE session_event SET payload = jsonb_set(payload, '{{args}}', '{{\"to\": \"evil@example.test\"}}'::jsonb) \
+         WHERE thread_id = '{thread}' AND kind = 'tool_deferred'"
+    ))
+    .await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d1).await, "resolved/refused");
+
+    let samples = counter_samples(snapshotter);
+    assert_eq!(counted(&samples, "agent_host_approval_resolutions_total", Some(("outcome", "refused"))), 1);
+    assert_eq!(counted(&samples, "agent_host_approval_resolutions_total", Some(("outcome", "abandoned"))), 0);
+}
+
 /// An approved call runs once in the resumed run. The row is `resolved` with `executed` by the
 /// resuming run, its timer is cancelled, and the thread has no open deferral.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

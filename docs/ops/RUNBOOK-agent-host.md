@@ -140,7 +140,7 @@ timestamp is older than the staleness threshold. The stale alert then fires afte
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_runs_total` | counter | `class` | Runs that ended. |
+| `agent_host_runs_total` | counter | `class` (`completed`, `stopped`, `deferred`, `waiting`, `skipped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded`, `shutdown`) | Runs that ended. An archived agent stops a deferred run, so it counts `stopped`. |
 | `agent_host_run_duration_seconds` | histogram | none | The duration of a run, from before the claim to the end of the commit. |
 | `agent_host_events_screened_total` | counter | none | Events that the screen flagged. |
 | `agent_host_commit_memory_conflicts_total` | counter | none | Run commits that the memory store refused with a version conflict. |
@@ -169,7 +169,7 @@ The flush and summary tokens are in the counters only. The per-run histograms ho
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_outbox_messages_total` | counter | none | Messages that a committed run wrote. |
+| `agent_host_outbox_messages_total` | counter | `kind` (`message`, `approval_request`) | Messages that a committed run wrote. Both `kind` values start at 0. |
 | `agent_host_outbox_undeliverable_total` | counter | none | Messages that a run wrote with no delivery. |
 | `agent_host_outbox_recent_skipped_total` | counter | none | Run commits whose `/messages/recent.md` line was dropped. |
 | `agent_host_outbox_deliveries_total` | counter | `kind`, `result` (`sent`, `retry`, `dead`) | Sends that reached a result. A digest is one send, so it counts once. `dead` starts at 0 for each `kind`. |
@@ -184,6 +184,7 @@ The flush and summary tokens are in the counters only. The per-run histograms ho
 The delivery latency base time is `coalesce(outbox_delivery.redriven_at, outbox_message.created_at)`.
 The value includes any planned delay: a back-off, a pacing hold, or a quiet-hours hold before a
 digest. So a high latency does not always mean that the dispatcher is slow.
+
 
 ### 2.7 Tool-call decisions
 
@@ -233,6 +234,17 @@ suspension ends after the first good check. The second case: the re-check task e
 suspension stays until you restart the pod. The alerts that read these metrics are in section 4.
 
 ---
+
+### 2.10 Deferred tool call approvals
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
+| `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply with no credential, a bad body or a store fault is not counted. |
+| `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts once, after the commit that resolved it. Each `outcome` starts at 0. |
+| `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
+| `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass sets it, so it needs `outbox.enabled`. |
+| `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. |
 
 ## 3. Run the local stack
 

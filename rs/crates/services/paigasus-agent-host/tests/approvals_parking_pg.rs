@@ -224,7 +224,14 @@ async fn a_dead_event_on_a_deferred_thread_cleans_up() {
     ))
     .await;
 
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
     let claim = s.claim().await.expect("the unparked event is claimed");
+    assert_eq!(
+        support::lease::counter(&recorder, "agent_host_approval_resolutions_total", Some(("outcome", "abandoned"))),
+        2,
+        "the claim counts the abandoned rows after its commit"
+    );
 
     assert!(s.bool(&format!("SELECT status = 'dead' AS v FROM inbox_event WHERE id = '{OTHER_EVENT}'")).await);
     let thread = s.thread;

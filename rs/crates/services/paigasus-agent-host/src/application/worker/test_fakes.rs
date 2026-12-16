@@ -231,7 +231,7 @@ impl RunCommitter for FakeCommitter {
     async fn commit(&self, _h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
         let run = r.run.clone();
         let done = r.passed.clone();
-        let result = lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done }));
+        let result = lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done, agent_archived: false }));
         // A commit that succeeds applies the run memory, as the real commit does. A failed commit
         // applies nothing, but the attempt is still recorded.
         if let (Ok(_), Some(sink)) = (&result, &self.memory_sink) {

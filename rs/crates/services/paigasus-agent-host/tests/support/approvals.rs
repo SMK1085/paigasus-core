@@ -24,7 +24,7 @@ use paigasus_agent_host::config::{IamClientConfig, IamTlsConfig};
 use paigasus_agent_host_core::deferral::approval::DeferredCall;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
 use paigasus_agent_host_core::fault::NoFaults;
-use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, PrincipalId, ThreadId};
+use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::StoreError;
 use paigasus_agent_host_core::run::SessionRow;
@@ -99,6 +99,7 @@ pub fn open_row(n: u128) -> ApprovalRow {
         id: PendingCallId::from_uuid(Uuid::from_u128(0x1000 + n)),
         inbox: InboxId::new(ORG, Uuid::from_u128(0x2000 + n)),
         thread: ThreadId::from_uuid(Uuid::from_u128(0x3000 + n)),
+        run: RunId::new(ORG, Uuid::from_u128(0x4001)),
         deferral_id: DeferralId::parse(&format!("def-{n}")).unwrap(),
         call_id: CallId::parse(&format!("call_{n}")).unwrap(),
         tool: "send_mail".to_owned(),
@@ -110,6 +111,7 @@ pub fn open_row(n: u128) -> ApprovalRow {
         state: PendingToolCallState::Open,
         decision: None,
         expires_at: Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap(),
+        created_at: Timestamp::now(),
         decided_at: None,
         decided_by: None,
     }

@@ -13,7 +13,7 @@ use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, F
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, SqlErr, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
-use super::pending_calls::close_thread_with_cleanup;
+use super::pending_calls::{CleanupCounts, close_thread_with_cleanup};
 use super::time::from_micros;
 
 /// The name of the partial unique index on the name of an active agent.
@@ -365,13 +365,16 @@ impl AgentRegistry for PgAgentRegistry {
         // So the lock order is the thread row, the pending call rows, then the timer rows, as in
         // the run commit. The other order can deadlock with a run commit that closes the thread.
         let threads = tx.query_all_raw(stmt(DEFERRED_THREADS_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+        let mut cleanup = CleanupCounts::default();
         for t in threads {
             let thread: Uuid = t.try_get("", "id").map_err(store)?;
             let inbox: Uuid = t.try_get("", "inbox_id").map_err(store)?;
-            close_thread_with_cleanup(&tx, inbox, thread, &[]).await.map_err(store)?;
+            cleanup.add(close_thread_with_cleanup(&tx, inbox, thread, &[]).await.map_err(store)?);
         }
         tx.execute_raw(stmt(CANCEL_TIMERS_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         tx.commit().await.map_err(store)?;
+        // The archive committed, so the rows that the cleanup resolved count now.
+        cleanup.record();
         Ok(record)
     }
 

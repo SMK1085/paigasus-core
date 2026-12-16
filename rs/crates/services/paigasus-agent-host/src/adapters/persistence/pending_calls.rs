@@ -16,6 +16,8 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTran
 use uuid::Uuid;
 
 use super::timer_store::cancel_deferral_timers_in;
+use crate::adapters::approvals::metrics::count_resolutions;
+use crate::adapters::approvals::settled::RowLog;
 use crate::adapters::helikon::permissions::log_tool_name;
 use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource};
 
@@ -125,6 +127,21 @@ const UNPARK_SQL: &str = "UPDATE inbox_event SET not_before = now(), parked_on =
 pub struct CleanupCounts {
     pub abandoned: u64,
     pub refused: u64,
+}
+
+impl CleanupCounts {
+    /// Add the counts of another cleanup.
+    pub fn add(&mut self, other: Self) {
+        self.abandoned += other.abandoned;
+        self.refused += other.refused;
+    }
+
+    /// Count the rows in the resolutions counter. Call it only after the transaction of the
+    /// cleanup committed: a rolled-back cleanup resolved nothing.
+    pub fn record(self) {
+        count_resolutions(ResolutionOutcome::Refused, self.refused);
+        count_resolutions(ResolutionOutcome::Abandoned, self.abandoned);
+    }
 }
 
 /// The thread-close cleanup (spec §6.12, C35): close one thread and end its deferral, in the
@@ -254,12 +271,22 @@ pub(crate) async fn approvers(txn: &DatabaseTransaction, ids: &[PendingCallId]) 
 
 /// `$1` = id, `$2` = the expected state, `$3` = the outcome, `$4` = the run, `$5` = inbox,
 /// `$6` = thread. The resolving commit of a resuming run (spec §6.11): the guarded update of
-/// spec §6.2 to `resolved`.
+/// spec §6.2 to `resolved`. It returns the tool for the log line of the caller.
 const RESOLVE_ONE_SQL: &str = "UPDATE pending_tool_call SET state = 'resolved', outcome = $3, resolved_run_id = $4, resolved_at = now() \
-     WHERE id = $1 AND state = $2 AND inbox_id = $5 AND thread_id = $6";
+     WHERE id = $1 AND state = $2 AND inbox_id = $5 AND thread_id = $6 RETURNING tool";
 
 /// `$1` = thread, `$2` = inbox. The thread has no open deferral any more.
 const CLEAR_DEFERRAL_SQL: &str = "UPDATE thread SET open_deferral = false WHERE id = $1 AND inbox_id = $2";
+
+/// The result of [`resolve_calls`].
+#[derive(Debug, Default)]
+pub(crate) struct ResolveReport {
+    /// The rows whose guarded update changed no row. The caller rolls back when it is not empty.
+    pub stale: Vec<PendingCallId>,
+    /// The rows that reached `resolved`, with their outcome. The caller counts them after the
+    /// commit.
+    pub resolved: Vec<(RowLog, ResolutionOutcome)>,
+}
 
 /// The resolving step of the full commit of a resuming run (spec §6.11), in the transaction of
 /// the caller. The caller holds the lease row and the thread row.
@@ -267,12 +294,12 @@ const CLEAR_DEFERRAL_SQL: &str = "UPDATE thread SET open_deferral = false WHERE 
 /// In order: each row goes to `resolved` with its outcome through the guarded update, in id
 /// order (so the row locks are taken in id order); the expiry timers of the rows are cancelled
 /// through the timer store; `open_deferral` is cleared; the events parked on the thread are
-/// unparked. It returns the ids of the rows whose guarded update changed no row. The caller
-/// rolls back when that list is not empty.
-pub(crate) async fn resolve_calls(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, calls: &[paigasus_agent_host_core::run::ResolvedCall]) -> Result<Vec<PendingCallId>, DbErr> {
+/// unparked. The report lists the rows whose guarded update changed no row. The caller rolls back
+/// when that list is not empty. The caller counts `resolved` only after the commit.
+pub(crate) async fn resolve_calls(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, calls: &[paigasus_agent_host_core::run::ResolvedCall]) -> Result<ResolveReport, DbErr> {
     let mut sorted: Vec<_> = calls.iter().collect();
     sorted.sort_by_key(|c| c.id.uuid());
-    let mut stale = Vec::new();
+    let mut report = ResolveReport::default();
     for call in &sorted {
         let values = [
             call.id.uuid().into(),
@@ -282,18 +309,39 @@ pub(crate) async fn resolve_calls(txn: &DatabaseTransaction, inbox: Uuid, thread
             inbox.into(),
             thread.into(),
         ];
-        if txn.execute_raw(stmt(RESOLVE_ONE_SQL, values)).await?.rows_affected() != 1 {
-            stale.push(call.id);
+        match txn.query_one_raw(stmt(RESOLVE_ONE_SQL, values)).await? {
+            Some(row) => {
+                let tool: String = row.try_get("", "tool")?;
+                report.resolved.push((RowLog::new(call.id, call.deferral_id.clone(), &tool), call.outcome));
+            }
+            None => report.stale.push(call.id),
         }
     }
-    if !stale.is_empty() {
-        return Ok(stale);
+    if !report.stale.is_empty() {
+        return Ok(report);
     }
     let deferral_ids: Vec<String> = sorted.iter().map(|c| c.deferral_id.as_str().to_owned()).collect();
     cancel_deferral_timers_in(txn, inbox, &deferral_ids).await?;
     txn.execute_raw(stmt(CLEAR_DEFERRAL_SQL, [thread.into(), inbox.into()])).await?;
     unpark(txn, inbox, thread).await?;
-    Ok(stale)
+    Ok(report)
+}
+
+/// `$1` = nothing. The open rows and the age of the oldest one, by the database clock.
+const OPEN_STATS_SQL: &str = "SELECT count(*) AS n, COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)::float8 AS oldest_secs \
+     FROM pending_tool_call WHERE state = 'open'";
+
+/// The number of rows in the state `open` and the age in seconds of the oldest one (0 when none
+/// is open), by the database clock (spec §6.15). The partial index `pending_tool_call_open_age`
+/// serves it.
+pub async fn open_stats(db: &DatabaseConnection) -> Result<(u64, f64), DbErr> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, OPEN_STATS_SQL, []))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the open stats".to_owned()))?;
+    let n: i64 = row.try_get("", "n")?;
+    let oldest: f64 = row.try_get("", "oldest_secs")?;
+    Ok((u64::try_from(n).unwrap_or(0), oldest.max(0.0)))
 }
 
 fn stmt<const N: usize>(sql: &str, values: [Value; N]) -> Statement {

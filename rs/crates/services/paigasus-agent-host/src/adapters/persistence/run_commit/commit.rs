@@ -52,6 +52,7 @@ use uuid::Uuid;
 use super::approvals::{DeferFacts, GUARD_MISMATCH, defer_step};
 use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
 use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt, usage_values};
+use crate::adapters::approvals::settled::Settled;
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
 use crate::adapters::persistence::pending_calls::{close_thread_with_cleanup, resolve_calls};
@@ -106,7 +107,7 @@ pub(super) const NO_APPROVALS: &str = "a deferred run needs [approvals]";
 
 /// What the steps of one attempt wrote: the events that went to `done` with their attempts, the
 /// counts of the model messages and the counts of the approval requests.
-type StepsOut = (Vec<(Uuid, i32)>, OutboxCounts, OutboxCounts);
+type StepsOut = (Vec<(Uuid, i32)>, OutboxCounts, OutboxCounts, Settled);
 
 impl PgRunCommitter {
     /// Commit the end of a run in one fenced transaction (spec §6.8).
@@ -142,7 +143,7 @@ impl PgRunCommitter {
     /// One transaction: steps 1 to 7.
     async fn attempt(&self, h: &mut LeaseHandle, r: &RunRecord) -> Result<Committed, CommitError> {
         let txn = self.db.begin().await.map_err(db_err)?;
-        let (done, outbox, approvals) = match self.steps(&txn, h.inbox(), r).await {
+        let (done, outbox, approvals, settled) = match self.steps(&txn, h.inbox(), r).await {
             Ok(out) => out,
             Err(e) => {
                 let _ = txn.rollback().await;
@@ -171,7 +172,14 @@ impl PgRunCommitter {
             metrics::counter!(names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL).increment(outbox.undeliverable + approvals.undeliverable);
             metrics::counter!(names::AGENT_HOST_RUN_REPORTS_TOTAL, "report" => report_of(r)).increment(1);
         }
-        Ok(Committed { run: r.run.clone(), done: ids })
+        // The commit succeeded, so the counters and the log lines of the approval rows run now.
+        let archived = settled.archived;
+        settled.announce(r.run.uuid());
+        Ok(Committed {
+            run: r.run.clone(),
+            done: ids,
+            agent_archived: archived,
+        })
     }
 
     /// Steps 1 to 6 in the open transaction. It returns the events that went to `done`, with
@@ -210,6 +218,9 @@ impl PgRunCommitter {
         };
         let thread: Uuid = run_row.try_get("", "thread_id").map_err(db_err)?;
 
+        // What the approval rows settled in this transaction. The caller announces it after COMMIT.
+        let mut settled = Settled { archived, ..Settled::default() };
+
         // Steps 3 and 4.
         match &r.class {
             RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. } => {
@@ -225,24 +236,25 @@ impl PgRunCommitter {
                 // unparked (spec §6.11). It runs before the archive close and before step 5b, so
                 // a resumed run that defers again sets `open_deferral` again in step 5b.
                 if !r.resolved.is_empty() {
-                    let stale = resolve_calls(txn, inbox, thread, run, &r.resolved).await.map_err(db_err)?;
-                    if !stale.is_empty() {
-                        for id in &stale {
+                    let report = resolve_calls(txn, inbox, thread, run, &r.resolved).await.map_err(db_err)?;
+                    if !report.stale.is_empty() {
+                        for id in &report.stale {
                             tracing::error!(run_id = %run, pending_call = %id.uuid(), "a pending call row did not have the expected state at the resolving commit");
                         }
                         return Err(CommitError::Refused(GUARD_MISMATCH.to_string()));
                     }
+                    settled.resolved = report.resolved;
                 }
                 if archived {
                     tracing::warn!(run_id = %run, "a deferred run of an archived agent stops, and its thread closes");
-                    close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
+                    settled.cleanup.add(close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?);
                 }
             }
             RunClass::Deterministic { .. } => {
                 // The next claim then starts a fresh thread. The cleanup ends an open deferral of
                 // the thread too (C35): a resuming run that fills the context window ends here.
                 if r.close_thread {
-                    close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
+                    settled.cleanup.add(close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?);
                 }
             }
         }
@@ -270,9 +282,11 @@ impl PgRunCommitter {
                     thread: ThreadId::from_uuid(thread),
                     run: r.run.clone(),
                 };
-                defer_step(txn, issuer, &facts, calls)
+                let (counts, rows) = defer_step(txn, issuer, &facts, calls)
                     .instrument(tracing::info_span!("agent_host.approvals.defer", paigasus.approvals.call_count = calls.len()))
-                    .await?
+                    .await?;
+                settled.deferred = rows;
+                counts
             }
             _ => OutboxCounts::default(),
         };
@@ -286,11 +300,11 @@ impl PgRunCommitter {
                     .iter()
                     .map(|row| Ok((row.try_get::<Uuid>("", "id").map_err(db_err)?, row.try_get::<i32>("", "attempts").map_err(db_err)?)))
                     .collect::<Result<Vec<_>, CommitError>>()?;
-                Ok((done, outbox, approvals))
+                Ok((done, outbox, approvals, settled))
             }
             RunClass::Deterministic { error, retry, .. } => {
                 retry_events(txn, run, retry, error).await?;
-                Ok((Vec::new(), outbox, approvals))
+                Ok((Vec::new(), outbox, approvals, settled))
             }
         }
     }

@@ -442,6 +442,11 @@ pub struct Housekept {
     /// kind: the expiries of this pass and the claim-time expiries in between. A kind with no
     /// expiry is left out. The dispatcher counts these as `dead` deliveries.
     pub expired_by_kind: Vec<(ChannelKind, u64)>,
+    /// The approval rows in the state `open`.
+    pub approvals_open: u64,
+    /// The age in seconds of the oldest open approval row, by the database clock. It is 0 when no
+    /// row is open.
+    pub approvals_oldest_open_secs: f64,
 }
 
 #[cfg(test)]

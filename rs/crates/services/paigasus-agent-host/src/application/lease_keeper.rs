@@ -595,7 +595,11 @@ mod tests {
             if self.commit_lost {
                 return Err(CommitError::LeaseLost);
             }
-            Ok(Committed { run: r.run, done: Vec::new() })
+            Ok(Committed {
+                run: r.run,
+                done: Vec::new(),
+                agent_archived: false,
+            })
         }
 
         async fn screen_out(&self, handle: &mut LeaseHandle, s: ScreenOut) -> Result<ScreenResult, CommitError> {

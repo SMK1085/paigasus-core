@@ -21,11 +21,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
-use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, PrincipalId, ThreadId};
+use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::ports::StoreError;
 use uuid::Uuid;
 
+use crate::adapters::approvals::metrics::{ReplyResult, count_reply, record_wait};
 use crate::adapters::approvals::token::{MacFields, TokenKeys, parse, verify};
+use crate::adapters::helikon::permissions::log_tool_name;
 use crate::adapters::http::auth::authenticate;
 use crate::adapters::http::error::ApiError;
 use crate::adapters::iam::Iam;
@@ -62,6 +64,8 @@ pub struct ApprovalRow {
     pub id: PendingCallId,
     pub inbox: InboxId,
     pub thread: ThreadId,
+    /// The run that deferred the call. It is for the log line and the metrics only.
+    pub run: RunId,
     pub deferral_id: DeferralId,
     pub call_id: CallId,
     pub tool: String,
@@ -73,6 +77,8 @@ pub struct ApprovalRow {
     pub state: PendingToolCallState,
     pub decision: Option<Decision>,
     pub expires_at: Timestamp,
+    /// When the row was written. The wait histogram starts here.
+    pub created_at: Timestamp,
     pub decided_at: Option<Timestamp>,
     pub decided_by: Option<String>,
 }
@@ -83,6 +89,7 @@ impl std::fmt::Debug for ApprovalRow {
             .field("id", &self.id)
             .field("inbox", &self.inbox)
             .field("thread", &self.thread)
+            .field("run", &self.run)
             .field("deferral_id", &self.deferral_id)
             .field("call_id", &self.call_id)
             .field("tool", &self.tool)
@@ -94,6 +101,7 @@ impl std::fmt::Debug for ApprovalRow {
             .field("state", &self.state)
             .field("decision", &self.decision)
             .field("expires_at", &self.expires_at)
+            .field("created_at", &self.created_at)
             .field("decided_at", &self.decided_at)
             .field("decided_by", &self.decided_by)
             .finish()
@@ -248,6 +256,31 @@ impl ApprovalDesk {
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
     pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<ApprovalView, ReplyError> {
+        // The replies counter holds the six answers of spec 6.15. A refusal that no result names
+        // (no credential, IAM down, a bad body, a store fault) is not counted.
+        match self.decide_inner(bearer, token, decision).await {
+            Ok((view, result)) => {
+                count_reply(result);
+                Ok(view)
+            }
+            Err(e) => {
+                let result = match e {
+                    ReplyError::Closed => Some(ReplyResult::Closed),
+                    ReplyError::Expired => Some(ReplyResult::Expired),
+                    ReplyError::Forbidden => Some(ReplyResult::Forbidden),
+                    ReplyError::NotFound => Some(ReplyResult::NotFound),
+                    ReplyError::Unauthenticated | ReplyError::IamUnavailable | ReplyError::BadRequest | ReplyError::StoreUnavailable | ReplyError::Internal => None,
+                };
+                if let Some(result) = result {
+                    count_reply(result);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Steps 1 to 6, with the result label of a reply that the store answered.
+    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<(ApprovalView, ReplyResult), ReplyError> {
         let auth = self.authorize(bearer, token).await?;
         let decision = decision.ok_or(ReplyError::BadRequest)?;
         let id = auth.stored.row.id;
@@ -257,18 +290,25 @@ impl ApprovalDesk {
         })?;
         match result {
             DecideResult::Recorded(row) => {
+                // The store committed the decision. The wait is the time a person took.
+                if let Some(decided_at) = row.decided_at {
+                    let wait = decided_at.duration_since(row.created_at);
+                    record_wait(wait.as_secs_f64());
+                }
                 tracing::info!(
                     row = %row.id.uuid(),
                     deferral_id = row.deferral_id.as_str(),
+                    run = %row.run.uuid(),
+                    tool = log_tool_name(&row.tool),
                     decision = decision.as_str(),
                     "an approver recorded a decision on a deferred tool call"
                 );
-                Ok(ApprovalView::of(&row, &auth.stored.agent_name))
+                Ok((ApprovalView::of(&row, &auth.stored.agent_name), ReplyResult::Recorded))
             }
             DecideResult::Archived => Err(ReplyError::Closed),
             DecideResult::NotOpen { row, expired } => {
                 if row.decision == Some(decision) && row.decided_by.as_deref() == Some(auth.approver_prn.as_str()) {
-                    Ok(ApprovalView::of(&row, &auth.stored.agent_name))
+                    Ok((ApprovalView::of(&row, &auth.stored.agent_name), ReplyResult::Repeated))
                 } else if expired || row.state == PendingToolCallState::Expired {
                     Err(ReplyError::Expired)
                 } else {
@@ -330,6 +370,7 @@ mod tests {
             id: PendingCallId::from_uuid(Uuid::from_u128(7)),
             inbox: InboxId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
             thread: ThreadId::from_uuid(Uuid::from_u128(3)),
+            run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(8)),
             deferral_id: DeferralId::parse("def-1").unwrap(),
             call_id: CallId::parse("call_1").unwrap(),
             tool: "send_mail".into(),
@@ -341,6 +382,7 @@ mod tests {
             state: PendingToolCallState::Open,
             decision: None,
             expires_at: "2026-12-18T10:00:01Z".parse().unwrap(),
+            created_at: "2026-12-15T10:00:01Z".parse().unwrap(),
             decided_at: None,
             decided_by: None,
         }

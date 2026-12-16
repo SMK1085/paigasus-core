@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, SystemNonces};
+use paigasus_agent_host::adapters::approvals::metrics::prime_approval_metrics;
 use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::egress::SidecarSealer;
@@ -220,6 +221,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_compaction_metrics();
         prime_tool_decision_metrics();
         prime_outbox_metrics();
+        prime_approval_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
@@ -1019,7 +1021,7 @@ fn describe_agent_host_metrics() {
     // The worker run loop (SMA-790 spec §6.14).
     describe_counter!(
         names::AGENT_HOST_RUNS_TOTAL,
-        "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
+        "Runs that ended, labeled by class (completed, stopped, deferred, waiting, skipped, deterministic, transient, host_fault, screened, discarded or shutdown)."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_DURATION_SECONDS,
@@ -1035,6 +1037,21 @@ fn describe_agent_host_metrics() {
     describe_counter!(
         names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
         "Outbox messages that a committed run wrote, by kind (message or approval_request)."
+    );
+    describe_counter!(names::AGENT_HOST_APPROVAL_REQUESTS_TOTAL, "Deferred tool calls that a run commit wrote as approval requests.");
+    describe_counter!(
+        names::AGENT_HOST_APPROVAL_REPLIES_TOTAL,
+        "Replies to approval requests, labeled by result (recorded, repeated, closed, expired, forbidden or not_found)."
+    );
+    describe_counter!(
+        names::AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL,
+        "Approval rows that reached resolved, labeled by outcome (executed, denied, expired, superseded, outcome_unknown, refused or abandoned)."
+    );
+    describe_histogram!(names::AGENT_HOST_APPROVAL_WAIT_SECONDS, "Seconds from the creation of an approval request to the decision of a person.");
+    describe_gauge!(names::AGENT_HOST_APPROVALS_OPEN, "Approval rows in the state open. The outbox housekeeping pass sets it.");
+    describe_gauge!(
+        names::AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS,
+        "Age in seconds of the oldest open approval row. It is 0 when none is open."
     );
     describe_counter!(
         names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,

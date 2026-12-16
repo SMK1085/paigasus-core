@@ -261,6 +261,9 @@ pub struct GuardUpdate {
 pub struct Committed {
     pub run: RunId,
     pub done: Vec<EventId>,
+    /// The agent of the inbox is archived, so a deferred run ended as `stopped` and not as
+    /// `deferred`. It is `false` for every other run.
+    pub agent_archived: bool,
 }
 
 /// A commit failed.

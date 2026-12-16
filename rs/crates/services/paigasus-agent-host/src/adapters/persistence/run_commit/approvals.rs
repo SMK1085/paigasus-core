@@ -32,6 +32,7 @@ use uuid::Uuid;
 use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
 use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, sqlstate, stmt};
 use crate::adapters::approvals::hash::args_hash;
+use crate::adapters::approvals::settled::{RowLog, Settled};
 use crate::adapters::id::mint_uuid;
 use crate::adapters::persistence::lease_store::commit_or_poison;
 use crate::adapters::persistence::pending_calls::{apply_change, approvers, close_thread_with_cleanup, insert_pending_call, lock_live_rows};
@@ -63,8 +64,9 @@ pub(super) struct DeferFacts {
     pub run: RunId,
 }
 
-/// Step 5b. It returns the counts of the approval requests that it wrote.
-pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalIssuer, facts: &DeferFacts, calls: &[DeferredCall]) -> Result<OutboxCounts, CommitError> {
+/// Step 5b. It returns the counts of the approval requests that it wrote, and the identity of each
+/// new row for the log line that the caller writes after the commit.
+pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalIssuer, facts: &DeferFacts, calls: &[DeferredCall]) -> Result<(OutboxCounts, Vec<RowLog>), CommitError> {
     let inbox = facts.inbox.uuid();
     let thread = facts.thread.uuid();
     let now = db_now_in(txn).await.map_err(db_err)?;
@@ -135,7 +137,8 @@ pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalI
             })
         })
         .collect::<Result<Vec<_>, CommitError>>()?;
-    write_outbox(txn, inbox, thread, facts.run.uuid(), &writes).await
+    let counts = write_outbox(txn, inbox, thread, facts.run.uuid(), &writes).await?;
+    Ok((counts, issued.iter().map(|a| RowLog::new(a.row.id, a.row.deferral_id.clone(), &a.row.tool)).collect()))
 }
 
 /// A unique violation is a refusal. Every other error is a store error.
@@ -193,7 +196,8 @@ const NO_SESSION: &str = "the thread has live pending call rows, but step 0 foun
 
 /// What the transaction does at its end.
 enum Ending {
-    Commit(ResolutionStep),
+    /// The step and the effects on the approval rows. The caller announces them after COMMIT.
+    Commit(ResolutionStep, Settled),
     Rollback(ResolutionStep),
 }
 
@@ -242,8 +246,10 @@ impl PgRunCommitter {
                 txn.rollback().await.map_err(db_err)?;
                 Ok(step)
             }
-            Ok(Ending::Commit(step)) => {
+            Ok(Ending::Commit(step, settled)) => {
                 commit_or_poison(h, txn.commit()).await.map_err(|_| CommitError::OutcomeUnknown)?;
+                // The commit succeeded, so the counters and the log lines run now.
+                settled.announce(req.run.uuid());
                 Ok(step)
             }
             Err(e) => Err(abort(txn, e, RESOLVE_OPERATION).await),
@@ -277,7 +283,7 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
             return Ok(Ending::Rollback(ResolutionStep::NotDeferred));
         }
         finish_run(txn, req, token, RunStatus::Skipped).await?;
-        return Ok(Ending::Commit(ResolutionStep::Skipped));
+        return Ok(Ending::Commit(ResolutionStep::Skipped, Settled::default()));
     }
     let session = req.session.ok_or_else(|| CommitError::Store(NO_SESSION.to_owned()))?;
 
@@ -295,7 +301,11 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
                     .await
                     .map_err(db_err)?;
             }
-            Ok(Ending::Commit(ResolutionStep::Waited))
+            let settled = Settled {
+                moved: moved_logs(&rows, &plan.changes),
+                ..Settled::default()
+            };
+            Ok(Ending::Commit(ResolutionStep::Waited, settled))
         }
         // Step 7: the rows do not agree with the session. The thread-close cleanup resolves every
         // live row (`refused` for a hash mismatch, `abandoned` for the others), cancels their
@@ -311,7 +321,12 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
                 abandoned = counts.abandoned,
                 "the deferred tool calls do not agree with the session of the thread; the thread is closed"
             );
-            Ok(Ending::Commit(ResolutionStep::Close { refused }))
+            let settled = Settled {
+                mismatched: refused.iter().filter_map(|id| rows.iter().find(|r| r.id == *id)).map(row_log).collect(),
+                cleanup: counts,
+                ..Settled::default()
+            };
+            Ok(Ending::Commit(ResolutionStep::Close { refused }, settled))
         }
         // Step 8: the marker. Every approved call of the turn is `executing` by this run before
         // the run starts (D4, C29).
@@ -331,13 +346,31 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
                     abandoned = counts.abandoned,
                     "the resume plan does not give one resolution per row in row order; the thread is closed"
                 );
-                return Ok(Ending::Commit(ResolutionStep::Close { refused: Vec::new() }));
+                let settled = Settled {
+                    cleanup: counts,
+                    ..Settled::default()
+                };
+                return Ok(Ending::Commit(ResolutionStep::Close { refused: Vec::new() }, settled));
             }
             apply_changes(txn, &plan.changes, req.run, now).await?;
             let calls = resume_calls(txn, &rows, &plan.changes, resume).await?;
-            Ok(Ending::Commit(ResolutionStep::Resume { calls }))
+            let settled = Settled {
+                moved: moved_logs(&rows, &plan.changes),
+                ..Settled::default()
+            };
+            Ok(Ending::Commit(ResolutionStep::Resume { calls }, settled))
         }
     }
+}
+
+/// The identity of a live row for a log line.
+fn row_log(row: &LiveRow) -> RowLog {
+    RowLog::new(row.id, row.deferral_id.clone(), &row.tool)
+}
+
+/// The rows that the planned changes move, each with its new state.
+fn moved_logs(rows: &[LiveRow], changes: &[RowChange]) -> Vec<(RowLog, &'static str)> {
+    changes.iter().filter_map(|c| rows.iter().find(|r| r.id == c.id).map(|r| (row_log(r), c.to.state.as_str()))).collect()
 }
 
 /// The rows of the deferred turn after the marker, with their resolutions. The plan gives one

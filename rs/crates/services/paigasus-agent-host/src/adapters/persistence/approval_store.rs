@@ -9,7 +9,7 @@
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
-use paigasus_agent_host_core::ids::{CallId, DeferralId, EventId, InboxId, PendingCallId, PrincipalId, ThreadId};
+use paigasus_agent_host_core::ids::{CallId, DeferralId, EventId, InboxId, PendingCallId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::ports::{InsertOutcome, StoreError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, QueryResult, Statement, TransactionTrait};
 use uuid::Uuid;
@@ -24,9 +24,10 @@ use crate::application::approvals::{ApprovalRow, ApprovalStore, DecideResult, St
 /// Times cross the boundary as epoch microseconds.
 macro_rules! row_columns {
     () => {
-        "p.id, p.inbox_id, i.org_id, p.thread_id, p.deferral_id, p.call_id, p.tool, p.prompt, p.display_args, \
+        "p.id, p.inbox_id, i.org_id, p.thread_id, p.run_id, p.deferral_id, p.call_id, p.tool, p.prompt, p.display_args, \
          p.display_truncated, p.args_hash, p.token_nonce, p.state, p.decision, p.decided_by, \
          (EXTRACT(EPOCH FROM p.expires_at) * 1000000)::bigint AS expires_us, \
+         (EXTRACT(EPOCH FROM p.created_at) * 1000000)::bigint AS created_us, \
          (EXTRACT(EPOCH FROM p.decided_at) * 1000000)::bigint AS decided_us"
     };
 }
@@ -77,6 +78,7 @@ fn to_row(r: &QueryResult) -> Result<ApprovalRow, StoreError> {
         id: PendingCallId::from_uuid(get(r, "id")?),
         inbox: InboxId::new(org, get(r, "inbox_id")?),
         thread: ThreadId::from_uuid(get(r, "thread_id")?),
+        run: RunId::new(org, get(r, "run_id")?),
         deferral_id: DeferralId::parse(&get::<String>(r, "deferral_id")?).map_err(store_err)?,
         call_id: CallId::parse(&get::<String>(r, "call_id")?).map_err(store_err)?,
         tool: get(r, "tool")?,
@@ -88,6 +90,7 @@ fn to_row(r: &QueryResult) -> Result<ApprovalRow, StoreError> {
         state: PendingToolCallState::parse(&state).ok_or_else(|| StoreError(format!("unknown pending call state {state:?}")))?,
         decision: decision.map(|d| Decision::parse(&d).ok_or_else(|| StoreError(format!("unknown decision {d:?}")))).transpose()?,
         expires_at: from_micros(get(r, "expires_us")?)?,
+        created_at: from_micros(get(r, "created_us")?)?,
         decided_at: decided_us.map(from_micros).transpose()?,
         decided_by: get(r, "decided_by")?,
     })
