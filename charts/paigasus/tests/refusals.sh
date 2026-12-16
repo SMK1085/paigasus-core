@@ -486,6 +486,8 @@ expect_fail "agentHost R9 not integral" "$R9" "${AH[@]}" "${AHG[@]}" --set agent
 expect_fail "agentHost R9 zero" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=0
 expect_fail "agentHost R9 above 65535" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=65536
 expect_fail "agentHost R9 the http port" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=8086
+expect_fail "agentHost R9 the metrics port" "$R9" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\nmetrics.addr = \"0.0.0.0:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort next to another metrics port" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\nmetrics.addr = \"0.0.0.0:9097\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 no grpc_addr" "$R10" "${AH[@]}" --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 another port" "$R10" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9097
 expect_fail "agentHost R10 grpc_addr only inside a table" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="[iam]\ngrpc_addr = \"0.0.0.0:9096\"\n"' --set agentHost.grpcPort=9096

@@ -232,6 +232,11 @@ is true.
 {{- if not (and (has $gk (list "int" "int64" "float64")) (eq (float64 $g.v) (floor (float64 $g.v))) (ge (float64 $g.v) 1.0) (le (float64 $g.v) 65535.0) (ne (int $g.v) 8086)) -}}
 {{- fail (printf "agentHost.grpcPort must be an integer from 1 to 65535 and not 8086 (the http port), got %s %v" $gk $g.v) -}}
 {{- end -}}
+{{- /* R9, metrics port. The host refuses a grpc_addr on the port of metrics.addr at boot, so the render refuses it first. */ -}}
+{{- $mw := dict -}}{{- include "paigasus.agentHostWalk" (list $mw $cfg (list "metrics" "addr") "") -}}
+{{- if and (kindIs "string" $mw.v) (hasSuffix (printf ":%d" (int $g.v)) $mw.v) -}}
+{{- fail (printf "agentHost.grpcPort must be an integer from 1 to 65535 and not 8086 (the http port), and not the port of metrics.addr; got %d, and agentHost.configToml sets metrics.addr = %q" (int $g.v) $mw.v) -}}
+{{- end -}}
 {{- /* R10 (SMA-795). The agent host opens the listener from configToml, so the port must agree. */ -}}
 {{- $port := int $g.v -}}
 {{- $ga := dig "grpc_addr" "" $cfg -}}

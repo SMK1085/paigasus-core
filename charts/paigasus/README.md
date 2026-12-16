@@ -465,7 +465,7 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   default send timeout is 30 s.
 - R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label
   (at most 56 characters); or two entries have one `name`. The `name` `gateway` is reserved.
-- R9. `grpcPort` is set, and it is not an integer from 1 to 65535, or it is 8086 (the http port).
+- R9. `grpcPort` is set, and it is not an integer from 1 to 65535, or it is 8086 (the http port), or it equals the port of `metrics.addr` in `configToml`.
 - R10. `grpcPort` is set, and `configToml` has no string `grpc_addr` that ends in `:<grpcPort>`.
 
 R1 to R10 apply only when `agentHost.enabled` is true.
