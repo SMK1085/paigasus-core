@@ -467,6 +467,10 @@ pub const IAM_TOOL_POLICY_RECOMPILE_RESULTS_TOTAL: &str = "iam_tool_policy_recom
 ///   `jwks` is at 2 does not imply two backends.
 /// - Set independently by every replica — aggregate `max by (job, role)`, never `sum`.
 pub const IAM_REDIS_BREAKER_STATE: &str = "iam_redis_breaker_state";
+/// `1` when IAM's gRPC health for the service `""` is `SERVING`, `0` when it is `NOT_SERVING`
+/// (SMA-937). `0` before the migration, `1` at `BootSlot::install`. Per-replica: aggregate
+/// `min` or `max by (job)`, never `sum`.
+pub const IAM_GRPC_HEALTH_SERVING: &str = "iam_grpc_health_serving";
 /// One increment per circuit-breaker state transition; `to` = `closed` | `half_open` | `open`.
 ///
 /// NOT redundant with [`IAM_REDIS_BREAKER_STATE`]. The open window is 2 s while scrapes are
@@ -879,6 +883,7 @@ pub const ALL: &[&str] = &[
     IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
     IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
     IAM_REDIS_BREAKER_STATE,
+    IAM_GRPC_HEALTH_SERVING,
     IAM_REDIS_BREAKER_TRANSITIONS_TOTAL,
     IAM_AUDIT_RECORDS_TOTAL,
     IAM_DENIAL_AUDITS_DROPPED_TOTAL,
@@ -1152,6 +1157,11 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MCP_STREAMS_OPEN), "the MCP open-streams gauge is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_TOOLS_HIDDEN_TOTAL), "the MCP hidden-tools counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MCP_TOOL_EXPORTS_TOTAL), "the MCP tool-export counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_iam_grpc_health_family_is_registered() {
+        assert!(ALL.contains(&IAM_GRPC_HEALTH_SERVING), "{IAM_GRPC_HEALTH_SERVING} is missing from ALL");
     }
 
     #[test]
