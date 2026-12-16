@@ -1683,13 +1683,18 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
-   point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves `ApprovalService`
-   only when `[approvals]` is on. Until then, open the page with a well-formed test token:
-   `/gateway/approvals/v1.` followed by 43 `A`, a `.`, and 43 `A` again. The page must show
-   `Approvals are not available in this deployment.` This text shows that the page reaches the
-   host over gRPC. Another error means that the page cannot reach the host. Fix that before step
-   4. Without the page, each approval link opens a missing page, and the deferred call waits for
-   the full `approvals.ttl_secs`.
+   point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
+   `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold
+   `PAIGASUS_AGENTS_GRPC_URL`, and the value must point at the agent host gRPC Service. The chart
+   renders `http://<release>-agent-host:<grpcPort>` (the Service name and `agentHost.grpcPort`).
+   For example, run `kubectl exec <console pod> -- printenv PAIGASUS_AGENTS_GRPC_URL`. Until
+   `[approvals]` is on, open the page with a well-formed test token: `/gateway/approvals/v1.`
+   followed by 43 `A`, a `.`, and 43 `A` again. The page must show `Approvals are not available
+   in this deployment.` The same text also shows when the URL is unset, and when the URL points at
+   another gRPC server. So the text alone does not prove that the page reaches the host. The env
+   check is the proof of reach. Another error means that the page cannot reach the host. Fix that
+   before step 4. Without the page, each approval link opens a missing page, and the deferred
+   call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
    Roll every replica. From then on a Defer pauses the run.
 
