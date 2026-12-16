@@ -168,6 +168,8 @@ describe('COPY', () => {
     expect(COPY.expired).toBe('This request expired. The agent did not run the tool.');
     expect(COPY.closed).toBe('This request is closed. The agent did not run the tool.');
     expect(COPY.closedNoRecord).toBe('This request is closed. It cannot be decided now.');
+    expect(COPY.approvedNoTime).toBe('This request was approved.');
+    expect(COPY.deniedNoTime).toBe('This request was denied.');
     expect(COPY.recordedApprove).toBe('You approved this request. The agent continues the run.');
     expect(COPY.recordedDeny).toBe('You denied this request. The agent does not run the tool.');
     expect(COPY.relogin).toBe('Your session ended. Sign in again to decide.');

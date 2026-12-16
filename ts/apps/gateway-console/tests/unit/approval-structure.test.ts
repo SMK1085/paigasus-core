@@ -36,7 +36,29 @@ function violationsOf(file: string, text: string): string[] {
   return out;
 }
 
+// A page or layout that does not await connection() is prerendered at build time, when the runtime
+// config does not exist. Only a call counts: an import alone does not.
+function callsConnection(text: string): boolean {
+  const source = ts.createSourceFile('x.tsx', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'connection') found = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
 describe('app/(approval) structure', () => {
+  it.each(['layout.tsx', 'approvals/[token]/page.tsx'])('%s calls connection()', (file) => {
+    expect(callsConnection(readFileSync(path.join(GROUP_DIR, file), 'utf8'))).toBe(true);
+  });
+
+  it('the connection() check fails on a source with no call, or with an import only', () => {
+    expect(callsConnection(`import { connection } from 'next/server';\nexport default async function P() { return null; }`)).toBe(false);
+    expect(callsConnection(`export default async function P() { await connection(); return null; }`)).toBe(true);
+  });
+
   it('has source files to check', () => {
     expect(sourceFiles(GROUP_DIR).length).toBeGreaterThanOrEqual(5);
   });

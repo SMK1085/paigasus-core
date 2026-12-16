@@ -44,6 +44,9 @@ export const COPY = {
   closedNoRecord: 'This request is closed. It cannot be decided now.',
   approvedAt: (decidedAt: string): string => `This request was approved at ${decidedAt}.`,
   deniedAt: (decidedAt: string): string => `This request was denied at ${decidedAt}.`,
+  // A decision whose time cannot be read. The text makes no claim about the run.
+  approvedNoTime: 'This request was approved.',
+  deniedNoTime: 'This request was denied.',
   recordedApprove: 'You approved this request. The agent continues the run.',
   recordedDeny: 'You denied this request. The agent does not run the tool.',
   relogin: 'Your session ended. Sign in again to decide.',

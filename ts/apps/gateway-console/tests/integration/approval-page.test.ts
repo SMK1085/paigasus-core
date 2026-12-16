@@ -178,13 +178,17 @@ describe('ApprovalPage', () => {
     expect(html).not.toContain('approval-decision');
   });
 
-  it('a decided row with no readable time shows the recorded text with no time', async () => {
-    agents.setHandlers({ getApproval: () => approval({ state: ApprovalState.DECIDED, decision: ApprovalDecisionKind.APPROVE }) });
+  it.each([
+    ['approve', ApprovalDecisionKind.APPROVE, COPY.approvedNoTime],
+    ['deny', ApprovalDecisionKind.DENY, COPY.deniedNoTime],
+  ])('a decided %s row with no readable time shows the neutral text', async (_name, decision, copy) => {
+    agents.setHandlers({ getApproval: () => approval({ state: ApprovalState.DECIDED, decision }) });
 
     const html = await renderPage();
 
-    expect(html).toContain(COPY.recordedApprove);
+    expect(html).toContain(copy);
     expect(html).not.toContain('null');
+    expect(html).not.toContain('The agent');
   });
 
   it('an unreachable agent host shows the unavailable text', async () => {

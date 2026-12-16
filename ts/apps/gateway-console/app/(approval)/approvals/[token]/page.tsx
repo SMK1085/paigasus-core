@@ -39,10 +39,10 @@ function Failure({ failure, correlationId, token }: { failure: FailureKind; corr
   );
 }
 
-// A decision whose time cannot be read has no time to show, so it shows the recorded-decision text.
+// A decision whose time cannot be read has no time to show, so it shows a neutral text.
 function decidedText(approval: ApprovalView): string {
-  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.recordedApprove : COPY.approvedAt(approval.decidedAt);
-  return approval.decidedAt === null ? COPY.recordedDeny : COPY.deniedAt(approval.decidedAt);
+  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.approvedNoTime : COPY.approvedAt(approval.decidedAt);
+  return approval.decidedAt === null ? COPY.deniedNoTime : COPY.deniedAt(approval.decidedAt);
 }
 
 export default async function ApprovalPage({ params }: { params: Promise<{ token: string }> }): Promise<ReactElement> {
