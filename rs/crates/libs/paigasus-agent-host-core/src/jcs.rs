@@ -142,7 +142,7 @@ fn write_number(x: f64, out: &mut String) {
 /// digit string, and that string also reads back as `x`, this returns the lower string.
 fn even_on_a_tie(x: f64, digits: String, exp: i32) -> String {
     let last = digits.as_bytes()[digits.len() - 1];
-    if (last - b'0') % 2 == 0 {
+    if (last - b'0').is_multiple_of(2) {
         return digits;
     }
     // An odd digit is at least 1, so the decrement does not borrow.
@@ -209,16 +209,19 @@ mod tests {
     /// are equally close to the value, the even final digit wins.
     #[test]
     fn an_exact_tie_takes_the_even_digit() {
+        // The values are exact in `f64`. The text form keeps clippy's float-precision lint quiet.
+        let exact = |text: &str| text.parse::<f64>().expect("a number");
         let table = [
             // The RFC 8785 Appendix B vector: the value is exactly 1424953923781206.25.
             (f64::from_bits(0x4314_3ff3_c1cb_0959), "1424953923781206.2"),
-            (1_234_567_890_123_456.25, "1234567890123456.2"),
+            (exact("1234567890123456.25"), "1234567890123456.2"),
             // 2^50 + 0.25: the tie of `.2` and `.3`.
-            (1_125_899_906_842_624.25, "1125899906842624.2"),
+            (exact("1125899906842624.25"), "1125899906842624.2"),
             // A tie whose even digit is the upper one stays as it is.
-            (1_424_953_923_781_206.75, "1424953923781206.8"),
-            (-1_424_953_923_781_206.25, "-1424953923781206.2"),
+            (exact("1424953923781206.75"), "1424953923781206.8"),
+            (exact("-1424953923781206.25"), "-1424953923781206.2"),
         ];
+        assert_eq!(table[0].0, exact("1424953923781206.25"), "the RFC vector is exactly .25");
         for (x, expected) in table {
             let text = to_jcs(&Value::from(x));
             assert_eq!(text, expected, "bits {:#x}", x.to_bits());
