@@ -19,8 +19,9 @@ not (SMA-685). So five classes of site are owned by nobody:
   development-only metadata that uv strips from the built wheel
 - `rs/Cargo.lock` and `py/uv.lock`
 - `rs/crates/bindings/paigasus-node-bindings/index.js`, whose 27 committed guards (26 native,
-  1 WASI) each carry the version twice: `bindingPackageVersion !== '<v>'` and
-  `expected <v> but got`
+  1 WASI) each carry the version twice: `__napiStripBuildMetadata(bindingPackageVersion) !== '<v>'`
+  and `expected <v> but got`. `@napi-rs/cli` 3.12.0 added the strip call. The gate reads only
+  that form, so glue from an older generator fails E1 on purpose
 
 Since SMA-765, `py/packages/paigasus-kernel/moon.yml` runs `uv run --isolated`. Measured: after
 a version bump in a member pyproject.toml, `uv sync` rewrote `py/uv.lock` and
