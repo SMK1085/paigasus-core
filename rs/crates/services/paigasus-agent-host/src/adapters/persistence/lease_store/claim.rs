@@ -8,10 +8,20 @@
 //! thread with a dead event (C28), and parks the events that wait on a deferred thread (C33).
 //!
 //! Lock order: the lease row, then the deferred threads of the dead events (`FOR NO KEY UPDATE`,
-//! in id order), then their pending call rows, their expiry timers and their parked events (the
-//! thread-close cleanup), then the events that the claim parks or marks. The archive of an agent
-//! locks the agent row, then the deferred threads in id order, then the same rows after them. It
-//! takes no lease. So the two cannot wait on each other in a cycle.
+//! in id order), then the dead events, then the pending call rows, the expiry timers and the
+//! parked events of those threads (the thread-close cleanup), then the events that the claim
+//! parks or marks. The claim locks no thread row after it locks an event row. Its other thread
+//! references (the run insert, the thread of a marked event) take only `FOR KEY SHARE`, which
+//! `FOR NO KEY UPDATE` does not block.
+//!
+//! The archive of an agent locks the agent row, then its deferred threads in id order, then their
+//! rows, timers and parked events. It takes no lease, and the claim never locks an agent row. So
+//! the claim and the archive cannot wait on each other in a cycle. The run commit and compaction
+//! hold the lease, so they never run during a claim of the same inbox. The reply endpoint locks
+//! one pending call row and then inserts an event, which takes only `FOR KEY SHARE` on the thread.
+//! The step that finds the dead events of a deferred thread reads them first with no lock (step
+//! 3), locks their threads, and only then moves the events to `dead`. The lease keeps that set of
+//! events stable between the read and the update.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -54,13 +64,24 @@ macro_rules! free {
     };
 }
 
+/// The exhausted events (§8.4.1) on the alias `e`, with `$1` = inbox, `$2` = token and `$3` = max
+/// attempts.
+macro_rules! exhausted {
+    () => {
+        concat!("e.inbox_id = $1 AND e.status = 'pending' AND e.not_before <= now() AND e.attempts >= $3 AND ", free!())
+    };
+}
+
+/// `$1` = inbox, `$2` = token, `$3` = max attempts. The events that `DEAD_SQL` moves, read with no
+/// lock, so that the claim can lock their deferred threads first (C28).
+const EXHAUSTED_SQL: &str = concat!("SELECT e.id, e.thread_id FROM inbox_event e WHERE ", exhausted!());
+
 /// `$1` = inbox, `$2` = token, `$3` = max attempts, `$4` = `DEAD_REASON` (§8.4.1). The error of
 /// the last failure stays; `DEAD_REASON` fills only an empty `last_error` (SMA-790 §6.9).
 const DEAD_SQL: &str = concat!(
-    "UPDATE inbox_event e SET status = 'dead', last_error = COALESCE(e.last_error, $4) \
-     WHERE e.inbox_id = $1 AND e.status = 'pending' AND e.not_before <= now() AND e.attempts >= $3 AND ",
-    free!(),
-    " RETURNING e.id, e.attempts, e.thread_id"
+    "UPDATE inbox_event e SET status = 'dead', last_error = COALESCE(e.last_error, $4) WHERE ",
+    exhausted!(),
+    " RETURNING e.attempts"
 );
 
 /// `$1` = inbox, `$2` = threads. The threads with an open deferral among `$2`, locked in id order
@@ -135,8 +156,10 @@ const INSERT_RUN_SQL: &str = "INSERT INTO run (id, inbox_id, thread_id, lease_to
 const INSERT_RUN_EVENT_SQL: &str = "INSERT INTO run_event (run_id, event_id) SELECT $1, unnest($2::uuid[])";
 
 /// `$1` = run, `$2` = thread, `$3` = inbox, `$4` = the claimed events. The events stay `pending`.
+/// A claimed event is not parked any more: an unpark of its old thread must not cancel the
+/// back-off of its run, and must not wait on its row lock.
 const MARK_SQL: &str = concat!(
-    "UPDATE inbox_event SET claimed_run_id = $1, thread_id = $2, attempts = attempts + 1 \
+    "UPDATE inbox_event SET claimed_run_id = $1, thread_id = $2, attempts = attempts + 1, parked_on = NULL \
      WHERE inbox_id = $3 AND id = ANY($4) RETURNING ",
     event_columns!()
 );
@@ -221,22 +244,21 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
         return Ok(Step::Lost);
     }
 
-    // Step 3: move exhausted events to `dead`.
+    // Step 3: move exhausted events to `dead`. First lock the deferred threads of those events
+    // (C28), then lock the events: the archive locks a thread before the events parked on it.
     let max_attempts = i64::from(cfg.max_attempts);
-    let rows = txn
+    let deferred = lock_dead_deferrals(txn, handle.inbox(), token, max_attempts).await?;
+    let dead = txn
         .query_all_raw(stmt(DEAD_SQL, [inbox.into(), token.0.into(), max_attempts.into(), DEAD_REASON.into()]))
         .await
-        .map_err(store)?;
-    let mut dead = Vec::with_capacity(rows.len());
-    let mut dead_events: Vec<(Uuid, Option<Uuid>)> = Vec::with_capacity(rows.len());
-    for row in rows {
-        dead.push(row.try_get::<i32>("", "attempts").map_err(store)?);
-        dead_events.push((row.try_get("", "id").map_err(store)?, row.try_get("", "thread_id").map_err(store)?));
-    }
+        .map_err(store)?
+        .iter()
+        .map(|row| row.try_get::<i32>("", "attempts").map_err(store))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    // Step 3a (C28): a dead event of a thread with an open deferral closes that thread with the
-    // thread-close cleanup. It unparks the events of the thread, so step 4 can claim them.
-    close_dead_deferrals(txn, handle.inbox(), &dead_events).await?;
+    // Step 3a (C28): close each locked deferred thread with the thread-close cleanup. It unparks
+    // the events of the thread, so step 4 can claim them.
+    close_dead_deferrals(txn, handle.inbox(), &deferred).await?;
 
     // Step 4: the claimable events, the oldest first.
     let rows = txn
@@ -317,19 +339,33 @@ struct Candidate {
     timer_deferral: Option<String>,
 }
 
-/// Step 3a (C28): close each deferred thread that a dead event resolves to, with the thread-close
-/// cleanup (spec §6.12, C35). The live rows get the outcome `abandoned`: no hash check ran, so no
-/// row is `refused`. Its session holds a call with no result, so the next event of the thread
-/// goes to a successor thread.
-async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, dead_events: &[(Uuid, Option<Uuid>)]) -> Result<(), ClaimError> {
-    let resolved = resolve(txn, inbox, dead_events).await?;
+/// Step 3 (C28): the deferred threads that the exhausted events resolve to, locked in id order
+/// before `DEAD_SQL` locks the events. The lease keeps the set of exhausted events the same until
+/// `DEAD_SQL` runs: only a claim or a run commit of this inbox changes `attempts` or `status`.
+async fn lock_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToken, max_attempts: i64) -> Result<Vec<Uuid>, ClaimError> {
+    let rows = txn
+        .query_all_raw(stmt(EXHAUSTED_SQL, [inbox.uuid().into(), token.0.into(), max_attempts.into()]))
+        .await
+        .map_err(store)?;
+    let mut exhausted: Vec<(Uuid, Option<Uuid>)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        exhausted.push((row.try_get("", "id").map_err(store)?, row.try_get("", "thread_id").map_err(store)?));
+    }
+    let resolved = resolve(txn, inbox, &exhausted).await?;
     let threads: Vec<Uuid> = resolved.values().filter_map(|t| *t).collect::<BTreeSet<_>>().into_iter().collect();
     if threads.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let rows = txn.query_all_raw(stmt(LOCK_DEFERRED_SQL, [inbox.uuid().into(), threads.into()])).await.map_err(store)?;
-    for row in rows {
-        let thread: Uuid = row.try_get("", "id").map_err(store)?;
+    rows.iter().map(|row| row.try_get("", "id").map_err(store)).collect()
+}
+
+/// Step 3a (C28): close each deferred thread of `threads` (a dead event resolves to it) with the
+/// thread-close cleanup (spec §6.12, C35). The live rows get the outcome `abandoned`: no hash
+/// check ran, so no row is `refused`. Its session holds a call with no result, so the next event
+/// of the thread goes to a successor thread.
+async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, threads: &[Uuid]) -> Result<(), ClaimError> {
+    for &thread in threads {
         let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &[]).await.map_err(store)?;
         tracing::error!(
             inbox = %inbox.uuid(),
@@ -369,7 +405,13 @@ async fn park(txn: &DatabaseTransaction, inbox: Uuid, candidates: &[Candidate], 
         let facts_of = resolved.and_then(|t| deferred.get(&t).copied());
         let facts = EventFacts {
             source: &c.source,
-            timer_deferral: c.timer_deferral.as_deref().and_then(|d| DeferralId::parse(d).ok()),
+            timer_deferral: c.timer_deferral.as_deref().and_then(|d| {
+                let parsed = DeferralId::parse(d).ok();
+                if parsed.is_none() {
+                    tracing::warn!(event = %c.id, "a system timer event has a malformed deferral id; it is not an expiry event");
+                }
+                parsed
+            }),
             decision_deferral: None,
             own_thread: c.thread.map(ThreadId::from_uuid),
             resolved_thread: resolved.map(ThreadId::from_uuid),

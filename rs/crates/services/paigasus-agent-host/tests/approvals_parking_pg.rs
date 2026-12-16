@@ -18,12 +18,12 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::ports::LeaseRepository;
 use paigasus_agent_host_core::run::{RunClass, RunUsage};
 use paigasus_agent_host_core::timer::TIMER_SOURCE_AGENT;
-use sea_orm::{ConnectionTrait, DatabaseConnection};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use serde_json::json;
 use support::approvals::{APPROVAL_TTL_SECS, ORG, OWNER, approvals_committer, deferred_call};
 use support::commit::{completed_record, inbox_scope};
 use support::inbox::{insert_inbox, migrated_postgres};
-use support::lease::{insert_event_on_thread, insert_pending_event, insert_thread};
+use support::lease::{backend_pid, insert_event_on_thread, insert_pending_event, insert_thread, wait_until_blocked_by};
 use support::outbox::insert_channel;
 use support::{scalar_bool, scalar_i64};
 use uuid::Uuid;
@@ -56,6 +56,7 @@ fn claim_config() -> ClaimConfig {
 /// deferral of two calls (`d1`, `d2`). The lease handle stays held and has no open claim.
 struct Setup {
     _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    url: String,
     db: DatabaseConnection,
     store: PgLeaseStore,
     handle: LeaseHandle,
@@ -63,7 +64,7 @@ struct Setup {
 }
 
 async fn setup() -> Option<Setup> {
-    let (node, _url, db) = migrated_postgres().await?;
+    let (node, url, db) = migrated_postgres().await?;
     insert_inbox(&db, ORG, INBOX, AGENT, OWNER).await;
     insert_channel(&db, ORG, OWNER, "webhook", true).await;
     insert_channel(&db, ORG, OWNER, "email", true).await;
@@ -91,6 +92,7 @@ async fn setup() -> Option<Setup> {
 
     let s = Setup {
         _node: node,
+        url,
         db,
         store,
         handle,
@@ -200,6 +202,10 @@ async fn a_parked_event_that_comes_due_wakes_the_thread() {
     assert_eq!(claim.thread, ThreadId::from_uuid(s.thread), "the claim wakes the deferred thread");
     assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
     assert!(!claim.fresh_thread);
+    assert!(
+        s.bool(&format!("SELECT parked_on IS NULL AS v FROM inbox_event WHERE id = '{WAITING_EVENT}'")).await,
+        "a claimed event is not parked any more"
+    );
 }
 
 /// C28: the events of the deferred thread reach `max_attempts`. The claim moves them to `dead`
@@ -270,4 +276,45 @@ async fn a_past_expiry_still_parks_for_the_minimum_wait() {
         .await,
         "the parked event waits at least the minimum wait"
     );
+}
+
+/// The lock order of the dead-event step (C28). A dead event that is still parked on the deferred
+/// thread (a later step can park a claimed event again) must not be locked before the thread. A
+/// transaction holds the thread like the archive does, the claim waits for it, and the transaction
+/// then unparks the events of the thread. With the event locked first, Postgres finds a deadlock
+/// and aborts one side.
+#[tokio::test]
+async fn the_dead_event_step_locks_the_thread_before_the_event() {
+    let Some(mut s) = setup().await else { return };
+    let thread = s.thread;
+    insert_event_on_thread(&s.db, INBOX, WAITING_EVENT, 100, thread).await;
+    s.exec(&format!(
+        "UPDATE inbox_event SET attempts = {MAX_ATTEMPTS}, parked_on = '{thread}', not_before = now() - interval '1 second' WHERE id = '{WAITING_EVENT}'"
+    ))
+    .await;
+
+    let archive = support::connect_pinned(&s.url).await;
+    let txn = archive.begin().await.expect("begin");
+    txn.execute_unprepared(&format!("SELECT id FROM thread WHERE id = '{thread}' FOR NO KEY UPDATE"))
+        .await
+        .expect("lock the thread");
+    let holder = backend_pid(&txn).await;
+
+    let config = claim_config();
+    let claim = s.store.claim_events(&mut s.handle, &config);
+    let archive_side = async {
+        wait_until_blocked_by(&s.db, holder, Duration::from_secs(10)).await;
+        let unpark = txn
+            .execute_unprepared(&format!(
+                "UPDATE inbox_event SET not_before = now(), parked_on = NULL WHERE inbox_id = '{INBOX}' AND parked_on = '{thread}' AND status = 'pending'"
+            ))
+            .await;
+        txn.commit().await.expect("commit the archive side");
+        unpark
+    };
+    let (claimed, unpark) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(claim, archive_side) }).await.expect("no hang");
+    unpark.expect("the archive side unparks with no deadlock");
+    assert_eq!(claimed.expect("the claim ends with no deadlock"), None);
+    assert!(s.bool(&format!("SELECT status = 'dead' AS v FROM inbox_event WHERE id = '{WAITING_EVENT}'")).await);
+    assert!(s.bool(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
 }
