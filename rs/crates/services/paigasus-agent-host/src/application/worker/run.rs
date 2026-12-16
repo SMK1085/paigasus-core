@@ -2270,7 +2270,7 @@ mod tests {
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 1);
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
@@ -2294,7 +2294,7 @@ mod tests {
             ..Parts::default()
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         // One snapshot for both reads: a snapshot resets every counter.
         let runs = Counters::take(&recorder);
         assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
@@ -2317,7 +2317,7 @@ mod tests {
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2337,7 +2337,7 @@ mod tests {
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2392,7 +2392,7 @@ mod tests {
         shutdown.cancel();
         assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
         assert_eq!(r.runner.calls(), 0, "the model ran after the shutdown");
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(r.leases.releases(), 1);
     }
 
@@ -2484,7 +2484,7 @@ mod tests {
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
         assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2504,7 +2504,7 @@ mod tests {
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
