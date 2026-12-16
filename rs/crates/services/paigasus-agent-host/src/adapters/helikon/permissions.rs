@@ -70,6 +70,10 @@ pub struct RunCtx {
     failed: AtomicBool,
     /// The deferral gate of the run (spec §6.3). A flush turn has [`RunDeferGate::none`].
     pub defer: Arc<RunDeferGate>,
+    /// The turn and the screen messages of the deferring turn, when a resuming run also adds a
+    /// new user message. The re-check of an approved call uses them, so it reads the same facts
+    /// as the call at defer time (spec §6.3). `None`: every call uses `turn` and `messages`.
+    pub deferring: Option<(i64, Arc<ScreenMessages>)>,
 }
 
 impl RunCtx {
@@ -97,6 +101,24 @@ impl RunCtx {
             calls,
             failed: AtomicBool::new(false),
             defer,
+            deferring: None,
+        }
+    }
+
+    /// The same context with the turn and the screen messages of the deferring turn.
+    #[must_use]
+    pub fn with_deferring_turn(mut self, turn: i64, messages: Arc<ScreenMessages>) -> Self {
+        self.deferring = Some((turn, messages));
+        self
+    }
+
+    /// The turn and the screen messages for a call of `tool` with `args`. An approved call of a
+    /// resume gets those of its deferring turn. Every other call gets those of this run.
+    #[must_use]
+    pub fn screen_context(&self, tool: &str, args: &serde_json::Value) -> (i64, Arc<ScreenMessages>) {
+        match &self.deferring {
+            Some((turn, messages)) if self.defer.matches_approved(tool, args) => (*turn, Arc::clone(messages)),
+            _ => (self.turn, Arc::clone(&self.messages)),
         }
     }
 
@@ -177,18 +199,19 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
     async fn check(&self, ctx: &RunContext<RunCtx>, tool: &str, args: &serde_json::Value) -> PermissionDecision {
         let run = ctx.user_ctx();
         let entry = run.tools.get(tool);
+        let (turn, messages) = run.screen_context(tool, args);
         let call = ToolCall {
             agent: run.agent.clone(),
             principal: run.principal.clone(),
             run: run.run.clone(),
             thread: run.thread,
-            turn: run.turn,
+            turn,
             call_index: run.next_call_index(),
             tool: tool.to_owned(),
             tier: entry.map(|e| e.tier),
             args: args.clone(),
             schema: entry.map(|e| Arc::clone(&e.schema)),
-            messages: Arc::clone(&run.messages),
+            messages,
         };
         let started = Instant::now();
         let tool_field = log_tool_name(&call.tool);
@@ -433,6 +456,54 @@ mod tests {
             std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         )
         .expect("the tools have distinct names")
+    }
+
+    /// A recorder that keeps the turn and the latest user message of each call.
+    #[derive(Default)]
+    struct FactsRecorder {
+        seen: StdMutex<Vec<(i64, String)>>,
+    }
+
+    #[async_trait]
+    impl DecisionRecorder for FactsRecorder {
+        async fn record(&self, call: &ToolCall, _record: &ToolCallRecord) -> Result<(), RecordError> {
+            self.seen.lock().expect("lock").push((call.turn, call.messages.latest_user.clone()));
+            Ok(())
+        }
+    }
+
+    /// Spec §6.3: on a resume that adds a user message, the policy re-checks an approved call with
+    /// the turn and the user message of its deferring turn, and a new call with the new ones.
+    #[tokio::test]
+    async fn an_approved_call_is_checked_with_its_deferring_turn() {
+        use crate::adapters::approvals::gate::DeferInputs;
+        let recorder = Arc::new(FactsRecorder::default());
+        let policy = policy(Arc::new(FixedScreen::clean()), recorder.clone(), Duration::from_secs(5));
+        let args = view();
+        let gate = Arc::new(RunDeferGate::new(DeferInputs {
+            resuming: true,
+            approved: vec![(MEMORY_TOOL_NAME.to_owned(), crate::adapters::approvals::hash::args_hash(&args), "prn:approver".to_owned())],
+            ..DeferInputs::off()
+        }));
+        let stored = ScreenMessages {
+            instructions: "be helpful".to_owned(),
+            first_user: "hello".to_owned(),
+            latest_user: "the deferring message".to_owned(),
+        };
+        let ctx = test_run_ctx_with(Arc::default(), gate);
+        let ctx = RunCtx { turn: 7, ..ctx }.with_deferring_turn(6, Arc::new(stored));
+        let rc = run_context(
+            Arc::new(ctx),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+            true,
+        );
+        policy.check(&rc, MEMORY_TOOL_NAME, &args).await;
+        policy.check(&rc, MEMORY_TOOL_NAME, &json!({"command": "view", "path": "/memories/other"})).await;
+        let seen = recorder.seen.lock().expect("lock").clone();
+        assert_eq!(seen, vec![(6, "the deferring message".to_owned()), (7, "do it".to_owned())]);
     }
 
     /// Helikon pin (spec §5.5, C1): the context has mode `Default` and the policy, and every tool

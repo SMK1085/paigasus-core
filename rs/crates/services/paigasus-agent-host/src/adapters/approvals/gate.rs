@@ -148,6 +148,25 @@ impl RunDeferGate {
         }
     }
 
+    /// True when the run holds an approved call that is not used up.
+    #[must_use]
+    pub fn has_approved(&self) -> bool {
+        !self.lock().approved.is_empty()
+    }
+
+    /// True when `tool` and `args` match an approved call that is not used up (C4), by the rule of
+    /// the gate. It does not use up the entry. The run context then re-checks the call with the
+    /// facts of its deferring turn (spec §6.3).
+    #[must_use]
+    pub fn matches_approved(&self, tool: &str, args: &serde_json::Value) -> bool {
+        let state = self.lock();
+        if state.approved.is_empty() || !numbers_survive_f64(args) {
+            return false;
+        }
+        let hash = args_hash(args);
+        state.approved.iter().any(|(t, h, _)| t == tool && *h == hash)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
         // The state is two plain values. A panic that held the lock cannot leave them half set.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)

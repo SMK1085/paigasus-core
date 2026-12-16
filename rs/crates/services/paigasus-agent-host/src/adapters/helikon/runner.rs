@@ -87,29 +87,28 @@ struct TurnIds<'a> {
 /// 1 + the user messages of that history, without the summary: the user turn since the last
 /// compaction. With `None` (a resume with no rendered event, C55) the turn adds no user message:
 /// the screen reads the last stored user message, and `turn` is the turn of that message, so the
-/// re-check of an approved call reads the same facts as the call at defer time (spec §6.3).
+/// re-check of an approved call reads the same facts as the call at defer time (spec §6.3). A
+/// resume that adds a user message keeps those facts as the deferring turn: an approved call is
+/// re-checked with them, and a new call of the model with the new message.
 fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, new_user: Option<String>, tools: Arc<ToolTiers>) -> Arc<RunCtx> {
     let count = i64::try_from(turns.count).unwrap_or(i64::MAX - 1);
+    let first_user = turns.first.unwrap_or_else(|| fallback.to_owned());
+    let stored = |latest_user: String| ScreenMessages {
+        instructions: ids.agent.instructions.clone(),
+        first_user: first_user.clone(),
+        latest_user,
+    };
+    let deferring = (new_user.is_some() && ids.defer.has_approved()).then(|| (count.max(1), Arc::new(stored(turns.latest.clone().unwrap_or_default()))));
     let (latest_user, turn) = match new_user {
         Some(text) => (text, count + 1),
         None => (turns.latest.unwrap_or_default(), count.max(1)),
     };
-    let messages = ScreenMessages {
-        instructions: ids.agent.instructions.clone(),
-        first_user: turns.first.unwrap_or_else(|| fallback.to_owned()),
-        latest_user,
-    };
-    Arc::new(RunCtx::new(
-        ids.agent.id.clone(),
-        ids.principal,
-        ids.thread,
-        turn,
-        ids.run,
-        ids.calls,
-        Arc::new(messages),
-        tools,
-        ids.defer,
-    ))
+    let messages = stored(latest_user);
+    let ctx = RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, ids.calls, Arc::new(messages), tools, ids.defer);
+    Arc::new(match deferring {
+        Some((turn, messages)) => ctx.with_deferring_turn(turn, messages),
+        None => ctx,
+    })
 }
 
 /// The user turn as one user message: the memory text (when present), then the events.
@@ -416,6 +415,38 @@ mod tests {
         assert_eq!(resumed.turn, 2, "the turn of the deferring run");
         assert_eq!(resumed.messages.latest_user, "the stored latest");
         assert_eq!(resumed.messages.first_user, "the summary");
+        assert!(resumed.deferring.is_none());
+        assert!(ctx.deferring.is_none(), "no approved call, no deferring turn");
+
+        // Spec §6.3: a resume with an approved call that also adds a user message. The run gets
+        // the new message and the next turn. The approved call keeps the deferring turn.
+        use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
+        let args = serde_json::json!({"to": "a@example.test"});
+        let approved = TurnIds {
+            defer: std::sync::Arc::new(RunDeferGate::new(DeferInputs {
+                resuming: true,
+                approved: vec![("send".to_owned(), crate::adapters::approvals::hash::args_hash(&args), "prn:approver".to_owned())],
+                ..DeferInputs::off()
+            })),
+            ..ids(&calls)
+        };
+        let stored = UserTurns {
+            first: Some("the summary".to_owned()),
+            latest: Some("the stored latest".to_owned()),
+            count: 2,
+        };
+        let both = run_ctx(approved, stored, "", Some("the new message".to_owned()), Arc::default());
+        assert_eq!((both.turn, both.messages.latest_user.as_str()), (3, "the new message"));
+        let (turn, messages) = both.screen_context("send", &args);
+        assert_eq!(
+            (turn, messages.latest_user.as_str(), messages.first_user.as_str()),
+            (2, "the stored latest", "the summary"),
+            "the approved call"
+        );
+        let (turn, messages) = both.screen_context("send", &serde_json::json!({"to": "b@example.test"}));
+        assert_eq!((turn, messages.latest_user.as_str()), (3, "the new message"), "a new call with other arguments");
+        let (turn, messages) = both.screen_context("other", &args);
+        assert_eq!((turn, messages.latest_user.as_str()), (3, "the new message"), "a new call of another tool");
     }
 
     fn event() -> SessionEvent {
