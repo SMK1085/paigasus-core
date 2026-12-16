@@ -18,6 +18,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { SESSION_COOKIE } from '@paigasus/auth/server';
 
 const SERVER_ENTRY = fileURLToPath(new URL('../.next/standalone/apps/gateway-console/server.js', import.meta.url));
 
@@ -58,6 +59,8 @@ type BootOptions = {
   waitForOutput?: string;
   /** Values that replace COMPLETE_ENV entries for this boot. */
   env?: Readonly<Record<string, string>>;
+  /** Request headers to send, for example a session cookie. */
+  requestHeaders?: Readonly<Record<string, string>>;
 };
 
 // The child is OBSERVED, not merely polled: an early death is reported as a death, both streams are
@@ -97,7 +100,7 @@ async function getWith(path: string, zones: Record<string, string>, options: Boo
       let answer: { status: number; body: string; headers: Headers } | undefined;
       try {
         // `redirect: 'manual'`: a redirect must reach the assertions, not be followed (SMA-705 T15).
-        const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+        const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, { redirect: 'manual', headers: { ...options.requestHeaders }, signal: AbortSignal.timeout(5_000) });
         // The signal also covers the body read, so the read is inside the `try`: a slow body is retried.
         answer = { status: res.status, body: await res.text(), headers: res.headers };
       } catch {
@@ -148,5 +151,34 @@ describe('GET /gateway/readyz on the built server (SMA-705 T15)', () => {
     const logged = JSON.parse(line ?? '{}') as { fields?: unknown };
     expect(logged.fields).toEqual({ zone: 'gateway', stage: 'readiness', reason: 'network' });
     expect(result.output).not.toContain('readiness.runtime_failed');
+  });
+});
+
+// SMA-795. The approval path holds a bearer token. Both cases run on the built server and assert
+// that the token appears in no log line, and that sign-in returns to the approval path.
+describe('GET /gateway/approvals/<token> on the built server (SMA-795)', () => {
+  const T = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
+  const RETURN_TO = `returnTo=%2Fgateway%2Fapprovals%2F${T}`;
+
+  it('a request with no cookie redirects to sign-in with the approval path', async () => {
+    const result = await getWith(`/gateway/approvals/${T}`, { gateway: '/gateway' });
+    expect(result.status).toBe(307);
+    expect(result.headers.get('location') ?? '').toContain(RETURN_TO);
+    expect(result.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(result.output).not.toContain(T);
+  });
+
+  it('a stale cookie redirects to sign-in with the approval path', async () => {
+    const result = await getWith(
+      `/gateway/approvals/${T}`,
+      { gateway: '/gateway' },
+      { env: { PAIGASUS_AGENTS_GRPC_URL: 'http://127.0.0.1:1' }, requestHeaders: { cookie: `${SESSION_COOKIE}=unknown` } },
+    );
+    expect(result.status).toBe(307);
+    const location = new URL(result.headers.get('location') ?? '', 'https://console.example.test');
+    expect(location.pathname).toBe('/gateway/auth/login');
+    expect(location.search).toBe(`?${RETURN_TO}`);
+    expect(result.headers.get('cache-control')).toContain('no-store');
+    expect(result.output).not.toContain(T);
   });
 });
