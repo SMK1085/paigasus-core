@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The claim on an inbox with a deferred thread, against a real Postgres (spec §6.11, C28, C33):
+//! the claim parks the events that wait on the deferred thread, so they do not block the inbox,
+//! and a dead event of the deferred thread closes it with the thread-close cleanup.
+//!
+//! Each test makes the deferred thread with a real defer commit: two calls, two open rows, two
+//! active expiry timers.
+
+mod support;
+
+use std::time::Duration;
+
+use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::ids::{InboxId, ThreadId};
+use paigasus_agent_host_core::lease::LeaseHandle;
+use paigasus_agent_host_core::ports::LeaseRepository;
+use paigasus_agent_host_core::run::{RunClass, RunUsage};
+use paigasus_agent_host_core::timer::TIMER_SOURCE_AGENT;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
+use serde_json::json;
+use support::approvals::{APPROVAL_TTL_SECS, ORG, OWNER, approvals_committer, deferred_call};
+use support::commit::{completed_record, inbox_scope};
+use support::inbox::{insert_inbox, migrated_postgres};
+use support::lease::{insert_event_on_thread, insert_pending_event, insert_thread};
+use support::outbox::insert_channel;
+use support::{scalar_bool, scalar_i64};
+use uuid::Uuid;
+
+const INBOX: Uuid = Uuid::from_u128(0x2001);
+const AGENT: Uuid = Uuid::from_u128(0xc1);
+/// The event of the deferring run.
+const FIRST_EVENT: Uuid = Uuid::from_u128(0x10);
+/// The event that waits on the deferred thread.
+const WAITING_EVENT: Uuid = Uuid::from_u128(0x11);
+/// An event of another thread.
+const OTHER_EVENT: Uuid = Uuid::from_u128(0x12);
+/// Another thread of the inbox.
+const OTHER_THREAD: Uuid = Uuid::from_u128(0x70);
+/// A predecessor of the deferred thread.
+const PREDECESSOR: Uuid = Uuid::from_u128(0x71);
+const TTL: Duration = Duration::from_secs(30);
+const HB_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_ATTEMPTS: u32 = 5;
+
+fn claim_config() -> ClaimConfig {
+    ClaimConfig {
+        batch_limit: 20,
+        max_attempts: MAX_ATTEMPTS,
+        thread_ttl: Duration::from_secs(86400),
+    }
+}
+
+/// A migrated database, one inbox of `OWNER` with two channels, and a thread with an open
+/// deferral of two calls (`d1`, `d2`). The lease handle stays held and has no open claim.
+struct Setup {
+    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    db: DatabaseConnection,
+    store: PgLeaseStore,
+    handle: LeaseHandle,
+    thread: Uuid,
+}
+
+async fn setup() -> Option<Setup> {
+    let (node, _url, db) = migrated_postgres().await?;
+    insert_inbox(&db, ORG, INBOX, AGENT, OWNER).await;
+    insert_channel(&db, ORG, OWNER, "webhook", true).await;
+    insert_channel(&db, ORG, OWNER, "email", true).await;
+    insert_pending_event(&db, INBOX, FIRST_EVENT, 1000).await;
+    let store = PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(vec!["scripted".to_owned()]);
+    let mut handle = store.acquire(&InboxId::new(ORG, INBOX), "w1", TTL).await.expect("acquire").expect("some");
+    let claim = store.claim_events(&mut handle, &claim_config()).await.expect("claim").expect("some");
+    let thread = claim.thread.uuid();
+
+    let mut record = completed_record(&claim, inbox_scope(&db, &InboxId::new(ORG, INBOX)).await);
+    let (rows, calls): (Vec<_>, Vec<_>) = [
+        deferred_call("d1", json!({"to": "a@example.test"}), json!({"to": "a@example.test"})),
+        deferred_call("d2", json!({"to": "b@example.test"}), json!({"to": "b@example.test"})),
+    ]
+    .into_iter()
+    .unzip();
+    record.session = rows;
+    record.class = RunClass::Deferred {
+        output: Some("waiting".to_owned()),
+        usage: RunUsage::default(),
+        calls,
+    };
+    approvals_committer(&db, Some(APPROVAL_TTL_SECS)).commit_record(&mut handle, record).await.expect("defer commit");
+    handle.record_complete();
+
+    let s = Setup {
+        _node: node,
+        db,
+        store,
+        handle,
+        thread,
+    };
+    assert!(s.bool(&format!("SELECT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2);
+    assert_eq!(s.n("SELECT count(*) AS n FROM timer WHERE deferral_id IS NOT NULL AND status = 'active'").await, 2);
+    Some(s)
+}
+
+impl Setup {
+    async fn n(&self, sql: &str) -> i64 {
+        scalar_i64(&self.db, sql).await
+    }
+
+    async fn bool(&self, sql: &str) -> bool {
+        scalar_bool(&self.db, sql).await
+    }
+
+    async fn exec(&self, sql: &str) {
+        self.db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    async fn claim(&mut self) -> Option<Claim> {
+        self.store.claim_events(&mut self.handle, &claim_config()).await.expect("claim")
+    }
+
+    /// Insert an agent timer event on `thread`, received `age_secs` seconds ago and due now.
+    async fn insert_agent_timer_event(&self, event: Uuid, age_secs: i64, thread: Uuid) {
+        insert_event_on_thread(&self.db, INBOX, event, age_secs, thread).await;
+        self.exec(&format!("UPDATE inbox_event SET source = '{TIMER_SOURCE_AGENT}' WHERE id = '{event}'")).await;
+    }
+
+    /// True when `event` is parked on the deferred thread until the earliest `expires_at` of
+    /// its open rows, with `attempts` 0 and no claim.
+    async fn is_parked(&self, event: Uuid) -> bool {
+        self.bool(&format!(
+            "SELECT e.parked_on = '{thread}' AND e.not_before > now() AND e.attempts = 0 AND e.claimed_run_id IS NULL \
+                    AND e.status = 'pending' \
+                    AND e.not_before = (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.thread_id = '{thread}' AND p.state = 'open') AS v \
+             FROM inbox_event e WHERE e.id = '{event}'",
+            thread = self.thread
+        ))
+        .await
+    }
+}
+
+/// B1: an agent timer event on the deferred thread is the oldest pending event of the inbox. A
+/// later event of another thread is claimed at once, and the timer event is parked.
+#[tokio::test]
+async fn an_old_agent_timer_on_a_deferred_thread_does_not_block_the_inbox() {
+    let Some(mut s) = setup().await else { return };
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+    insert_thread(&s.db, INBOX, OTHER_THREAD).await;
+    insert_event_on_thread(&s.db, INBOX, OTHER_EVENT, 50, OTHER_THREAD).await;
+
+    let claim = s.claim().await.expect("the event of the other thread is claimed");
+    assert_eq!(claim.thread, ThreadId::from_uuid(OTHER_THREAD));
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![OTHER_EVENT]);
+    assert!(s.is_parked(WAITING_EVENT).await, "the timer event is parked");
+}
+
+/// B1: an inbox whose only pending event is parked is not a candidate, and `acquire_next` returns
+/// no lease for it.
+#[tokio::test]
+async fn an_inbox_with_only_parked_events_is_not_a_candidate() {
+    let Some(mut s) = setup().await else { return };
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+
+    assert!(s.claim().await.is_none(), "the claim commits the parking and returns no claim");
+    assert!(s.is_parked(WAITING_EVENT).await);
+
+    let handle = s.handle;
+    s.store.release(handle).await.expect("release");
+    assert!(s.store.acquire_next("w2", TTL).await.expect("acquire_next").is_none(), "the inbox is a candidate again");
+}
+
+/// ADR (f): an event of a predecessor of the deferred thread does not supersede. It is parked.
+#[tokio::test]
+async fn a_predecessor_event_is_parked() {
+    let Some(mut s) = setup().await else { return };
+    insert_thread(&s.db, INBOX, PREDECESSOR).await;
+    s.exec(&format!("UPDATE thread SET closed = true, successor_id = '{}' WHERE id = '{PREDECESSOR}'", s.thread)).await;
+    insert_event_on_thread(&s.db, INBOX, WAITING_EVENT, 100, PREDECESSOR).await;
+
+    assert!(s.claim().await.is_none());
+    assert!(s.is_parked(WAITING_EVENT).await, "the predecessor event is parked");
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "no row changed");
+}
+
+/// Parking item 5: a parked event comes due while an open row of its thread is overdue (a lost
+/// expiry timer). The claim does not park it again: it claims it on the deferred thread.
+#[tokio::test]
+async fn a_parked_event_that_comes_due_wakes_the_thread() {
+    let Some(mut s) = setup().await else { return };
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+    s.exec(&format!(
+        "UPDATE inbox_event SET parked_on = '{}', not_before = now() - interval '1 second' WHERE id = '{WAITING_EVENT}'",
+        s.thread
+    ))
+    .await;
+    s.exec("UPDATE pending_tool_call SET expires_at = date_trunc('second', now()) - interval '1 minute' WHERE deferral_id = 'd1'")
+        .await;
+
+    let claim = s.claim().await.expect("the due parked event is claimed");
+    assert_eq!(claim.thread, ThreadId::from_uuid(s.thread), "the claim wakes the deferred thread");
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
+    assert!(!claim.fresh_thread);
+}
+
+/// C28: the events of the deferred thread reach `max_attempts`. The claim moves them to `dead`
+/// and, in the same transaction, abandons the rows, cancels the timers, clears `open_deferral`,
+/// unparks the parked events and closes the thread. The next event that names the thread goes to
+/// a successor thread.
+#[tokio::test]
+async fn a_dead_event_on_a_deferred_thread_cleans_up() {
+    let Some(mut s) = setup().await else { return };
+    insert_event_on_thread(&s.db, INBOX, OTHER_EVENT, 200, s.thread).await;
+    s.exec(&format!("UPDATE inbox_event SET attempts = {MAX_ATTEMPTS} WHERE id = '{OTHER_EVENT}'")).await;
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+    s.exec(&format!(
+        "UPDATE inbox_event SET parked_on = '{}', not_before = now() + interval '1 day' WHERE id = '{WAITING_EVENT}'",
+        s.thread
+    ))
+    .await;
+
+    let claim = s.claim().await.expect("the unparked event is claimed");
+
+    assert!(s.bool(&format!("SELECT status = 'dead' AS v FROM inbox_event WHERE id = '{OTHER_EVENT}'")).await);
+    let thread = s.thread;
+    assert_eq!(
+        s.n(&format!("SELECT count(*) AS n FROM pending_tool_call WHERE thread_id = '{thread}' AND state <> 'resolved'")).await,
+        0
+    );
+    assert_eq!(
+        s.n(&format!("SELECT count(*) AS n FROM pending_tool_call WHERE thread_id = '{thread}' AND outcome = 'abandoned'"))
+            .await,
+        2
+    );
+    assert_eq!(s.n("SELECT count(*) AS n FROM timer WHERE deferral_id IS NOT NULL AND status = 'active'").await, 0);
+    assert_eq!(s.n("SELECT count(*) AS n FROM timer WHERE deferral_id IS NOT NULL AND status = 'cancelled'").await, 2);
+    assert!(s.bool(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
+
+    // The unparked event names the closed thread, so it goes to a successor thread.
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
+    assert_ne!(claim.thread.uuid(), thread);
+    assert!(claim.fresh_thread);
+    assert!(
+        s.bool(&format!("SELECT predecessor_id = '{thread}' AS v FROM thread WHERE id = '{}'", claim.thread.uuid())).await,
+        "the successor follows the closed thread"
+    );
+    assert_eq!(s.n("SELECT count(*) AS n FROM inbox_event WHERE parked_on IS NOT NULL").await, 0, "no event stays parked");
+}
