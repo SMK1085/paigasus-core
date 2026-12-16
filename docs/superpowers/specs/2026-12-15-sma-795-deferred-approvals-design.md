@@ -820,8 +820,10 @@ again and again. Revision 3 fixes both:
    parked_on = $thread AND status = 'pending'` in the same transaction. A parked event keeps its
    `attempts`, because no run claimed it.
 5. A lost timer. A parked event that comes due again while its thread still has an open row with
-   `expires_at <= now()` is claimable, in the class trigger. The resolution step then expires the
-   overdue rows (C16). So a lost expiry timer delays the end of a call. It does not stop it.
+   `expires_at <= now()` is claimed when it comes due. It stays Parked: it is not a trigger. The
+   resolution step then expires the overdue rows (C16). A parked event waits at least 60 seconds
+   before it is tried again, also when the computed time is in the past. So a lost expiry timer
+   delays the end of a call. It does not stop it.
 
 **Classification on every claim (coordinator's call C34).** The worker classifies the `passed`
 events (the events that the screen passed, `application/worker/run.rs:225-229`), not
