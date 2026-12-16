@@ -123,12 +123,14 @@ const UNPARK_SQL: &str = "UPDATE inbox_event SET not_before = now(), parked_on =
 
 /// What the thread-close cleanup resolved: the rows with the outcome `abandoned` and the rows with
 /// the outcome `refused`. `abandoned_rows` names the abandoned rows for the log line that
-/// [`CleanupCounts::record`] writes after the commit.
+/// [`CleanupCounts::record`] writes after the commit. `unparsable` names the abandoned rows whose
+/// stored deferral id is not valid: they count, but they have no `RowLog`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CleanupCounts {
     pub abandoned: u64,
     pub refused: u64,
     pub abandoned_rows: Vec<RowLog>,
+    pub unparsable: Vec<PendingCallId>,
 }
 
 impl CleanupCounts {
@@ -137,6 +139,7 @@ impl CleanupCounts {
         self.abandoned += other.abandoned;
         self.refused += other.refused;
         self.abandoned_rows.extend(other.abandoned_rows);
+        self.unparsable.extend(other.unparsable);
     }
 
     /// Count the rows in the resolutions counter and write one `error` line for each abandoned
@@ -161,6 +164,10 @@ impl CleanupCounts {
                     "a deferred tool call is abandoned because its thread closed"
                 ),
             }
+        }
+        // The row id finds the row. The stored deferral id is not valid, so it is not logged.
+        for id in &self.unparsable {
+            tracing::error!(row = %id.uuid(), "a deferred tool call with a deferral id that is not valid is abandoned because its thread closed");
         }
     }
 }
@@ -193,8 +200,12 @@ pub async fn close_thread_with_cleanup(txn: &DatabaseTransaction, inbox: Uuid, t
         } else {
             counts.abandoned += 1;
             let tool: String = row.try_get("", "tool")?;
-            let parsed = DeferralId::parse(&deferral_id).map_err(|_| DbErr::Type("a pending call row has a deferral id that is not valid".to_owned()))?;
-            counts.abandoned_rows.push(RowLog::new(PendingCallId::from_uuid(id), parsed, &tool));
+            // A bad stored id must not fail the cleanup: the claim runs the cleanup, and a failed
+            // claim would block every event of the inbox.
+            match DeferralId::parse(&deferral_id) {
+                Ok(parsed) => counts.abandoned_rows.push(RowLog::new(PendingCallId::from_uuid(id), parsed, &tool)),
+                Err(_) => counts.unparsable.push(PendingCallId::from_uuid(id)),
+            }
         }
         deferral_ids.push(deferral_id);
     }

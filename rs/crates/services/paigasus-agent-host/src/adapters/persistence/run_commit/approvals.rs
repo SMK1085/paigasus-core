@@ -32,9 +32,9 @@ use uuid::Uuid;
 use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
 use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, sqlstate, stmt};
 use crate::adapters::approvals::hash::args_hash;
-use crate::adapters::approvals::settled::{RowLog, Settled};
+use crate::adapters::approvals::settled::{RowLog, Settled, ThreadClosed};
 use crate::adapters::id::mint_uuid;
-use crate::adapters::persistence::lease_store::commit_or_poison;
+use crate::adapters::persistence::lease_store::{PARK_MIN_WAIT_SECS, commit_or_poison};
 use crate::adapters::persistence::pending_calls::{apply_change, approvers, close_thread_with_cleanup, insert_pending_call, lock_live_rows};
 use crate::adapters::persistence::scheduler::db_now_in;
 use crate::adapters::persistence::session_store::read_session;
@@ -180,12 +180,14 @@ const RUN_NO_MODEL_SQL: &str = "UPDATE run SET status = $3, finished_at = now() 
 /// `$1` = run, `$2` = the triggers. Only the pending events of this run.
 const TRIGGERS_DONE_SQL: &str = "UPDATE inbox_event SET status = 'done' WHERE id = ANY($2) AND claimed_run_id = $1 AND status = 'pending'";
 
-/// `$1` = inbox, `$2` = thread, `$3` = the events, `$4` = run. Park the other events of a waiting
-/// run on the thread again until the earliest `expires_at` of its open rows (Parking step 2). The
-/// run made no model call, so each event gets back the attempt of the claim: a parked event keeps
-/// its attempts.
+/// `$1` = inbox, `$2` = thread, `$3` = the events, `$4` = run, `$5` = `PARK_MIN_WAIT_SECS`. Park
+/// the other events of a waiting run on the thread again until the earliest `expires_at` of its
+/// open rows, and at least `$5` seconds (Parking step 2, item 5). The run made no model call, so
+/// each event gets back the attempt of the claim: a parked event keeps its attempts.
 const REPARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, attempts = GREATEST(attempts - 1, 0), \
-       not_before = (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = $1 AND p.thread_id = $2 AND p.state = 'open') \
+       not_before = GREATEST( \
+         (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = $1 AND p.thread_id = $2 AND p.state = 'open'), \
+         now() + ($5::bigint * interval '1 second')) \
      WHERE inbox_id = $1 AND id = ANY($3) AND claimed_run_id = $4 AND status = 'pending'";
 
 /// The error of a guarded update that changed no row. The row lock makes it a defect.
@@ -197,7 +199,7 @@ const NO_SESSION: &str = "the thread has live pending call rows, but step 0 foun
 /// What the transaction does at its end.
 enum Ending {
     /// The step and the effects on the approval rows. The caller announces them after COMMIT.
-    Commit(ResolutionStep, Settled),
+    Commit(ResolutionStep, Box<Settled>),
     Rollback(ResolutionStep),
 }
 
@@ -227,7 +229,7 @@ impl PgRunCommitter {
                 let id = DeferralId::parse(id).map_err(|_| "a tool_deferred row has a deferral id that is not valid".to_owned())?;
                 stored_hashes.insert(id, args_hash(args));
             }
-            events.push(serde_json::from_value::<SessionEvent>(payload).map_err(|e| format!("a session row is not a session event: {e}"))?);
+            events.push(decode_session_event(payload)?);
         }
         let open_deferrals = open_deferrals(&events)
             .iter()
@@ -239,7 +241,7 @@ impl PgRunCommitter {
     /// Steps 1 to 10 of §6.11 in one fenced transaction. A failed COMMIT is `OutcomeUnknown` and
     /// poisons the handle (C57).
     pub(super) async fn resolve_thread(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
-        check_handle(h, req.run, h.token(), RESOLVE_OPERATION)?;
+        check_handle(h, req.run, req.token, RESOLVE_OPERATION)?;
         let txn = self.db.begin().await.map_err(db_err)?;
         match resolve_in(&txn, h.inbox(), h.token(), &req).await {
             Ok(Ending::Rollback(step)) => {
@@ -283,7 +285,7 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
             return Ok(Ending::Rollback(ResolutionStep::NotDeferred));
         }
         finish_run(txn, req, token, RunStatus::Skipped).await?;
-        return Ok(Ending::Commit(ResolutionStep::Skipped, Settled::default()));
+        return Ok(Ending::Commit(ResolutionStep::Skipped, Box::default()));
     }
     let session = req.session.ok_or_else(|| CommitError::Store(NO_SESSION.to_owned()))?;
 
@@ -297,7 +299,7 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
             finish_run(txn, req, token, RunStatus::Waiting).await?;
             if !req.others.is_empty() {
                 let others: Vec<Uuid> = req.others.iter().map(EventId::uuid).collect();
-                txn.execute_raw(stmt(REPARK_SQL, [inbox.uuid().into(), thread.into(), others.into(), run.into()]))
+                txn.execute_raw(stmt(REPARK_SQL, [inbox.uuid().into(), thread.into(), others.into(), run.into(), PARK_MIN_WAIT_SECS.into()]))
                     .await
                     .map_err(db_err)?;
             }
@@ -305,7 +307,7 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
                 moved: moved_logs(&rows, &plan.changes),
                 ..Settled::default()
             };
-            Ok(Ending::Commit(ResolutionStep::Waited, settled))
+            Ok(Ending::Commit(ResolutionStep::Waited, Box::new(settled)))
         }
         // Step 7: the rows do not agree with the session. The thread-close cleanup resolves every
         // live row (`refused` for a hash mismatch, `abandoned` for the others), cancels their
@@ -313,20 +315,17 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
         PlanVerdict::CloseThread => {
             let refused: Vec<PendingCallId> = plan.changes.iter().filter(|c| c.to.outcome == Some(ResolutionOutcome::Refused)).map(|c| c.id).collect();
             let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &refused).await.map_err(db_err)?;
-            tracing::error!(
-                run = %run,
-                inbox = %inbox.uuid(),
-                thread = %thread,
-                refused = counts.refused,
-                abandoned = counts.abandoned,
-                "the deferred tool calls do not agree with the session of the thread; the thread is closed"
-            );
             let settled = Settled {
                 mismatched: refused.iter().filter_map(|id| rows.iter().find(|r| r.id == *id)).map(row_log).collect(),
                 cleanup: counts,
+                closed: Some(ThreadClosed {
+                    inbox: inbox.uuid(),
+                    thread,
+                    why: "the deferred tool calls do not agree with the session of the thread",
+                }),
                 ..Settled::default()
             };
-            Ok(Ending::Commit(ResolutionStep::Close { refused }, settled))
+            Ok(Ending::Commit(ResolutionStep::Close { refused }, Box::new(settled)))
         }
         // Step 8: the marker. Every approved call of the turn is `executing` by this run before
         // the run starts (D4, C29).
@@ -337,20 +336,16 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
             let plan_ids: Vec<&DeferralId> = resume.iter().map(|(d, _, _)| d).collect();
             if !plan_fits_rows(&row_ids, &plan_ids) {
                 let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &[]).await.map_err(db_err)?;
-                tracing::error!(
-                    run = %run,
-                    inbox = %inbox.uuid(),
-                    thread = %thread,
-                    rows = rows.len(),
-                    resolutions = resume.len(),
-                    abandoned = counts.abandoned,
-                    "the resume plan does not give one resolution per row in row order; the thread is closed"
-                );
                 let settled = Settled {
                     cleanup: counts,
+                    closed: Some(ThreadClosed {
+                        inbox: inbox.uuid(),
+                        thread,
+                        why: "the resume plan does not give one resolution per row in row order",
+                    }),
                     ..Settled::default()
                 };
-                return Ok(Ending::Commit(ResolutionStep::Close { refused: Vec::new() }, settled));
+                return Ok(Ending::Commit(ResolutionStep::Close { refused: Vec::new() }, Box::new(settled)));
             }
             apply_changes(txn, &plan.changes, req.run, now).await?;
             let calls = resume_calls(txn, &rows, &plan.changes, resume).await?;
@@ -358,9 +353,16 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
                 moved: moved_logs(&rows, &plan.changes),
                 ..Settled::default()
             };
-            Ok(Ending::Commit(ResolutionStep::Resume { calls }, settled))
+            Ok(Ending::Commit(ResolutionStep::Resume { calls }, Box::new(settled)))
         }
     }
+}
+
+/// Decode one stored session row. The error is a fixed text with the error category only: the
+/// text of a serde error can quote the stored value, and session content must not reach the run
+/// error, `last_error` or a log line (C50).
+fn decode_session_event(payload: Value) -> Result<SessionEvent, String> {
+    serde_json::from_value::<SessionEvent>(payload).map_err(|e| format!("a session row is not a session event ({:?} error)", e.classify()))
 }
 
 /// The identity of a live row for a log line.
@@ -461,8 +463,20 @@ fn log_stale_triggers(req: &ResolutionRequest<'_>, rows: &[LiveRow]) {
 #[cfg(test)]
 mod tests {
     use paigasus_agent_host_core::ids::DeferralId;
+    use serde_json::json;
 
-    use super::plan_fits_rows;
+    use super::{decode_session_event, plan_fits_rows};
+
+    /// C50: a stored row that does not decode gives an error with no stored value in it.
+    #[test]
+    fn a_bad_session_row_gives_an_error_with_no_session_content() {
+        const SECRET: &str = "SECRET-USER-TEXT-4711";
+        for payload in [json!(SECRET), json!({"kind": SECRET}), json!({"kind": "user_message", "content": SECRET}), json!([SECRET, 1])] {
+            let e = decode_session_event(payload.clone()).expect_err("not a session event");
+            assert!(!e.contains(SECRET), "{payload}: {e}");
+            assert!(e.starts_with("a session row is not a session event"), "{e}");
+        }
+    }
 
     fn d(s: &str) -> DeferralId {
         DeferralId::parse(s).expect("a deferral id")

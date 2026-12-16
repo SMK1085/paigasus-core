@@ -656,6 +656,27 @@ mod tests {
             }
         }
 
+        /// Step 7 ties the verdict to the check. A plan that does not wait closes the thread
+        /// exactly when the session does not agree with the rows: a missing or an extra open
+        /// deferral, or a wrong hash of an approved row. A wrong hash of a row that is not
+        /// approved is not a mismatch: that call never runs.
+        #[test]
+        fn the_verdict_follows_the_session_check(
+            rows in arb_rows(), batch in arb_batch(), kind in 0u8..6, pick in 0usize..6, now in -6i64..6,
+        ) {
+            let s = arb_session(&rows, kind, pick);
+            let p = plan_resolution(&rows, &batch, &s, ts(NOW + now), run(9));
+            let picked = &rows[pick % rows.len()];
+            let mismatch = match kind {
+                1 => picked.status.decision == Some(Decision::Approve),
+                2 | 3 => true,
+                _ => false,
+            };
+            if p.verdict != PlanVerdict::Wait {
+                prop_assert_eq!(p.verdict == PlanVerdict::CloseThread, mismatch, "kind {} verdict {:?}", kind, p.verdict);
+            }
+        }
+
         /// At most once: a row that was `executing` before the plan is never approved again,
         /// and a plan that waits or closes the thread marks nothing.
         #[test]

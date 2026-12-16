@@ -90,9 +90,10 @@ const LOCK_DEFERRED_SQL: &str = "SELECT id FROM thread WHERE inbox_id = $1 AND i
      ORDER BY id FOR NO KEY UPDATE";
 
 /// `$1` = inbox, `$2` = token, `$3` = max attempts, `$4` = `TIMER_SOURCE_SYSTEM`. The claimable
-/// events, the oldest first, with the source and, for a system timer event, `data.deferralId`.
+/// events, the oldest first, with the source, the `threadid` of the envelope and, for a system
+/// timer event, `data.deferralId`.
 const CLAIMABLE_SQL: &str = concat!(
-    "SELECT e.id, e.thread_id, e.source, \
+    "SELECT e.id, e.thread_id, e.source, e.envelope ->> 'threadid' AS envelope_thread, \
             CASE WHEN e.source = $4 THEN e.envelope -> 'data' ->> 'deferralId' END AS timer_deferral \
      FROM inbox_event e \
      WHERE e.inbox_id = $1 AND e.status = 'pending' AND e.not_before <= now() AND e.attempts < $3 AND ",
@@ -130,8 +131,8 @@ const DEFERRED_FACTS_SQL: &str = "SELECT t.id, \
 /// The minimum wait of a parked event, in seconds. The park time can be in the past: the latest
 /// `expires_at` of a decided row whose resume keeps failing, for example. A past `not_before`
 /// makes the inbox a candidate again at once, and each claim then parks the same event again.
-/// The minimum wait stops that loop.
-const PARK_MIN_WAIT_SECS: i64 = 60;
+/// The minimum wait stops that loop. The re-park of a waiting run uses the same minimum.
+pub(crate) const PARK_MIN_WAIT_SECS: i64 = 60;
 
 /// `$1` = inbox, `$2` = the deferred thread, `$3` = the park time in Unix seconds, `$4` = the
 /// events, `$5` = `PARK_MIN_WAIT_SECS`. The events wait on the thread until the park time, and at
@@ -178,13 +179,15 @@ enum Step {
     /// The lease is lost. Roll back.
     Lost,
     /// Commit. `token` is the current token, `dead` the attempts of each event moved to `dead`.
-    /// `cleanup` counts the approval rows that the dead-event cleanup resolved. The caller counts
-    /// them after the commit.
+    /// `cleanup` counts the approval rows that the dead-event cleanup resolved, and `closed` names
+    /// each thread that it closed, with its abandoned rows. The caller counts and logs them after
+    /// the commit.
     Commit {
         token: LeaseToken,
         dead: Vec<i32>,
         claim: Option<Claim>,
         cleanup: CleanupCounts,
+        closed: Vec<(Uuid, u64)>,
     },
 }
 
@@ -201,13 +204,22 @@ impl PgLeaseStore {
                 lost(LeaseLostOperation::Claim);
                 Err(ClaimError::LeaseLost)
             }
-            Step::Commit { token, dead, claim, cleanup } => {
+            Step::Commit { token, dead, claim, cleanup, closed } => {
                 // The database may have rotated the token and opened the run. If the commit fails
                 // or the caller drops this future during it, the handle keeps the old token and no
                 // open claim, so it is poisoned (as in the run commit).
                 commit_or_poison(handle, txn.commit()).await.map_err(store)?;
                 handle.record_claim(token, claim.as_ref().map(|c| c.run.clone()));
                 // The commit succeeded, so the rows that the cleanup resolved count now.
+                let inbox = handle.inbox().uuid();
+                for (thread, abandoned) in closed {
+                    tracing::error!(
+                        inbox = %inbox,
+                        thread = %thread,
+                        abandoned,
+                        "an event of a thread with deferred tool calls is dead; the thread is closed"
+                    );
+                }
                 cleanup.record(None);
                 if !dead.is_empty() {
                     InboxDeadReason::MaxAttempts.count(u64::try_from(dead.len()).unwrap_or(u64::MAX));
@@ -268,7 +280,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
 
     // Step 3a (C28): close each locked deferred thread with the thread-close cleanup. It unparks
     // the events of the thread, so step 4 can claim them.
-    let cleanup = close_dead_deferrals(txn, handle.inbox(), &deferred).await?;
+    let (cleanup, closed) = close_dead_deferrals(txn, handle.inbox(), &deferred).await?;
 
     // Step 4: the claimable events, the oldest first.
     let rows = txn
@@ -281,11 +293,18 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
             id: row.try_get("", "id").map_err(store)?,
             thread: row.try_get("", "thread_id").map_err(store)?,
             source: row.try_get("", "source").map_err(store)?,
+            envelope_thread: row.try_get("", "envelope_thread").map_err(store)?,
             timer_deferral: row.try_get("", "timer_deferral").map_err(store)?,
         });
     }
     if candidates.is_empty() {
-        return Ok(Step::Commit { token, dead, claim: None, cleanup });
+        return Ok(Step::Commit {
+            token,
+            dead,
+            claim: None,
+            cleanup,
+            closed,
+        });
     }
     let mut claimable: Vec<(Uuid, Option<Uuid>)> = candidates.iter().map(|c| (c.id, c.thread)).collect();
 
@@ -298,7 +317,13 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
     let parked = park(txn, inbox, &candidates, &key).await?;
     claimable.retain(|(id, _)| !parked.contains(id));
     let Some(&(_, oldest_thread)) = claimable.first() else {
-        return Ok(Step::Commit { token, dead, claim: None, cleanup });
+        return Ok(Step::Commit {
+            token,
+            dead,
+            claim: None,
+            cleanup,
+            closed,
+        });
     };
 
     // Step 6: the group of the oldest event.
@@ -331,6 +356,7 @@ async fn claim_in(txn: &DatabaseTransaction, handle: &LeaseHandle, cfg: &ClaimCo
         token,
         dead,
         cleanup,
+        closed,
         claim: Some(Claim {
             run: RunId::new(handle.inbox().org(), run),
             thread: ThreadId::from_uuid(thread),
@@ -346,6 +372,9 @@ struct Candidate {
     id: Uuid,
     thread: Option<Uuid>,
     source: String,
+    /// The `threadid` of the envelope, as text. The claim sets `thread_id` of an event to the
+    /// thread of its run, so only the envelope tells which thread the event names itself.
+    envelope_thread: Option<String>,
     /// `data.deferralId` of a system timer event. Other events have none.
     timer_deferral: Option<String>,
 }
@@ -374,20 +403,17 @@ async fn lock_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, token: 
 /// Step 3a (C28): close each deferred thread of `threads` (a dead event resolves to it) with the
 /// thread-close cleanup (spec §6.12, C35). The live rows get the outcome `abandoned`: no hash
 /// check ran, so no row is `refused`. Its session holds a call with no result, so the next event
-/// of the thread goes to a successor thread.
-async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, threads: &[Uuid]) -> Result<CleanupCounts, ClaimError> {
+/// of the thread goes to a successor thread. It logs nothing: it returns each closed thread with
+/// its abandoned rows, and the caller logs them after the commit.
+async fn close_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, threads: &[Uuid]) -> Result<(CleanupCounts, Vec<(Uuid, u64)>), ClaimError> {
     let mut total = CleanupCounts::default();
+    let mut closed = Vec::with_capacity(threads.len());
     for &thread in threads {
         let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &[]).await.map_err(store)?;
-        tracing::error!(
-            inbox = %inbox.uuid(),
-            thread = %thread,
-            abandoned = counts.abandoned,
-            "an event of a thread with deferred tool calls is dead; the thread is closed"
-        );
+        closed.push((thread, counts.abandoned));
         total.add(counts);
     }
-    Ok(total)
+    Ok((total, closed))
 }
 
 /// Step 5a (C33): park every event of `candidates` that waits on a deferred thread. It sets
@@ -426,7 +452,9 @@ async fn park(txn: &DatabaseTransaction, inbox: Uuid, candidates: &[Candidate], 
                 parsed
             }),
             decision_deferral: None,
-            own_thread: c.thread.map(ThreadId::from_uuid),
+            // An event with no `threadid` in its envelope never supersedes, also when an earlier
+            // claim set its `thread_id` (spec §6.11).
+            own_thread: c.envelope_thread.as_deref().and_then(|raw| ThreadId::parse(raw).ok()),
             resolved_thread: resolved.map(ThreadId::from_uuid),
             resolved_open_deferral: facts_of.is_some(),
             resolved_overdue: matches!(facts_of, Some(None)),

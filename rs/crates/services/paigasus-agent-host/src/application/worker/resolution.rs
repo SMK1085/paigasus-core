@@ -12,6 +12,7 @@ use paigasus_agent_host_core::deferral::plan::{ResumeResolution, SessionFacts};
 use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCallState, ResolutionOutcome};
 use paigasus_agent_host_core::ids::{DeferralId, EventId, PendingCallId, RunId, ThreadId};
 use paigasus_agent_host_core::inbox::InboxEvent;
+use paigasus_agent_host_core::run::LeaseToken;
 use paigasus_agent_host_core::timer::TIMER_SOURCE_SYSTEM;
 
 /// What the resolution step did.
@@ -74,6 +75,8 @@ pub struct ResolutionRequest<'a> {
     pub thread: ThreadId,
     /// The run of the claim.
     pub run: &'a RunId,
+    /// The lease token of the claim. The step refuses a handle with another token.
+    pub token: LeaseToken,
     /// The class of each `passed` event.
     pub batch: &'a [EventClass],
     /// Step 0 of §6.11. `None` when the thread had no open deferral at step 0: the session was
@@ -88,19 +91,15 @@ pub struct ResolutionRequest<'a> {
 /// The class of one claimed event on the thread `thread` of its claim (spec §6.11, C15, C34).
 ///
 /// The claim gives the event the thread of the run, so the own `threadid` of the event comes from
-/// its envelope. An event with no `threadid` in its envelope keeps the thread of the claim. The
-/// worker does not know if the thread has an open deferral. So the class assumes one: on a thread
+/// its envelope only. An event with no `threadid` in its envelope is normal: it never supersedes,
+/// also when an earlier claim set its `thread_id` (spec §6.11). The worker does not know if the
+/// thread has an open deferral. So the class assumes one: on a thread
 /// with no open deferral the store treats a superseding or a parked event as a normal event. A
 /// trigger is a trigger on every thread.
 #[must_use]
 pub fn classify(event: &InboxEvent, thread: ThreadId) -> EventClass {
     let deferral = || event.data.get("deferralId").and_then(serde_json::Value::as_str).and_then(|d| DeferralId::parse(d).ok());
-    let own = event
-        .envelope
-        .get("threadid")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|raw| ThreadId::parse(raw).ok())
-        .or(event.thread);
+    let own = event.envelope.get("threadid").and_then(serde_json::Value::as_str).and_then(|raw| ThreadId::parse(raw).ok());
     classify_event(&EventFacts {
         source: &event.source,
         timer_deferral: (event.source == TIMER_SOURCE_SYSTEM).then(deferral).flatten(),
@@ -188,9 +187,16 @@ mod tests {
     fn an_event_that_names_the_thread_supersedes() {
         let named = event("urn:paigasus:agents:http", json!({"threadid": Uuid::from_u128(1).to_string()}));
         assert_eq!(classify(&named, thread(1)), EventClass::Superseding);
-        // No `threadid` in the envelope: the thread of the claim is the own thread.
+    }
+
+    /// An event with no `threadid` in its envelope never supersedes. An earlier claim set its
+    /// `thread_id` to the deferred thread (a back-off after a failed run), but that does not make
+    /// it name the thread.
+    #[test]
+    fn an_event_with_no_envelope_threadid_is_normal() {
         let bare = event("urn:paigasus:agents:http", json!({}));
-        assert_eq!(classify(&bare, thread(1)), EventClass::Superseding);
+        assert_eq!(bare.thread, Some(thread(1)), "control: the claim set the thread of the event");
+        assert_eq!(classify(&bare, thread(1)), EventClass::Normal);
     }
 
     /// ADR (f): the claim gave the event the thread of the run, but its envelope names a
@@ -203,13 +209,14 @@ mod tests {
 
     #[test]
     fn an_agent_timer_is_parked() {
-        assert_eq!(classify(&event(TIMER_SOURCE_AGENT, json!({})), thread(1)), EventClass::Parked);
+        let timer = event(TIMER_SOURCE_AGENT, json!({"threadid": Uuid::from_u128(1).to_string()}));
+        assert_eq!(classify(&timer, thread(1)), EventClass::Parked);
     }
 
     /// A deferral id of an event that is not a decision or a system timer is not read.
     #[test]
     fn a_deferral_id_of_another_source_makes_no_trigger() {
-        let e = event("urn:paigasus:agents:http", json!({"data": {"deferralId": "d1"}}));
+        let e = event("urn:paigasus:agents:http", json!({"threadid": Uuid::from_u128(1).to_string(), "data": {"deferralId": "d1"}}));
         assert_eq!(classify(&e, thread(1)), EventClass::Superseding);
     }
 }

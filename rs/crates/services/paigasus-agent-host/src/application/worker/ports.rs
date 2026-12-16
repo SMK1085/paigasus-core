@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The `AgentRunner` port (spec §6.5, §6.7). It lives in the service and not in the core, because
-//! `RunSpec` holds a tokio `Mutex` and a cancellation token. Every other type in it is a core type:
-//! the Helikon adapter converts from the Helikon types.
+//! `RunSpec` holds a tokio `Mutex` and a cancellation token. `RunSpec` also holds two service
+//! types of the deferred tool calls: the deferral gate (`RunDeferGate`) and the invoke log of a
+//! resume (`InvokeLog`). Most other types in it are core types: the Helikon adapter converts from
+//! the Helikon types.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

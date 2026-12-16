@@ -36,6 +36,15 @@ impl RowLog {
     }
 }
 
+/// A thread that the resolution step closed, for the `error` line after the commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadClosed {
+    pub inbox: Uuid,
+    pub thread: Uuid,
+    /// Why the step closed the thread. A fixed text with no content of the thread.
+    pub why: &'static str,
+}
+
 /// The effects of one committed transaction on the approval rows.
 #[derive(Debug, Clone, Default)]
 pub struct Settled {
@@ -51,6 +60,8 @@ pub struct Settled {
     pub cleanup: CleanupCounts,
     /// The agent of the inbox is archived: a deferred run ended as `stopped`, not `deferred`.
     pub archived: bool,
+    /// The resolution step closed the thread.
+    pub closed: Option<ThreadClosed>,
 }
 
 impl Settled {
@@ -75,6 +86,45 @@ impl Settled {
                 tracing::info!(row = %row.id.uuid(), deferral_id = row.deferral_id.as_str(), run = %run, tool = log_tool_name(&row.tool), outcome = outcome.as_str(), "a deferred tool call is resolved");
             }
         }
+        if let Some(closed) = &self.closed {
+            tracing::error!(
+                run = %run,
+                inbox = %closed.inbox,
+                thread = %closed.thread,
+                refused = self.cleanup.refused,
+                abandoned = self.cleanup.abandoned,
+                "{}; the thread is closed",
+                closed.why
+            );
+        }
         self.cleanup.record(Some(run));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_logging::test_support::capture_logs_at;
+
+    use super::*;
+
+    /// The close line of the resolution step comes from `announce`, so only a committed close
+    /// writes it.
+    #[test]
+    fn announce_writes_the_close_line_of_a_closed_thread() {
+        let (logs, _guard) = capture_logs_at(tracing::Level::ERROR);
+        Settled::default().announce(Uuid::from_u128(1));
+        assert!(!logs.text().contains("the thread is closed"), "no close, no line: {}", logs.text());
+        let settled = Settled {
+            closed: Some(ThreadClosed {
+                inbox: Uuid::from_u128(2),
+                thread: Uuid::from_u128(3),
+                why: "the rows do not agree",
+            }),
+            ..Settled::default()
+        };
+        settled.announce(Uuid::from_u128(1));
+        let text = logs.text();
+        assert!(text.contains("the rows do not agree; the thread is closed"), "{text}");
+        assert!(text.contains(&Uuid::from_u128(3).to_string()), "{text}");
     }
 }

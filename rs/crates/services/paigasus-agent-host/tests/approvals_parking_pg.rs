@@ -184,6 +184,24 @@ async fn a_predecessor_event_is_parked() {
     assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "no row changed");
 }
 
+/// Spec §6.11: the claim classifies an event by the `threadid` of its envelope, as the worker
+/// does. An earlier claim set the `thread_id` of this event to the predecessor, but its envelope
+/// names no thread. So the claim does not park it as a predecessor event: it claims it, and the
+/// worker then waits on the deferred thread.
+#[tokio::test]
+async fn the_claim_classifies_by_the_envelope_threadid() {
+    let Some(mut s) = setup().await else { return };
+    insert_thread(&s.db, INBOX, PREDECESSOR).await;
+    s.exec(&format!("UPDATE thread SET closed = true, successor_id = '{}' WHERE id = '{PREDECESSOR}'", s.thread)).await;
+    insert_pending_event(&s.db, INBOX, WAITING_EVENT, 100).await;
+    s.exec(&format!("UPDATE inbox_event SET thread_id = '{PREDECESSOR}', attempts = 1 WHERE id = '{WAITING_EVENT}'")).await;
+
+    let claim = s.claim().await.expect("the event is claimed, not parked");
+    assert_eq!(claim.thread, ThreadId::from_uuid(s.thread), "the event resolves to the deferred thread");
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "no row changed");
+}
+
 /// Parking item 5: a parked event comes due while an open row of its thread is overdue (a lost
 /// expiry timer). The claim does not park it again: it claims it on the deferred thread.
 #[tokio::test]
@@ -257,6 +275,66 @@ async fn a_dead_event_on_a_deferred_thread_cleans_up() {
         "the successor follows the closed thread"
     );
     assert_eq!(s.n("SELECT count(*) AS n FROM inbox_event WHERE parked_on IS NOT NULL").await, 0, "no event stays parked");
+}
+
+/// A row with a stored deferral id that is not valid (a hand-edited row) does not fail the
+/// dead-event cleanup. The claim still commits: the row is abandoned and counted, and the
+/// unparked event is claimed. A failed cleanup would fail every claim of the inbox.
+#[tokio::test]
+async fn a_bad_deferral_id_does_not_block_the_claim() {
+    let Some(mut s) = setup().await else { return };
+    s.exec("UPDATE pending_tool_call SET deferral_id = ' d1' WHERE deferral_id = 'd1'").await;
+    insert_event_on_thread(&s.db, INBOX, OTHER_EVENT, 200, s.thread).await;
+    s.exec(&format!("UPDATE inbox_event SET attempts = {MAX_ATTEMPTS} WHERE id = '{OTHER_EVENT}'")).await;
+    insert_event_on_thread(&s.db, INBOX, WAITING_EVENT, 100, s.thread).await;
+    s.exec(&format!(
+        "UPDATE inbox_event SET parked_on = '{}', not_before = now() + interval '1 day' WHERE id = '{WAITING_EVENT}'",
+        s.thread
+    ))
+    .await;
+
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+    let claim = s.claim().await.expect("the claim commits");
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
+    assert_eq!(
+        support::lease::counter(&recorder, "agent_host_approval_resolutions_total", Some(("outcome", "abandoned"))),
+        2,
+        "the row with the bad id counts too"
+    );
+    let thread = s.thread;
+    assert_eq!(
+        s.n(&format!("SELECT count(*) AS n FROM pending_tool_call WHERE thread_id = '{thread}' AND outcome = 'abandoned'"))
+            .await,
+        2
+    );
+    let text = logs.text();
+    assert!(text.contains("a deferral id that is not valid is abandoned"), "{text}");
+    assert!(!text.contains(" d1\""), "the bad id is not logged: {text}");
+}
+
+/// The dead-event cleanup logs the closed thread only after its commit. Here the commit fails (a
+/// deferred constraint trigger refuses the cleanup at COMMIT), so no close line is written.
+#[tokio::test]
+async fn a_failed_claim_commit_writes_no_close_line() {
+    let Some(mut s) = setup().await else { return };
+    insert_event_on_thread(&s.db, INBOX, OTHER_EVENT, 200, s.thread).await;
+    s.exec(&format!("UPDATE inbox_event SET attempts = {MAX_ATTEMPTS} WHERE id = '{OTHER_EVENT}'")).await;
+    s.exec("CREATE FUNCTION refuse_close() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused close'; END $f$")
+        .await;
+    s.exec(
+        "CREATE CONSTRAINT TRIGGER refuse_close AFTER UPDATE ON pending_tool_call DEFERRABLE INITIALLY DEFERRED \
+         FOR EACH ROW WHEN (NEW.state = 'resolved') EXECUTE FUNCTION refuse_close()",
+    )
+    .await;
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+    let result = s.store.claim_events(&mut s.handle, &claim_config()).await;
+    assert!(result.is_err(), "the COMMIT fails: {result:?}");
+    let text = logs.text();
+    assert!(!text.contains("the thread is closed"), "a rolled-back close writes no close line: {text}");
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "the cleanup rolled back");
 }
 
 /// The only live row of the deferred thread is decided, and its `expires_at` is past. The claim

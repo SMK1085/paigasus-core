@@ -326,6 +326,38 @@ impl RunWorker {
         let triggers: Vec<_> = triggers.into_iter().map(|(e, _)| e.id).collect();
         let rendered: Vec<InboxEvent> = others.into_iter().map(|(e, _)| e.clone()).collect();
         let other_ids: Vec<_> = rendered.iter().map(|e| e.id).collect();
+
+        // The reads of the run start come before the resolution step. The step can write the
+        // `executing` marker, and after the marker a failed read or a shutdown gives "outcome
+        // unknown" for a call that never ran. Before the marker, the rows stay `decided` and the
+        // next claim resumes them. A waiting or skipped run does not use these reads.
+        //
+        // The store facts of the deferral gate (spec §6.3, C23). With no `[approvals]` the store
+        // is not read. A read error is transient, so no call defers without the facts. The step
+        // can only lower the open count (it expires overdue rows), so a count from before the
+        // step is not too low.
+        let approval_facts = match &p.approvals {
+            Some(RunApprovals { facts, .. }) => match guarded(keeper, shutdown, facts.read(inbox, claim.thread)).await {
+                Ok(Ok(facts)) => Some(facts),
+                Ok(Err(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
+                Err(why) => return interrupted_run(why),
+            },
+            None => None,
+        };
+        let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
+        let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
+        let nonce = (p.nonce)();
+        let items = match guarded(keeper, shutdown, async { run_start_context(&mut *ws.lock().await).await }).await {
+            Ok(Ok(items)) => items,
+            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
+            Err(why) => return interrupted_run(why),
+        };
+        // A shutdown before the step writes no marker.
+        if shutdown.is_cancelled() {
+            count_run("shutdown");
+            return Step::Shutdown;
+        }
+
         let resume = match self.resolve_deferred(keeper, shutdown, inbox, claim, &classes, &triggers, &other_ids).await {
             Ok(ResolutionStep::NotDeferred) => None,
             Ok(ResolutionStep::Waited) => {
@@ -380,8 +412,7 @@ impl RunWorker {
         };
 
         // The inputs of the deferral gate (spec §6.3, C23): the principal kind of the check above,
-        // the delivery channel of the resolver, and the store facts. With no `[approvals]` the
-        // store is not read. A read error is transient, so no call defers without the facts.
+        // the delivery channel of the resolver, and the store facts that the run start read.
         // A resuming run has deferral on (C39), and its approved calls skip the preconditions
         // once each on the re-check (C4).
         let mut inputs = DeferInputs {
@@ -396,26 +427,13 @@ impl RunWorker {
                 .collect(),
             ..DeferInputs::off()
         };
-        if let Some(RunApprovals { max_open_per_inbox, facts }) = &p.approvals {
-            let facts = match guarded(keeper, shutdown, facts.read(inbox, claim.thread)).await {
-                Ok(Ok(facts)) => facts,
-                Ok(Err(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
-                Err(why) => return interrupted_run(why),
-            };
+        if let (Some(RunApprovals { max_open_per_inbox, .. }), Some(facts)) = (&p.approvals, approval_facts) {
             inputs.approvals_on = true;
             inputs.max_open = *max_open_per_inbox;
             inputs.open_at_start = facts.open;
             inputs.unknown_pairs = facts.unknown_pairs;
         }
 
-        let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
-        let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
-        let nonce = (p.nonce)();
-        let items = match guarded(keeper, shutdown, async { run_start_context(&mut *ws.lock().await).await }).await {
-            Ok(Ok(items)) => items,
-            Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
-            Err(why) => return interrupted_run(why),
-        };
         // C55: a resuming run with no rendered event sends no user message, so no memory block.
         let turn = if resume.is_some() && rendered.is_empty() {
             UserTurn { memory: None, events: String::new() }
@@ -627,6 +645,7 @@ impl RunWorker {
         let req = ResolutionRequest {
             thread: claim.thread,
             run: &claim.run,
+            token: claim.lease_token,
             batch,
             session: session.as_ref(),
             triggers,
@@ -2986,9 +3005,11 @@ mod tests {
     /// `done` with the run.
     #[tokio::test(start_paused = true)]
     async fn a_trigger_is_never_rendered_and_goes_done_with_the_run() {
-        // The claim gives each event the thread of the run.
+        // The claim gives each event the thread of the run. The envelope of the user event names
+        // that thread, so the event supersedes.
         let user = InboxEvent {
             thread: Some(ThreadId::from_uuid(u(300))),
+            envelope: json!({"threadid": u(300).to_string()}),
             ..event(2)
         };
         let r = resolving(vec![decision_event(1), user.clone()], Ok(ResolutionStep::NotDeferred));

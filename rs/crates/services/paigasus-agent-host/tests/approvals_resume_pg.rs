@@ -40,19 +40,21 @@ use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::test_model::{TEST_EXTERNAL_TOOL_NAME, TestExternalTool};
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
-use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
+use paigasus_agent_host::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, ResolutionStore, RunApprovals, RunLimits};
+use paigasus_agent_host::application::worker::resolution::ResolutionRequest;
 use paigasus_agent_host::application::worker::run::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::deferral::classify::APPROVAL_SOURCE;
 use paigasus_agent_host_core::deferral::plan::{APPROVAL_EXPIRED, DENIED_BY_APPROVER, OUTCOME_UNKNOWN, RowChange, SUPERSEDED};
 use paigasus_agent_host_core::deferral::{CallStatus, Decision, PendingToolCallState};
 use paigasus_agent_host_core::fault::{FaultPoint, FaultStage, NoFaults};
-use paigasus_agent_host_core::ids::{InboxId, PendingCallId, RunId};
+use paigasus_agent_host_core::ids::{InboxId, PendingCallId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder, policies};
 use paigasus_agent_host_core::permission::{APPROVAL_NEEDED, Basis, FinalDecision, ToolCallDecider, code};
 use paigasus_agent_host_core::ports::{LeaseRepository, PrincipalCheck};
 use paigasus_agent_host_core::retry::RetryPolicy;
+use paigasus_agent_host_core::run::{CommitError, LeaseToken};
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::{TIMER_SOURCE_AGENT, TIMER_SOURCE_SYSTEM};
 use paigasus_helikon::core::{CancellationToken as ModelCancel, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest};
@@ -123,6 +125,18 @@ struct Rig {
     approvals_on: AtomicBool,
     /// The principal check of the next worker. The default answers "an active user".
     principals: Mutex<Arc<dyn PrincipalCheck>>,
+    /// The store facts of the deferral gate of the next worker. `None` reads Postgres.
+    facts: Mutex<Option<Arc<dyn ApprovalFactsSource>>>,
+}
+
+/// Store facts that cannot be read: a transient store error at the run start.
+struct FailingFacts;
+
+#[async_trait]
+impl ApprovalFactsSource for FailingFacts {
+    async fn read(&self, _inbox: &InboxId, _thread: ThreadId) -> Result<ApprovalFacts, String> {
+        Err("the store facts cannot be read".to_owned())
+    }
 }
 
 /// A policy set whose `InvokeTool` permits only read-only tools: Cedar denies the test tool.
@@ -159,6 +173,7 @@ async fn rig() -> Option<Rig> {
         recorder,
         approvals_on: AtomicBool::new(true),
         principals: Mutex::new(support::permissions::active_principals()),
+        facts: Mutex::new(None),
     })
 }
 
@@ -181,7 +196,7 @@ impl Rig {
         let ports = WorkerPorts {
             approvals: self.approvals_on.load(Ordering::SeqCst).then(|| RunApprovals {
                 max_open_per_inbox: 20,
-                facts: Arc::new(PgApprovalFacts::new(self.db.clone())),
+                facts: self.facts.lock().expect("facts").clone().unwrap_or_else(|| Arc::new(PgApprovalFacts::new(self.db.clone()))),
             }),
             ids: Arc::new(MintIds),
             leases: store.clone(),
@@ -814,6 +829,130 @@ async fn a_due_parked_event_is_parked_again_when_the_run_waits() {
     );
 }
 
+/// Parking item 5: the re-park of a waiting run waits at least the minimum wait, also when the
+/// earliest open row expires sooner. `d1` is overdue, so the claim takes the due parked event.
+/// `d2` expires in 10 seconds, and the run waits on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_run_parks_again_for_at_least_the_minimum_wait() {
+    let r = rig_or_skip!();
+    let thread = r.defer(two_calls()).await;
+    let (d1, d2) = (r.deferral_of("call-1").await, r.deferral_of("call-2").await);
+    r.exec(&format!(
+        "UPDATE pending_tool_call SET expires_at = date_trunc('second', now()) - interval '1 minute' WHERE deferral_id = '{d1}'"
+    ))
+    .await;
+    r.exec(&format!(
+        "UPDATE pending_tool_call SET expires_at = date_trunc('second', now()) + interval '10 seconds' WHERE deferral_id = '{d2}'"
+    ))
+    .await;
+    let parked = Uuid::new_v4();
+    r.insert_event(parked, TIMER_SOURCE_AGENT, thread, &json!({"threadid": thread})).await;
+    r.exec(&format!(
+        "UPDATE inbox_event SET parked_on = '{thread}', not_before = now() - interval '1 second' WHERE id = '{parked}'"
+    ))
+    .await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.run_status_of(parked).await, "waiting");
+    assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("expired".to_owned(), "open".to_owned()));
+    assert!(
+        r.b(&format!(
+            "SELECT parked_on = '{thread}' AND not_before >= now() + interval '59 seconds' AS v FROM inbox_event WHERE id = '{parked}'"
+        ))
+        .await,
+        "the event waits at least the minimum wait, not until the expiry of d2"
+    );
+}
+
+/// Spec §6.11: an event with no `threadid` never supersedes. The event started the thread, its
+/// run failed, and the back-off kept the `thread_id` that the claim set. A later run on the same
+/// thread deferred a call. When the event comes due again, it does not supersede the open call:
+/// the run waits and parks the event again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backed_off_event_with_no_threadid_does_not_supersede() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let backed_off = Uuid::new_v4();
+    r.insert_event(backed_off, "urn:paigasus:agents:http", thread, &json!({"data": {"text": "BACKOFF-MARK"}})).await;
+    r.exec(&format!("UPDATE inbox_event SET attempts = 1 WHERE id = '{backed_off}'")).await;
+    let calls = r.model_calls();
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "open", "the event did not supersede the call");
+    assert_eq!(r.model_calls(), calls, "no model call");
+    assert_eq!(r.run_status_of(backed_off).await, "waiting");
+    assert!(
+        r.b(&format!(
+            "SELECT parked_on = '{thread}' AND status = 'pending' AND not_before > now() AS v FROM inbox_event WHERE id = '{backed_off}'"
+        ))
+        .await,
+        "the event waits on the deferred thread"
+    );
+    assert_eq!(TestExternalTool::invocations(), 0);
+}
+
+/// The resolution step checks the handle against the lease token of the claim. A request with
+/// another token is a lost lease, and the step changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_resolution_step_refuses_a_request_with_another_lease_token() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    let (store, mut handle) = r.take_lease().await;
+    let cfg = ClaimConfig {
+        batch_limit: 20,
+        max_attempts: 5,
+        thread_ttl: Duration::from_secs(86400),
+    };
+    let claim = store.claim_events(&mut handle, &cfg).await.expect("claim").expect("the decision event is claimed");
+    let committer = r.committer();
+    let request = |token: LeaseToken| ResolutionRequest {
+        thread: claim.thread,
+        run: &claim.run,
+        token,
+        batch: &[],
+        session: None,
+        triggers: &[],
+        others: &[],
+    };
+
+    let wrong = committer.resolve(&mut handle, request(LeaseToken(claim.lease_token.0 + 1))).await;
+    assert_eq!(wrong, Err(CommitError::LeaseLost), "another token is a lost lease");
+    // Control: the token of the claim passes the handle check. The step then fails for the
+    // missing session facts, not for the lease.
+    let right = committer.resolve(&mut handle, request(claim.lease_token)).await;
+    assert!(!matches!(right, Err(CommitError::LeaseLost)), "{right:?}");
+    assert_eq!(r.state_of(&d1).await, "decided", "no step changed the row");
+}
+
+/// Spec R1: the run start reads the store facts before the resolution step. A failed read leaves
+/// the approved row `decided`, with no marker. The next run resumes it, and the tool runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_start_read_leaves_the_approved_row_decided() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    *r.facts.lock().expect("facts") = Some(Arc::new(FailingFacts));
+
+    r.serve(Vec::new()).await;
+
+    assert_eq!(r.state_of(&d1).await, "decided", "no marker before the failed read");
+    assert_eq!(TestExternalTool::invocations(), 0);
+
+    *r.facts.lock().expect("facts") = None;
+    r.exec(&format!("UPDATE inbox_event SET not_before = now() - interval '1 second' WHERE id = '{decision}'")).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(TestExternalTool::invocations(), 1, "the tool ran once");
+    assert_eq!(r.tool_results(thread).await, ["ran"]);
+}
+
 // The resume run, the tool wrapper and the resolving commit (spec §6.11, §6.12).
 
 /// The control decision of the approved call: one `allow` record with the basis `APPROVAL`.
@@ -834,11 +973,11 @@ fn process_recorder() -> &'static metrics_util::debugging::Snapshotter {
     })
 }
 
-/// The value of the counter `name` with the label `key=value` (or no label when `label` is
-/// `None`) in one snapshot. A snapshot drains the counters, so a test reads them once.
 /// One counter sample: the name, the labels and the value.
 type CounterSample = (String, Vec<(String, String)>, u64);
 
+/// The sum of the counter `name` with the label `key=value` (or with any labels when `label` is
+/// `None`) in `samples`.
 fn counted(samples: &[CounterSample], name: &str, label: Option<(&str, &str)>) -> u64 {
     samples
         .iter()
@@ -847,6 +986,7 @@ fn counted(samples: &[CounterSample], name: &str, label: Option<(&str, &str)>) -
         .sum()
 }
 
+/// The counter samples of one snapshot. A snapshot drains the counters, so a test reads them once.
 fn counter_samples(snapshotter: &metrics_util::debugging::Snapshotter) -> Vec<CounterSample> {
     snapshotter
         .snapshot()
