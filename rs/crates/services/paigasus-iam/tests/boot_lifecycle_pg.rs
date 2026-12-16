@@ -574,6 +574,14 @@ async fn a_database_outage_sets_grpc_health_not_serving_and_recovery_sets_servin
     );
     assert_eq!(gauge(http_port).await.as_deref(), Some("1"), "the gauge is 1 after the recovery");
 
+    // The monitor logs the recovery after it sets the status, and the pipe reader adds a delay.
+    let transitions = |log: &str| log.contains("gRPC health is NOT_SERVING") && log.contains("gRPC health is SERVING again");
+    for _ in 0..25 {
+        if transitions(&child.tail()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let log = child.tail();
     assert!(log.contains("gRPC health is NOT_SERVING"), "the transition to NOT_SERVING must be logged; log:\n{log}");
     assert!(log.contains("gRPC health is SERVING again"), "the recovery must be logged; log:\n{log}");
