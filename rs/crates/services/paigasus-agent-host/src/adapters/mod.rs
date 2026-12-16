@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod agents;
+pub mod approvals;
 pub mod boot;
 pub mod clock;
 pub mod egress;
