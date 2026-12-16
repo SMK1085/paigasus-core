@@ -15,7 +15,9 @@ import { CorrelationReference, SignInAgain } from '../../../_components/error-re
 import { agentsGrpcUrl, approvalClientForToken, approvalPath, isApprovalTokenShape } from '../../../../lib/agents';
 import { authRuntime } from '../../../../lib/auth';
 import { optionalSession } from '../../../../lib/console';
+import { decideApprovalAction } from './actions';
 import { ApprovalDetails } from './approval-details';
+import { DecisionForm } from './decision-form';
 import { loadApproval } from './load';
 import { COPY, failureCopy, type ApprovalView, type FailureKind } from './state';
 
@@ -57,7 +59,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ token
   return (
     <>
       <ApprovalDetails approval={approval} />
-      {phase === 'open' ? <div data-testid="approval-decision" /> : null}
+      {phase === 'open' ? <DecisionForm token={token} returnTo={approvalPath(token)} action={decideApprovalAction} /> : null}
       {phase === 'decided' ? <Notice testId="approval-outcome">{decidedText(approval)}</Notice> : null}
       {phase === 'expired' ? <Notice testId="approval-outcome">{COPY.expired}</Notice> : null}
       {phase === 'closed' ? <Notice testId="approval-outcome">{COPY.closed}</Notice> : null}

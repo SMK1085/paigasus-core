@@ -97,6 +97,8 @@ describe('ApprovalPage', () => {
     expect(html).toContain(COPY.argsLabel);
     expect(html).toContain('data-testid="approval-args"');
     expect(html).toContain('data-testid="approval-decision"');
+    expect(html).toContain('value="approve"');
+    expect(html).toContain('value="deny"');
     expect(agents.calls).toHaveLength(1);
     expect(agents.calls[0]).toMatchObject({ method: 'GetApproval', authorization: 'Bearer tok-integration', token: T });
   });
