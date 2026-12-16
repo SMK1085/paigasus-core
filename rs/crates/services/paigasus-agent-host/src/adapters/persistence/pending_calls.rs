@@ -5,7 +5,7 @@
 //! A row holds no raw argument and no token. It holds the redacted display copy, the args hash and
 //! the token nonce.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -240,6 +240,60 @@ pub async fn apply_change(txn: &DatabaseTransaction, change: &RowChange, run: &R
         now.as_microsecond().into(),
     ];
     Ok(txn.execute_raw(stmt(GUARDED_UPDATE_SQL, values)).await?.rows_affected())
+}
+
+/// `$1` = the row ids. The approver PRN of each decided row. The caller holds the row locks.
+const APPROVERS_SQL: &str = "SELECT id, decided_by FROM pending_tool_call WHERE id = ANY($1) AND decided_by IS NOT NULL";
+
+/// The approver PRN of each row of `ids` that has a decision, in the transaction of the caller.
+pub(crate) async fn approvers(txn: &DatabaseTransaction, ids: &[PendingCallId]) -> Result<HashMap<Uuid, String>, DbErr> {
+    let ids: Vec<Uuid> = ids.iter().map(PendingCallId::uuid).collect();
+    let rows = txn.query_all_raw(stmt(APPROVERS_SQL, [ids.into()])).await?;
+    rows.into_iter().map(|row| Ok((row.try_get("", "id")?, row.try_get("", "decided_by")?))).collect()
+}
+
+/// `$1` = id, `$2` = the expected state, `$3` = the outcome, `$4` = the run, `$5` = inbox,
+/// `$6` = thread. The resolving commit of a resuming run (spec §6.11): the guarded update of
+/// spec §6.2 to `resolved`.
+const RESOLVE_ONE_SQL: &str = "UPDATE pending_tool_call SET state = 'resolved', outcome = $3, resolved_run_id = $4, resolved_at = now() \
+     WHERE id = $1 AND state = $2 AND inbox_id = $5 AND thread_id = $6";
+
+/// `$1` = thread, `$2` = inbox. The thread has no open deferral any more.
+const CLEAR_DEFERRAL_SQL: &str = "UPDATE thread SET open_deferral = false WHERE id = $1 AND inbox_id = $2";
+
+/// The resolving step of the full commit of a resuming run (spec §6.11), in the transaction of
+/// the caller. The caller holds the lease row and the thread row.
+///
+/// In order: each row goes to `resolved` with its outcome through the guarded update, in id
+/// order (so the row locks are taken in id order); the expiry timers of the rows are cancelled
+/// through the timer store; `open_deferral` is cleared; the events parked on the thread are
+/// unparked. It returns the ids of the rows whose guarded update changed no row. The caller
+/// rolls back when that list is not empty.
+pub(crate) async fn resolve_calls(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, calls: &[paigasus_agent_host_core::run::ResolvedCall]) -> Result<Vec<PendingCallId>, DbErr> {
+    let mut sorted: Vec<_> = calls.iter().collect();
+    sorted.sort_by_key(|c| c.id.uuid());
+    let mut stale = Vec::new();
+    for call in &sorted {
+        let values = [
+            call.id.uuid().into(),
+            call.expected.as_str().into(),
+            call.outcome.as_str().into(),
+            run.into(),
+            inbox.into(),
+            thread.into(),
+        ];
+        if txn.execute_raw(stmt(RESOLVE_ONE_SQL, values)).await?.rows_affected() != 1 {
+            stale.push(call.id);
+        }
+    }
+    if !stale.is_empty() {
+        return Ok(stale);
+    }
+    let deferral_ids: Vec<String> = sorted.iter().map(|c| c.deferral_id.as_str().to_owned()).collect();
+    cancel_deferral_timers_in(txn, inbox, &deferral_ids).await?;
+    txn.execute_raw(stmt(CLEAR_DEFERRAL_SQL, [thread.into(), inbox.into()])).await?;
+    unpark(txn, inbox, thread).await?;
+    Ok(stale)
 }
 
 fn stmt<const N: usize>(sql: &str, values: [Value; N]) -> Statement {

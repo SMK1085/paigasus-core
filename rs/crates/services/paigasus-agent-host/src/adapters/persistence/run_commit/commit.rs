@@ -13,7 +13,12 @@
 //!    archive locks the agent row, then the thread rows, and never a lease or run row;
 //! 2. move the run out of `running`, fenced by its token, `RETURNING thread_id`;
 //! 3. full commit only: `write_session`;
-//! 4. full commit only: the thread (`last_run_at`, the successor link); failure commit only: close
+//! 4. full commit only: the thread (`last_run_at`, the successor link), then, for a resuming run,
+//!    step 4b: the rows of the deferred turn go to `resolved` with their outcomes, their expiry
+//!    timers are cancelled, `open_deferral` is cleared and the parked events are unparked
+//!    (`resolve_calls`, spec §6.11). Lock order: the thread row, then the pending call rows in id
+//!    order, then their timers, then the parked events. Step 5b can set `open_deferral` again;
+//!    failure commit only: close
 //!    the thread when the record asks for it, with the thread-close cleanup
 //!    (`close_thread_with_cleanup`: the live pending call rows, their expiry timers, the
 //!    `open_deferral` flag and the parked events);
@@ -44,12 +49,12 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use tracing::Instrument as _;
 use uuid::Uuid;
 
-use super::approvals::{DeferFacts, defer_step};
+use super::approvals::{DeferFacts, GUARD_MISMATCH, defer_step};
 use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
 use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt, usage_values};
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
-use crate::adapters::persistence::pending_calls::close_thread_with_cleanup;
+use crate::adapters::persistence::pending_calls::{close_thread_with_cleanup, resolve_calls};
 use crate::adapters::persistence::session_store::write_session;
 
 /// The attempts of one commit: the first one and at most 2 retries after a `Store` error.
@@ -213,6 +218,19 @@ impl PgRunCommitter {
                     let predecessor: Option<Uuid> = row.try_get("", "predecessor_id").map_err(db_err)?;
                     if let Some(predecessor) = predecessor {
                         txn.execute_raw(stmt(SUCCESSOR_SQL, [predecessor.into(), inbox.into(), thread.into()])).await.map_err(db_err)?;
+                    }
+                }
+                // Step 4b, resuming run only: the rows of the deferred turn go to `resolved`, their
+                // timers are cancelled, `open_deferral` is cleared and the parked events are
+                // unparked (spec §6.11). It runs before the archive close and before step 5b, so
+                // a resumed run that defers again sets `open_deferral` again in step 5b.
+                if !r.resolved.is_empty() {
+                    let stale = resolve_calls(txn, inbox, thread, run, &r.resolved).await.map_err(db_err)?;
+                    if !stale.is_empty() {
+                        for id in &stale {
+                            tracing::error!(run_id = %run, pending_call = %id.uuid(), "a pending call row did not have the expected state at the resolving commit");
+                        }
+                        return Err(CommitError::Refused(GUARD_MISMATCH.to_string()));
                     }
                 }
                 if archived {
@@ -418,6 +436,7 @@ mod tests {
             close_thread: false,
             memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
             outbox: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::deferral::classify::EventClass;
+use paigasus_agent_host_core::deferral::plan::{ResumeResolution, executed_or_refused};
 use paigasus_agent_host_core::fault::FaultStage;
 use paigasus_agent_host_core::ids::{EventId, InboxId};
 use paigasus_agent_host_core::inbox::InboxEvent;
@@ -20,7 +21,7 @@ use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, IdSource, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
-use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
+use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, ResolvedCall, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
 use paigasus_telemetry::{add_event, link_traceparent, prepare_trace_ids, set_error_status, set_trace_ids};
@@ -33,9 +34,10 @@ use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
 use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
-use super::resolution::{ResolutionRequest, ResolutionStep, classify};
+use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, UserTurn};
+use super::resolution::{ResolutionRequest, ResolutionStep, ResumeCall, classify};
 use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
+use crate::adapters::helikon::resume::InvokeLog;
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -324,8 +326,8 @@ impl RunWorker {
         let triggers: Vec<_> = triggers.into_iter().map(|(e, _)| e.id).collect();
         let rendered: Vec<InboxEvent> = others.into_iter().map(|(e, _)| e.clone()).collect();
         let other_ids: Vec<_> = rendered.iter().map(|e| e.id).collect();
-        match self.resolve_deferred(keeper, shutdown, inbox, claim, &classes, &triggers, &other_ids).await {
-            Ok(ResolutionStep::NotDeferred) => {}
+        let resume = match self.resolve_deferred(keeper, shutdown, inbox, claim, &classes, &triggers, &other_ids).await {
+            Ok(ResolutionStep::NotDeferred) => None,
             Ok(ResolutionStep::Waited) => {
                 count_run("waiting");
                 return Step::NEXT;
@@ -351,9 +353,12 @@ impl RunWorker {
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
             }
-            // D4: the marker of every approved call is durable. The resume input comes from the
-            // plan (Task 17); until then the run goes on as below.
-            Ok(ResolutionStep::Resume { .. }) => p.faults.reach(FaultStage::AfterExecutingMarker).await,
+            // D4: the marker of every approved call is durable before the run starts. The run
+            // resumes the thread with one resolution for each row of the deferred turn.
+            Ok(ResolutionStep::Resume { calls }) => {
+                p.faults.reach(FaultStage::AfterExecutingMarker).await;
+                Some(calls)
+            }
             Err(Resolve::Interrupted(why)) => return interrupted_run(why),
             Err(Resolve::Transient(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
             // C57: any error of the step drops the claim, and no run starts. The rows are as the
@@ -372,14 +377,23 @@ impl RunWorker {
                 }
                 return Step::Drop;
             }
-        }
+        };
 
         // The inputs of the deferral gate (spec §6.3, C23): the principal kind of the check above,
         // the delivery channel of the resolver, and the store facts. With no `[approvals]` the
         // store is not read. A read error is transient, so no call defers without the facts.
+        // A resuming run has deferral on (C39), and its approved calls skip the preconditions
+        // once each on the re-check (C4).
         let mut inputs = DeferInputs {
             kind: standing.kind,
             has_channel: agent.has_delivery_channel,
+            resuming: resume.is_some(),
+            approved: resume
+                .iter()
+                .flatten()
+                .filter(|c| c.resolution == ResumeResolution::Approved)
+                .map(|c| (c.tool.clone(), c.args_hash, c.approver_prn.clone().unwrap_or_default()))
+                .collect(),
             ..DeferInputs::off()
         };
         if let Some(RunApprovals { max_open_per_inbox, facts }) = &p.approvals {
@@ -402,9 +416,14 @@ impl RunWorker {
             Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Err(why) => return interrupted_run(why),
         };
-        let turn = UserTurn {
-            memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
-            events: render::events::events(&rendered, &nonce),
+        // C55: a resuming run with no rendered event sends no user message, so no memory block.
+        let turn = if resume.is_some() && rendered.is_empty() {
+            UserTurn { memory: None, events: String::new() }
+        } else {
+            UserTurn {
+                memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
+                events: render::events::events(&rendered, &nonce),
+            }
         };
         // Review Focus 3: the lease can be lost during the run start. No model call on a lost lease.
         if keeper.is_lost() {
@@ -423,6 +442,7 @@ impl RunWorker {
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
         let calls = CallCounter::default();
+        let invokes = Arc::new(InvokeLog::new());
         let outbox = Arc::new(Mutex::new(OutboxWorkspace::new(self.settings.outbox_max_messages_per_run, agent.has_delivery_channel, p.ids.clone())));
         let spec = RunSpec {
             agent: agent.definition,
@@ -437,6 +457,10 @@ impl RunWorker {
             cancel: cancel.clone(),
             limits: self.settings.limits,
             defer: Arc::new(RunDeferGate::new(inputs)),
+            resume: resume.as_ref().map(|calls| RunResume {
+                resolutions: calls.iter().map(|c| (c.deferral_id.clone(), c.resolution)).collect(),
+                log: Arc::clone(&invokes),
+            }),
         };
         // The run token is a child of the keeper token, and a shutdown cancels it too. A select
         // keeps the same run future, so the run ends in its own way after the cancel.
@@ -544,7 +568,12 @@ impl RunWorker {
         } else {
             (ws.lock().await.take_changes(), Vec::new(), None)
         };
-        let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        // A full commit of a resuming run resolves every row of the deferred turn (spec §6.11).
+        // A failure commit does not: the rows stay, unless the thread closes (§6.12).
+        if full {
+            full_record.resolved = resume.iter().flatten().map(|c| resolved_call(c, &invokes)).collect();
+        }
         match self.commit(keeper, full_record).await {
             // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
             Committed::Yes(Step::Next { .. }) if compacts => Step::Next { compaction: Some(Box::new(job)) },
@@ -914,6 +943,22 @@ fn record(
         close_thread,
         memory,
         outbox,
+        resolved: Vec::new(),
+    }
+}
+
+/// The outcome of one row of the deferred turn at the full commit of the resuming run. An
+/// approved row gets `executed` when the tool wrapper saw its invoke, else `refused` (C54).
+fn resolved_call(call: &ResumeCall, invokes: &InvokeLog) -> ResolvedCall {
+    let outcome = match call.resolution {
+        ResumeResolution::Approved => executed_or_refused(invokes.take_one(&call.tool, &call.args_hash)),
+        ResumeResolution::Denied(_) => call.outcome,
+    };
+    ResolvedCall {
+        id: call.id,
+        deferral_id: call.deferral_id.clone(),
+        expected: call.state,
+        outcome,
     }
 }
 
@@ -2869,7 +2914,6 @@ mod tests {
 
     use crate::application::worker::resolution::ResolutionStep;
     use paigasus_agent_host_core::deferral::classify::{APPROVAL_SOURCE, Trigger};
-    use paigasus_agent_host_core::deferral::plan::{PlanVerdict, ResolutionPlan};
     use paigasus_agent_host_core::fault::{FaultPoint, FaultStage};
 
     /// A decision event for the deferral `d1`.
@@ -2992,14 +3036,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_resume_reaches_the_marker_fault_point_before_the_run() {
         let stages = Arc::new(Stages::default());
-        let plan = ResolutionPlan {
-            changes: Vec::new(),
-            verdict: PlanVerdict::Resume(Vec::new()),
-            cancel_timers: Vec::new(),
-        };
         let r = rig(Parts {
             claims: vec![live_claim(vec![decision_event(1)])],
-            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume { plan })),
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume { calls: Vec::new() })),
             faults: stages.clone(),
             ..Parts::default()
         });

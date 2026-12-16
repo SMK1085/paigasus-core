@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use crate::deferral::approval::DeferredCall;
-use crate::ids::{EventId, InboxId, RunId, ThreadId};
+use crate::deferral::{PendingToolCallState, ResolutionOutcome};
+use crate::ids::{DeferralId, EventId, InboxId, PendingCallId, RunId, ThreadId};
 use crate::memory::MemoryCommitSet;
 use crate::outbox::QueuedMessage;
 use crate::ports::MemoryApplyError;
@@ -145,6 +146,21 @@ pub struct RunRecord {
     /// The messages that the run queued. A `Completed`, `Stopped` or `Deferred` commit writes them in
     /// its own transaction. A `Deterministic` commit writes none.
     pub outbox: Vec<QueuedMessage>,
+    /// The rows of the deferred turn that a resuming run resolves (spec §6.11). A `Completed`,
+    /// `Stopped` or `Deferred` commit moves each one to `resolved` with its outcome. A
+    /// `Deterministic` commit does not read it. Empty for a run that does not resume.
+    pub resolved: Vec<ResolvedCall>,
+}
+
+/// One row of the deferred turn, as the full commit of a resuming run resolves it (spec §6.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCall {
+    pub id: PendingCallId,
+    pub deferral_id: DeferralId,
+    /// The state of the row at the start of the run, after the resolution step. The guarded
+    /// update changes the row only when it still has this state (spec §6.2).
+    pub expected: PendingToolCallState,
+    pub outcome: ResolutionOutcome,
 }
 
 /// An event that the screen flagged.

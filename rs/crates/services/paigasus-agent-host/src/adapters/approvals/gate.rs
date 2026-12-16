@@ -29,6 +29,9 @@ use super::hash::args_hash;
 pub struct DeferInputs {
     /// `[approvals]` is configured.
     pub approvals_on: bool,
+    /// The run resumes a deferred thread (C39). Helikon then must accept the resolutions, also
+    /// on a replica with no `[approvals]`.
+    pub resuming: bool,
     /// `approvals.max_open_per_inbox`.
     pub max_open: u32,
     /// The kind of the inbox principal from the run-start check.
@@ -51,6 +54,7 @@ impl DeferInputs {
     pub fn off() -> Self {
         Self {
             approvals_on: false,
+            resuming: false,
             max_open: 0,
             kind: PrincipalKind::Unspecified,
             has_channel: false,
@@ -66,6 +70,7 @@ impl std::fmt::Debug for DeferInputs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeferInputs")
             .field("approvals_on", &self.approvals_on)
+            .field("resuming", &self.resuming)
             .field("max_open", &self.max_open)
             .field("kind", &self.kind)
             .field("has_channel", &self.has_channel)
@@ -88,6 +93,7 @@ struct GateState {
 /// call use [`RunDeferGate::none`].
 pub struct RunDeferGate {
     approvals_on: bool,
+    resuming: bool,
     max_open: u32,
     kind: PrincipalKind,
     has_channel: bool,
@@ -101,6 +107,7 @@ impl RunDeferGate {
     pub fn new(inputs: DeferInputs) -> Self {
         Self {
             approvals_on: inputs.approvals_on,
+            resuming: inputs.resuming,
             max_open: inputs.max_open,
             kind: inputs.kind,
             has_channel: inputs.has_channel,
@@ -120,11 +127,12 @@ impl RunDeferGate {
         Self::new(DeferInputs::off())
     }
 
-    /// True when the run context must accept deferred calls (C39). Today only `[approvals]` turns
-    /// it on.
+    /// True when the run context must accept deferred calls (C39): `[approvals]` is configured,
+    /// or the run resumes a deferred thread. On a resuming run with no `[approvals]`, a new Defer
+    /// still gets `APPROVAL_NEEDED` from the gate.
     #[must_use]
     pub fn deferral_on(&self) -> bool {
-        self.approvals_on
+        self.approvals_on || self.resuming
     }
 
     /// Undo the effect of one verdict whose record was not written. The call was denied with the
@@ -148,7 +156,10 @@ impl RunDeferGate {
 
 impl std::fmt::Debug for RunDeferGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunDeferGate").field("approvals_on", &self.approvals_on).finish_non_exhaustive()
+        f.debug_struct("RunDeferGate")
+            .field("approvals_on", &self.approvals_on)
+            .field("resuming", &self.resuming)
+            .finish_non_exhaustive()
     }
 }
 
@@ -238,6 +249,7 @@ mod tests {
     fn passing() -> DeferInputs {
         DeferInputs {
             approvals_on: true,
+            resuming: false,
             max_open: 20,
             kind: PrincipalKind::User,
             has_channel: true,
@@ -265,6 +277,7 @@ mod tests {
         let big = json!({"n": 9_007_199_254_740_993_u64});
         let mut inputs = DeferInputs {
             approvals_on: false,
+            resuming: false,
             max_open: 1,
             kind: PrincipalKind::ServiceAccount,
             has_channel: false,
@@ -377,8 +390,17 @@ mod tests {
             approved: vec![(TOOL.to_owned(), args_hash(&args()), APPROVER.to_owned())],
             ..DeferInputs::off()
         });
-        assert!(!gate.deferral_on());
         assert_eq!(gate.gate(&call(TOOL, args())), GateVerdict::Approved { approver_prn: APPROVER.to_owned() });
+        assert_eq!(gate.gate(&call(TOOL, args())), deny(APPROVAL_NEEDED, code::APPROVAL_NEEDED));
+    }
+
+    /// C39: a resuming run has deferral on, also with no `[approvals]`, so Helikon accepts the
+    /// resolutions. A new Defer in that run still gets `APPROVAL_NEEDED`.
+    #[test]
+    fn a_resuming_run_has_deferral_on_without_approvals() {
+        assert!(!RunDeferGate::new(DeferInputs::off()).deferral_on(), "control: no resume, no approvals");
+        let gate = RunDeferGate::new(DeferInputs { resuming: true, ..DeferInputs::off() });
+        assert!(gate.deferral_on());
         assert_eq!(gate.gate(&call(TOOL, args())), deny(APPROVAL_NEEDED, code::APPROVAL_NEEDED));
     }
 

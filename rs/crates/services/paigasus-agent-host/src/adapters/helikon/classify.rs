@@ -157,7 +157,10 @@ fn run_error(e: RunError) -> RunEnd {
     let text = replace_nul(&e.to_string());
     match e {
         RunError::Agent(a) => agent_error(a, text),
-        RunError::MaxIterations | RunError::Timeout | RunError::InvalidResume(_) => deterministic(text, false),
+        RunError::MaxIterations | RunError::Timeout => deterministic(text, false),
+        // C17: a resume that Helikon rejects cannot succeed on a retry. The failure commit closes
+        // the thread with the thread-close cleanup, and the next event starts a successor thread.
+        RunError::InvalidResume(_) => deterministic(text, true),
         // The worker decides between Transient, Discarded and Shutdown.
         RunError::Cancelled => RunEnd::Cancelled,
         // A failed session read reaches here as `Other` (runtime-tokio `load_and_record`).
@@ -324,6 +327,21 @@ mod tests {
 
     /// `ToolCallsNotRun` and `MalformedModelTurn` are `#[non_exhaustive]`, so no code outside Helikon
     /// can make them. `run_session_pg` and `worker_pg` reach them through the real runner.
+    /// C17: a resume that Helikon rejects cannot succeed on a retry. Every kind closes the thread,
+    /// and the failure commit then runs the thread-close cleanup.
+    #[test]
+    fn an_invalid_resume_closes_the_thread() {
+        for invalid in [
+            InvalidResume::NoOpenDeferrals,
+            InvalidResume::SessionModified,
+            InvalidResume::CallNotInHistory { call_id: "c1".into() },
+            InvalidResume::UnresolvedDeferrals { missing: vec!["d1".into()] },
+        ] {
+            let end = classify(Err(RunError::InvalidResume(invalid.clone())), None);
+            assert_eq!(label(&end), "deterministic+close", "{invalid:?}");
+        }
+    }
+
     #[test]
     fn every_named_variant_has_its_class() {
         let cases: Vec<(Result<RunResult, RunError>, &str)> = vec![
@@ -332,7 +350,7 @@ mod tests {
             (ok(StopReason::Deferred { calls: vec![] }), "deterministic"),
             (Err(RunError::MaxIterations), "deterministic"),
             (Err(RunError::Timeout), "deterministic"),
-            (Err(RunError::InvalidResume(InvalidResume::NoOpenDeferrals)), "deterministic"),
+            (Err(RunError::InvalidResume(InvalidResume::NoOpenDeferrals)), "deterministic+close"),
             (Err(agent(AgentError::MaxTurnsExceeded(16))), "deterministic"),
             (Err(agent(AgentError::MaxIterationsExceeded { max: 3 })), "deterministic"),
             (Err(agent(AgentError::Guardrail { kind: GuardrailKind::InputPolicy })), "deterministic"),

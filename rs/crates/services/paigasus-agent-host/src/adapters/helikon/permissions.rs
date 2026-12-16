@@ -571,6 +571,7 @@ mod tests {
     fn passing_gate(approved: Vec<(String, paigasus_agent_host_core::deferral::ArgsHash, String)>) -> Arc<RunDeferGate> {
         Arc::new(RunDeferGate::new(crate::adapters::approvals::gate::DeferInputs {
             approvals_on: true,
+            resuming: false,
             max_open: 20,
             kind: paigasus_agent_host_core::permission::PrincipalKind::User,
             has_channel: true,

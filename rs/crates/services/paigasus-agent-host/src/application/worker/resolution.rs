@@ -8,7 +8,8 @@
 //! closes the thread or goes on with the approved calls marked `executing`.
 
 use paigasus_agent_host_core::deferral::classify::{APPROVAL_SOURCE, EventClass, EventFacts, classify_event};
-use paigasus_agent_host_core::deferral::plan::{ResolutionPlan, SessionFacts};
+use paigasus_agent_host_core::deferral::plan::{ResumeResolution, SessionFacts};
+use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCallState, ResolutionOutcome};
 use paigasus_agent_host_core::ids::{DeferralId, EventId, PendingCallId, RunId, ThreadId};
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::timer::TIMER_SOURCE_SYSTEM;
@@ -26,13 +27,44 @@ pub enum ResolutionStep {
     /// triggers are `done`. The claim is finished, and no model call runs.
     Skipped,
     /// The marker commit landed: every approved call of the turn is `executing` by this run. The
-    /// run goes on with the resume input of the plan.
-    Resume { plan: ResolutionPlan },
+    /// run goes on with one resolution for each row of the deferred turn, in id order.
+    Resume { calls: Vec<ResumeCall> },
     /// The rows do not agree with the session (§6.11 step 7). The step closed the thread with the
     /// thread-close cleanup, with the outcome `refused` for `refused` and `abandoned` for every
     /// other live row. The claim is still open: the worker ends the run as a deterministic
     /// failure that closes the thread, and the events back off. No tool runs (A9).
     Close { refused: Vec<PendingCallId> },
+}
+
+/// One row of the deferred turn after the marker commit, and its resolution in the resume input
+/// (spec §6.11, the table of the resume input).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResumeCall {
+    pub id: PendingCallId,
+    pub deferral_id: DeferralId,
+    pub tool: String,
+    pub args_hash: ArgsHash,
+    /// The PRN of the approver. Only a row with the resolution `Approved` needs it (C41).
+    pub approver_prn: Option<String>,
+    /// The state of the row after the marker commit.
+    pub state: PendingToolCallState,
+    pub resolution: ResumeResolution,
+    /// The outcome at the run commit. For `Approved`, `Executed` is provisional: the tool wrapper
+    /// decides between `executed` and `refused` (C54).
+    pub outcome: ResolutionOutcome,
+}
+
+impl std::fmt::Debug for ResumeCall {
+    // The args hash and the approver PRN stay out of `Debug` output.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResumeCall")
+            .field("id", &self.id)
+            .field("deferral_id", &self.deferral_id)
+            .field("state", &self.state)
+            .field("resolution", &self.resolution)
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The input of one resolution step.

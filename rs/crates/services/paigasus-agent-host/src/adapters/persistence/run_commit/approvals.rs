@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use paigasus_agent_host_core::deferral::ResolutionOutcome;
 use paigasus_agent_host_core::deferral::approval::{ApprovalIssuer, DeferredCall, IssueInput};
 use paigasus_agent_host_core::deferral::classify::{EventClass, Trigger};
-use paigasus_agent_host_core::deferral::plan::{LiveRow, PlanVerdict, RowChange, SessionFacts, plan_resolution};
+use paigasus_agent_host_core::deferral::plan::{LiveRow, PlanVerdict, ResumeResolution, RowChange, SessionFacts, plan_resolution};
 use paigasus_agent_host_core::ids::{AgentId, DeferralId, EventId, InboxId, OutboxMessageId, PendingCallId, RunId, ThreadId};
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::outbox::{ApprovalRequestPayload, OutboxKind, OutboxPayload};
@@ -34,11 +34,11 @@ use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, sqlstate, s
 use crate::adapters::approvals::hash::args_hash;
 use crate::adapters::id::mint_uuid;
 use crate::adapters::persistence::lease_store::commit_or_poison;
-use crate::adapters::persistence::pending_calls::{apply_change, close_thread_with_cleanup, insert_pending_call, lock_live_rows};
+use crate::adapters::persistence::pending_calls::{apply_change, approvers, close_thread_with_cleanup, insert_pending_call, lock_live_rows};
 use crate::adapters::persistence::scheduler::db_now_in;
 use crate::adapters::persistence::session_store::read_session;
 use crate::adapters::persistence::timer_store::insert_timer;
-use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
+use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep, ResumeCall};
 
 /// `$1` = inbox. The agent of the inbox: its id and its name.
 const AGENT_SQL: &str = "SELECT a.id AS agent_id, a.org_id, a.name FROM inbox i JOIN agent a ON a.id = i.agent_id WHERE i.id = $1";
@@ -315,12 +315,47 @@ async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToke
         }
         // Step 8: the marker. Every approved call of the turn is `executing` by this run before
         // the run starts (D4, C29).
-        PlanVerdict::Resume(_) => {
+        PlanVerdict::Resume(resume) => {
             apply_changes(txn, &plan.changes, req.run, now).await?;
-            Ok(Ending::Commit(ResolutionStep::Resume { plan }))
+            let calls = resume_calls(txn, &rows, &plan.changes, resume).await?;
+            Ok(Ending::Commit(ResolutionStep::Resume { calls }))
         }
     }
 }
+
+/// The rows of the deferred turn after the marker, with their resolutions. The plan gives one
+/// resolution per row, in the order of the rows (id order). An approved row gets the PRN of its
+/// approver (C41).
+async fn resume_calls(txn: &DatabaseTransaction, rows: &[LiveRow], changes: &[RowChange], resume: Vec<(DeferralId, ResumeResolution, ResolutionOutcome)>) -> Result<Vec<ResumeCall>, CommitError> {
+    let approved: Vec<PendingCallId> = rows.iter().zip(&resume).filter(|(_, (_, r, _))| *r == ResumeResolution::Approved).map(|(row, _)| row.id).collect();
+    let mut approvers = if approved.is_empty() {
+        Default::default()
+    } else {
+        approvers(txn, &approved).await.map_err(db_err)?
+    };
+    rows.iter()
+        .zip(resume)
+        .map(|(row, (deferral_id, resolution, outcome))| {
+            if deferral_id != row.deferral_id {
+                return Err(CommitError::Store(PLAN_ORDER.to_owned()));
+            }
+            let state = changes.iter().find(|c| c.id == row.id).map_or(row.status.state, |c| c.to.state);
+            Ok(ResumeCall {
+                id: row.id,
+                deferral_id,
+                tool: row.tool.clone(),
+                args_hash: row.args_hash,
+                approver_prn: approvers.remove(&row.id.uuid()),
+                state,
+                resolution,
+                outcome,
+            })
+        })
+        .collect()
+}
+
+/// The error of a plan whose resolutions are not in the order of the rows. It is a defect.
+const PLAN_ORDER: &str = "the resume plan does not follow the order of the rows";
 
 /// Apply each change with the guarded update. A row count other than 1 is a defect: the caller
 /// rolls back, and the worker drops the claim.

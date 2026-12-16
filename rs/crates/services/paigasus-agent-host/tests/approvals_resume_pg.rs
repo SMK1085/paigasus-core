@@ -6,12 +6,15 @@
 //! A worker on the real adapters first defers the calls of the `external_write` test tool. The
 //! test then writes the decision of a row and its decision event with SQL, and serves the inbox
 //! again. The worker classifies the claimed events, and the resolution step waits, skips, closes
-//! the thread or commits the `executing` marker. The resumed model call comes later: the tests of
-//! a marker stop the worker at the fault point after the marker commit (`AfterExecutingMarker`).
+//! the thread or commits the `executing` marker. Then the worker resumes the thread with the
+//! approval results: the resumed model call, the tool wrapper and the resolving run commit (spec
+//! §6.11, §6.12). A crash is a fault point where the worker stops; the test then expires the
+//! lease, and the next worker claims the events again.
 #![cfg(feature = "test-model")]
 
 mod support;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,11 +24,14 @@ use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+use paigasus_agent_host::adapters::helikon::permissions::ToolCallPolicy;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::scripted::{ScriptedCall, ScriptedModel};
 use paigasus_agent_host::adapters::helikon::session::compacted_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
+use paigasus_agent_host::adapters::iam::{CallerCredential, Iam};
 use paigasus_agent_host::adapters::id::MintIds;
+use paigasus_agent_host::adapters::permissions::principal_check::IamPrincipalCheck;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::pending_calls::{PgApprovalFacts, apply_change};
@@ -38,21 +44,23 @@ use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
 use paigasus_agent_host::application::worker::run::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::deferral::classify::APPROVAL_SOURCE;
-use paigasus_agent_host_core::deferral::plan::RowChange;
+use paigasus_agent_host_core::deferral::plan::{APPROVAL_EXPIRED, DENIED_BY_APPROVER, OUTCOME_UNKNOWN, RowChange, SUPERSEDED};
 use paigasus_agent_host_core::deferral::{CallStatus, Decision, PendingToolCallState};
 use paigasus_agent_host_core::fault::{FaultPoint, FaultStage, NoFaults};
 use paigasus_agent_host_core::ids::{InboxId, PendingCallId, RunId};
 use paigasus_agent_host_core::memory::MemoryCaps;
-use paigasus_agent_host_core::ports::LeaseRepository;
+use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder, policies};
+use paigasus_agent_host_core::permission::{APPROVAL_NEEDED, Basis, FinalDecision, ToolCallDecider, code};
+use paigasus_agent_host_core::ports::{LeaseRepository, PrincipalCheck};
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_agent_host_core::timer::{TIMER_SOURCE_AGENT, TIMER_SOURCE_SYSTEM};
 use paigasus_helikon::core::{CancellationToken as ModelCancel, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest};
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::{Value, json};
 use support::approvals::{APPROVAL_TTL_SECS, approvals_committer};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
-use support::lease::insert_pending_event;
+use support::lease::{expire, insert_pending_event};
 use support::outbox::insert_channel;
 use support::{scalar_bool, scalar_i64};
 use tokio::sync::Notify;
@@ -105,8 +113,20 @@ struct Rig {
     db: DatabaseConnection,
     org: Uuid,
     inbox: Uuid,
+    agent: Uuid,
     requests: Arc<Mutex<Vec<String>>>,
+    /// The decision records of every run of the rig.
+    recorder: Arc<MemoryRecorder>,
+    /// The tool-call policy of the next worker. The default is the default set with `recorder`.
+    policy: Mutex<Arc<ToolCallPolicy>>,
+    /// `[approvals]` is configured on the next worker. The default is true.
+    approvals_on: AtomicBool,
+    /// The principal check of the next worker. The default answers "an active user".
+    principals: Mutex<Arc<dyn PrincipalCheck>>,
 }
+
+/// A policy set whose `InvokeTool` permits only read-only tools: Cedar denies the test tool.
+const READ_ONLY_POLICY: &str = "@id(\"read-only\")\npermit(principal, action == Pgs::Agents::Action::\"InvokeTool\", resource) when { [\"read_only\"].contains(context.tool_risk) };";
 
 /// Two calls of the test tool in one turn, then `done`.
 fn two_calls() -> Vec<Vec<ScriptedCall>> {
@@ -127,12 +147,18 @@ async fn rig() -> Option<Rig> {
     insert_agent(&db, org, agent, MODEL, "Call the test tool.", &[TEST_EXTERNAL_TOOL_NAME]).await;
     insert_inbox(&db, org, inbox, agent, principal).await;
     insert_channel(&db, org, principal, "webhook", true).await;
+    let recorder = Arc::new(MemoryRecorder::new());
     Some(Rig {
         _node: node,
         db,
         org,
         inbox,
+        agent,
         requests: Arc::new(Mutex::new(Vec::new())),
+        policy: Mutex::new(support::permissions::policy_with(recorder.clone())),
+        recorder,
+        approvals_on: AtomicBool::new(true),
+        principals: Mutex::new(support::permissions::active_principals()),
     })
 }
 
@@ -153,7 +179,7 @@ impl Rig {
         );
         let models = Arc::new(models);
         let ports = WorkerPorts {
-            approvals: Some(RunApprovals {
+            approvals: self.approvals_on.load(Ordering::SeqCst).then(|| RunApprovals {
                 max_open_per_inbox: 20,
                 facts: Arc::new(PgApprovalFacts::new(self.db.clone())),
             }),
@@ -164,7 +190,7 @@ impl Rig {
             resolutions: self.committer(),
             resolver: Arc::new(PgAgentResolver::new(self.db.clone())),
             screen: Arc::new(AllowAll),
-            runner: Arc::new(HelikonAgentRunner::new(self.db.clone(), Arc::clone(&models), support::permissions::test_policy())),
+            runner: Arc::new(HelikonAgentRunner::new(self.db.clone(), Arc::clone(&models), self.policy.lock().expect("policy").clone())),
             memory: Arc::new(PgMemoryStore::new(self.db.clone())),
             faults,
             nonce: run_nonce,
@@ -172,7 +198,7 @@ impl Rig {
             summarizer: Arc::new(HelikonSummarizer::new(self.db.clone(), Arc::clone(&models))),
             capabilities: Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
             compacted_row,
-            principals: support::permissions::active_principals(),
+            principals: self.principals.lock().expect("principals").clone(),
         };
         let settings = WorkerSettings {
             outbox_max_messages_per_run: 5,
@@ -220,9 +246,14 @@ impl Rig {
     /// Serve the inbox until the worker reaches `stage`, then stop it there (a crash at that
     /// point).
     async fn serve_until(&self, stage: FaultStage) {
+        self.serve_until_with(stage, Vec::new()).await;
+    }
+
+    /// [`Rig::serve_until`] with the model `script`.
+    async fn serve_until_with(&self, stage: FaultStage, script: Vec<Vec<ScriptedCall>>) {
         let (store, handle) = self.take_lease().await;
         let fault = Arc::new(HangAt { stage, reached: Notify::new() });
-        let worker = self.worker(store, Vec::new(), fault.clone());
+        let worker = self.worker(store, script, fault.clone());
         let shutdown = CancellationToken::new();
         tokio::select! {
             end = worker.serve(handle, &shutdown) => panic!("the worker ended before {stage:?}: {end:?}"),
@@ -311,6 +342,62 @@ impl Rig {
     async fn decision_event(&self, id: Uuid, thread: Uuid, deferral: &str) {
         self.insert_event(id, APPROVAL_SOURCE, thread, &json!({"threadid": thread, "data": {"deferralId": deferral, "marker": "TRIGGER-MARK"}}))
             .await;
+    }
+
+    /// The approver denies the row of `deferral`.
+    async fn deny(&self, deferral: &str) {
+        self.exec(&format!(
+            "UPDATE pending_tool_call SET state = 'decided', decision = 'deny', decided_by = 'prn:test', decided_at = now() \
+             WHERE deferral_id = '{deferral}' AND state = 'open'"
+        ))
+        .await;
+    }
+
+    /// Approve the row of `deferral` and insert its decision event. It returns the event.
+    async fn approve_with_event(&self, thread: Uuid, deferral: &str) -> Uuid {
+        self.approve(deferral).await;
+        let decision = Uuid::new_v4();
+        self.decision_event(decision, thread, deferral).await;
+        decision
+    }
+
+    /// A crashed worker holds the lease: let it expire, so that the next worker takes it.
+    async fn crash(&self) {
+        expire(&self.db, self.inbox).await;
+    }
+
+    /// The text of each tool result of `thread`, in session order.
+    async fn tool_results(&self, thread: Uuid) -> Vec<String> {
+        let sql = format!("SELECT payload FROM session_event WHERE thread_id = '{thread}' AND kind = 'tool_returned' ORDER BY sequence");
+        let rows = self.db.query_all_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("read the tool results");
+        rows.iter()
+            .map(|row| row.try_get::<Value>("", "payload").expect("a payload"))
+            .map(|payload| {
+                payload["content"]
+                    .as_array()
+                    .expect("a content array")
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    /// The text of the last model request.
+    fn last_request(&self) -> String {
+        self.requests.lock().expect("requests").last().expect("a model request").clone()
+    }
+
+    /// The status of the timer of `deferral`.
+    async fn timer_status(&self, deferral: &str) -> String {
+        let sql = format!("SELECT status AS v FROM timer WHERE deferral_id = '{deferral}'");
+        let row = self.db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("query").expect("a timer");
+        row.try_get("", "v").expect("a status")
+    }
+
+    /// The `open_deferral` flag of `thread`.
+    async fn open_deferral(&self, thread: Uuid) -> bool {
+        self.b(&format!("SELECT open_deferral AS v FROM thread WHERE id = '{thread}'")).await
     }
 
     /// The number of model requests so far.
@@ -527,8 +614,8 @@ async fn a_guarded_update_with_a_stale_state_changes_nothing() {
 }
 
 /// D4: the worker stops after the marker commit, before the run (a crash). The approved row is
-/// `executing` by the stopped run, and the tool did not run. The next run reads "outcome unknown"
-/// for it (the planner, Task 3).
+/// `executing` by the stopped run, and the tool did not run. The next run gives the model
+/// "outcome unknown" for it, and the tool still does not run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fault_after_the_marker_gives_outcome_unknown() {
     let r = rig_or_skip!();
@@ -551,9 +638,20 @@ async fn a_fault_after_the_marker_gives_outcome_unknown() {
     );
     assert_eq!(r.run_status_of(decision).await, "running");
     assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run");
+
+    r.crash().await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/outcome_unknown");
+    assert_eq!(r.tool_results(thread).await, [format!("permission denied: {OUTCOME_UNKNOWN}")]);
+    assert!(r.last_request().contains(OUTCOME_UNKNOWN), "the model reads the outcome-unknown text");
+    assert_eq!(r.run_status_of(decision).await, "completed");
+    assert!(!r.open_deferral(thread).await);
+    assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run on the next run either");
 }
 
-/// C29: one marker commit covers every approved call of the turn.
+/// C29: one marker commit covers every approved call of the turn. After the crash, the next run
+/// gives "outcome unknown" for both calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_marker_covers_both_calls() {
     let r = rig_or_skip!();
@@ -577,6 +675,17 @@ async fn a_batch_marker_covers_both_calls() {
         "both rows name the one stopped run"
     );
     assert_eq!(TestExternalTool::invocations(), 0);
+
+    r.crash().await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(
+        (r.state_of(&d1).await, r.state_of(&d2).await),
+        ("resolved/outcome_unknown".to_owned(), "resolved/outcome_unknown".to_owned())
+    );
+    let unknown = format!("permission denied: {OUTCOME_UNKNOWN}");
+    assert_eq!(r.tool_results(thread).await, [unknown.clone(), unknown]);
+    assert_eq!(TestExternalTool::invocations(), 0, "neither call ran");
 }
 
 /// A9: the args of the `tool_deferred` row changed after the defer. The step refuses the call,
@@ -618,7 +727,9 @@ async fn a_changed_tool_deferred_row_refuses_the_call() {
 }
 
 /// C16, F24: the expiry timer of `d1` was lost, and its row is overdue. A decision on `d2` and a
-/// parked event that comes due both wake the thread. The step expires `d1` and marks `d2`.
+/// parked event that comes due both wake the thread. The step expires `d1` and marks `d2`. After
+/// the crash, `d1` is the last row that was open, so the plan of the next run is Resume: the
+/// model reads "approval expired" for `d1` and "outcome unknown" for `d2`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_overdue_row_expires_on_another_trigger() {
     let r = rig_or_skip!();
@@ -644,6 +755,25 @@ async fn an_overdue_row_expires_on_another_trigger() {
         r.b(&format!("SELECT count(DISTINCT claimed_run_id) = 1 AS v FROM inbox_event WHERE id IN ('{decision}', '{parked}')"))
             .await,
         "one run claimed the trigger and the due parked event"
+    );
+    assert_eq!(TestExternalTool::invocations(), 0);
+
+    r.crash().await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("resolved/expired".to_owned(), "resolved/outcome_unknown".to_owned()));
+    let mut results = r.tool_results(thread).await;
+    results.sort();
+    assert_eq!(results, [format!("permission denied: {APPROVAL_EXPIRED}"), format!("permission denied: {OUTCOME_UNKNOWN}")]);
+    assert!(r.b(&format!("SELECT status = 'done' AS v FROM inbox_event WHERE id = '{decision}'")).await);
+    // The claim parked the agent timer event again (no row was overdue any more), and the
+    // resolving commit unparked it. The next claim renders it.
+    assert!(
+        r.b(&format!(
+            "SELECT status = 'pending' AND parked_on IS NULL AND not_before <= now() AS v FROM inbox_event WHERE id = '{parked}'"
+        ))
+        .await,
+        "the resolving commit unparked the event"
     );
     assert_eq!(TestExternalTool::invocations(), 0);
 }
@@ -682,4 +812,549 @@ async fn a_due_parked_event_is_parked_again_when_the_run_waits() {
         .await,
         "the event is parked again until the expiry of d2"
     );
+}
+
+// The resume run, the tool wrapper and the resolving commit (spec §6.11, §6.12).
+
+/// The control decision of the approved call: one `allow` record with the basis `APPROVAL`.
+fn approval_records(r: &Rig) -> Vec<paigasus_agent_host_core::permission::ToolCallRecord> {
+    r.recorder.records().into_iter().filter(|rec| rec.basis == Basis::Approval).collect()
+}
+
+/// An approved call runs once in the resumed run. The row is `resolved` with `executed` by the
+/// resuming run, its timer is cancelled, and the thread has no open deferral.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_call_runs_once_and_resolves_executed() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    assert_eq!(r.timer_status(&d1).await, "active", "control: the expiry timer is active before the resume");
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1, "the tool ran once");
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert!(
+        r.b(&format!(
+            "SELECT p.resolved_run_id = e.claimed_run_id AND p.resolved_at IS NOT NULL AS v \
+             FROM pending_tool_call p, inbox_event e WHERE p.deferral_id = '{d1}' AND e.id = '{decision}'"
+        ))
+        .await,
+        "the resuming run resolved the row"
+    );
+    assert_eq!(r.timer_status(&d1).await, "cancelled");
+    assert!(!r.open_deferral(thread).await);
+    assert_eq!(r.run_status_of(decision).await, "completed");
+    assert!(r.b(&format!("SELECT status = 'done' AS v FROM inbox_event WHERE id = '{decision}'")).await);
+    assert_eq!(r.tool_results(thread).await, ["ran"]);
+    assert!(!r.last_request().contains("TRIGGER-MARK"), "the decision event is not rendered (A8)");
+
+    // A second serve finds nothing to do: the tool does not run again.
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::NothingToClaim);
+    assert_eq!(TestExternalTool::invocations(), 1);
+}
+
+/// A denied call: the model reads the denial text, and the row is `resolved` with `denied`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_denied_call_gives_the_denial_text() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.deny(&d1).await;
+    r.decision_event(Uuid::new_v4(), thread, &d1).await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.tool_results(thread).await, [format!("permission denied: {DENIED_BY_APPROVER}")]);
+    assert_eq!(r.state_of(&d1).await, "resolved/denied");
+    assert_eq!(r.timer_status(&d1).await, "cancelled");
+    assert!(!r.open_deferral(thread).await);
+    assert_eq!(TestExternalTool::invocations(), 0);
+}
+
+/// The expiry event of the row ends the call with "approval expired". The tool does not run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expiry_timer_resolves_approval_expired() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let expiry = Uuid::new_v4();
+    r.insert_event(expiry, TIMER_SOURCE_SYSTEM, thread, &json!({"threadid": thread, "data": {"deferralId": d1}})).await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/expired");
+    assert_eq!(r.tool_results(thread).await, [format!("permission denied: {APPROVAL_EXPIRED}")]);
+    assert_eq!(r.run_status_of(expiry).await, "completed");
+    assert_eq!(TestExternalTool::invocations(), 0);
+}
+
+/// A new message on the deferred thread supersedes the open call. The model reads the
+/// superseded result first, then the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_superseding_message_runs_after_the_denial_results() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let user = Uuid::new_v4();
+    r.insert_event(user, "urn:paigasus:agents:http", thread, &json!({"threadid": thread, "data": {"text": "USER-MARK"}}))
+        .await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/superseded");
+    assert_eq!(r.tool_results(thread).await, [format!("permission denied: {SUPERSEDED}")]);
+    let last = r.last_request();
+    let (result_at, message_at) = (last.find(SUPERSEDED).expect("the result"), last.find("USER-MARK").expect("the message"));
+    assert!(result_at < message_at, "the result comes before the new message");
+    assert_eq!(r.run_status_of(user).await, "completed");
+    assert_eq!(TestExternalTool::invocations(), 0);
+}
+
+/// ADR (f): a message that names a predecessor of the deferred thread does not supersede. It is
+/// parked until the approval. The resolving commit unparks it, and the next run renders it after
+/// the tool result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_predecessor_message_waits_for_the_approval() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let predecessor = Uuid::new_v4();
+    r.exec(&format!("INSERT INTO thread (id, inbox_id, closed, successor_id) VALUES ('{predecessor}', '$INBOX', true, '{thread}')"))
+        .await;
+    r.exec(&format!("UPDATE thread SET predecessor_id = '{predecessor}' WHERE id = '{thread}'")).await;
+    let message = Uuid::new_v4();
+    r.insert_event(message, "urn:paigasus:agents:http", predecessor, &json!({"threadid": predecessor, "data": {"text": "PRED-MARK"}}))
+        .await;
+    let calls = r.model_calls();
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::NothingToClaim, "the only event is parked");
+    assert!(r.b(&format!("SELECT parked_on = '{thread}' AS v FROM inbox_event WHERE id = '{message}'")).await);
+    assert_eq!(r.state_of(&d1).await, "open", "the message did not supersede the call");
+
+    r.approve_with_event(thread, &d1).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert!(!r.last_request().contains("PRED-MARK"), "the resumed run does not render the parked message");
+    assert!(
+        r.b(&format!(
+            "SELECT parked_on IS NULL AND status = 'pending' AND not_before <= now() AS v FROM inbox_event WHERE id = '{message}'"
+        ))
+        .await,
+        "the resolving commit unparks the message"
+    );
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.model_calls(), calls + 2);
+    let last = r.last_request();
+    let (result_at, message_at) = (last.find("ran").expect("the tool result"), last.find("PRED-MARK").expect("the message"));
+    assert!(result_at < message_at, "the tool result comes before the parked message");
+    assert_eq!(r.run_status_of(message).await, "completed");
+    assert_eq!(TestExternalTool::invocations(), 1);
+}
+
+/// An event with no `threadid` starts a new thread and runs at once. The deferred thread still
+/// waits, and it resumes on its own decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_with_no_threadid_starts_a_new_thread_and_the_old_one_still_resumes() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let fresh = Uuid::new_v4();
+    insert_pending_event(&r.db, r.inbox, fresh, 1).await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.run_status_of(fresh).await, "completed");
+    assert!(
+        r.b(&format!(
+            "SELECT r.thread_id <> '{thread}' AS v FROM run r JOIN inbox_event e ON e.claimed_run_id = r.id WHERE e.id = '{fresh}'"
+        ))
+        .await,
+        "the event ran on a new thread"
+    );
+    assert_eq!(r.state_of(&d1).await, "open");
+    assert!(r.open_deferral(thread).await);
+
+    r.approve_with_event(thread, &d1).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(r.tool_results(thread).await, ["ran"]);
+    assert_eq!(TestExternalTool::invocations(), 1);
+}
+
+/// C54: the re-check of Helikon denies the approved call (the policy set now denies the tool).
+/// The tool does not run, so the wrapper sees no invoke, and the row is `refused`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_re_check_deny_resolves_refused() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    let decider = ToolCallDecider::new(Arc::new(FixedPolicySource::ok(policies(READ_ONLY_POLICY))), Arc::new(FixedScreen::clean()), r.recorder.clone());
+    *r.policy.lock().expect("policy") = Arc::new(ToolCallPolicy::new(Arc::new(decider), support::permissions::TEST_DECISION_TIMEOUT));
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 0, "the re-check denied the call");
+    assert_eq!(r.state_of(&d1).await, "resolved/refused");
+    assert!(!r.open_deferral(thread).await);
+    let last = r.recorder.records().pop().expect("a record");
+    assert_eq!((last.decision, last.basis), (FinalDecision::Deny, Basis::Policy));
+}
+
+/// C4: the principal removed every delivery channel after the approval. The approved call skips
+/// the preconditions, so it still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_channel_does_not_deny_an_approved_call() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    r.exec("UPDATE delivery_channel SET enabled = false").await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+}
+
+/// The C4 multiset: the resumed model calls the tool again with the same args. The approved call
+/// skips the preconditions once. The second call meets them all, and the missing channel denies
+/// it. The tool runs once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_identical_calls_one_approved_meet_the_preconditions_once() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    r.exec("UPDATE delivery_channel SET enabled = false").await;
+    let again = vec![vec![("call-9".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "a@example.test"}))]];
+
+    assert_eq!(r.serve(again).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1, "only the approved call ran");
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    let records = r.recorder.records();
+    let tail: Vec<_> = records[records.len() - 2..].iter().map(|rec| (rec.decision, rec.basis, rec.reason_code)).collect();
+    assert_eq!(tail[0].0, FinalDecision::Allow);
+    assert_eq!(tail[0].1, Basis::Approval);
+    assert_eq!((tail[1].0, tail[1].1, tail[1].2), (FinalDecision::Deny, Basis::Policy, code::APPROVAL_NO_CHANNEL));
+    assert_eq!(r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX'").await, 1, "the second call did not defer");
+}
+
+/// C41: the approved call on the re-check records `allow` with the basis `APPROVAL` and the PRN
+/// of the approver.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_approved_call_records_allow_with_the_approval_basis() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    assert!(approval_records(&r).is_empty(), "control: the deferring run made no approval record");
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    let records = approval_records(&r);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].decision, FinalDecision::Allow);
+    assert_eq!(records[0].approver_prn.as_deref(), Some("prn:test"));
+}
+
+/// C55: a resume with no rendered event stores no `user_message`: the model continues from the
+/// session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_with_no_rendered_event_stores_no_empty_user_message() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    let user_messages = format!("SELECT count(*) AS n FROM session_event WHERE thread_id = '{thread}' AND kind = 'user_message'");
+    let before = r.n(&user_messages).await;
+    assert_eq!(before, 1, "control: the first run stored its user message");
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(r.n(&user_messages).await, before, "the resume stored no user message");
+    assert_eq!(
+        r.n(&format!(
+            "SELECT count(*) AS n FROM session_event WHERE thread_id = '{thread}' AND kind = 'user_message' \
+             AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(payload->'content') p WHERE coalesce(p->>'text', '') <> '')"
+        ))
+        .await,
+        0,
+        "no stored user message has empty content"
+    );
+}
+
+/// C17: Helikon rejects the resume (the session changed after the deferral). The failure commit
+/// closes the thread, and the rows are `abandoned`. The next user event goes to a successor
+/// thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_resume_closes_the_thread_and_abandons_the_rows() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    // A user message after the deferral: Helikon gives `SessionModified`. The hash check of the
+    // resolution step still passes, because the `tool_deferred` row is not changed.
+    r.exec(&format!(
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload) \
+         SELECT inbox_id, thread_id, (SELECT max(sequence) + 1 FROM session_event WHERE thread_id = '{thread}'), run_id, kind, payload \
+         FROM session_event WHERE thread_id = '{thread}' AND kind = 'user_message'"
+    ))
+    .await;
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 0);
+    assert_eq!(r.state_of(&d1).await, "resolved/abandoned");
+    assert!(r.b(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
+    assert_eq!(r.timer_status(&d1).await, "cancelled");
+    assert_eq!(r.run_status_of(decision).await, "failed");
+
+    let user = Uuid::new_v4();
+    r.insert_event(user, "urn:paigasus:agents:http", thread, &json!({"threadid": thread, "data": {"text": "AFTER"}})).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert!(
+        r.b(&format!(
+            "SELECT t.predecessor_id = '{thread}' AS v FROM run x JOIN inbox_event e ON e.claimed_run_id = x.id JOIN thread t ON t.id = x.thread_id WHERE e.id = '{user}'"
+        ))
+        .await,
+        "the next event runs on a successor thread"
+    );
+    assert_eq!(r.run_status_of(user).await, "completed");
+}
+
+/// D4: the worker stops after the run of the approved call and before the run commit. The tool
+/// ran once. The next run gives "outcome unknown", and the tool does not run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fault_after_the_run_gives_outcome_unknown() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+
+    r.serve_until(FaultStage::AfterRun).await;
+    assert_eq!(TestExternalTool::invocations(), 1, "the tool ran before the crash");
+    assert_eq!(r.state_of(&d1).await, "executing", "the run commit did not land");
+
+    r.crash().await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1, "the tool did not run again");
+    assert_eq!(r.state_of(&d1).await, "resolved/outcome_unknown");
+    assert_eq!(r.tool_results(thread).await, [format!("permission denied: {OUTCOME_UNKNOWN}")]);
+}
+
+/// The run commit landed, and the worker then stopped (it never learns the outcome). A second
+/// decision event with a new `ce_id` comes later. It finds no live row, so its run is `skipped`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landed_commit_then_outcome_unknown_is_skipped_later() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+
+    r.serve_until(FaultStage::AfterCommit).await;
+    assert_eq!(r.state_of(&d1).await, "resolved/executed", "the commit landed");
+    assert_eq!(TestExternalTool::invocations(), 1);
+
+    r.crash().await;
+    let late = Uuid::new_v4();
+    r.decision_event(late, thread, &d1).await;
+    let calls = r.model_calls();
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.run_status_of(late).await, "skipped");
+    assert_eq!(r.model_calls(), calls, "no model call");
+    assert_eq!(TestExternalTool::invocations(), 1);
+}
+
+/// Two pools race for one decision event. The lease lets only one of them resume the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_pools_race_on_one_decision_event() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    let pool = |name: &'static str| {
+        let r = &r;
+        async move {
+            let store = Arc::new(PgLeaseStore::new(r.db.clone(), Duration::from_millis(500)));
+            let handle = store.acquire(&InboxId::new(r.org, r.inbox), name, Duration::from_secs(30)).await.expect("acquire")?;
+            let worker = r.worker(store, Vec::new(), Arc::new(NoFaults));
+            Some(tokio::time::timeout(STEP_TIMEOUT, worker.serve(handle, &CancellationToken::new())).await.expect("the worker ends"))
+        }
+    };
+
+    let (a, b) = tokio::join!(pool("pool-a"), pool("pool-b"));
+    let ends: Vec<_> = [a, b].into_iter().flatten().collect();
+    assert!(!ends.is_empty(), "one pool served the inbox");
+    // A pool that comes later finds nothing.
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::NothingToClaim);
+
+    assert_eq!(TestExternalTool::invocations(), 1);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+}
+
+/// G7: two threads of one inbox each wait. The approval of the first resumes only the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_threads_resume_independently() {
+    let r = rig_or_skip!();
+    let first = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    // An event with no `threadid` starts a second thread, and its run defers too.
+    insert_pending_event(&r.db, r.inbox, Uuid::new_v4(), 1).await;
+    assert_eq!(
+        r.serve(vec![vec![("call-2".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "b@example.test"}))]]).await,
+        LeaseEnd::Released
+    );
+    let d2 = r.deferral_of("call-2").await;
+    let second = r.uuid(&format!("SELECT thread_id AS v FROM pending_tool_call WHERE deferral_id = '{d2}'")).await;
+    assert_ne!(first, second);
+
+    r.approve_with_event(first, &d1).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("resolved/executed".to_owned(), "open".to_owned()));
+    assert!((!r.open_deferral(first).await) && r.open_deferral(second).await);
+    assert_eq!(TestExternalTool::invocations(), 1);
+
+    r.approve_with_event(second, &d2).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d2).await, "resolved/executed");
+    assert!(!r.open_deferral(second).await);
+    assert_eq!(TestExternalTool::invocations(), 2);
+}
+
+/// C39: a pool with no `[approvals]` claims the decision event and resumes the thread. The
+/// approved call runs. A new Defer in that run is a Deny with `APPROVAL_NEEDED`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_on_a_pool_without_approvals_runs_the_call() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve_with_event(thread, &d1).await;
+    r.approvals_on.store(false, Ordering::SeqCst);
+    let new_call = vec![vec![("call-9".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "c@example.test"}))]];
+
+    assert_eq!(r.serve(new_call).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    let last = r.recorder.records().pop().expect("a record");
+    assert_eq!((last.decision, last.reason_code), (FinalDecision::Deny, code::APPROVAL_NEEDED));
+    assert_eq!(r.tool_results(thread).await, ["ran".to_owned(), format!("permission denied: {APPROVAL_NEEDED}")]);
+    assert_eq!(r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX'").await, 1, "nothing deferred");
+    assert!(!r.open_deferral(thread).await);
+}
+
+/// C27: the principal is inactive after the decision. The run-start check fails the run before
+/// the resolution step: no marker, and the tool does not run. When the event is exhausted, the
+/// dead-event step abandons the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_principal_change_after_the_decision_runs_nothing() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    let iam = support::fake_iam::FakeIam::new("resume-token", Uuid::new_v4());
+    let (addr, _task) = support::fake_iam::serve_grpc(iam.clone()).await;
+    let config: paigasus_agent_host::config::IamClientConfig = serde_json::from_value(json!({
+        "grpc_addr": format!("http://{addr}"),
+        "tls": {"mode": "loopback_insecure"},
+    }))
+    .expect("the IAM config");
+    let client: Arc<dyn Iam> = Arc::new(paigasus_agent_host::adapters::iam::IamClient::connect(&config).expect("the IAM client"));
+    *r.principals.lock().expect("principals") = Arc::new(IamPrincipalCheck::new(client, CallerCredential::ApiKey(support::fake_iam::HOST_KEY.to_owned())));
+    iam.set_standing(true, false);
+    let calls = r.model_calls();
+
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "decided", "no marker");
+    assert_eq!(r.run_status_of(decision).await, "failed");
+    assert_eq!(r.model_calls(), calls);
+    assert_eq!(TestExternalTool::invocations(), 0);
+
+    // The event comes back until it is exhausted. The claim then moves it to `dead` and runs the
+    // thread-close cleanup.
+    r.exec(&format!("UPDATE inbox_event SET attempts = 5, not_before = now() - interval '1 second' WHERE id = '{decision}'"))
+        .await;
+    r.serve(Vec::new()).await;
+
+    assert!(r.b(&format!("SELECT status = 'dead' AS v FROM inbox_event WHERE id = '{decision}'")).await);
+    assert_eq!(r.state_of(&d1).await, "resolved/abandoned");
+    assert!(r.b(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
+    assert_eq!(TestExternalTool::invocations(), 0);
+}
+
+/// The resumed run defers a second call. The first row is resolved, and the thread has an open
+/// deferral again with one new row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_thread_can_defer_again_on_resume() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    let next = vec![vec![("call-2".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "b@example.test"}))]];
+
+    assert_eq!(r.serve(next).await, LeaseEnd::Released);
+
+    assert_eq!(TestExternalTool::invocations(), 1);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(r.timer_status(&d1).await, "cancelled");
+    let d2 = r.deferral_of("call-2").await;
+    assert_eq!(r.state_of(&d2).await, "open");
+    assert_eq!(r.timer_status(&d2).await, "active");
+    assert!(r.open_deferral(thread).await, "the thread waits again");
+    assert_eq!(r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX'").await, 2);
+    assert_eq!(r.run_status_of(decision).await, "deferred");
+    assert_eq!(r.n("SELECT count(*) AS n FROM outbox_message WHERE inbox_id = '$INBOX' AND kind = 'approval_request'").await, 2);
+}
+
+/// C43: the agent is archived while the resumed run runs, and the run defers again. The commit
+/// stops the run: the approved row is resolved, the thread closes with the cleanup, and no new
+/// row or approval request is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archived_agent_resume_that_defers_again_writes_no_request() {
+    struct ArchiveAt {
+        db: DatabaseConnection,
+        agent: Uuid,
+    }
+
+    #[async_trait]
+    impl FaultPoint for ArchiveAt {
+        async fn reach(&self, stage: FaultStage) {
+            if stage == FaultStage::AfterRun {
+                self.db
+                    .execute_unprepared(&format!("UPDATE agent SET archived_at = now() WHERE id = '{}'", self.agent))
+                    .await
+                    .expect("archive");
+            }
+        }
+    }
+
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+    let next = vec![vec![("call-2".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "b@example.test"}))]];
+    let (store, handle) = r.take_lease().await;
+    let worker = r.worker(store, next, Arc::new(ArchiveAt { db: r.db.clone(), agent: r.agent }));
+
+    tokio::time::timeout(STEP_TIMEOUT, worker.serve(handle, &CancellationToken::new())).await.expect("the worker ends");
+
+    assert_eq!(TestExternalTool::invocations(), 1);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(r.run_status_of(decision).await, "stopped");
+    assert_eq!(r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX'").await, 1, "no new row");
+    assert_eq!(
+        r.n("SELECT count(*) AS n FROM outbox_message WHERE inbox_id = '$INBOX' AND kind = 'approval_request'").await,
+        1,
+        "no new request"
+    );
+    assert!(r.b(&format!("SELECT closed AND NOT open_deferral AS v FROM thread WHERE id = '{thread}'")).await);
 }

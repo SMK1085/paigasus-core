@@ -681,6 +681,7 @@ mod tests {
             close_thread: false,
             memory: MemoryCommitSet::new(MemoryScope::new(AgentId::new(u(1), u(5)), PrincipalId::from_uuid(u(6))), MemoryChangeSet::new()),
             outbox: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 

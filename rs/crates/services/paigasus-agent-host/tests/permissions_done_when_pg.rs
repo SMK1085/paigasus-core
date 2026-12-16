@@ -128,6 +128,7 @@ impl Host {
         let store = Arc::new(PgMemoryStore::new(self.db.clone()));
         RunSpec {
             defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
+            resume: None,
             outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
             agent: AgentDefinition {
                 id: self.agent.clone(),

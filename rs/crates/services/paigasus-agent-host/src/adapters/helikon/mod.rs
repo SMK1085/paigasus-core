@@ -12,6 +12,7 @@ pub mod memory_tool;
 pub mod model_registry;
 pub mod permissions;
 pub mod refused_tool;
+pub mod resume;
 pub mod runner;
 pub mod scripted;
 pub mod send_message_tool;

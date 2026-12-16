@@ -22,6 +22,7 @@ use super::classify::{classify, flush_end, last_call_usage, run_usage, to_run_us
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
 use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
+use super::resume::{resume_input, wrap_tools};
 use super::session::{PgRunSession, UserTurns, to_session_row};
 use super::{build_agent, build_flush_agent};
 use crate::adapters::approvals::gate::RunDeferGate;
@@ -105,7 +106,7 @@ fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, latest_user: Stri
 }
 
 /// The user turn as one user message: the memory text (when present), then the events.
-fn user_message(turn: UserTurn) -> Item {
+pub(super) fn user_message(turn: UserTurn) -> Item {
     let mut content = Vec::with_capacity(2);
     if let Some(memory) = turn.memory {
         content.push(ContentPart::Text { text: memory });
@@ -144,7 +145,7 @@ impl AgentRunner for HelikonAgentRunner {
         let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this run only: its record cannot reach another run (M8).
         let recorder = CallRecorder::new(model);
-        let (agent, tools) = match build_agent(
+        let (mut agent, tools) = match build_agent(
             &spec.agent,
             SharedModel::new(recorder.clone()),
             limits.map(|l| l.max_output_tokens),
@@ -177,8 +178,20 @@ impl AgentRunner for HelikonAgentRunner {
         if self.content_capture {
             set_content(&span, INPUT_KEY, &spec.turn.events);
         }
-        let mut input = AgentInput::new();
-        input.messages = vec![user_message(spec.turn)];
+        let input = match spec.resume {
+            // A resuming run (spec §6.11): the tools record each real invoke (C54), and the input
+            // holds the resolutions. With no rendered event it holds no user message (C55).
+            Some(resume) => {
+                agent.tools = wrap_tools(std::mem::take(&mut agent.tools), resume.log);
+                let turn = (!spec.turn.events.is_empty()).then_some(spec.turn);
+                resume_input(&resume.resolutions, turn)
+            }
+            None => {
+                let mut input = AgentInput::new();
+                input.messages = vec![user_message(spec.turn)];
+                input
+            }
+        };
         let mut config = RunConfig::new().with_timeout(spec.limits.timeout);
         config.max_turns = spec.limits.max_turns;
 

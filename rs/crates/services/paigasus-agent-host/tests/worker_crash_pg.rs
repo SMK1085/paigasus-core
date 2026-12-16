@@ -469,6 +469,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         close_thread: false,
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
         outbox: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 

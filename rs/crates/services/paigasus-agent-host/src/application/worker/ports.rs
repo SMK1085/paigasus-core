@@ -12,8 +12,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::deferral::ArgsHash;
-use paigasus_agent_host_core::deferral::plan::SessionFacts;
-use paigasus_agent_host_core::ids::{InboxId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::deferral::plan::{ResumeResolution, SessionFacts};
+use paigasus_agent_host_core::ids::{DeferralId, InboxId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::resolution::{ResolutionRequest, ResolutionStep};
 use crate::adapters::approvals::gate::RunDeferGate;
+use crate::adapters::helikon::resume::InvokeLog;
 
 /// The user turn of a run (spec §6.4): one user message with up to two text parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +90,18 @@ pub struct RunSpec {
     /// The deferral gate of the run, with the inputs that the worker read at the run start
     /// (spec §6.3). [`RunDeferGate::none`] when the run cannot defer.
     pub defer: Arc<RunDeferGate>,
+    /// The resolutions of a resuming run (spec §6.11). `None` for a run that does not resume.
+    pub resume: Option<RunResume>,
+}
+
+/// The resume part of a run: the resolution of each row of the deferred turn, and the log of
+/// the real invokes of its tools (C54).
+#[derive(Debug, Clone)]
+pub struct RunResume {
+    /// One resolution for each row of the deferred turn, in id order.
+    pub resolutions: Vec<(DeferralId, ResumeResolution)>,
+    /// The tools of the run record each real invoke here.
+    pub log: Arc<InvokeLog>,
 }
 
 /// How a run ended, in the classes of spec §6.7. The worker checks the lease and the shutdown
