@@ -49,10 +49,9 @@ use tool_policies::ToolPolicyGrpc;
 use users::UserGrpc;
 
 /// Build a health service with the overall server marked SERVING, plus its reporter.
-/// M0 serves a **static** `SERVING` status — there is no gRPC readiness wiring in scope
-/// (`/readyz` is HTTP-only, see `adapters::http`). The reporter is returned so the caller
-/// *could* flip the status later, but threading it through `router`/`serve` to make gRPC
-/// health dynamic is a deferred M1 concern. The empty service name ("") is the overall
+/// The reporter of [`routes`] stays a static `SERVING`, and only the test router uses it.
+/// Production health lives on `boot::boot_grpc_routes`, and `boot::HealthHandle` changes it
+/// (SMA-937). The empty service name ("") is the overall
 /// status that `grpc_health_probe`/k8s query by default.
 pub async fn health_service() -> (
     tonic_health::server::HealthReporter,
@@ -75,7 +74,8 @@ pub async fn health_service() -> (
 /// the `OutboxService` (SMA-501, ALWAYS mounted — a break-glass surface must not be
 /// disable-able, unlike the read-only `AuditService` below it; see `dead_letters` module doc),
 /// and — when `iam.audit` is enabled — the `AuditService` (SMA-446 Task A10), serving a static
-/// `SERVING` health status (see `health_service`).
+/// `SERVING` health status (see `health_service`). That status is static and the test router
+/// only uses it; production health lives on `boot::boot_grpc_routes`.
 ///
 /// Carries no layers: `CorrelationLayer` and `AuthLayer` are applied by the caller, because
 /// production applies them at two different levels (`CorrelationLayer` on the tonic `Server`,

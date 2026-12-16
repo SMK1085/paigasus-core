@@ -104,6 +104,18 @@ pub struct ScreenResult {
     pub findings: Vec<ScreenFinding>,
 }
 
+/// The stored kind of a principal, as IAM reports it at the start of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalKind {
+    /// A person who can sign in. Only this kind can approve a deferred call.
+    User,
+    /// A service account. It cannot sign in to approve a call.
+    ServiceAccount,
+    /// IAM sent no kind or an unknown kind, or the principal is not in the org. It fails closed:
+    /// no call defers for it.
+    Unspecified,
+}
+
 /// The standing of a principal in an org. Used by the principal checks (spec §5.10, §5.11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrincipalStanding {
@@ -111,6 +123,8 @@ pub struct PrincipalStanding {
     pub in_org: bool,
     /// The principal is active.
     pub active: bool,
+    /// The stored kind of the principal.
+    pub kind: PrincipalKind,
 }
 
 /// The policy source could not give a usable set. Every variant gives Deny.
@@ -183,4 +197,50 @@ pub trait ToolCallScreen: Send + Sync {
 pub trait DecisionRecorder: Send + Sync {
     /// Write the record of one call. The decision applies only after this returns `Ok`.
     async fn record(&self, call: &ToolCall, record: &ToolCallRecord) -> Result<(), RecordError>;
+}
+
+/// The answer of the deferral preconditions for one call that the policy defers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateVerdict {
+    /// The call is an approved pair of this run, and this answer uses up one entry of the pair.
+    /// The decider records `allow` with the basis `Approval` and answers `Defer` with no
+    /// precondition check. On resume, Helikon treats that `Defer` as answered.
+    Approved {
+        /// The PRN of the principal that approved the call.
+        approver_prn: String,
+    },
+    /// Every precondition holds. The decider records `defer` and answers `Defer` with this prompt.
+    Defer {
+        /// The fixed host text that the approver sees.
+        prompt: String,
+    },
+    /// A precondition failed. The decider records and answers `deny`.
+    Deny {
+        /// The fixed deny text.
+        reason: &'static str,
+        /// The reason code of the record (`super::code`).
+        code: &'static str,
+    },
+}
+
+/// The deferral preconditions of one run (spec §6.3). The decider asks the gate only when the
+/// policy defers a call, and before it writes the record. The adapter hashes the arguments: the
+/// core crate cannot.
+pub trait DeferGate: Send + Sync {
+    /// The verdict for one call that the policy defers.
+    fn gate(&self, call: &ToolCall) -> GateVerdict;
+}
+
+/// A gate for a run with deferral off. Every deferred call is denied with
+/// [`APPROVAL_NEEDED`](super::reasons::APPROVAL_NEEDED).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoDeferral;
+
+impl DeferGate for NoDeferral {
+    fn gate(&self, _call: &ToolCall) -> GateVerdict {
+        GateVerdict::Deny {
+            reason: super::reasons::APPROVAL_NEEDED,
+            code: super::reasons::code::APPROVAL_NEEDED,
+        }
+    }
 }

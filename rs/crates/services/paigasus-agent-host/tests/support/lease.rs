@@ -118,13 +118,16 @@ pub async fn insert_thread(db: &DatabaseConnection, inbox: Uuid, thread: Uuid) {
         .expect("insert thread");
 }
 
-/// Inserts one pending event on a thread, received `age_secs` seconds ago and due now.
+/// Inserts one pending event on a thread, received `age_secs` seconds ago and due now. The envelope
+/// names the thread in `threadid`, as the ingress writes it.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn insert_event_on_thread(db: &DatabaseConnection, inbox: Uuid, event: Uuid, age_secs: i64, thread: Uuid) {
     insert_pending_event(db, inbox, event, age_secs).await;
-    db.execute_unprepared(&format!("UPDATE inbox_event SET thread_id = '{thread}' WHERE id = '{event}'"))
-        .await
-        .expect("set event thread");
+    db.execute_unprepared(&format!(
+        "UPDATE inbox_event SET thread_id = '{thread}', envelope = jsonb_build_object('threadid', '{thread}') WHERE id = '{event}'"
+    ))
+    .await
+    .expect("set event thread");
 }
 
 /// The sum of the counter `name` in one snapshot of the recorder. With `label`, only the series

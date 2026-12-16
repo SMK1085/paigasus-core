@@ -29,6 +29,7 @@ enum AgentDecisionBasis {
   AGENT_DECISION_BASIS_POLICY = 1;
   AGENT_DECISION_BASIS_TOOL_UNAVAILABLE = 2;
   AGENT_DECISION_BASIS_FAILURE = 3;
+  AGENT_DECISION_BASIS_APPROVAL = 4;
 }
 
 enum AgentScreenState {
@@ -80,4 +81,6 @@ message AgentToolDecisionEvent {
   AgentScreen screen = 19;
   ArgumentDigest arguments = 20;
   string reason_code = 21;
+  // The PRN of the approver. Set only when the basis is APPROVAL.
+  string approver_prn = 22;
 }

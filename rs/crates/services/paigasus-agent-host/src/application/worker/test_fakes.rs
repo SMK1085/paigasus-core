@@ -17,7 +17,7 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
-use paigasus_agent_host_core::permission::PrincipalStanding;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
     SessionReader, SessionTail, StoreError,
@@ -231,7 +231,7 @@ impl RunCommitter for FakeCommitter {
     async fn commit(&self, _h: &mut LeaseHandle, r: RunRecord) -> Result<Committed, CommitError> {
         let run = r.run.clone();
         let done = r.passed.clone();
-        let result = lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done }));
+        let result = lock(&self.commit_results).pop_front().unwrap_or(Ok(Committed { run, done, agent_archived: false }));
         // A commit that succeeds applies the run memory, as the real commit does. A failed commit
         // applies nothing, but the attempt is still recorded.
         if let (Ok(_), Some(sink)) = (&result, &self.memory_sink) {
@@ -362,6 +362,8 @@ pub(crate) struct FakeRunner {
     pub also_write: Option<(&'static str, &'static str)>,
     calls: AtomicUsize,
     turns: StdMutex<Vec<UserTurn>>,
+    /// The deferral gate of each run, in order.
+    gates: StdMutex<Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>>>,
     panic_next: AtomicBool,
     /// The outputs of the next calls, in order. The last one repeats. Empty: `output` repeats.
     sequence: StdMutex<VecDeque<RunOutput>>,
@@ -402,6 +404,7 @@ impl FakeRunner {
             also_write: None,
             calls: AtomicUsize::new(0),
             turns: StdMutex::new(Vec::new()),
+            gates: StdMutex::new(Vec::new()),
             panic_next: AtomicBool::new(false),
             sequence: StdMutex::new(VecDeque::new()),
             first_call_delay: StdMutex::new(None),
@@ -475,6 +478,11 @@ impl FakeRunner {
     pub fn turns(&self) -> Vec<UserTurn> {
         lock(&self.turns).clone()
     }
+
+    /// The deferral gate of each run so far, in order.
+    pub fn gates(&self) -> Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>> {
+        lock(&self.gates).clone()
+    }
 }
 
 #[async_trait]
@@ -486,6 +494,7 @@ impl AgentRunner for FakeRunner {
         // No lock is held here, so the panic poisons no mutex.
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
+        lock(&self.gates).push(Arc::clone(&spec.defer));
         if let Some((path, content)) = self.write {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
@@ -846,7 +855,11 @@ pub(crate) struct FakePrincipalCheck {
 impl FakePrincipalCheck {
     /// An active member of the org.
     pub fn member() -> Self {
-        Self::answering(Ok(PrincipalStanding { in_org: true, active: true }))
+        Self::answering(Ok(PrincipalStanding {
+            in_org: true,
+            active: true,
+            kind: PrincipalKind::User,
+        }))
     }
 
     pub fn answering(answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>) -> Self {
@@ -956,5 +969,78 @@ mod tests {
         assert_eq!(fake.summarize(spec(9)).await, SummaryEnd::Done { text: "s".to_owned() });
         assert_eq!(fake.summarize(spec(11)).await, SummaryEnd::Done { text: "s".to_owned() });
         assert_eq!(fake.calls(), [7, 9, 11]);
+    }
+}
+
+/// One call of [`FakeResolutions::resolve`]: the classes, the triggers and the other events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolveCall {
+    pub batch: Vec<paigasus_agent_host_core::deferral::classify::EventClass>,
+    pub triggers: Vec<EventId>,
+    pub others: Vec<EventId>,
+    pub had_session: bool,
+}
+
+/// A fake resolution store. Step 0 answers `facts`. `resolve` records its request and answers
+/// `step`, or `NotDeferred` when `step` is `None`.
+#[derive(Default)]
+pub(crate) struct FakeResolutions {
+    pub facts: Option<paigasus_agent_host_core::deferral::plan::SessionFacts>,
+    pub step: StdMutex<Option<Result<super::resolution::ResolutionStep, CommitError>>>,
+    facts_reads: AtomicUsize,
+    calls: StdMutex<Vec<ResolveCall>>,
+    released: StdMutex<Vec<paigasus_agent_host_core::ids::RunId>>,
+}
+
+impl FakeResolutions {
+    /// A store whose thread has an open deferral and whose step answers `step`.
+    pub fn answering(step: Result<super::resolution::ResolutionStep, CommitError>) -> Self {
+        Self {
+            facts: Some(paigasus_agent_host_core::deferral::plan::SessionFacts::default()),
+            step: StdMutex::new(Some(step)),
+            ..Self::default()
+        }
+    }
+
+    pub fn facts_reads(&self) -> usize {
+        self.facts_reads.load(Ordering::SeqCst)
+    }
+
+    pub fn calls(&self) -> Vec<ResolveCall> {
+        lock(&self.calls).clone()
+    }
+
+    /// The runs whose markers the worker released, in order.
+    pub fn released(&self) -> Vec<paigasus_agent_host_core::ids::RunId> {
+        lock(&self.released).clone()
+    }
+}
+
+#[async_trait]
+impl super::ports::ResolutionStore for FakeResolutions {
+    async fn session_facts(&self, _inbox: &InboxId, _thread: ThreadId) -> Result<Option<paigasus_agent_host_core::deferral::plan::SessionFacts>, String> {
+        self.facts_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.facts.clone())
+    }
+
+    async fn resolve(&self, _h: &mut LeaseHandle, req: super::resolution::ResolutionRequest<'_>) -> Result<super::resolution::ResolutionStep, CommitError> {
+        lock(&self.calls).push(ResolveCall {
+            batch: req.batch.to_vec(),
+            triggers: req.triggers.to_vec(),
+            others: req.others.to_vec(),
+            had_session: req.session.is_some(),
+        });
+        lock(&self.step).take().unwrap_or(Ok(super::resolution::ResolutionStep::NotDeferred))
+    }
+
+    async fn release_markers(
+        &self,
+        _h: &mut LeaseHandle,
+        run: &paigasus_agent_host_core::ids::RunId,
+        _token: paigasus_agent_host_core::run::LeaseToken,
+        _thread: ThreadId,
+    ) -> Result<u64, CommitError> {
+        lock(&self.released).push(run.clone());
+        Ok(1)
     }
 }

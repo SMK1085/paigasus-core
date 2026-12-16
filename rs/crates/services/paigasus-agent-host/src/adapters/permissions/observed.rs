@@ -76,7 +76,7 @@ mod tests {
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
     use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
     use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
-    use paigasus_agent_host_core::permission::{FinalDecision, RiskTier, ScreenMessages};
+    use paigasus_agent_host_core::permission::{FinalDecision, NoDeferral, RiskTier, ScreenMessages};
 
     use super::*;
 
@@ -124,7 +124,7 @@ mod tests {
             Arc::new(MemoryRecorder::failing(RecordError::Timeout)),
         );
         let call = call(RiskTier::InternalWrite);
-        let outcome = decider.commit(&call, decider.evaluate(&call).await).await;
+        let outcome = decider.commit(&call, decider.evaluate(&call, &NoDeferral).await).await;
         assert_eq!((outcome.decision, outcome.failed), (FinalDecision::Deny, true));
         let text = logs.text();
         assert!(text.contains("the decision record write failed"), "{text}");
@@ -141,13 +141,13 @@ mod tests {
             Arc::new(FixedScreen::clean()),
             Arc::new(MemoryRecorder::new()),
         );
-        decider.evaluate(&call(RiskTier::InternalWrite)).await;
+        decider.evaluate(&call(RiskTier::InternalWrite), &NoDeferral).await;
         let decider = observed_decider(
             Arc::new(FixedPolicySource::default_set()),
             Arc::new(FixedScreen::err(ScreenCallError::Timeout)),
             Arc::new(MemoryRecorder::new()),
         );
-        decider.evaluate(&call(RiskTier::ExternalWrite)).await;
+        decider.evaluate(&call(RiskTier::ExternalWrite), &NoDeferral).await;
         let text = logs.text();
         assert!(text.contains("the agent policy load failed"), "{text}");
         assert!(text.contains("the cached policy set is expired"), "{text}");

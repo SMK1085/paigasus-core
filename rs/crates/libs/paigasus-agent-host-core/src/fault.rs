@@ -10,6 +10,9 @@ pub enum FaultStage {
     AfterRun,
     BeforeCommit,
     AfterCommit,
+    /// After the resolution step committed the `executing` marker of the approved calls, and
+    /// before the run starts (spec §6.11 step 8, D4).
+    AfterExecutingMarker,
 }
 
 /// A fault point. The default method does nothing.

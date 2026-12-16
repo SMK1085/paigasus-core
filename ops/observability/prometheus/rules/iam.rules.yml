@@ -219,6 +219,16 @@ groups:
         for: 10m
         labels: { severity: critical }
         annotations: { summary: "IAM gRPC non-OK ratio > 5%" }
+      # SMA-937. The IAM gRPC health follows the database. `max_over_time` ignores a dip shorter
+      # than the window. `max by (job)` fires only when every scraped replica reports
+      # NOT_SERVING (G5, D1). The rule reads no request traffic, so it keeps firing after every
+      # gateway left the balancer. A migration longer than about 4 minutes also fires it, which
+      # is correct.
+      - alert: IamGrpcHealthNotServing
+        expr: max by (job) (max_over_time(iam_grpc_health_serving[2m])) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "IAM gRPC health is NOT_SERVING", description: "Every scraped IAM replica of {{ $labels.job }} has reported gRPC health NOT_SERVING for at least 2 minutes. The IAM database ping fails, or IAM is migrating. The gateway /readyz answers 503 in this state, so every gateway replica can leave the balancer. See RUNBOOK-observability section 4, IamGrpcHealthNotServing." }
       - alert: IamAuthzRedisCacheBypassed
         # SMA-473. `cache="bypass"` is emitted ONLY when the entity-generation counter read
         # errors (`cedar_authorizer.rs` step 3), which under `authz.cache.backend = "memory"`

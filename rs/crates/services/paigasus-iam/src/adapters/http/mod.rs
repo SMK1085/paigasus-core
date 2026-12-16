@@ -47,7 +47,7 @@ mod users;
 use async_trait::async_trait;
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
 use paigasus_iam_core::{Authenticator, AuthnError, Authorizer, Issuer, TokenScheme, ValidatedClaims};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm::DatabaseConnection;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1165,7 +1165,7 @@ pub fn traced_app_routes(state: AppState, request_timeout: Duration) -> Router {
 /// The database-ping half of readiness, split out of [`readyz`] so `adapters::boot`'s
 /// slot-aware handler can reuse it rather than duplicate the ping and its logging (SMA-571).
 pub async fn ping_readiness(state: &AppState) -> (StatusCode, Json<serde_json::Value>) {
-    match state.db.execute_raw(Statement::from_string(state.db.get_database_backend(), "SELECT 1")).await {
+    match crate::adapters::persistence::ping_database(&state.db).await {
         Ok(_) => (StatusCode::OK, Json(json!({ "status": "ready" }))),
         Err(e) => {
             tracing::warn!(error = %e, "readiness check failed: database ping error");

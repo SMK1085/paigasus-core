@@ -86,6 +86,7 @@ pub fn test_deps(store: Arc<dyn EgressStore>, runs_dir: PathBuf) -> RegistryDeps
         ),
     });
     RegistryDeps {
+        recheck_store: Arc::clone(&store),
         store,
         ring: ring_of(9),
         limits,
@@ -114,24 +115,37 @@ const PG_PORT_BUDGET: Duration = Duration::from_secs(30);
 /// owns the lock-guarded runner, so the sidecar tests use that and not `Migrator::up`.
 #[allow(dead_code, reason = "used by the binaries that need the agent-host schema")]
 pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let (node, db) = start_postgres().await?;
+    let (node, db, _) = migrated_postgres_with_url().await?;
+    Some((node, db))
+}
+
+/// As [`migrated_postgres`], with the URL of the database, for a test that opens its own pool.
+#[allow(dead_code, reason = "used by the binaries that open a second pool")]
+pub async fn migrated_postgres_with_url() -> Option<(ContainerAsync<Postgres>, DatabaseConnection, String)> {
+    let (node, db, url) = start_postgres_with_url().await?;
     paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock(&db, Duration::from_secs(60))
         .await
         .expect("migrate");
-    Some((node, db))
+    Some((node, db, url))
 }
 
 /// An empty Postgres and a connection to it, or `None` when the Docker policy skips. It returns
 /// once the server accepts a connection: the image logs "ready" once before a restart.
 #[allow(dead_code, reason = "used by the Postgres-backed binaries")]
 pub async fn start_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
+    let (node, db, _) = start_postgres_with_url().await?;
+    Some((node, db))
+}
+
+/// As [`start_postgres`], with the URL of the database.
+async fn start_postgres_with_url() -> Option<(ContainerAsync<Postgres>, DatabaseConnection, String)> {
     let node = paigasus_test_docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_postgres").await?;
     let port = paigasus_test_docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await.expect("postgres port");
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let deadline = tokio::time::Instant::now() + PG_READY_BUDGET;
     loop {
         match Database::connect(url.clone()).await {
-            Ok(db) => return Some((node, db)),
+            Ok(db) => return Some((node, db, url)),
             Err(e) if tokio::time::Instant::now() >= deadline => panic!("postgres did not accept connections within {PG_READY_BUDGET:?}: {e}"),
             Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
         }

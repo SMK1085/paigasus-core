@@ -78,6 +78,7 @@ mod tests {
             status: TimerStatus::Active,
             scheduled_at,
             next_fire_at,
+            deferral_id: None,
         })
     }
 

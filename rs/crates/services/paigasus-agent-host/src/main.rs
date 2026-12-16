@@ -24,10 +24,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
+use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, SystemNonces};
+use paigasus_agent_host::adapters::approvals::metrics::prime_approval_metrics;
+use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::egress::SidecarSealer;
+use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
-use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -53,6 +57,7 @@ use paigasus_agent_host::adapters::permissions::probe::probe_permissions;
 use paigasus_agent_host::adapters::permissions::recorder::NatsDecisionRecorder;
 use paigasus_agent_host::adapters::permissions::screen_client::GatewayToolCallScreen;
 use paigasus_agent_host::adapters::persistence::agent_registry::{PgAgentRegistry, warn_unknown_models};
+use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
 use paigasus_agent_host::adapters::persistence::credential_store::PgCredentialStore;
 use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
@@ -60,6 +65,7 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
+use paigasus_agent_host::adapters::persistence::pending_calls::PgApprovalFacts;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
@@ -67,6 +73,7 @@ use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::adapters::telemetry::{MetricsTraceObserver, prime_trace_metrics};
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
@@ -74,7 +81,7 @@ use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prim
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
-use paigasus_agent_host::application::worker::ports::RunLimits;
+use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
@@ -214,6 +221,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_compaction_metrics();
         prime_tool_decision_metrics();
         prime_outbox_metrics();
+        prime_approval_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
@@ -268,11 +276,13 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let grpc_slot = AgentGrpcSlot::default();
     let delivery_slot = DeliveryGrpcSlot::default();
     let credential_slot = CredentialGrpcSlot::default();
+    let approval_slot = ApprovalGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
         let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
         let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
+        let approval_service = mount_approval_service(config.approvals.is_some(), &approval_slot);
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
@@ -280,6 +290,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 .add_service(service)
                 .add_service(delivery_service)
                 .add_optional_service(credential_service)
+                .add_optional_service(approval_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -329,7 +340,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot), models) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot), models) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -520,6 +531,7 @@ type WorkerPoolTasks = (WorkerPoolTask, (Arc<dyn InboxSampler>, SamplerSettings)
 /// Build the worker pool on the real adapters, and the inbox sampler of the same models. The
 /// take, the heartbeat and the release use the lease pool. The claim, the run, the commit and the
 /// sampler use the main pool.
+#[allow(clippy::too_many_arguments, reason = "each port of the pool comes from its own boot step")]
 fn worker_pool_task(
     db: &DatabaseConnection,
     lease_db: DatabaseConnection,
@@ -528,6 +540,7 @@ fn worker_pool_task(
     memory: MemoryCommit,
     policy: Arc<ToolCallPolicy>,
     principals: Arc<dyn PrincipalCheck>,
+    approval_keys: Option<Arc<TokenKeys>>,
 ) -> anyhow::Result<WorkerPoolTasks> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
@@ -546,10 +559,20 @@ fn worker_pool_task(
         }
         ScreenAdapter::AllowAll => tracing::warn!(adapter = "allow_all", "the event screen is off"),
     }
+    // `[approvals]` turns on new deferrals (spec §6.3, C2). The committer gets the issuer from
+    // the same section, so a run that defers can always commit.
+    let approvals = config.approvals.as_ref().map(|a| RunApprovals {
+        max_open_per_inbox: a.max_open_per_inbox,
+        facts: Arc::new(PgApprovalFacts::new(db.clone())),
+    });
+    // The committer also runs the resolution step of a deferred thread (spec §6.11).
+    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults), approval_keys));
     let ports = WorkerPorts {
+        approvals,
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
-        committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
+        committer: committer.clone(),
+        resolutions: committer,
         resolver: Arc::new(resolver),
         screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
@@ -587,6 +610,25 @@ fn worker_pool_task(
         holder_prefix: holder_prefix(),
     };
     Ok((pool, (sampler, sampler_settings)))
+}
+
+/// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred
+/// run can commit its approval requests. `keys` is the one boot read of the token keys; boot
+/// sets it exactly when `[approvals]` is set.
+fn run_committer(
+    db: &DatabaseConnection,
+    config: &Config,
+    memory: MemoryCommit,
+    caps: paigasus_agent_host_core::memory::MemoryCaps,
+    faults: Arc<dyn FaultPoint>,
+    keys: Option<Arc<TokenKeys>>,
+) -> PgRunCommitter {
+    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults);
+    let (Some(approvals), Some(keys)) = (&config.approvals, keys) else {
+        return committer;
+    };
+    let issuer = HmacApprovalIssuer::new(keys, approvals.issuer_settings(), Arc::new(MintIds), Arc::new(SystemNonces));
+    committer.with_approvals(Arc::new(issuer))
 }
 
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
@@ -683,7 +725,7 @@ async fn boot(
     lease_db: Option<DatabaseConnection>,
     config: &Config,
     slot: &BootSlot,
-    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot),
+    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot),
     models: Arc<ModelRegistry>,
 ) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
@@ -737,7 +779,20 @@ async fn boot(
             None
         }
     };
-    let (grpc_slot, delivery_slot, credential_slot) = grpc_slots;
+    let (grpc_slot, delivery_slot, credential_slot, approval_slot) = grpc_slots;
+    // One read of the approval token keys for the boot: the issuer of the worker and the reply
+    // endpoint share it. `Config::validate` read the files before, only to check them.
+    let approval_keys: Option<Arc<TokenKeys>> = match &config.approvals {
+        Some(a) => Some(Arc::new(
+            TokenKeys::from_files(&a.token_key_file, a.previous_token_key_file.as_deref()).map_err(|e| anyhow::anyhow!(e).context("read the approval token keys"))?,
+        )),
+        None => None,
+    };
+    // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10).
+    let approvals = match (&iam, &approval_keys) {
+        (Some(iam), Some(keys)) => Some(Arc::new(ApprovalDesk::new(Arc::new(PgApprovalStore::new(db.clone())), Arc::clone(keys), Arc::clone(iam)))),
+        _ => None,
+    };
     let (ingress, agents, delivery, credentials) = match &iam {
         Some(iam) => {
             let iam = Arc::clone(iam);
@@ -810,7 +865,7 @@ async fn boot(
             let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals)?;
+            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals, approval_keys.clone())?;
             (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }))
         }
         None => (None, None, None),
@@ -824,12 +879,16 @@ async fn boot(
     if let Some(admin) = &credentials {
         credential_slot.install(Arc::clone(admin))?;
     }
+    if let Some(desk) = &approvals {
+        approval_slot.install(Arc::clone(desk))?;
+    }
     let state = AppState {
         db: db.clone(),
         inboxes,
         ingress,
         agents,
         delivery,
+        approvals,
         memory,
     };
     slot.install(app_router(state, None))?;
@@ -962,7 +1021,7 @@ fn describe_agent_host_metrics() {
     // The worker run loop (SMA-790 spec §6.14).
     describe_counter!(
         names::AGENT_HOST_RUNS_TOTAL,
-        "Runs that ended, labeled by class (completed, stopped, deterministic, transient, host_fault, screened, discarded or shutdown)."
+        "Runs that ended, labeled by class (completed, stopped, deferred, waiting, skipped, deterministic, transient, host_fault, screened, discarded or shutdown)."
     );
     describe_histogram!(
         names::AGENT_HOST_RUN_DURATION_SECONDS,
@@ -975,7 +1034,25 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL, "Failed trace exports, labeled by exporter (a configured name).");
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
-    describe_counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "Outbox messages that a committed run wrote.");
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
+        "Outbox messages that a committed run wrote, by kind (message or approval_request)."
+    );
+    describe_counter!(names::AGENT_HOST_APPROVAL_REQUESTS_TOTAL, "Deferred tool calls that a run commit wrote as approval requests.");
+    describe_counter!(
+        names::AGENT_HOST_APPROVAL_REPLIES_TOTAL,
+        "Replies to approval requests, labeled by result (recorded, repeated, closed, expired, forbidden or not_found)."
+    );
+    describe_counter!(
+        names::AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL,
+        "Approval rows that reached resolved, labeled by outcome (executed, denied, expired, superseded, outcome_unknown, refused or abandoned)."
+    );
+    describe_histogram!(names::AGENT_HOST_APPROVAL_WAIT_SECONDS, "Seconds from the creation of an approval request to the decision of a person.");
+    describe_gauge!(names::AGENT_HOST_APPROVALS_OPEN, "Approval rows in the state open. The outbox housekeeping pass sets it.");
+    describe_gauge!(
+        names::AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS,
+        "Age in seconds of the oldest open approval row. It is 0 when none is open."
+    );
     describe_counter!(
         names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
         "Outbox messages written with no delivery, because the principal has no enabled channel."

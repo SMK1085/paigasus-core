@@ -8,7 +8,7 @@ credential vault. The agent host never holds a key.
 The sidecar does these tasks:
 
 - It reads the key files and checks the key id.
-- It waits until the migration `m0012_create_credential` is applied.
+- It waits until the migration `m0013_create_pending_tool_call` is applied.
 - It serves the control socket. The agent host sends a secret there and gets a sealed blob back.
   The agent host also registers and unregisters runs there.
 - It makes a proxy socket and a CA for each registered run.
@@ -38,6 +38,14 @@ them from the request. These steps run in order:
 A second registration of the same run gives the same answer. `UnregisterRun` removes the run at
 once. An unknown run is not an error.
 
+The deadline after the cut is a hard stop. The first re-check after the deadline removes the run,
+as `UnregisterRun` does: the socket closes, the socket file is deleted and the open tunnels stop.
+This needs no database call, so it also works while the database is down. Each check removes the
+runs that passed their deadline before it makes its first database call. So a run ends at most 30
+seconds (one re-check interval) after its deadline. Delta from spec section 7.2: the spec uses the
+deadline only for the validity of the run CA. The CA stays valid for 5 minutes after the
+deadline, so the run ends before its CA.
+
 A reply to `RegisterRun` is `{"id": "…", "ok": {"registered": {"socket_path": "…", "ca_pem": "…"}}}`.
 A reply to `UnregisterRun` is `{"id": "…", "ok": {"unregistered": {}}}`. A reply to `Seal` keeps
 the shape `{"id": "…", "ok": {"sealed": {…}}}`. An error reply is `{"id": "…", "error": {"code": "…"}}`.
@@ -46,10 +54,12 @@ The codes are `bad_request`, `seal_failed`, `internal`, `capacity`, `refused` an
 
 Every 30 seconds the sidecar checks each run again. The run must still pass the predicate of the
 registration. If it does not, the sidecar removes the run. The sidecar reloads a credential whose
-generation or state changed.
+generation or state changed. A check can take up to 20 seconds, and it reaches a run at any time
+in that window. So a change in the database applies at most 50 seconds later: the interval of 30
+seconds plus the time of the check.
 
-- A credential that is disabled or deleted stops within 30 seconds, at the next re-check. This
-  also applies to an open tunnel. It does not apply to an open websocket: see "An open
+- A credential that is disabled or deleted stops at the next re-check, within 50 seconds (30
+  seconds plus up to 20 seconds for the check). This also applies to an open tunnel. It does not apply to an open websocket: see "An open
   websocket" below. The spec says "at once", so this is a delta.
 - The hosts of every credential that the registration loaded stay blocked for the rest of the
   run. This also applies after the row of the credential is deleted. So such a host never takes
@@ -66,6 +76,18 @@ generation or state changed.
   gets HTTP 503. A check that does not end within 20 seconds counts as a failed check. Each
   database call of a check has a limit of 10 seconds. The suspension ends at the first good
   check. The sidecar then reloads all bindings in full.
+- A check reads up to 4 runs at the same time (`RECHECK_CONCURRENCY`). The re-check has its own
+  database pool of 4 connections. A token refresh holds a connection of the main pool for up to
+  15 seconds, and it cannot make a check wait for a connection. So one sidecar opens up to 14
+  connections to Postgres: 10 in the main pool (the default of the pool) and 4 in the re-check
+  pool. Count them in the connection limit of the database. A run with no change costs 2 database
+  calls.
+  At `max_runs` 256 a check makes 512 calls, 128 in a row for each of the 4 slots. So the mean
+  database call must stay below about 156 ms (20 s / 128), else every check fails and every run
+  gets 503. This limit fails closed.
+- A check does not wait for a run that another reload holds. A run that is being registered
+  skips the credential reload of one check. The registration reads the versions itself, and the
+  next check reads them again. A skip is not a failed check.
 - If the re-check task ends, the sidecar suspends all runs until you restart it. The alert
   `AgentHostEgressSuspended` fires.
 
@@ -138,13 +160,34 @@ token endpoint must use
 `https`. The sidecar follows no redirect, uses no proxy and applies the address rule to the token
 host.
 
+- The memory of a credential is removed when it is idle: no request uses it, it holds no live
+  token and it is not in the back-off. The sidecar checks this at most once a minute, at the next
+  token request. The next use of a removed credential reads the token row again.
 - `invalid_grant` sets the credential to `needs_reauthorization`.
 - Another error gives 502 for 30 seconds for that credential.
+- A refresh task that panics gives 502 and counts as the outcome `error`, so the alert
+  `AgentHostEgressRefreshFailures` fires. A task that counted an outcome before the panic is not
+  counted again.
 - If the endpoint rotated the refresh token and the commit fails, the credential is set to
   `needs_reauthorization` (R5). The rotated token is lost.
 - After an upstream 401, the sidecar starts a refresh when the token is older than 60 s or the
   answer holds the auth parameter `error=invalid_token` (token or quoted string; text inside
-another quoted value does not count). It does not replay the request.
+  another quoted value does not count). It does not replay the request.
+- A token that gets `error=invalid_token` counts as refused. It leaves the memory, and its token
+  row expires at once (`expires_at` gets the time of the refusal), so no sidecar uses it again.
+  This also holds when the refresh then fails or the back-off stops it: the requests of the
+  credential then get 502 until a refresh succeeds. If the database cannot mark the row, the
+  sidecar keeps the stamp of the refused token in memory. It does not read that row back as a good
+  token. When a refresh reads the row, the stamp stays until the row expires. Without such a read,
+  the stamp stays for the life of the token. When the sidecar does not know that life, the stamp
+  stays until the mark of the row applies or a refresh reads the row. It also stays for at least
+  one hour after the refusal. Another sidecar can still use the row until it expires.
+- A refresh checks the refused stamps again before it gives out its token. If the upstream refused
+  that token during the refresh, the refresh does not keep it and gives 502, with a back-off.
+- A 401 without `invalid_token` on a token older than 60 s does not refuse the token. The token
+  stays in memory and its row stays live. The old token serves until a new token arrives. A
+  request that comes during the refresh waits for it, as for any refresh. A failed refresh does not
+  remove the old token, and the back-off then stops a new refresh for 30 seconds.
 
 ## Residual risks
 
@@ -190,8 +233,8 @@ Other limits of this version:
   to the identity provider for each refusal.
 - **A rotation that fails.** A commit failure after a rotation, together with `invalid_grant`,
   sets no back-off. Each request of the credential can then make one call to the identity
-  provider. This stops at the next re-check, within 30 seconds, when the re-check reads the
-  state `needs_reauthorization`. If the database cannot be read, the suspension after two failed
+  provider. This stops at the next re-check, within 50 seconds (30 seconds plus up to 20 seconds
+  for the check), when the re-check reads the state `needs_reauthorization`. If the database cannot be read, the suspension after two failed
   checks stops it.
 - **An open websocket.** A websocket that is open stays open after its credential is disabled or
   suspended. The re-check stops new requests only.
@@ -221,7 +264,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `runs_dir` | none, required | Absolute, at most 65 bytes. The directory of the run sockets. `control_socket` must not be inside it. The sidecar deletes every `*.sock` in it at start. |
 | `vault.key_files` | none, required | At least one key file. |
 | `vault.primary_key_id` | none, required | The key id that new seals use. |
-| `allow_domains` | `[]` | The egress domains that an agent may use: `example.com` or `*.example.com`. The port is always 443, so an egress domain works only when `allowed_ports` holds 443. Without 443 the sidecar drops every egress domain and gives no error. A wildcard on a public suffix stops the start. |
+| `allow_domains` | `[]` | The egress domains that an agent may use: `example.com` or `*.example.com`. The port is always 443, so `allowed_ports` must hold 443 when this list is not empty. Without 443 the start stops. A wildcard on a public suffix stops the start. |
 | `allowed_ports` | `[443]` | The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. |
 | `allow_private_cidrs` | `[]` | The private ranges that a credential may reach. A sealed range must be inside one of these. |
 | `deny_cidrs` | `[]` | The ranges that no request may reach, whatever a credential says. |
@@ -234,9 +277,9 @@ the agent host. The agent host uses them to refuse a bad value at the API. The s
 as the real limit.
 
 Delta from spec section 7.4: the spec says that the egress port is always 443 and does not mention
-`allowed_ports`. The sidecar also requires 443 in `allowed_ports`. If `allowed_ports` has no 443,
-the sidecar drops every egress domain and gives no error. The agent host does not refuse such an
-egress domain at the API.
+`allowed_ports`. The sidecar also requires 443 in `allowed_ports`. If `allow_domains` is not empty
+and `allowed_ports` has no 443, the sidecar refuses to start (`EgressDomainsNeed443`). The agent
+host refuses the same `[egress]` setting at its start.
 
 ## Metrics and alerts
 

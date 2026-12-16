@@ -3,7 +3,7 @@
 # (for example `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`). An unknown key stops the start.
 
 # Required. The agent-host database: the sidecar waits until its migration
-# `m0012_create_credential` is applied. Prefer the environment for a URL with a password.
+# `m0013_create_pending_tool_call` is applied. Prefer the environment for a URL with a password.
 database_url = "postgres://egress_proxy@localhost:5432/agent_host"
 
 # Health (`/healthz`, `/readyz`) and metrics (`/metrics`).
@@ -27,6 +27,7 @@ runs_dir = "/run/paigasus-egress/runs"
 # Keep this list equal to `allow_domains` in the `[egress]` section of the agent host.
 allow_domains = []
 # The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. Default: 443.
+# It must hold 443 when `allow_domains` is not empty: an egress domain always uses port 443.
 # Keep this list equal to `allowed_ports` of the agent host.
 allowed_ports = [443]
 # The private ranges that a credential may reach. A sealed range must be inside one of these.
