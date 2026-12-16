@@ -99,7 +99,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.smtp.allow_plaintext` | `AGENT_HOST_OUTBOX__SMTP__ALLOW_PLAINTEXT` | `false` | Allow `tls = "none"`. For local tests and development only. |
 | `approvals.token_key_file` | `AGENT_HOST_APPROVALS__TOKEN_KEY_FILE` | none (required in `[approvals]`) | The file with the HMAC key of the approval tokens. The whole file is the key, a trailing newline included. It holds 32 to 4096 bytes. Every replica needs the same file. |
 | `approvals.previous_token_key_file` | `AGENT_HOST_APPROVALS__PREVIOUS_TOKEN_KEY_FILE` | not set | The old key of a rotation. The host only verifies tokens with it. The same size rule applies. |
-| `approvals.link_base_url` | `AGENT_HOST_APPROVALS__LINK_BASE_URL` | none (required in `[approvals]`) | The base of the confirmation page, for example `https://console.example.com/gateway/approvals`. An `https` URL with no query, no fragment and no user name. The host adds `/` and the token. |
+| `approvals.link_base_url` | `AGENT_HOST_APPROVALS__LINK_BASE_URL` | none (required in `[approvals]`) | The base of the confirmation page, for example `https://console.example.com/gateway/approvals`. An `https` URL with no query, no fragment, no user name and no password. Write it in its normal URL form: no spaces, tabs, line breaks or backslashes, and `//` after the scheme. One trailing `/` is the only difference that the host accepts. The host adds `/` and the token. |
 | `approvals.ttl_secs` | `AGENT_HOST_APPROVALS__TTL_SECS` | `259200` | The time from the defer commit to the expiry (72 hours). Range 300 to 2592000. |
 | `approvals.display_args_max_bytes` | `AGENT_HOST_APPROVALS__DISPLAY_ARGS_MAX_BYTES` | `4096` | The cut length of the argument copy that the approver reads. Range 256 to 16384. |
 | `approvals.max_open_per_inbox` | `AGENT_HOST_APPROVALS__MAX_OPEN_PER_INBOX` | `20` | The most open approval requests of one inbox. A new deferral over the limit is a deny. Range 1 to 500. |
@@ -536,7 +536,7 @@ request is authenticated through IAM.
 |---|---|
 | `POST /v1/inboxes/{inbox}/events` | Store one CloudEvent in the inbox. `{inbox}` is the inbox UUID. |
 | `GET /v1/service-info` | Return the service descriptor. The slug is `agents`. |
-| `GET /v1/approvals/{token}`, `POST /v1/approvals/{token}` | Read and decide a deferred tool call. They need `[approvals]`. See the Approvals section. |
+| `GET /v1/approvals/{token}`, `POST /v1/approvals/{token}` | Read and decide a deferred tool call. They need `[iam]` and `[approvals]`. See the Approvals section. |
 
 The `POST` route accepts only `application/cloudevents+json`. The service checks the request in
 this order:
@@ -1516,6 +1516,9 @@ A permission policy can answer a tool call with Defer: the call needs a human ap
 `[approvals]` is set, the host pauses the run, asks the person, and resumes the run with the
 answer. Without `[approvals]`, a new Defer stays a Deny with the reason `APPROVAL_NEEDED`.
 
+`[approvals]` needs `[iam]` and `outbox.enabled = true`. A replica with the worker pool also needs
+`timers.enabled = true`. The host refuses to start without them.
+
 ### The life of a deferred call
 
 1. The policy returns Defer. The run ends with the status `deferred`.
@@ -1591,11 +1594,14 @@ The gRPC listener has the same two calls: `ApprovalService.GetApproval` and
 | 409 | `approval-closed` | The agent of the inbox is archived. |
 | 400 | `invalid-request-body` | The `POST` body is not a valid decision. |
 | 200 | none | The decision is recorded. A retry of the same decision by the same caller also gets 200. |
-| 409 | `approval-closed` | The row has another decision, or it ended in another way. |
+| 409 | `approval-closed` | The row has another decision, or it was superseded, or the agent is archived. |
+| 410 | `approval-expired` | The row has no decision, and the expiry time passed. |
 | 503 | `store-unavailable` | A database error occurred. |
 
-A reply to an approval that expired gets an error. Read the error code `approval-expired` or
-`approval-closed`, and do not depend on the status. The caller must be the principal of the inbox.
+A row that has a decision answers by that decision, also after the expiry time. The same
+decision gets 200, and another decision gets `approval-closed`. Only a row with no decision gets
+`approval-expired`. Read the error code, and do not depend on the status. The caller must be the
+principal of the inbox.
 The host does not check the standing of the principal at the reply. The run start checks it.
 
 ### The supersede rule

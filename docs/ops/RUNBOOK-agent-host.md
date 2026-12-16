@@ -239,7 +239,7 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
 | `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply that fails with no credential (401), an IAM fault, a bad decision body, a store fault or an internal fault is not counted. |
-| `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts once, after the commit that resolved it. Each `outcome` starts at 0. |
+| `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts at most once, after the commit that resolved it. A commit with an unknown outcome counts no row, also when it landed. Each `outcome` starts at 0. |
 | `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
 | `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
 | `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. Each replica reports the same value: use `max()`, not `sum()`. |
@@ -980,18 +980,22 @@ a new pod signed.
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
-   the host together. A new sidecar next to an old host waits for ever.
+   the host together. A new sidecar next to an old host waits with no time limit.
 3. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
    replica. From then on a Defer pauses the run.
 
-The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits for ever.
+The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits with no
+time limit.
 
 #### What happens when a thread closes
 
 When a commit closes a thread, the host ends its open rows in the same transaction. A hash
 mismatch gives the outcome `refused`. Every other close gives `abandoned`. The host also cancels the
-expiry timers and unparks the events of the thread. A rise of `agent_host_approval_resolutions_total{outcome="abandoned"}`
-or `{outcome="refused"}` needs a look at the logs: the host writes an `error` line for each.
+expiry timers and unparks the events of the thread.
+
+If `agent_host_approval_resolutions_total{outcome="abandoned"}` or `{outcome="refused"}` increases,
+read the logs. The host writes an `error` line for each `abandoned` row and a `warn` line for each
+`refused` row.
 
 An archived agent does not resume. Its deferred run stops and writes no approval request.
 

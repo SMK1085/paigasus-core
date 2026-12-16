@@ -348,7 +348,9 @@ pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // argument.
 /// Final decisions of agent tool calls. Labels: `decision` (`allow`, `deny`, `defer`), `tier`
 /// (`read_only`, `internal_write`, `external_write`, `destructive`, or `none` for a tool that the
-/// agent does not have).
+/// agent does not have). `defer` also counts the re-check of a call that a person approved: that
+/// call runs, and its decision record is `allow` with the basis `APPROVAL`. So `defer` is not the
+/// number of approval requests; `agent_host_approval_requests_total` counts them.
 pub const AGENT_HOST_TOOL_DECISIONS_TOTAL: &str = "agent_host_tool_decisions_total";
 /// The time of one tool-call decision, from the start of the check to the end of the record
 /// write, in seconds. A histogram. No label.

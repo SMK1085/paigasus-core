@@ -755,11 +755,13 @@ and the row's thread. `insert_event_in` returns no row when the agent of the inb
 |---|---|---|---|
 | One row updated | 200 | `OK` | the `Approval` with the new state and decision |
 | No row; the stored `decision` equals the request and `decided_by` is the caller | 200 | `OK` | the `Approval` (an idempotent retry, coordinator's call C14) |
-| No row; `expires_at <= now()` or state `expired` | 410 `approval-expired` | `FAILED_PRECONDITION` | none |
-| No row; any other case | 409 `approval-closed` | `FAILED_PRECONDITION` | none |
+| No row; the row has no `decision`, and `expires_at <= now()` or state `expired` | 410 `approval-expired` | `FAILED_PRECONDITION` | none |
+| No row; any other case (another decision, superseded, archived) | 409 `approval-closed` | `FAILED_PRECONDITION` | none |
 
 C14 and the "closed" answer read `decision`, never `state`. So a row that went on to `executing`
-or `resolved` still answers a retry of the same decision with 200.
+or `resolved` still answers a retry of the same decision with 200. A row with a decision answers
+by that decision also after `expires_at` (the ledger ruling of the final review): the same
+decision gives 200, and another decision gives 409. Only a row with no decision gives 410.
 
 - The `ce_id` is fixed per row, so a retry can never insert a second event.
 - The envelope is built with `paigasus-cloudevents`: `actorprn` the approver, `time` the
@@ -1448,7 +1450,8 @@ stage, `AfterExecutingMarker`, follows the marker commit.
 - A duplicate approve by the same principal: 200 both times, one event.
 - Approve, then deny: the deny gets 409 `approval-closed`.
 - Two concurrent replies: exactly one `UPDATE` wins, one event row.
-- A reply after `expires_at`: 410, no event.
+- A reply after `expires_at` to a row with no decision: 410, no event. A reply after `expires_at`
+  to a decided row: 200 for the same decision, 409 for another decision.
 - Wrong approver: another OIDC user of the same org with a valid token gets 403, and the row stays
   `open` (D1).
 - A forwarded link: a second user opens the page and posts the token: 403. The inbox principal
