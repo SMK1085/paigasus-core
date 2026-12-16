@@ -6,8 +6,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::deferral::PendingToolCallState::{self, *};
+use crate::deferral::{ArgsHash, CallStatus, Decision, ResolutionOutcome};
 use crate::error::DomainError;
-use crate::ids::{AgentId, InboxId, PrincipalId, TimerId};
+use crate::ids::{AgentId, DeferralId, InboxId, PrincipalId, TimerId};
 use crate::inbox::Inbox;
 use crate::outbox::OutboxPayload;
 use crate::ports::{IdSource, RunClock, TimerRepository, TzResolver};
@@ -45,6 +46,7 @@ fn follow_up(id: u128, inbox: &InboxId, origin: TimerOrigin, next: Timestamp) ->
         status: TimerStatus::Active,
         scheduled_at: next,
         next_fire_at: next,
+        deferral_id: None,
     })
 }
 
@@ -186,37 +188,190 @@ fn the_fakes_clock_ids_and_zones() {
     assert!(tz.resolve("Europe/Berlin").is_err());
 }
 
+/// Every status that the six states, two decisions and no-decision can make.
+fn every_status() -> Vec<CallStatus> {
+    let mut all = Vec::new();
+    for state in [Open, Decided, Expired, Superseded, Executing, Resolved] {
+        for decision in [None, Some(Decision::Approve), Some(Decision::Deny)] {
+            let outcome = (state == Resolved).then_some(ResolutionOutcome::Executed);
+            all.push(CallStatus { state, decision, outcome });
+        }
+    }
+    all
+}
+
+const OUTCOMES: [ResolutionOutcome; 7] = [
+    ResolutionOutcome::Executed,
+    ResolutionOutcome::Denied,
+    ResolutionOutcome::Expired,
+    ResolutionOutcome::Superseded,
+    ResolutionOutcome::OutcomeUnknown,
+    ResolutionOutcome::Refused,
+    ResolutionOutcome::Abandoned,
+];
+
+fn is_invalid(r: Result<CallStatus, DomainError>) -> bool {
+    matches!(r, Err(DomainError::InvalidTransition { .. }))
+}
+
 #[test]
-fn pending_tool_call_state_allows_only_the_adr_transitions() {
-    type Method = fn(PendingToolCallState) -> Result<PendingToolCallState, DomainError>;
-    let methods: [(&str, Method, PendingToolCallState); 5] = [
-        ("approve", PendingToolCallState::approve, Approved),
-        ("deny", PendingToolCallState::deny, Denied),
-        ("expire", PendingToolCallState::expire, Expired),
-        ("supersede", PendingToolCallState::supersede, Superseded),
-        ("resolve", PendingToolCallState::resolve, Resolved),
-    ];
-    for from in [Open, Approved, Denied, Expired, Superseded, Resolved] {
-        for (name, method, to) in methods {
-            let allowed = if name == "resolve" {
-                matches!(from, Approved | Denied | Expired | Superseded)
+fn pending_tool_call_state_allows_only_the_table_transitions() {
+    for s in every_status() {
+        let live_decision = s.decision.is_some();
+        // open -> decided
+        for d in [Decision::Approve, Decision::Deny] {
+            let got = s.decide(d);
+            if s.state == Open && !live_decision {
+                assert_eq!(
+                    got,
+                    Ok(CallStatus {
+                        state: Decided,
+                        decision: Some(d),
+                        outcome: None
+                    }),
+                    "{s:?}.decide"
+                );
             } else {
-                from == Open
-            };
-            let got = method(from);
-            if allowed {
-                assert_eq!(got, Ok(to), "{from:?}.{name}");
+                assert!(is_invalid(got), "{s:?}.decide({d:?})");
+            }
+        }
+        // open -> expired, open -> superseded
+        for (name, got, to) in [("expire", s.expire(), Expired), ("supersede", s.supersede(), Superseded)] {
+            if s.state == Open {
+                assert_eq!(got, Ok(CallStatus { state: to, ..s }), "{s:?}.{name}");
             } else {
-                assert_eq!(got, Err(DomainError::InvalidTransition { from, to }), "{from:?}.{name}");
+                assert!(is_invalid(got), "{s:?}.{name}");
+            }
+        }
+        // decided + approve -> executing
+        let got = s.start_executing();
+        if s.state == Decided && s.decision == Some(Decision::Approve) {
+            assert_eq!(got, Ok(CallStatus { state: Executing, ..s }));
+        } else {
+            assert!(is_invalid(got), "{s:?}.start_executing");
+        }
+        // executing | decided + deny | expired | superseded -> resolved
+        let may_resolve = matches!(s.state, Executing | Expired | Superseded) || (s.state == Decided && s.decision == Some(Decision::Deny));
+        for o in OUTCOMES {
+            let got = s.resolve(o);
+            if may_resolve {
+                assert_eq!(
+                    got,
+                    Ok(CallStatus {
+                        state: Resolved,
+                        decision: s.decision,
+                        outcome: Some(o)
+                    }),
+                    "{s:?}.resolve({o:?})"
+                );
+            } else {
+                assert!(is_invalid(got), "{s:?}.resolve({o:?})");
+            }
+        }
+        // any but resolved -> resolved, with abandoned or refused
+        for o in OUTCOMES {
+            let got = s.abandon(o);
+            if s.state != Resolved && matches!(o, ResolutionOutcome::Abandoned | ResolutionOutcome::Refused) {
+                assert_eq!(
+                    got,
+                    Ok(CallStatus {
+                        state: Resolved,
+                        decision: s.decision,
+                        outcome: Some(o)
+                    }),
+                    "{s:?}.abandon({o:?})"
+                );
+            } else {
+                assert_eq!(got, Err(DomainError::InvalidTransition { from: s.state, to: Resolved }), "{s:?}.abandon({o:?})");
             }
         }
     }
 }
 
 #[test]
+fn a_decision_is_written_once() {
+    let decided = CallStatus::open().decide(Decision::Approve).unwrap();
+    assert!(is_invalid(decided.decide(Decision::Deny)));
+    let expired = CallStatus::open().expire().unwrap();
+    assert!(is_invalid(expired.decide(Decision::Approve)));
+}
+
+#[test]
+fn start_executing_needs_an_approval() {
+    let denied = CallStatus::open().decide(Decision::Deny).unwrap();
+    assert!(is_invalid(denied.start_executing()));
+}
+
+#[test]
+fn resolve_rejects_an_approved_row_that_did_not_execute() {
+    let approved = CallStatus::open().decide(Decision::Approve).unwrap();
+    assert!(is_invalid(approved.resolve(ResolutionOutcome::Executed)));
+}
+
+#[test]
+fn abandon_takes_only_abandoned_or_refused() {
+    let executing = CallStatus::open().decide(Decision::Approve).unwrap().start_executing().unwrap();
+    assert!(is_invalid(executing.abandon(ResolutionOutcome::Executed)));
+    assert_eq!(executing.abandon(ResolutionOutcome::Refused).unwrap().state, Resolved);
+    let resolved = executing.resolve(ResolutionOutcome::Executed).unwrap();
+    assert!(is_invalid(resolved.abandon(ResolutionOutcome::Abandoned)));
+}
+
+#[test]
+fn no_transition_changes_the_decision() {
+    for d in [Decision::Approve, Decision::Deny] {
+        let decided = CallStatus::open().decide(d).unwrap();
+        let mut next = vec![decided.abandon(ResolutionOutcome::Abandoned)];
+        next.push(decided.start_executing().and_then(|e| e.resolve(ResolutionOutcome::Executed)));
+        next.push(decided.resolve(ResolutionOutcome::Denied));
+        for r in next.into_iter().flatten() {
+            assert_eq!(r.decision, Some(d));
+        }
+        assert_eq!(decided.decision, Some(d));
+    }
+}
+
+#[test]
+fn the_state_words_match_the_m0013_check() {
+    let states = [Open, Decided, Expired, Superseded, Executing, Resolved];
+    let words = ["open", "decided", "expired", "superseded", "executing", "resolved"];
+    for (s, w) in states.into_iter().zip(words) {
+        assert_eq!(s.as_str(), w);
+        assert_eq!(PendingToolCallState::parse(w), Some(s));
+        assert_eq!(serde_json::to_string(&s).unwrap(), format!("\"{w}\""));
+    }
+    for (d, w) in [(Decision::Approve, "approve"), (Decision::Deny, "deny")] {
+        assert_eq!(d.as_str(), w);
+        assert_eq!(Decision::parse(w), Some(d));
+    }
+    let outcome_words = ["executed", "denied", "expired", "superseded", "outcome_unknown", "refused", "abandoned"];
+    for (o, w) in OUTCOMES.into_iter().zip(outcome_words) {
+        assert_eq!(o.as_str(), w);
+        assert_eq!(ResolutionOutcome::parse(w), Some(o));
+    }
+    assert_eq!(PendingToolCallState::parse("approved"), None);
+    assert_eq!(Decision::parse("Approve"), None);
+    assert_eq!(ResolutionOutcome::parse(""), None);
+}
+
+#[test]
+fn args_hash_hex_round_trips() {
+    let hash = ArgsHash::from_bytes(core::array::from_fn(|i| (i * 9) as u8));
+    let hex = hash.to_hex();
+    assert_eq!(hex.len(), 64);
+    assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert_eq!(ArgsHash::from_hex(&hex), Some(hash));
+    assert_eq!(hash.as_bytes()[1], 9);
+    assert_eq!(ArgsHash::from_hex(&hex[..63]), None);
+    assert_eq!(ArgsHash::from_hex(&hex.to_uppercase()), None);
+    assert_eq!(ArgsHash::from_hex(&"g".repeat(64)), None);
+}
+
+#[test]
 fn pending_tool_call_state_serializes_in_snake_case() {
     assert_eq!(serde_json::to_string(&Open).unwrap(), "\"open\"");
     assert_eq!(serde_json::to_string(&Superseded).unwrap(), "\"superseded\"");
+    assert_eq!(serde_json::to_string(&ResolutionOutcome::OutcomeUnknown).unwrap(), "\"outcome_unknown\"");
 }
 
 #[test]
@@ -226,4 +381,25 @@ fn outbox_payload_message_serializes_with_a_kind_tag() {
         body: "hi".to_string(),
     };
     assert_eq!(serde_json::to_string(&payload).unwrap(), r#"{"kind":"message","subject":null,"body":"hi"}"#);
+}
+
+#[test]
+fn a_deferral_id_needs_a_system_follow_up() {
+    let inbox = InboxId::new(u(1), u(2));
+    let parts = |origin, kind| TimerParts {
+        id: TimerId::from_uuid(u(5)),
+        inbox: inbox.clone(),
+        kind,
+        thread: None,
+        note: Note::parse("approval expiry").unwrap(),
+        origin,
+        status: TimerStatus::Active,
+        scheduled_at: ts("2026-03-29T01:00:00Z"),
+        next_fire_at: ts("2026-03-29T01:00:00Z"),
+        deferral_id: Some(DeferralId::parse("d1").unwrap()),
+    };
+    assert!(matches!(Timer::try_new(parts(TimerOrigin::Agent, TimerKind::FollowUp)), Err(DomainError::InvalidTimer { .. })));
+    let timer = Timer::try_new(parts(TimerOrigin::System, TimerKind::FollowUp)).unwrap();
+    assert_eq!(timer.deferral_id().map(DeferralId::as_str), Some("d1"));
+    assert_eq!(follow_up(1, &inbox, TimerOrigin::System, ts("2026-03-29T01:00:00Z")).deferral_id(), None);
 }

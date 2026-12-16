@@ -14,7 +14,7 @@ use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::export_source::{ExportConnection, NatsDecisionSource};
 use paigasus_gateway::adapters::decision_log::jetstream as dl_js;
 use paigasus_gateway::adapters::decision_log::proto::to_event;
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::agent_decision_export::{AgentDecisionExport, AgentExportRequest};
 use paigasus_gateway::application::decision_export::parse_filters;
 use paigasus_gateway::application::decision_source::DecisionSource;
@@ -115,6 +115,9 @@ struct AllowIam;
 
 #[async_trait]
 impl Iam for AllowIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!()
     }

@@ -275,6 +275,48 @@ tests:
         alertname: AgentHostEgressRegistrationFailures
         exp_alerts: []
 
+  # AgentHostEgressRegistrationFailures (first sample above 0): a failure before the first scrape. The counter is
+  # flat from its first sample, so increase() reads 0. The timestamp (1150 s) is inside 15m of the
+  # evaluation (1200 s), so the timestamp arm fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_registration_failures_total{job="agent-host",instance="a",reason="refused"}'
+        values: '1x30'
+      - series: 'agent_host_egress_last_registration_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '1150x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy refused to register a run"
+              description: "The egress proxy sidecar refused at least one RegisterRun call in the last 15m. The run cannot use stored credentials. See RUNBOOK-agent-host.md, section AgentHostEgressRegistrationFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressregistrationfailures"
+
+  # AgentHostEgressRegistrationFailures: the same counter with the timestamp at 0 (its primed value) stays quiet. So
+  # the arm above, not the counter, fires that case.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_registration_failures_total{job="agent-host",instance="a",reason="refused"}'
+        values: '1x30'
+      - series: 'agent_host_egress_last_registration_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts: []
+
+  # AgentHostEgressRegistrationFailures: a timestamp older than 15m stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_last_registration_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressRegistrationFailures
+        exp_alerts: []
+
   # AgentHostEgressRefreshFailures: an `invalid_grant` refresh fires.
   - interval: 1m
     input_series:
@@ -332,6 +374,48 @@ tests:
         values: '0+10x10'
     alert_rule_test:
       - eval_time: 8m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts: []
+
+  # AgentHostEgressRefreshFailures (first sample above 0): a failure before the first scrape. The counter is
+  # flat from its first sample, so increase() reads 0. The timestamp (1150 s) is inside 15m of the
+  # evaluation (1200 s), so the timestamp arm fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="error"}'
+        values: '1x30'
+      - series: 'agent_host_egress_last_refresh_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '1150x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The egress proxy failed to refresh an OAuth token"
+              description: "The egress proxy sidecar failed at least one OAuth token refresh in the last 15m. The credential may need a new authorization. See RUNBOOK-agent-host.md, section AgentHostEgressRefreshFailures."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressrefreshfailures"
+
+  # AgentHostEgressRefreshFailures: the same counter with the timestamp at 0 (its primed value) stays quiet. So
+  # the arm above, not the counter, fires that case.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_refreshes_total{job="agent-host",instance="a",outcome="error"}'
+        values: '1x30'
+      - series: 'agent_host_egress_last_refresh_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AgentHostEgressRefreshFailures
+        exp_alerts: []
+
+  # AgentHostEgressRefreshFailures: a timestamp older than 15m stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_egress_last_refresh_failure_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '60x30'
+    alert_rule_test:
+      - eval_time: 20m
         alertname: AgentHostEgressRefreshFailures
         exp_alerts: []
 

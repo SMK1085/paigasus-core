@@ -6,7 +6,7 @@
 //!    the worker uid and an empty `HOSTNAME`, 5. harden the process, 6. load the key ring,
 //!    7. serve HTTP (health and metrics), 8. connect to the database, 9. wait for the agent-host
 //!    migration, 10. clear `runs_dir`, 11. build the OAuth refresh service, the run proxy deps
-//!    and the run registry (each registered run gets its proxy) and start its 30 s re-check, 12. bind the control socket,
+//!    and the run registry (each registered run gets its proxy) and start its 30 s re-check on its own database pool, 12. bind the control socket,
 //!    13. report ready, 14. serve the control socket until SIGTERM or Ctrl-C.
 //!
 //! The configuration loads before logging, because the log level comes from it.
@@ -29,7 +29,7 @@ use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
 use paigasus_egress_proxy::oauth::refresh::RefreshService;
 use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
-use paigasus_egress_proxy::registry::{GenerationHook, RegistryDeps, RunRegistry};
+use paigasus_egress_proxy::registry::{GenerationHook, RegistryDeps, RunRegistry, recheck_pool_options};
 use paigasus_egress_proxy::sampler::sample_credentials;
 use paigasus_egress_proxy::store::PgEgressStore;
 use paigasus_egress_proxy::upstream::client_tls;
@@ -142,8 +142,14 @@ async fn serve() -> anyhow::Result<()> {
     let forget: GenerationHook = Box::new(move |id| refresh.forget(id));
     // `check_identity` refused an empty `HOSTNAME`; the registry refuses an empty prefix too.
     let store = Arc::new(PgEgressStore::new(db));
+    // The re-check has its own small pool, so a token refresh that holds a connection of the main
+    // pool cannot make a check wait for one.
+    let recheck_db = sea_orm::Database::connect(recheck_pool_options(config.database_url.as_str()))
+        .await
+        .context("connect the re-check pool to the database")?;
     let registry = RunRegistry::new(RegistryDeps {
         store: store.clone(),
+        recheck_store: Arc::new(PgEgressStore::new(recheck_db)),
         ring,
         limits,
         runs_dir: config.runs_dir.clone(),

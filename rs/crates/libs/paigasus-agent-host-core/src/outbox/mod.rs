@@ -17,7 +17,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
+use crate::deferral::ArgsHash;
+use crate::ids::{AgentId, CallId, DeferralId, InboxId, OutboxMessageId, PendingCallId, PrincipalId, RunId, ThreadId};
 
 pub use ports::{Channel, DeliveryQueue};
 pub use retry::{BACKOFF_CAP, backoff};
@@ -33,8 +34,139 @@ pub enum OutboxPayload {
         subject: Option<String>,
         body: String,
     },
-    /// A placeholder for SMA-795 (spec 5.13).
-    ApprovalRequest {},
+    /// The approval request of one deferred tool call.
+    ApprovalRequest(Box<ApprovalRequestPayload>),
+}
+
+/// The approval request of one deferred tool call. The fields are those of the proto message
+/// `ApprovalRequest`, plus the inbox PRN and the agent, so the dispatcher reads the payload only.
+/// It holds no raw argument: `display_args` is the redacted copy.
+///
+/// It holds the token and the approval URL, which are a bearer link. So `Debug` does not show
+/// them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequestPayload {
+    #[serde(with = "text_form")]
+    pub pending_call: PendingCallId,
+    #[serde(with = "text_form")]
+    pub deferral_id: DeferralId,
+    #[serde(with = "text_form")]
+    pub call_id: CallId,
+    pub tool: String,
+    pub prompt: String,
+    pub display_args: String,
+    pub display_truncated: bool,
+    #[serde(with = "text_form")]
+    pub args_hash: ArgsHash,
+    #[serde(with = "text_form")]
+    pub expires_at: Timestamp,
+    pub approval_url: String,
+    pub token: String,
+    pub inbox_prn: String,
+    #[serde(with = "text_form")]
+    pub agent_id: AgentId,
+    pub agent_name: String,
+}
+
+impl fmt::Debug for ApprovalRequestPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalRequestPayload")
+            .field("pending_call", &self.pending_call)
+            .field("deferral_id", &self.deferral_id)
+            .field("call_id", &self.call_id)
+            .field("tool", &self.tool)
+            .field("prompt", &self.prompt)
+            .field("display_args", &self.display_args)
+            .field("display_truncated", &self.display_truncated)
+            .field("args_hash", &self.args_hash)
+            .field("expires_at", &self.expires_at)
+            .field("approval_url", &"<redacted>")
+            .field("token", &"<redacted>")
+            .field("inbox_prn", &self.inbox_prn)
+            .field("agent_id", &self.agent_id)
+            .field("agent_name", &self.agent_name)
+            .finish()
+    }
+}
+
+/// The text form of a typed field of [`OutboxPayload`]. The core types have no serde form of
+/// their own, so each field names its text here.
+mod text_form {
+    use jiff::Timestamp;
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::deferral::ArgsHash;
+    use crate::ids::{AgentId, CallId, DeferralId, PendingCallId};
+
+    /// A value with one text form.
+    pub(super) trait TextForm: Sized {
+        fn to_text(&self) -> String;
+        fn from_text(s: &str) -> Option<Self>;
+    }
+
+    impl TextForm for PendingCallId {
+        fn to_text(&self) -> String {
+            self.uuid().as_hyphenated().to_string()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for DeferralId {
+        fn to_text(&self) -> String {
+            self.as_str().to_owned()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for CallId {
+        fn to_text(&self) -> String {
+            self.as_str().to_owned()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for ArgsHash {
+        fn to_text(&self) -> String {
+            self.to_hex()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::from_hex(s)
+        }
+    }
+
+    impl TextForm for Timestamp {
+        fn to_text(&self) -> String {
+            self.to_string()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            s.parse().ok()
+        }
+    }
+
+    impl TextForm for AgentId {
+        fn to_text(&self) -> String {
+            self.as_prn().canonical()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    pub(super) fn serialize<T: TextForm, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&value.to_text())
+    }
+
+    pub(super) fn deserialize<'de, T: TextForm, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        let text = String::deserialize(d)?;
+        T::from_text(&text).ok_or_else(|| D::Error::custom("a field of the approval request has no valid text form"))
+    }
 }
 
 /// The event type of a digest: the held messages of one lane in one send (spec 5.6).
@@ -195,7 +327,11 @@ impl fmt::Debug for ChannelSnapshot {
 }
 
 /// One message in a claim.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The body and the payload of an approval request hold the token and the approval URL, which
+/// are a bearer link. So `Debug` shows neither, and the type has no `PartialEq`: an `assert_eq!`
+/// failure would print both sides.
+#[derive(Clone)]
 pub struct ClaimedItem {
     pub delivery: Uuid,
     pub message: OutboxMessageId,
@@ -208,11 +344,34 @@ pub struct ClaimedItem {
     pub run: RunId,
     pub subject: Option<String>,
     pub body: String,
+    /// The `payload` column of the message: the JSON form of [`OutboxPayload`].
+    pub payload: serde_json::Value,
     pub created_at: Timestamp,
 }
 
-/// One send: a head delivery, with its digest items when it is a digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for ClaimedItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimedItem")
+            .field("delivery", &self.delivery)
+            .field("message", &self.message)
+            .field("seq", &self.seq)
+            .field("kind", &self.kind)
+            .field("inbox", &self.inbox)
+            .field("agent", &self.agent)
+            .field("agent_name", &self.agent_name)
+            .field("thread", &self.thread)
+            .field("run", &self.run)
+            .field("subject", &self.subject)
+            .field("body", &"<redacted>")
+            .field("payload", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// One send: a head delivery, with its digest items when it is a digest. Its items hold bearer
+/// links, so it has no `PartialEq` (see [`ClaimedItem`]).
+#[derive(Debug, Clone)]
 pub struct ClaimedSend {
     pub head: Uuid,
     /// The attempt count after this claim. It sets the back-off. A redrive resets it.
@@ -283,6 +442,11 @@ pub struct Housekept {
     /// kind: the expiries of this pass and the claim-time expiries in between. A kind with no
     /// expiry is left out. The dispatcher counts these as `dead` deliveries.
     pub expired_by_kind: Vec<(ChannelKind, u64)>,
+    /// The approval rows in the state `open`.
+    pub approvals_open: u64,
+    /// The age in seconds of the oldest open approval row, by the database clock. It is 0 when no
+    /// row is open.
+    pub approvals_oldest_open_secs: f64,
 }
 
 #[cfg(test)]
@@ -361,6 +525,95 @@ mod tests {
             body: "b".into(),
         };
         assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({"kind": "message", "subject": "s", "body": "b"}));
+    }
+
+    fn approval_request() -> OutboxPayload {
+        OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
+            pending_call: PendingCallId::from_uuid(Uuid::from_u128(7)),
+            deferral_id: DeferralId::parse("def-1").unwrap(),
+            call_id: CallId::parse("call_1").unwrap(),
+            tool: "send_mail".into(),
+            prompt: "p".into(),
+            display_args: "{\"to\":\"x\"}".into(),
+            display_truncated: false,
+            args_hash: ArgsHash::from_bytes([0xab; 32]),
+            expires_at: "2026-12-18T10:00:01Z".parse().unwrap(),
+            approval_url: "https://x.test/a/v1.t.m".into(),
+            token: "v1.t.m".into(),
+            inbox_prn: "prn:pgs:agents::org:inbox/i".into(),
+            agent_id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(3)),
+            agent_name: "Helper".into(),
+        }))
+    }
+
+    #[test]
+    fn the_debug_output_of_an_approval_request_holds_no_token_and_no_url() {
+        let text = format!("{:?}", approval_request());
+        assert!(!text.contains("v1.t.m"), "{text}");
+        assert!(!text.contains("x.test"), "{text}");
+        assert!(text.contains("send_mail") && text.contains("def-1"), "{text}");
+    }
+
+    #[test]
+    fn the_debug_output_of_a_claimed_item_holds_no_payload_and_no_body() {
+        let org = Uuid::from_u128(1);
+        let item = ClaimedItem {
+            delivery: Uuid::from_u128(2),
+            message: OutboxMessageId::from_uuid(Uuid::from_u128(3)),
+            seq: 1,
+            kind: OutboxKind::ApprovalRequest,
+            inbox: InboxId::new(org, Uuid::from_u128(4)),
+            agent: AgentId::new(org, Uuid::from_u128(5)),
+            agent_name: "Helper".into(),
+            thread: ThreadId::from_uuid(Uuid::from_u128(6)),
+            run: RunId::new(org, Uuid::from_u128(7)),
+            subject: Some("Approval needed: Helper wants to run send_mail".into()),
+            body: "open this link:\nhttps://x.test/a/v1.t.m\n".into(),
+            payload: serde_json::to_value(approval_request()).unwrap(),
+            created_at: "2026-12-15T10:00:00Z".parse().unwrap(),
+        };
+        let send = ClaimedSend {
+            head: Uuid::from_u128(2),
+            attempts: 1,
+            claim_seq: 1,
+            digest_id: None,
+            channel: test_snapshot(),
+            items: vec![item],
+        };
+        let text = format!("{send:?}");
+        assert!(!text.contains("v1.t.m"), "{text}");
+        assert!(!text.contains("x.test/a"), "{text}");
+        assert!(!text.contains("to\\\":"), "the display args show: {text}");
+        assert!(text.contains("ApprovalRequest") && text.contains("Approval needed"), "{text}");
+    }
+
+    #[test]
+    fn the_approval_request_wire_form() {
+        let value = serde_json::to_value(approval_request()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "kind": "approval_request",
+                "pending_call": "00000000-0000-0000-0000-000000000007",
+                "deferral_id": "def-1",
+                "call_id": "call_1",
+                "tool": "send_mail",
+                "prompt": "p",
+                "display_args": "{\"to\":\"x\"}",
+                "display_truncated": false,
+                "args_hash": "ab".repeat(32),
+                "expires_at": "2026-12-18T10:00:01Z",
+                "approval_url": "https://x.test/a/v1.t.m",
+                "token": "v1.t.m",
+                "inbox_prn": "prn:pgs:agents::org:inbox/i",
+                "agent_id": AgentId::new(Uuid::from_u128(1), Uuid::from_u128(3)).as_prn().canonical(),
+                "agent_name": "Helper",
+            })
+        );
+        assert_eq!(serde_json::from_value::<OutboxPayload>(value.clone()).unwrap(), approval_request());
+        let mut bad = value;
+        bad["args_hash"] = serde_json::json!("AB");
+        assert!(serde_json::from_value::<OutboxPayload>(bad).is_err());
     }
 
     #[test]

@@ -15,7 +15,10 @@ mod tier;
 
 pub use decider::{Basis, Evaluation, FinalDecision, Outcome, ScreenRecord, ToolCallDecider, ToolCallRecord, outcome_from_verdict};
 pub use ports::{
-    AgentPolicySource, DecisionRecorder, Detection, PolicyLoadError, PrincipalStanding, RecordError, ScreenCallError, ScreenFinding, ScreenMessages, ScreenResult, Severity, ToolCall, ToolCallScreen,
+    AgentPolicySource, DecisionRecorder, DeferGate, Detection, GateVerdict, NoDeferral, PolicyLoadError, PrincipalKind, PrincipalStanding, RecordError, ScreenCallError, ScreenFinding, ScreenMessages,
+    ScreenResult, Severity, ToolCall, ToolCallScreen,
 };
-pub use reasons::{APPROVAL_NEEDED, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, deny_reason_for_finding};
+pub use reasons::{
+    APPROVAL_LIMIT, APPROVAL_NEEDED, APPROVAL_NO_APPROVER, APPROVAL_NO_CHANNEL, APPROVAL_UNHASHABLE, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, deny_reason_for_finding,
+};
 pub use tier::RiskTier;

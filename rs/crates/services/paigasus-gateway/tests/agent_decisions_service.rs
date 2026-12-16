@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::reader::{ReadResult, ReaderError};
 use paigasus_gateway::adapters::http::error::{GatewayError, RangeRefusal};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::agent_decision_export::{AgentDecisionExport, AgentExportRequest};
 use paigasus_gateway::application::decision_export::{Exported, RecordStream, TraceQuery};
 use paigasus_gateway::application::decision_source::DecisionSource;
@@ -105,6 +105,9 @@ struct FakeIam {
 
 #[async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!()
     }

@@ -30,6 +30,9 @@ pub struct UserTurns {
     /// The text of the first user message: the stored summary when one exists. `None` when the
     /// history has no user message (a fresh thread).
     pub first: Option<String>,
+    /// The text of the last user message, as for `first`. A resume with no rendered event adds
+    /// no user message, so its re-check screens this text (spec §6.3, C55).
+    pub latest: Option<String>,
     /// The number of user messages, without the synthetic summary message.
     pub count: usize,
 }
@@ -136,6 +139,7 @@ impl PgRunSession {
             .collect();
         Ok(UserTurns {
             first: users.first().and_then(|content| user_text(content)),
+            latest: users.last().and_then(|content| user_text(content)),
             count: users.len().saturating_sub(usize::from(committed.summary)),
         })
     }

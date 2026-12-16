@@ -13,7 +13,7 @@ use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::proto::to_event;
 use paigasus_gateway::adapters::decision_log::reader::{ReadResult, ReaderError};
 use paigasus_gateway::adapters::http::error::{GatewayError, RangeRefusal};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::decision_export::{Exported, TraceQuery, parse_filters};
 use paigasus_gateway::application::decision_source::DecisionSource;
 use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportBody, ExportCaller, ExportLimits, RECENT_WARNING, TraceRequest};
@@ -135,6 +135,9 @@ impl FakeIam {
 
 #[async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!()
     }
@@ -531,6 +534,9 @@ struct HangingIam {
 
 #[async_trait]
 impl Iam for HangingIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!()
     }

@@ -497,4 +497,17 @@ enum ErrorReason {
   // "vault-unavailable" — the vault cannot seal or open a secret now. HTTP 503, gRPC
   // UNAVAILABLE.
   ERROR_REASON_VAULT_UNAVAILABLE = 925;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "approval-not-found" — the approval token names no approval. HTTP 404, gRPC NOT_FOUND.
+  ERROR_REASON_APPROVAL_NOT_FOUND = 926;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "approval-forbidden" — the caller is not the approver. HTTP 403, gRPC PERMISSION_DENIED.
+  ERROR_REASON_APPROVAL_FORBIDDEN = 927;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "approval-expired" — the approval expired. HTTP 410, gRPC FAILED_PRECONDITION.
+  ERROR_REASON_APPROVAL_EXPIRED = 928;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "approval-closed" — the approval has a decision, or it ended. HTTP 409, gRPC
+  // FAILED_PRECONDITION.
+  ERROR_REASON_APPROVAL_CLOSED = 929;
 }

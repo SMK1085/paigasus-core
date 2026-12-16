@@ -18,5 +18,5 @@ export { createConsoleRuntime, type ConsoleRuntime } from './runtime';
 
 export { whoAmI, type Principal } from './principal';
 export { IAM_ACTIONS, createMayI, type IamAction, type MayI } from './authorize';
-export { SCOPE_CAP, cedarCapabilityOf, loadMyScopes, switcherOrgs, type MyScopes, type ScopeEntry } from './scopes';
+export { SCOPE_CAP, cedarCapabilityOf, loadMyScopes, switcherOrgs, type MyScopes, type ScopeEntry, type ScopeLifecycle } from './scopes';
 export { createAppDiscovery, descriptorCacheFor, resetDiscoveryForTest } from './discovery';

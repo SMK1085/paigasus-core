@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
+use futures::StreamExt as _;
 use paigasus_egress_core::{Authority, ControlErrorCode, CredentialState, HostPattern, KeyRing, RegisteredReply};
 use rustls::pki_types::CertificateDer;
 use rustls::sign::CertifiedKey;
@@ -41,6 +42,19 @@ pub const MAX_RUN_SECONDS: i64 = 3600;
 pub const CA_GRACE_SECONDS: i64 = 300;
 /// Failed re-checks in a row that suspend every run (spec §7.3).
 pub const FAILED_CHECKS_TO_SUSPEND: u32 = 2;
+/// The runs that one re-check pass checks at the same time. Each check uses at most one database
+/// connection at a time, so a pass needs at most this many connections. The re-check has its own
+/// pool of this size ([`recheck_pool_options`]): a token refresh holds a connection of the main
+/// pool for up to 15 s, and a check must not wait for it.
+pub const RECHECK_CONCURRENCY: usize = 4;
+
+/// The options of the re-check pool: the options of the main pool (`Database::connect` with the
+/// URL), with at most [`RECHECK_CONCURRENCY`] connections.
+pub fn recheck_pool_options(database_url: &str) -> sea_orm::ConnectOptions {
+    let mut options = sea_orm::ConnectOptions::new(database_url.to_owned());
+    options.max_connections(u32::try_from(RECHECK_CONCURRENCY).unwrap_or(u32::MAX));
+    options
+}
 
 /// A hook that the re-check calls with the id of a credential whose generation or state changed,
 /// or that was deleted.
@@ -48,7 +62,10 @@ pub type GenerationHook = Box<dyn Fn(Uuid) + Send + Sync>;
 
 /// What the registry needs.
 pub struct RegistryDeps {
+    /// The store of the registration.
     pub store: Arc<dyn EgressStore>,
+    /// The store of the re-check, on its own pool ([`recheck_pool_options`]).
+    pub recheck_store: Arc<dyn EgressStore>,
     pub ring: Arc<KeyRing>,
     pub limits: Arc<EgressLimits>,
     pub runs_dir: PathBuf,
@@ -96,6 +113,9 @@ pub struct RunEntry {
     /// The credentials of the registration that a reload dropped. A dropped credential stays out
     /// for the rest of the run, even when it is turned on again or moved back.
     dropped: Mutex<HashSet<Uuid>>,
+    /// The clamped deadline of the run. The re-check removes the run once it passes, also when
+    /// its lease stays live and no `UnregisterRun` comes (a hard stop).
+    ends_at: DateTime<Utc>,
     /// Cancelled when the run is removed.
     pub cancel: CancellationToken,
     listener: Mutex<Option<UnixListener>>,
@@ -105,7 +125,8 @@ pub struct RunEntry {
     seen: Mutex<Vec<CredentialVersion>>,
     /// Held by one reload at a time (the re-check pass and the registration both reload). A
     /// reload that was computed before a revocation cannot publish after a later one. `unregister`
-    /// never takes it, so a removal stays prompt.
+    /// never takes it, so a removal stays prompt. The re-check does not wait for it: it skips the
+    /// reload of a run whose lock is held (see [`RunCheck::Busy`]).
     reload: tokio::sync::Mutex<()>,
 }
 
@@ -153,6 +174,11 @@ impl RunEntry {
         self.ca.ca_der()
     }
 
+    /// The clamped deadline. The re-check removes the run once it passes.
+    pub fn ends_at(&self) -> DateTime<Utc> {
+        self.ends_at
+    }
+
     /// The end of the run CA and of every leaf.
     pub fn ca_not_after(&self) -> DateTime<Utc> {
         self.ca.not_after()
@@ -170,10 +196,14 @@ impl RunEntry {
 /// What one [`RunRegistry::recheck_all`] did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RecheckReport {
-    /// Runs whose predicate failed.
+    /// Runs that were removed: their predicate failed, or their deadline passed.
     pub removed: usize,
     /// Runs whose bindings were loaded again.
     pub reloaded: usize,
+    /// Runs whose credential reload this pass skipped, because another reload of the run (the
+    /// registration) held its lock. That reload reads the versions itself, and the next pass
+    /// checks again. A skip is not a failed check.
+    pub skipped: usize,
     /// A store call failed: the check counts as failed.
     pub store_failed: bool,
 }
@@ -183,6 +213,8 @@ enum RunCheck {
     Unchanged,
     Reloaded,
     Removed,
+    /// Another reload of the run held its lock: this pass did not read the credential versions.
+    Busy,
 }
 
 /// The runs of this sidecar.
@@ -325,7 +357,10 @@ impl RunRegistry {
             return Err(ControlErrorCode::BadRequest);
         }
 
-        let (bound, seen) = self.load_bound(&ctx).await.map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
+        let (bound, seen) = self
+            .load_bound(&ctx, self.deps.store.as_ref())
+            .await
+            .map_err(|StoreError::Unavailable| ControlErrorCode::StoreUnavailable)?;
         // The lease can end while the credentials load. Look at the run again before a socket is
         // bound. The window that is left (between this call and the insert) is bounded by the
         // next re-check.
@@ -370,6 +405,7 @@ impl RunRegistry {
                 ctx,
                 ca,
                 socket_path,
+                ends_at: deadline,
                 hosts_at_registration: bound.usable.iter().map(|c| (c.id, host_keys(c))).collect(),
                 blocked_at_registration: bound.blocked.clone(),
                 dropped: Mutex::new(HashSet::new()),
@@ -396,7 +432,7 @@ impl RunRegistry {
         // A credential can change between the load and the insert. A pass of the re-check that
         // took its list of runs before the insert did not see this run, so the versions are read
         // once more now that the run is published. A failure is left to the next pass.
-        if self.reload_if_changed(&entry, false).await.is_err() {
+        if self.reload_if_changed(&entry, false, self.deps.store.as_ref()).await.is_err() {
             tracing::warn!(run_id = %args.run_id, "register_run: the credential versions could not be read after the insert");
         }
         tracing::info!(run_id = %args.run_id, "run registered");
@@ -406,8 +442,8 @@ impl RunRegistry {
     /// Load the credentials of a run and bind them: the one path of a registration and of a
     /// re-check reload. An `active` row whose seal does not authenticate is marked `unreadable`.
     /// Returns the bind result and the sorted versions of the rows that were bound.
-    async fn load_bound(&self, ctx: &RunContext) -> Result<(BindResult, Vec<CredentialVersion>), StoreError> {
-        let rows = self.deps.store.load_credentials(ctx.org, ctx.principal).await?;
+    async fn load_bound(&self, ctx: &RunContext, store: &dyn EgressStore) -> Result<(BindResult, Vec<CredentialVersion>), StoreError> {
+        let rows = store.load_credentials(ctx.org, ctx.principal).await?;
         let mut seen: Vec<CredentialVersion> = rows
             .iter()
             .map(|r| CredentialVersion {
@@ -428,7 +464,7 @@ impl RunRegistry {
                 // committed. Record `unreadable` anyway: the row still reads `active`, so the
                 // versions differ at the next check, which reloads and retries the guarded write.
                 // `Ok(false)`: the guard refused; the row differs already.
-                if matches!(self.deps.store.mark_state(id, generation, CredentialState::Unreadable).await, Ok(true) | Err(_))
+                if matches!(store.mark_state(id, generation, CredentialState::Unreadable).await, Ok(true) | Err(_))
                     && let Some(v) = seen.iter_mut().find(|v| v.id == id && v.generation == generation)
                 {
                     v.state = CredentialState::Unreadable;
@@ -471,20 +507,41 @@ impl RunRegistry {
     ///
     /// No lock is held across a store call, so an `UnregisterRun` is never delayed.
     pub async fn recheck_all(&self) -> RecheckReport {
+        self.recheck_at(Utc::now()).await
+    }
+
+    /// [`RunRegistry::recheck_all`] at the time `now`. A test sets the time of the deadline check.
+    async fn recheck_at(&self, now: DateTime<Utc>) -> RecheckReport {
         let force = self.is_suspended();
         let entries: Vec<Arc<RunEntry>> = self.runs.read().unwrap_or_else(|poisoned| poisoned.into_inner()).values().cloned().collect();
         let mut report = RecheckReport::default();
-        for entry in entries {
-            match self.recheck_run(&entry, force).await {
+        // The hard stop at the deadline comes first and needs no store call, so a store fault
+        // or a slow pass cannot keep a run past its end.
+        let (expired, entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.ends_at <= now);
+        for entry in expired {
+            if self.remove_if_current(&entry, "the run reached its deadline; run removed") {
+                report.removed += 1;
+            }
+        }
+        // Up to `RECHECK_CONCURRENCY` runs at a time, so the time of a pass is not the sum of all
+        // database calls. The first store failure still ends the pass: the stream is dropped,
+        // which drops the checks in flight. A dropped check swaps no bindings (its swap comes
+        // after its last store call), as a pass that `recheck_loop` drops at its time limit.
+        let checks: Vec<_> = entries.into_iter().map(|entry| async move { self.recheck_run(&entry, force).await }).collect();
+        let mut checks = futures::stream::iter(checks).buffer_unordered(RECHECK_CONCURRENCY);
+        while let Some(checked) = checks.next().await {
+            match checked {
                 Ok(RunCheck::Unchanged) => {}
                 Ok(RunCheck::Reloaded) => report.reloaded += 1,
                 Ok(RunCheck::Removed) => report.removed += 1,
+                Ok(RunCheck::Busy) => report.skipped += 1,
                 Err(StoreError::Unavailable) => {
                     report.store_failed = true;
                     break;
                 }
             }
         }
+        drop(checks);
         self.record_check(report.store_failed);
         report
     }
@@ -517,24 +574,42 @@ impl RunRegistry {
         if entry.cancel.is_cancelled() {
             return Ok(RunCheck::Unchanged);
         }
-        if self.deps.store.check_run(&entry.query).await?.is_none() {
-            return Ok(if self.remove_if_current(entry) { RunCheck::Removed } else { RunCheck::Unchanged });
+        let store = self.deps.recheck_store.as_ref();
+        if store.check_run(&entry.query).await?.is_none() {
+            return Ok(if self.remove_if_current(entry, "the run predicate failed; run removed") {
+                RunCheck::Removed
+            } else {
+                RunCheck::Unchanged
+            });
         }
-        self.reload_if_changed(entry, force).await
+        // No wait for the reload lock. The registration holds it across its reload through the
+        // main store, and a slow main pool must not make this pass reach `RECHECK_TIMEOUT`. The
+        // holder reads the versions itself, and the next pass checks the run again.
+        let Ok(serial) = entry.reload.try_lock() else {
+            tracing::debug!(run_id = %entry.run_id, "another reload of the run is in progress; this pass skips its reload");
+            return Ok(RunCheck::Busy);
+        };
+        self.reload_locked(entry, force, store, serial).await
     }
 
     /// The credential half of a re-check: read the versions, and load and bind the credentials
-    /// again when they changed (or when `force`).
-    async fn reload_if_changed(&self, entry: &Arc<RunEntry>, force: bool) -> Result<RunCheck, StoreError> {
-        // One reload at a time for the run, from the version read to the update of `seen`.
-        let _serial = entry.reload.lock().await;
-        let mut versions = self.deps.store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
+    /// again when they changed (or when `force`). `store`: the store of the caller (registration or
+    /// re-check).
+    async fn reload_if_changed(&self, entry: &Arc<RunEntry>, force: bool, store: &dyn EgressStore) -> Result<RunCheck, StoreError> {
+        let serial = entry.reload.lock().await;
+        self.reload_locked(entry, force, store, serial).await
+    }
+
+    /// [`RunRegistry::reload_if_changed`] with the reload lock of the run held (`_serial`): one
+    /// reload at a time for the run, from the version read to the update of `seen`.
+    async fn reload_locked(&self, entry: &Arc<RunEntry>, force: bool, store: &dyn EgressStore, _serial: tokio::sync::MutexGuard<'_, ()>) -> Result<RunCheck, StoreError> {
+        let mut versions = store.credential_versions(entry.ctx.org, entry.ctx.principal).await?;
         versions.sort_by_key(|v| v.id);
         let changed = *entry.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) != versions;
         if !changed && !force {
             return Ok(RunCheck::Unchanged);
         }
-        let (bound, seen) = self.load_bound(&entry.ctx).await?;
+        let (bound, seen) = self.load_bound(&entry.ctx, store).await?;
         if entry.cancel.is_cancelled() {
             // Unregistered during the load: nothing to swap.
             return Ok(RunCheck::Unchanged);
@@ -565,7 +640,7 @@ impl RunRegistry {
 
     /// Remove `entry` if it is still the registered entry of its run. A newer registration of
     /// the same run stays.
-    fn remove_if_current(&self, entry: &Arc<RunEntry>) -> bool {
+    fn remove_if_current(&self, entry: &Arc<RunEntry>, why: &'static str) -> bool {
         let mut runs = self.runs.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !runs.get(&entry.run_id).is_some_and(|current| Arc::ptr_eq(current, entry)) {
             return false;
@@ -574,7 +649,7 @@ impl RunRegistry {
         close_entry(entry);
         m::runs_registered(runs.len());
         drop(runs);
-        tracing::info!(run_id = %entry.run_id, "the run predicate failed; run removed");
+        tracing::info!(run_id = %entry.run_id, "{why}");
         true
     }
 }
@@ -751,6 +826,7 @@ mod tests {
 
     fn deps(store: Arc<dyn EgressStore>, ring: Arc<KeyRing>, runs_dir: &std::path::Path, max_runs: usize) -> RegistryDeps {
         RegistryDeps {
+            recheck_store: Arc::clone(&store),
             store,
             ring,
             limits: Arc::new(EgressLimits {
@@ -783,6 +859,13 @@ mod tests {
     fn ring() -> Arc<KeyRing> {
         let key = [9u8; 32];
         Arc::new(KeyRing::new(vec![Zeroizing::new(key)], &KeyId::of(&key).to_hex()).unwrap())
+    }
+
+    #[test]
+    fn the_recheck_pool_holds_at_most_the_checks_of_a_pass() {
+        let options = recheck_pool_options("postgres://u:p@db.test/agent_host");
+        assert_eq!(options.get_max_connections(), Some(4));
+        assert_eq!(options.get_url(), "postgres://u:p@db.test/agent_host");
     }
 
     #[tokio::test]
@@ -975,6 +1058,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
         let registry = RunRegistry::new(RegistryDeps {
             store: store.clone(),
+            recheck_store: store.clone(),
             ring,
             limits: Arc::new(EgressLimits {
                 allow_domains: Vec::new(),
@@ -1176,12 +1260,12 @@ mod tests {
         store.load_hold.store(true, Ordering::SeqCst);
         let first = tokio::spawn({
             let (registry, entry) = (Arc::clone(&registry), Arc::clone(&entry));
-            async move { registry.reload_if_changed(&entry, false).await }
+            async move { registry.reload_if_changed(&entry, false, registry.deps.store.as_ref()).await }
         });
         store.load_started.notified().await;
         let second = tokio::spawn({
             let (registry, entry) = (Arc::clone(&registry), Arc::clone(&entry));
-            async move { registry.reload_if_changed(&entry, false).await }
+            async move { registry.reload_if_changed(&entry, false, registry.deps.store.as_ref()).await }
         });
         // The second reload has time to run. It must wait for the first one.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1192,6 +1276,36 @@ mod tests {
         // The first reload updated `seen`, so the second finds nothing to do.
         assert!(matches!(second.await.unwrap(), Ok(RunCheck::Unchanged)));
         assert_eq!(store.loads.load(Ordering::SeqCst), loads_after_registration + 1);
+    }
+
+    #[tokio::test]
+    async fn a_re_check_skips_the_reload_of_a_run_whose_reload_lock_is_held() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[6]).await;
+        let entry = registry.get(uuid(6)).expect("the run");
+        // The credential changed, and a reload of the registration holds the lock (as when its
+        // reload through a slow main store is in flight).
+        store.generation.store(2, Ordering::SeqCst);
+        let held = entry.reload.lock().await;
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), registry.recheck_all())
+            .await
+            .expect("the re-check does not wait for the reload lock");
+        assert_eq!(
+            report,
+            RecheckReport {
+                removed: 0,
+                reloaded: 0,
+                skipped: 1,
+                store_failed: false
+            },
+            "a skip is not a failed check"
+        );
+        assert_eq!(injects(&registry, 6), Some((10, 1)), "the skipped pass swaps no bindings");
+        // The next pass after the holder ends checks the run again and reloads it.
+        drop(held);
+        let report = registry.recheck_all().await;
+        assert_eq!((report.reloaded, report.skipped), (1, 0));
+        assert_eq!(injects(&registry, 6), Some((10, 2)), "the new generation serves");
     }
 
     #[tokio::test]
@@ -1235,6 +1349,7 @@ mod tests {
             RecheckReport {
                 removed: 0,
                 reloaded: 0,
+                skipped: 0,
                 store_failed: true
             }
         );
@@ -1324,6 +1439,7 @@ mod tests {
             RecheckReport {
                 removed: 0,
                 reloaded: 2,
+                skipped: 0,
                 store_failed: false
             }
         );
@@ -1347,6 +1463,87 @@ mod tests {
         assert!(registry.get(uuid(6)).is_none());
         assert!(entry.cancel.is_cancelled(), "the work of the run is cancelled");
         assert!(!entry.socket_path.exists(), "the socket file is deleted");
+    }
+
+    #[tokio::test]
+    async fn a_run_is_removed_at_its_deadline_while_its_lease_stays_live() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let (store, registry) = scripted(dir.path(), &[]).await;
+        // The test sets the time of each pass, so the load of the host cannot move a deadline.
+        let mut short = args(6);
+        short.deadline = Utc::now() + Duration::minutes(2);
+        let mut long = args(7);
+        long.deadline = Utc::now() + Duration::minutes(10);
+        registry.register(short).await.expect("registered");
+        registry.register(long).await.expect("registered");
+        let entry = registry.get(uuid(6)).unwrap();
+        assert_eq!(entry.ends_at(), short.deadline, "the clamped deadline is kept");
+        // Positive control: before the deadline the run stays.
+        assert_eq!(registry.recheck_at(short.deadline - Duration::seconds(1)).await.removed, 0);
+        assert!(registry.get(uuid(6)).is_some());
+        // The lease stays live, and the store even fails: the deadline alone removes the run.
+        store.fail.store(true, Ordering::SeqCst);
+        let report = registry.recheck_at(short.deadline + Duration::seconds(1)).await;
+        assert_eq!(report.removed, 1);
+        assert!(registry.get(uuid(6)).is_none(), "the run is gone");
+        assert!(entry.cancel.is_cancelled(), "its listener and its tunnels stop");
+        assert!(!entry.socket_path.exists(), "the socket file is deleted");
+        assert!(registry.get(uuid(7)).is_some(), "a run before its deadline stays");
+    }
+
+    /// A store that passes every run. While `delay_ms` is above 0, each `check_run` takes that
+    /// long, and `in_flight_max` records the most calls at the same time.
+    #[derive(Default)]
+    struct DelayStore {
+        delay_ms: std::sync::atomic::AtomicU64,
+        in_flight: std::sync::atomic::AtomicUsize,
+        in_flight_max: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl EgressStore for DelayStore {
+        async fn check_run(&self, _: &RunQuery) -> Result<Option<RunContext>, StoreError> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.in_flight_max.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms.load(Ordering::SeqCst))).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(Some(RunContext {
+                org: uuid(1),
+                principal: uuid(2),
+                agent: uuid(3),
+                started_at: Utc::now(),
+                egress_domains: Vec::new(),
+            }))
+        }
+        async fn load_credentials(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialRow>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn credential_versions(&self, _: Uuid, _: Uuid) -> Result<Vec<CredentialVersion>, StoreError> {
+            Ok(Vec::new())
+        }
+        async fn mark_state(&self, _: Uuid, _: i64, _: CredentialState) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+        async fn count_by_state(&self) -> Result<Vec<(CredentialState, i64)>, StoreError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pass_checks_runs_at_the_same_time_up_to_its_bound() {
+        let dir = tempfile::Builder::new().prefix("eg").tempdir_in("/tmp").unwrap();
+        let store = Arc::new(DelayStore::default());
+        let registry = RunRegistry::new(deps(store.clone(), ring(), dir.path(), 16));
+        for run in 0..12 {
+            registry.register(args(100 + run)).await.expect("registered");
+        }
+        // 12 runs and 200 ms for each predicate read. The test measures the most reads in flight,
+        // not the time of the pass: the pass starts a read of each slot before any read can end,
+        // so the load of the host does not change the count. One run after the other gives 1.
+        store.delay_ms.store(200, Ordering::SeqCst);
+        store.in_flight_max.store(0, Ordering::SeqCst);
+        assert_eq!(registry.recheck_all().await, RecheckReport::default());
+        assert_eq!(store.in_flight_max.load(Ordering::SeqCst), RECHECK_CONCURRENCY, "the bound holds, and the pass uses it");
     }
 
     #[tokio::test]

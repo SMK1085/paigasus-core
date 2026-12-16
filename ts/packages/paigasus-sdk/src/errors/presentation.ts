@@ -129,6 +129,12 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.INVALID_CREDENTIAL_FIELD]: 'from-transport',
   [ErrorReason.CREDENTIAL_CHANGED]: 'from-transport',
   [ErrorReason.VAULT_UNAVAILABLE]: 'from-transport',
+  // The approval reply endpoint of the agent host. A 404, a 403 and a 409 are in the transport
+  // status table already. A 410 has no row there, so the pin gives `conflict` on both transports.
+  [ErrorReason.APPROVAL_NOT_FOUND]: 'from-transport',
+  [ErrorReason.APPROVAL_FORBIDDEN]: 'from-transport',
+  [ErrorReason.APPROVAL_EXPIRED]: 'conflict',
+  [ErrorReason.APPROVAL_CLOSED]: 'from-transport',
   // SMA-774. The IAM tool catalog and tool policy set calls. The transport status table already
   // presents each of their statuses (invalid input, conflict, not found, unavailable).
   [ErrorReason.TOOL_POLICY_INVALID]: 'from-transport',

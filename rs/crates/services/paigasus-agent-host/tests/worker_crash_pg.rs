@@ -256,10 +256,12 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
     models.register("scripted", SharedModel::new(model));
     let models = Arc::new(models);
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
         committer,
+        resolutions: committer_with(&w.db, Arc::new(NoFaults)),
         resolver: Arc::new(PgAgentResolver::new(w.db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(w.db.clone(), Arc::clone(&models), support::permissions::test_policy())),
@@ -467,6 +469,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         close_thread: false,
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
         outbox: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 

@@ -63,6 +63,7 @@ fn denied() -> ToolCallRecord {
         verdict: None,
         screen: ScreenRecord::NotNeeded,
         reason_code: code::CHECK_FAILED,
+        approver_prn: None,
     }
 }
 

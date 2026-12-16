@@ -95,6 +95,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 |---|---|---|---|
 | `iam_grpc_requests_total` | counter | `service`, `method`, `grpc_status` | One increment per completed tonic handler call. `service`/`method` are compile-time string literals (e.g. `service="Authorization"`, `method="IsAuthorized"`) — never derived from the request path, so cardinality is bounded to the known RPC set (Tenancy / Authentication / Authorization / ServiceAccount / Audit / ServiceInfo). `grpc_status` is `"ok"` or the canonical tonic status-code name (`permission_denied`, `unavailable`, `invalid_argument`, …). |
 | `iam_grpc_request_duration_seconds` | histogram | `service`, `method` | gRPC handler latency, recorded at the same handler-boundary call site as the counter above. |
+| `iam_grpc_health_serving` | gauge | — | `1` when this IAM replica reports gRPC health `SERVING`, `0` when it reports `NOT_SERVING`. **Per-replica.** It is `0` before and during the migration, and `1` after the install. After that, the database monitor sets it to `0` when `health.db_failure_threshold` pings fail in a row (SMA-937). Use `max by (job)` to ask whether any replica serves. See §4 `IamGrpcHealthNotServing`. |
 | `iam_authz_decisions_total` | counter | `decision`, `cache` | Every `CedarAuthorizer::is_authorized` outcome. `decision` ∈ `allow`/`deny`. `cache` ∈ `hit` (served from the decision cache, keyed on the compiled policy set's **content hash** plus the entity generation — deny hits are still re-audited, allow hits are not), `miss` (computed fresh), or `bypass` (the Redis-backed entity-generation counter was unreadable, so the cache was skipped entirely and the decision was computed directly against the last-known-good policy snapshot — see §4 "Authz availability"). The highest-value operational signal in the catalog: allow/deny volume and cache effectiveness. |
 | `iam_redis_breaker_state` | gauge | `role` | Per-connection Redis circuit breaker state (SMA-476): `0` = closed, `1` = half_open, `2` = open. Set at construction as well as on every transition, so "no data" always means a scrape/registration problem, never an unset breaker. `role` ∈ `authz`/`api_keys`/`jwks` (closed set — `api_keys` requires `api_keys.introspect_cache.backend = "redis"` AND that cache holding its own connection, i.e. either `authz.cache.backend = "memory"`, or both Redis-backed with `redis_url`s that differ after trimming — SMA-485). **Per-replica** — aggregate with `max by (job, role)`, never `sum`. See §4 "Authz availability posture" and the three breaker alerts (`IamRedisBreakerOpen`/`IamJwksRedisBreakerOpen`/`IamRedisBreakerFlapping`). |
 | `iam_redis_breaker_transitions_total` | counter | `role`, `to` | Every breaker state transition. `to` ∈ `open`/`half_open`/`closed`. **Not redundant with the gauge above**: a breaker that opens for 2 s every 30 s reads `0` in most 15–30 s scrapes, so this counter is the only artifact that survives a sub-scrape-interval state — it is what `IamRedisBreakerFlapping` watches. |
@@ -279,6 +280,7 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `IamOutboxDeadLetterBacklog` | `max by (job) (iam_outbox_parked_rows) > 0` for 1h | warning |
 | `IamHighErrorRate` | `sum(rate(iam_http_requests_total{status_class="5xx"}[5m])) / sum(rate(iam_http_requests_total[5m])) > 0.05` for 10m | critical |
 | `IamGrpcHighErrorRate` | `sum(rate(iam_grpc_requests_total{grpc_status!="ok"}[5m])) / sum(rate(iam_grpc_requests_total[5m])) > 0.05` for 10m | critical |
+| `IamGrpcHealthNotServing` | `max by (job) (max_over_time(iam_grpc_health_serving[2m])) == 0` for 2m | critical |
 | `IamAuthzRedisCacheBypassed` | `sum(rate(iam_authz_decisions_total{cache="bypass"}[5m])) > 0` for 10m | critical |
 | `IamRedisBreakerOpen` | `max by (job, role) (iam_redis_breaker_state{role!="jwks"}) != 0` for 2m | warning |
 | `IamJwksRedisBreakerOpen` | `max by (job, role) (iam_redis_breaker_state{role="jwks"}) != 0` for 1m | critical |
@@ -1173,6 +1175,71 @@ exception; a `permission_denied`/`unauthenticated` spike may be legitimate (see
 `IamDenialAuditDrops` above for the audit-trail angle) or may indicate a misbehaving/compromised
 client that should be investigated/revoked.
 
+Before SMA-937, the gateway readiness probe added about 2 `unauthenticated` calls per minute for
+each gateway replica to this ratio. That traffic stops now. The gateway calls the gRPC health
+service instead.
+
+### `IamGrpcHealthNotServing` — IAM gRPC health is NOT_SERVING (critical)
+
+**Meaning.** Every scraped IAM replica has reported `iam_grpc_health_serving == 0` for at least
+2 minutes. The expression is `max by (job) (max_over_time(iam_grpc_health_serving[2m])) == 0`.
+The gauge is `0` while IAM migrates. It is also `0` after `health.db_failure_threshold` database
+pings fail in a row. A missing series is not `NOT_SERVING`. If a replica is down or not scraped,
+this alert does not fire. After a recovery, the alert can take up to 2 minutes to resolve.
+
+**What happens next.** The gateway `/readyz` calls the IAM gRPC health on each poll. It answers
+503 when IAM reports `NOT_SERVING`. So every gateway replica can leave the balancer together
+while the IAM database is down. `GatewayIamDependencyUnavailable`, `GatewayHighErrorRate` and
+`IamGrpcHighErrorRate` stop or resolve when no gateway receives traffic. This alert is the signal
+for that case.
+
+**Timing.** IAM reports `NOT_SERVING` 10 s to 15 s after the database fails, plus up to 2 s for
+the last ping timeout. The gateway leaves the balancer after `periodSeconds x failureThreshold` of
+the operator's probe. For example, 30 s x 3 is up to about 90 s. IAM recovers within 5 s after the
+database returns. Then the probe needs `successThreshold` good polls.
+
+**Log lines on IAM** (`adapters/db_health.rs`):
+
+- WARN `database health ping failed`, with the fields `kind` (`timeout` or `error`) and `error`.
+  This line shows the first failure only.
+- DEBUG `database health ping failed again` for each later failure.
+- WARN `gRPC health is NOT_SERVING: the database ping failed`, with the field `failures`.
+- INFO `gRPC health is SERVING again: the database ping succeeded`.
+- WARN `health.db_monitor_enabled = false: gRPC health does not follow the database`, at boot,
+  when the switch is off.
+
+A paused or hung database logs `kind="timeout"`. A DNS lookup that does not answer also logs
+`kind="timeout"`. A refused connection or a failed DNS lookup logs `kind="error"`, and the field
+`error` shows the cause. The monitor uses its own single connection, not a pool, and does not
+retry. If a ping fails or times out, IAM closes that connection, and the next ping opens a new
+one. So a stalled connection, for example after a database failover to a new address, does not
+block the next pings. Find more detail in the database itself and in the IAM WARN log line
+`readiness check failed: database ping error` (field `error`). IAM HTTP `/readyz` answers
+`{"status":"unready"}` only.
+
+**Log lines on the gateway:**
+
+- WARN `gateway readiness: not ready, IAM health check failed`, with the field `cause`. The value
+  is `not_serving`, `connect`, or the gRPC code name, for example `Unavailable`.
+- INFO `gateway readiness: ready again, IAM health is SERVING`.
+
+The gateway writes one line for each change of state, not one line for each poll.
+
+**First checks.**
+
+1. Call IAM HTTP `/readyz`. It pings the database on each call and shows if the ping fails now.
+   The cause is in the IAM WARN log line `readiness check failed: database ping error`, field
+   `error`.
+2. Check the database: is it up, reachable, and not paused or out of connections?
+3. Check whether IAM is migrating. A migration also gives `NOT_SERVING`.
+4. Check `iam_grpc_health_serving` for each `instance`.
+
+**Emergency switch.** If the monitor removes every gateway replica for a wrong reason, set
+`health.db_monitor_enabled = false` (`IAM_HEALTH__DB_MONITOR_ENABLED=false`) and restart IAM.
+gRPC health then stays `SERVING` after the install and does not follow the database. Use the
+switch for a short time only. The monitor settings are `health.db_ping_interval_ms` (5000),
+`health.db_ping_timeout_ms` (2000) and `health.db_failure_threshold` (3).
+
 ### `IamAuthzRedisCacheBypassed` — authz is bypassing the Redis decision cache (critical)
 
 **Meaning.** `sum(rate(iam_authz_decisions_total{cache="bypass"}[5m])) > 0` sustained for 10m —
@@ -1888,9 +1955,17 @@ connection when no answer comes within 5 s. So after a silent connection loss th
 most about 15 s to close the dead connection, and the next call opens a new connection. A proxy
 between the gateway and IAM must allow one PING in 10 s.
 
-The `/readyz` route of the gateway reads its IAM call with the same error mapping as a real
-request. Its probe token fails before IAM reads the database. So `/readyz` can give `200` while
-the IAM database is down and real requests get a `503`.
+Since SMA-937, the `/readyz` route of the gateway calls the IAM gRPC health service
+(`grpc.health.v1.Health/Check`, service `""`). The old `READYZ_PROBE_TOKEN` is gone. The route
+answers 503 when IAM reports `NOT_SERVING` and for every error, including `Unauthenticated` and
+`PermissionDenied`. IAM reports `NOT_SERVING` 10 s to 15 s (plus up to 2 s) after its database
+fails. So the gateway leaves the balancer when the IAM database is down. The removal takes
+`periodSeconds x failureThreshold` of the operator's probe, for example 30 s x 3, up to about
+90 s. Recovery takes up to 5 s at IAM, then `successThreshold` probes.
+
+When every gateway replica has left the balancer, no traffic reaches the gateway. Then
+`GatewayIamDependencyUnavailable`, `GatewayHighErrorRate` and `IamGrpcHighErrorRate` stop or
+resolve. The alert `IamGrpcHealthNotServing` covers this case. See its entry above.
 
 ### `GatewayUpstreamErrors` — elevated OpenAI upstream 5xx ratio (warning)
 

@@ -588,6 +588,44 @@ async fn a_401_with_a_young_token_does_not_refresh() {
 }
 
 #[tokio::test]
+async fn a_401_of_the_age_rule_keeps_the_old_token_until_a_new_token_arrives() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    a.refresh.access_token(&cred).await.expect("a token");
+    // The stored token is two minutes old, so a 401 without `invalid_token` refreshes it.
+    sql(&h.db, "UPDATE credential_token SET refreshed_at = refreshed_at - interval '2 minutes'").await;
+    let b = h.refresh_service();
+    let (_, old) = b.access_token(&cred).await.expect("the stored token");
+    assert_eq!(h.server.token_calls(), 1, "the fresh row is reused");
+    // The refresh after the 401 fails.
+    h.server.set_token_mode(TokenMode::ServerError);
+    b.on_unauthorized(Arc::clone(&cred), old, false);
+    h.wait_for_token_calls(2).await;
+    // The background refresh holds the credential lock until it ends, so this call waits for it.
+    let (_, kept) = b.access_token(&cred).await.expect("the old token still serves");
+    assert_eq!(kept, old, "a failed refresh does not remove the old token");
+    assert_eq!(h.server.token_calls(), 2, "the back-off holds");
+    let row = h
+        .one("SELECT refreshed_at, expires_at > clock_timestamp() AS live FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "refreshed_at").unwrap(), old.refreshed_at);
+    assert!(row.try_get::<bool>("", "live").unwrap(), "the row of the old token does not expire");
+    // Another sidecar still uses the row.
+    let (_, other) = h.refresh_service().access_token(&cred).await.expect("the stored token");
+    assert_eq!(other, old);
+    // The control: when the refresh succeeds, the new token replaces the old one.
+    h.server.set_token_mode(TokenMode::Rotate);
+    let c = h.refresh_service();
+    c.on_unauthorized(Arc::clone(&cred), old, false);
+    h.wait_for_token_calls(3).await;
+    let (_, new) = c.access_token(&cred).await.expect("the new token");
+    assert_ne!(new, old, "the new token serves once it arrives");
+}
+
+#[tokio::test]
 async fn a_401_with_invalid_token_refreshes_once_without_replay() {
     let Some(h) = harness().await else { return };
     h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
@@ -613,6 +651,301 @@ async fn a_401_with_invalid_token_refreshes_once_without_replay() {
     // The next request uses the new token.
     h.server.require_header("authorization", &bearer_of_call(2));
     assert_eq!(a.get("/whoami").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_refused_token_is_not_used_again_when_the_refresh_fails() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.require_header("authorization", "Bearer not-the-token");
+    h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token""#));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // Token 1 has a long life. Then the token endpoint fails.
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // The upstream refuses token 1. The refresh after the 401 fails: back-off.
+    assert_eq!(a.get("/whoami").await, StatusCode::UNAUTHORIZED);
+    h.wait_for_token_calls(2).await;
+    // In memory: the refused token is gone, so the request waits for the back-off (502) and does
+    // not send token 1 again.
+    assert_eq!(a.get("/whoami").await, StatusCode::BAD_GATEWAY);
+    assert_eq!(h.requests_to("/whoami").len(), 1, "the refused token is not sent again");
+    // In the store: another sidecar does not reuse the refused row. It calls the endpoint.
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed), "the refused token is not reused");
+    h.wait_for_token_calls(3).await;
+    let row = h
+        .one("SELECT refreshed_at, expires_at <= clock_timestamp() AS expired FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    let refreshed_at: chrono::DateTime<Utc> = row.try_get("", "refreshed_at").unwrap();
+    assert_eq!(refreshed_at, first.refreshed_at, "the row of the refused token stays, expired");
+    assert!(row.try_get::<bool>("", "expired").unwrap());
+    // A replacement is used again: the endpoint answers, and the new token serves.
+    h.server.set_token_mode(TokenMode::Rotate);
+    let c = h.refresh_service();
+    let (_, replacement) = c.access_token(&cred).await.expect("a new token");
+    assert_ne!(replacement, first);
+}
+
+#[tokio::test]
+async fn a_refused_token_stays_barred_in_memory_when_the_store_cannot_mark_it() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // Every UPDATE of a token row fails, so the mark of the refused token fails.
+    for sql in [
+        "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+        "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+    ] {
+        h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+    h.server.require_header("authorization", "Bearer not-the-token");
+    h.server.set_unauthorized_challenge(Some(r#"Bearer realm="api", error="invalid_token""#));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    assert_eq!(a.get("/whoami").await, StatusCode::UNAUTHORIZED);
+    h.wait_for_token_calls(2).await;
+    // The mark failed: the row of token 1 is still live.
+    let row = h
+        .one("SELECT expires_at > clock_timestamp() AS live FROM credential_token WHERE credential_id = $1")
+        .await
+        .expect("the token row");
+    assert!(row.try_get::<bool>("", "live").unwrap(), "the mark did not apply");
+    // After the back-off, this process must not read token 1 back as a good token.
+    tokio::time::sleep(paigasus_egress_proxy::oauth::refresh::BACKOFF + Duration::from_secs(1)).await;
+    let result = a.refresh.access_token(&cred).await;
+    assert_eq!(result.err(), Some(RefreshError::Failed), "the refused token is not reused");
+    h.wait_for_token_calls(3).await;
+    let row = h.one("SELECT refreshed_at FROM credential_token WHERE credential_id = $1").await.expect("the token row");
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "refreshed_at").unwrap(), first.refreshed_at);
+}
+
+/// Log each write of a refusal mark (an UPDATE of a token row that changes neither the token, nor
+/// `refreshed_at`, nor `last_error`) in `mark_log`, and make it take `sleep_secs`.
+async fn log_the_marks(db: &DatabaseConnection, sleep_secs: f64) {
+    let function = format!(
+        "CREATE FUNCTION log_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF NEW.refreshed_at = OLD.refreshed_at AND NEW.sealed = OLD.sealed AND NEW.last_error IS NOT DISTINCT FROM OLD.last_error THEN \
+         INSERT INTO mark_log DEFAULT VALUES; PERFORM pg_sleep({sleep_secs}); END IF; RETURN NEW; END $$"
+    );
+    for sql in [
+        "CREATE TABLE mark_log (at timestamptz NOT NULL DEFAULT clock_timestamp())",
+        &function,
+        "CREATE TRIGGER log_mark BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION log_mark()",
+    ] {
+        db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+}
+
+async fn marks(db: &DatabaseConnection) -> i64 {
+    count(db, "SELECT count(*) AS n FROM mark_log").await
+}
+
+/// The marks that sleep in the trigger now. A mark in flight has not committed its log row yet.
+async fn marks_in_flight(db: &DatabaseConnection) -> i64 {
+    count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event = 'PgSleep'").await
+}
+
+async fn count(db: &DatabaseConnection, sql_text: &str) -> i64 {
+    let row = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql_text)).await.expect("query").expect("a row");
+    row.try_get("", "n").unwrap()
+}
+
+#[tokio::test]
+async fn queued_401s_of_one_refused_token_write_the_mark_once() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    log_the_marks(&h.db, 0.0).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // Three requests with token 1 got a 401 with `invalid_token`.
+    for _ in 0..3 {
+        a.refresh.on_unauthorized(Arc::clone(&cred), first, true);
+    }
+    h.wait_for_token_calls(2).await;
+    // The tasks of the three 401s end at once: the back-off stops the second and the third.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 2, "one refresh for the three 401s");
+    assert_eq!(marks(&h.db).await, 1, "only the first 401 of the token writes the mark");
+}
+
+#[tokio::test]
+async fn a_slow_refusal_mark_does_not_hold_the_credential_lock() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    log_the_marks(&h.db, 5.0).await;
+    // Token 1 is under the margin, so the next request refreshes, and that refresh fails.
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    assert_eq!(h.server.token_calls(), 2);
+    // In the back-off, the upstream refuses token 1. The mark of the refusal takes 5 s.
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while marks_in_flight(&h.db).await == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(marks_in_flight(&h.db).await, 1, "the mark is in flight");
+    // A token request gets the answer of the back-off at once. It does not wait for the mark.
+    let started = Instant::now();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "the token request waited for the mark: {took:?}");
+    assert_eq!(h.server.token_calls(), 2, "the back-off holds");
+}
+
+#[tokio::test]
+async fn a_refused_stamp_of_unknown_expiry_stays_until_its_row_expires() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    // Every UPDATE of a token row fails, so the mark of the refused token fails.
+    for sql in [
+        "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+        "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+    ] {
+        h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+    // Token 1 lives two hours: longer than the fallback deadline of a stamp (one hour).
+    h.server.set_token_expires_in(Some(7200));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    // A sidecar with no memory of token 1 gets the refusal: it does not know the expiry.
+    let b = h.refresh_service();
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    h.wait_for_token_calls(2).await;
+    // This call waits for the background refresh, then gets the back-off.
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    let deadlines = b.refused_deadlines(cred.id);
+    assert_eq!(deadlines.len(), 1);
+    let (stamp, until) = deadlines[0];
+    assert_eq!(stamp, first);
+    let row = h.one("SELECT expires_at FROM credential_token WHERE credential_id = $1").await.expect("the token row");
+    let expires_at: chrono::DateTime<Utc> = row.try_get("", "expires_at").unwrap();
+    assert!(expires_at > Utc::now() + chrono::Duration::minutes(90), "the mark failed: the row is live");
+    assert!(until >= expires_at, "the stamp stays until the row expires: {until} < {expires_at}");
+}
+
+/// The setup of a refusal that no refresh reads: token 1 is under the margin, a refresh of a
+/// sidecar with no memory fails, and the back-off then stops the refresh after the 401. With
+/// `fail_marks`, every UPDATE of a token row fails, so the mark of the refusal fails too.
+async fn a_refusal_in_the_back_off(h: &Harness, fail_marks: bool) -> (Arc<RefreshService>, Arc<BoundCredential>, paigasus_egress_core::TokenStamp) {
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    h.server.set_token_expires_in(Some(30));
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    h.server.set_token_mode(TokenMode::ServerError);
+    let b = h.refresh_service();
+    assert_eq!(b.access_token(&cred).await.err(), Some(RefreshError::Failed));
+    if fail_marks {
+        for sql in [
+            "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+            "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+        ] {
+            h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+        }
+    }
+    // The refusal reaches a sidecar that holds no token 1 in memory: it does not know the expiry.
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while b.refused_deadlines(cred.id).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(b.refused_deadlines(cred.id).len(), 1, "token 1 is barred");
+    (b, cred, first)
+}
+
+#[tokio::test]
+async fn a_refusal_whose_mark_fails_stays_unresolved_in_the_back_off() {
+    let Some(h) = harness().await else { return };
+    let (b, cred, first) = a_refusal_in_the_back_off(&h, true).await;
+    // The back-off holds, so no refresh reads the row.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.server.token_calls(), 2, "the back-off stops the refresh after the 401");
+    assert_eq!(b.unresolved_refusals(cred.id), vec![first], "no expiry, no mark, no read: unresolved");
+}
+
+#[tokio::test]
+async fn a_refusal_whose_mark_applies_is_resolved() {
+    let Some(h) = harness().await else { return };
+    let (b, cred, _) = a_refusal_in_the_back_off(&h, false).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !b.unresolved_refusals(cred.id).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(b.unresolved_refusals(cred.id).is_empty(), "the applied mark resolves the stamp");
+    assert_eq!(h.server.token_calls(), 2, "the back-off stops the refresh after the 401");
+}
+
+/// Wait up to 10 s until a backend of the database waits for a row lock.
+async fn wait_for_a_lock_waiter(db: &DatabaseConnection) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let waiters = || count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'");
+    while waiters().await == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(waiters().await > 0, "a refresh waits for the row lock");
+}
+
+#[tokio::test]
+async fn a_refresh_does_not_give_out_a_token_that_was_refused_during_the_refresh() {
+    let Some(h) = harness().await else { return };
+    h.oauth(refresh_kind(ClientAuth::ClientSecretBasic), REFRESH).await;
+    let a = h.sidecar(true).await;
+    let cred = a.credential();
+    // Token 1 is stored with a long life.
+    let (_, first) = a.refresh.access_token(&cred).await.expect("a token");
+    // Every UPDATE of a token row fails, so the mark of the refusal fails.
+    for sql in [
+        "CREATE FUNCTION refuse_token_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no update'; END $$",
+        "CREATE TRIGGER refuse_token_update BEFORE UPDATE ON credential_token FOR EACH ROW EXECUTE FUNCTION refuse_token_update()",
+    ] {
+        h.db.execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql)).await.expect("trigger");
+    }
+    h.server.set_token_mode(TokenMode::ServerError);
+    // Another transaction holds the credential row lock.
+    let holder = h.db.begin().await.expect("begin");
+    holder
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id FROM credential WHERE id = $1 FOR UPDATE",
+            [cred.id.into()],
+        ))
+        .await
+        .expect("lock");
+    // A refresh of a sidecar with no memory takes its snapshot of the refused stamps (none), then
+    // waits for the row lock.
+    let b = h.refresh_service_with_lock_timeout(Duration::from_secs(30));
+    let refresh = tokio::spawn({
+        let (b, cred) = (Arc::clone(&b), Arc::clone(&cred));
+        async move { b.access_token(&cred).await }
+    });
+    wait_for_a_lock_waiter(&h.db).await;
+    // The re-check drops the state of the credential, and then the upstream refuses token 1. The
+    // 401 takes a new state, so it does not wait for the refresh in flight.
+    b.forget(cred.id);
+    b.on_unauthorized(Arc::clone(&cred), first, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while b.refused_deadlines(cred.id).is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(b.refused_deadlines(cred.id).len(), 1, "token 1 is barred");
+    // The refresh gets the lock and reads the live row of token 1.
+    holder.commit().await.expect("commit");
+    let result = tokio::time::timeout(Duration::from_secs(20), refresh).await.expect("the refresh ends").unwrap();
+    assert_eq!(result.err(), Some(RefreshError::Failed), "the refused token is not given out");
+    assert_eq!(b.refused_deadlines(cred.id).len(), 1, "the stamp stays barred");
 }
 
 #[tokio::test]
