@@ -413,6 +413,15 @@ of the chart `paigasus` gives `paigasus-paigasus-agent-host` and `paigasus-paiga
 - A ServiceMonitor, when `agentHost.metrics.serviceMonitor.enabled` is true.
 - A PrometheusRule, when `agentHost.metrics.prometheusRule.enabled` is true.
 
+Deferred tool call approvals need no new chart value. Put `[approvals]`, its `link_base_url` and
+`[timers] enabled = true` in `agentHost.configToml`. The agent host refuses a bad combination at
+boot, and the chart does not parse the text. Put the token keys in a Secret. Mount each key with
+one `agentHost.secretFiles` entry, for example `approvals-key` and `approvals-previous-key`, and
+write the mounted paths in `configToml`. Every replica mounts the same Secret, so every replica
+has the same keys. The key is the whole file, so make it with no trailing newline. Rotate it in two
+phases: put the new key in the previous-key entry, bump `agentHost.secretsVersion`, then swap the two
+keys and bump again. The steps and the rollout order are in `docs/ops/RUNBOOK-agent-host.md`.
+
 Rules for the templates:
 
 - Read `agentHost` only through `paigasus.agentHostInto` in `templates/_agent-host.tpl`. A release

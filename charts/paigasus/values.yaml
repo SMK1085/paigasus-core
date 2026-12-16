@@ -284,9 +284,13 @@ agentHost:
   secretFiles: []          # Optional. [{name, secretName, key}]. Each is mounted read-only at
                            # /etc/paigasus/agent-host-secrets/<name>/<key>. The operator puts the
                            # path in configToml (permissions.iam_api_key_file, outbox.secret_key_file, …).
+                           # The approval token keys use two entries, for example approvals-key and
+                           # approvals-previous-key. Each name needs its own directory.
   secretsVersion: ""       # Bump after an in-place rotation of ANY agent-host Secret, so the pod
                            # rolls. The agent host reads every secret once at boot.
   configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.
+                           # It holds [approvals] (the key file paths and link_base_url) and
+                           # [timers] enabled = true. The chart does not parse it.
   resources: {}
   metrics:
     serviceMonitor:

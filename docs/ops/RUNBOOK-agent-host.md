@@ -931,6 +931,70 @@ them yet.
    the Traces row of the dashboard.
 5. Stop the stack with `docker compose down`. Tempo has no volume, so this also removes the traces.
 
+Alert on a value of `agent_host_approval_oldest_open_seconds` that grows toward `approvals.ttl_secs`.
+It shows an approval that nobody answers. The expiry then ends the call.
+
+An overdue parked event waits at least 60 seconds before the host tries it again. The host claims
+it normally, and its overdue rows expire at the resolution step. So a lost expiry timer delays the
+end of a call, and does not stop it.
+
+#### Keys and settings
+
+The section `[approvals]` of `agentHost.configToml` holds these keys. The detail is in the crate
+README, section "Approvals".
+
+| Key | Default | Note |
+|---|---|---|
+| `approvals.token_key_file` | none | Required. The whole file is the key, a trailing newline included. 32 to 4096 bytes. |
+| `approvals.previous_token_key_file` | none | The old key of a rotation. It only verifies. |
+| `approvals.link_base_url` | none | Required. An `https` URL. |
+| `approvals.ttl_secs` | `259200` | 72 hours. Range 300 to 2592000. |
+| `approvals.display_args_max_bytes` | `4096` | Range 256 to 16384. |
+| `approvals.max_open_per_inbox` | `20` | Range 1 to 500. |
+
+Make the key file with a command that writes no newline, and make the Secret from the file:
+
+```sh
+openssl rand -base64 32 | tr -d '\n' > token-key
+kubectl create secret generic agent-host-approvals --from-file=token-key=./token-key
+```
+
+Do not use `echo` for the key. `echo` adds a newline. Two replicas that read files made in
+different ways get different keys, and each refuses the tokens of the other. The host refuses a key
+file over 4096 bytes at boot.
+
+#### Rotate the token key
+
+Use two phases. A one-phase swap fails during the pod roll: an old pod cannot verify a token that
+a new pod signed.
+
+1. Put the NEW key in the entry for `previous_token_key_file`. Keep the old key in
+   `token_key_file`. Change `agentHost.secretsVersion`, so the pods roll. Every replica now
+   accepts both keys and still signs with the old key.
+2. After every pod runs phase 1, swap the two keys. The new key signs, and the old key only
+   verifies. Roll again.
+3. Remove the old key after `approvals.ttl_secs`. Then no open link uses it.
+
+#### Rollout order
+
+1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
+2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
+   sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
+   the host together. A new sidecar next to an old host waits for ever.
+3. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
+   replica. From then on a Defer pauses the run.
+
+The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits for ever.
+
+#### What happens when a thread closes
+
+When a commit closes a thread, the host ends its open rows in the same transaction. A hash
+mismatch gives the outcome `refused`. Every other close gives `abandoned`. The host also cancels the
+expiry timers and unparks the events of the thread. A rise of `agent_host_approval_resolutions_total{outcome="abandoned"}`
+or `{outcome="refused"}` needs a look at the logs: the host writes an `error` line for each.
+
+An archived agent does not resume. Its deferred run stops and writes no approval request.
+
 ---
 
 ## 6. Deploy with the Helm chart
