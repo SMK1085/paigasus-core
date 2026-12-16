@@ -18,7 +18,7 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::ports::LeaseRepository;
 use paigasus_agent_host_core::run::{RunClass, RunUsage};
 use paigasus_agent_host_core::timer::TIMER_SOURCE_AGENT;
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::json;
 use support::approvals::{APPROVAL_TTL_SECS, ORG, OWNER, approvals_committer, deferred_call};
 use support::commit::{completed_record, inbox_scope};
@@ -367,6 +367,90 @@ async fn a_past_expiry_still_parks_for_the_minimum_wait() {
         .await,
         "the parked event waits at least the minimum wait"
     );
+}
+
+/// The minimum wait counts from the park write, not from the start of the claim transaction. A
+/// transaction holds the lease row, so the claim waits after its transaction starts. After the
+/// release, the event waits at least the minimum wait. A `now()` term would measure it from the
+/// start of the claim and give a shorter wait.
+#[tokio::test]
+async fn the_minimum_wait_counts_from_the_park_write() {
+    let Some(mut s) = setup().await else { return };
+    s.exec(
+        "UPDATE pending_tool_call SET state = 'decided', decision = 'approve', decided_by = 'prn:test', decided_at = now(), \
+         expires_at = date_trunc('second', now()) - interval '1 hour' WHERE deferral_id = 'd1'",
+    )
+    .await;
+    s.exec("UPDATE pending_tool_call SET state = 'resolved', outcome = 'abandoned', resolved_at = now() WHERE deferral_id = 'd2'")
+        .await;
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+
+    let other = support::connect_pinned(&s.url).await;
+    let txn = other.begin().await.expect("begin");
+    txn.execute_unprepared(&format!("SELECT inbox_id FROM inbox_lease WHERE inbox_id = '{INBOX}' FOR UPDATE"))
+        .await
+        .expect("lock the lease row");
+    let holder = backend_pid(&txn).await;
+
+    let config = claim_config();
+    let claim = s.store.claim_events(&mut s.handle, &config);
+    let other_side = async {
+        wait_until_blocked_by(&s.db, holder, Duration::from_secs(10)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let released: i64 = txn
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint AS n".to_owned(),
+            ))
+            .await
+            .expect("read the clock")
+            .expect("row")
+            .try_get("", "n")
+            .expect("bigint");
+        txn.commit().await.expect("commit the other side");
+        released
+    };
+    let (claimed, released) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(claim, other_side) }).await.expect("no hang");
+    assert!(claimed.expect("claim").is_none(), "the event is parked");
+    assert!(
+        s.bool(&format!(
+            "SELECT not_before >= timestamptz 'epoch' + {released} * interval '1 microsecond' + interval '60 seconds' AS v \
+             FROM inbox_event WHERE id = '{WAITING_EVENT}'"
+        ))
+        .await,
+        "the minimum wait starts at the park write"
+    );
+}
+
+/// The claim reads the expiry of the open rows at the time of the facts query, not at the start
+/// of the claim transaction. A transaction holds the lease row, so the claim waits after it
+/// starts. An open row expires during the wait. The claim then takes the due event on the
+/// deferred thread and does not park it again.
+#[tokio::test]
+async fn a_row_that_expires_during_the_claim_is_overdue() {
+    let Some(mut s) = setup().await else { return };
+    s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
+
+    let other = support::connect_pinned(&s.url).await;
+    let txn = other.begin().await.expect("begin");
+    txn.execute_unprepared(&format!("SELECT inbox_id FROM inbox_lease WHERE inbox_id = '{INBOX}' FOR UPDATE"))
+        .await
+        .expect("lock the lease row");
+    let holder = backend_pid(&txn).await;
+    s.exec("UPDATE pending_tool_call SET expires_at = date_trunc('second', clock_timestamp()) + interval '2 seconds' WHERE deferral_id = 'd1'")
+        .await;
+
+    let config = claim_config();
+    let claim = s.store.claim_events(&mut s.handle, &config);
+    let other_side = async {
+        wait_until_blocked_by(&s.db, holder, Duration::from_secs(10)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        txn.commit().await.expect("commit the other side");
+    };
+    let (claimed, ()) = tokio::time::timeout(Duration::from_secs(30), async { tokio::join!(claim, other_side) }).await.expect("no hang");
+    let claim = claimed.expect("claim").expect("the event on the overdue thread is claimed");
+    assert_eq!(claim.thread, ThreadId::from_uuid(s.thread));
+    assert_eq!(claim.events.iter().map(|e| e.id.uuid()).collect::<Vec<_>>(), vec![WAITING_EVENT]);
 }
 
 /// The lock order of the dead-event step (C28). A dead event that is still parked on the deferred

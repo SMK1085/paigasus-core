@@ -112,16 +112,19 @@ const RESOLVE_SQL: &str = "WITH RECURSIVE chain (start_id, id, successor_id) AS 
      SELECT start_id, id AS end_id, is_cycle FROM chain WHERE successor_id IS NULL OR is_cycle";
 
 /// `$1` = inbox, `$2` = threads. The facts of each thread among `$2` that has an open deferral
-/// and is not closed: `overdue` when an open row has `expires_at <= now()`, and `park_until` in
+/// and is not closed: `overdue` when an open row has `expires_at <= statement_timestamp()`, and
+/// `park_until` in
 /// Unix seconds: the earliest `expires_at` of the open rows, or, when no row is open, the latest
-/// `expires_at` of the live rows. `park_until` is `NULL` when the thread has no live row.
+/// `expires_at` of the live rows. `park_until` is `NULL` when the thread has no live row. The
+/// claim can wait for a lock after its transaction starts, so `now()` can be too early: a row that
+/// expired during the wait must count as overdue.
 ///
 /// It takes no lock. Only the run commit, compaction and the archive close a thread. The first
 /// two hold the lease, so they do not run during a claim. The archive makes the inbox no
 /// candidate, so an event that a claim parks on an archived thread is never claimed anyway.
 const DEFERRED_FACTS_SQL: &str = "SELECT t.id, \
        EXISTS (SELECT 1 FROM pending_tool_call p WHERE p.inbox_id = t.inbox_id AND p.thread_id = t.id \
-               AND p.state = 'open' AND p.expires_at <= now()) AS overdue, \
+               AND p.state = 'open' AND p.expires_at <= statement_timestamp()) AS overdue, \
        EXTRACT(EPOCH FROM COALESCE( \
          (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = t.inbox_id AND p.thread_id = t.id AND p.state = 'open'), \
          (SELECT max(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = t.inbox_id AND p.thread_id = t.id AND p.state <> 'resolved') \
@@ -136,9 +139,10 @@ pub(crate) const PARK_MIN_WAIT_SECS: i64 = 60;
 
 /// `$1` = inbox, `$2` = the deferred thread, `$3` = the park time in Unix seconds, `$4` = the
 /// events, `$5` = `PARK_MIN_WAIT_SECS`. The events wait on the thread until the park time, and at
-/// least `$5` seconds. `attempts` does not change: no run claimed them.
+/// least `$5` seconds after the write (`clock_timestamp()`, not the start of the transaction).
+/// `attempts` does not change: no run claimed them.
 const PARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, \
-       not_before = GREATEST(to_timestamp($3::bigint), now() + ($5::bigint * interval '1 second')) \
+       not_before = GREATEST(to_timestamp($3::bigint), clock_timestamp() + ($5::bigint * interval '1 second')) \
      WHERE inbox_id = $1 AND id = ANY($4) AND status = 'pending'";
 
 /// `$1` = thread, `$2` = thread ttl in microseconds, `$3` = inbox.

@@ -182,12 +182,13 @@ const TRIGGERS_DONE_SQL: &str = "UPDATE inbox_event SET status = 'done' WHERE id
 
 /// `$1` = inbox, `$2` = thread, `$3` = the events, `$4` = run, `$5` = `PARK_MIN_WAIT_SECS`. Park
 /// the other events of a waiting run on the thread again until the earliest `expires_at` of its
-/// open rows, and at least `$5` seconds (Parking step 2, item 5). The run made no model call, so
+/// open rows, and at least `$5` seconds after the write (`clock_timestamp()`: the commit can wait
+/// for a lock after its transaction starts) (Parking step 2, item 5). The run made no model call, so
 /// each event gets back the attempt of the claim: a parked event keeps its attempts.
 const REPARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, attempts = GREATEST(attempts - 1, 0), \
        not_before = GREATEST( \
          (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = $1 AND p.thread_id = $2 AND p.state = 'open'), \
-         now() + ($5::bigint * interval '1 second')) \
+         clock_timestamp() + ($5::bigint * interval '1 second')) \
      WHERE inbox_id = $1 AND id = ANY($3) AND claimed_run_id = $4 AND status = 'pending'";
 
 /// The error of a guarded update that changed no row. The row lock makes it a defect.
