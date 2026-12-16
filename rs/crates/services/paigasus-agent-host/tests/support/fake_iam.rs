@@ -3,7 +3,8 @@
 //! A fake IAM gRPC server for the tests that need a real gRPC link (the latency test). It serves
 //! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. It also serves
 //! `GetCompiledAgentPolicies` with the default agent set (SMA-793), because every tool call of
-//! the real binary loads that set. A test can set another answer with `set_agent_set`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
+//! the real binary loads that set. A test can set another answer with `set_agent_set`. It serves
+//! `Introspect` for the OIDC users that a test adds with `add_oidc_user`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -73,6 +74,10 @@ pub struct FakeIam {
     who_am_i_email: std::sync::Mutex<String>,
     /// The `authorization` metadata of each `WhoAmI` request, in arrival order.
     who_am_i_credentials: std::sync::Mutex<Vec<String>>,
+    /// The OIDC users that `Introspect` knows: token to `(principal, member orgs)`.
+    oidc_users: std::sync::Mutex<std::collections::HashMap<String, (Uuid, Vec<Uuid>)>>,
+    /// Whether both introspect RPCs fail with `unavailable`.
+    introspection_fails: std::sync::atomic::AtomicBool,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -97,7 +102,20 @@ impl FakeIam {
             gateway_key_org: std::sync::Mutex::new(HOST_ORG),
             who_am_i_email: std::sync::Mutex::default(),
             who_am_i_credentials: std::sync::Mutex::default(),
+            oidc_users: std::sync::Mutex::default(),
+            introspection_fails: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Add an active OIDC user: `Introspect` answers `token` with `principal` and a membership of
+    /// each org of `orgs`.
+    pub fn add_oidc_user(&self, token: &str, principal: Uuid, orgs: &[Uuid]) {
+        self.oidc_users.lock().expect("the OIDC user lock").insert(token.to_owned(), (principal, orgs.to_vec()));
+    }
+
+    /// Make `Introspect` and `IntrospectApiKey` fail with `unavailable`: an IAM outage.
+    pub fn fail_introspection(&self) {
+        self.introspection_fails.store(true, Ordering::SeqCst);
     }
 
     /// Scope every gateway key to `org` (CodeRabbit T7: the boot refuses a gateway key of another
@@ -190,12 +208,36 @@ struct Svc(Arc<FakeIam>);
 
 #[tonic::async_trait]
 impl AuthnService for Svc {
-    async fn introspect(&self, _request: Request<IntrospectRequest>) -> Result<Response<IntrospectResponse>, Status> {
-        Err(Status::unimplemented("the fake IAM does not serve Introspect"))
+    /// The OIDC users of `add_oidc_user`. Every other token is `unauthenticated`.
+    async fn introspect(&self, request: Request<IntrospectRequest>) -> Result<Response<IntrospectResponse>, Status> {
+        if self.0.introspection_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the introspection"));
+        }
+        let token = request.into_inner().token;
+        let Some((principal, orgs)) = self.0.oidc_users.lock().expect("the OIDC user lock").get(&token).cloned() else {
+            return Err(Status::unauthenticated("unknown token"));
+        };
+        let principal_prn = format!("prn:pgs:iam:::principal/{principal}");
+        Ok(Response::new(IntrospectResponse {
+            principal_prn: principal_prn.clone(),
+            status: "active".to_owned(),
+            memberships: orgs
+                .iter()
+                .map(|org| pb::Membership {
+                    principal_prn: principal_prn.clone(),
+                    node_prn: format!("prn:pgs:iam:::organization/{org}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }))
     }
 
     async fn introspect_api_key(&self, request: Request<IntrospectApiKeyRequest>) -> Result<Response<IntrospectApiKeyResponse>, Status> {
         self.0.introspections.fetch_add(1, Ordering::SeqCst);
+        if self.0.introspection_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the introspection"));
+        }
         let token = request.into_inner().token;
         if token == HOST_KEY {
             return Ok(Response::new(IntrospectApiKeyResponse {

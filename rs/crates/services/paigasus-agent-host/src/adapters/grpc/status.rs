@@ -46,7 +46,7 @@ fn code_of(reason: ErrorReason) -> Code {
 }
 
 /// A `Status` with the `ErrorInfo` of the agents domain.
-fn status(code: Code, reason: &str, message: &str, metadata: HashMap<String, String>) -> Status {
+pub(super) fn status(code: Code, reason: &str, message: &str, metadata: HashMap<String, String>) -> Status {
     Status::with_error_details(code, message, ErrorDetails::with_error_info(reason, &*AGENTS_DOMAIN, metadata))
 }
 
