@@ -85,6 +85,9 @@ render_one "iam-history-conditions" --set zones.gateway.enabled=false \
 # the_chart_golden_config_boots parses.
 render_one "agent-host" -f "$HERE/agent-host/values.yaml" \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
+# SMA-795. A byte pin of the gRPC port and PAIGASUS_AGENTS_GRPC_URL.
+render_one "agent-host-grpc" -f "$HERE/agent-host/values.yaml" --set agentHost.grpcPort=9096 \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart render OK =="; fi
 exit "$ec"

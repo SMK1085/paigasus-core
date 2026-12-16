@@ -282,6 +282,63 @@ print("OK" if not problems else "; ".join(problems))' 2>&1)" || true
   fi
 }
 
+# SMA-795. The gRPC port has three projections that must agree: the Deployment container port, the
+# Service port, and PAIGASUS_AGENTS_GRPC_URL in the console env. The host of the URL comes from the
+# rendered agent-host Service name, not from a literal. Modes: "on" wants port 9096 in all three;
+# "off" wants no port named grpc and no PAIGASUS_AGENTS_GRPC_URL key; "none" wants no agent-host
+# object and no key.
+agent_host_grpc_projection() {  # agent_host_grpc_projection <label> <on|off|none> <args...>
+  local label="$1" mode="$2"; shift 2
+  local out verdict
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml
+mode = sys.argv[1]
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+problems = []
+def of(kind, suffix):
+    return [d for d in docs if d.get("kind") == kind and d["metadata"]["name"].endswith(suffix)]
+deps, svcs = of("Deployment", "-agent-host"), of("Service", "-agent-host")
+envs = of("ConfigMap", "-console-env")
+if len(envs) != 1:
+    problems.append("%d console-env ConfigMaps, want 1" % len(envs))
+url = envs[0]["data"].get("PAIGASUS_AGENTS_GRPC_URL") if len(envs) == 1 else None
+if mode == "none":
+    if deps or svcs:
+        problems.append("agent-host objects with agentHost off")
+    if url is not None:
+        problems.append("PAIGASUS_AGENTS_GRPC_URL is %r with agentHost off" % url)
+else:
+    if len(deps) != 1 or len(svcs) != 1:
+        problems.append("want one agent-host Deployment and Service, got %d and %d" % (len(deps), len(svcs)))
+    else:
+        cports = [p for c in deps[0]["spec"]["template"]["spec"]["containers"] for p in c.get("ports", [])]
+        sports = svcs[0]["spec"]["ports"]
+        cg = [p for p in cports if p.get("name") == "grpc"]
+        sg = [p for p in sports if p.get("name") == "grpc"]
+        if mode == "on":
+            if [p.get("containerPort") for p in cg] != [9096]:
+                problems.append("container ports named grpc: %r, want one 9096" % cg)
+            if len(sg) != 1 or sg[0].get("port") != 9096 or sg[0].get("targetPort") != "grpc":
+                problems.append("Service ports named grpc: %r, want port 9096 and targetPort grpc" % sg)
+            want = "http://%s:9096" % svcs[0]["metadata"]["name"]
+            if url != want:
+                problems.append("PAIGASUS_AGENTS_GRPC_URL is %r, want %r" % (url, want))
+        else:
+            if cg or sg:
+                problems.append("a port named grpc is rendered with no grpcPort")
+            if url is not None:
+                problems.append("PAIGASUS_AGENTS_GRPC_URL is %r with no grpcPort" % url)
+print("OK" if not problems else "; ".join(problems))' "$mode" 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
 agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
@@ -290,6 +347,12 @@ agent_host_config_verbatim "agent host config indented first line"
 agent_host_secret_modes "agent host secret volumes 0440 and fsGroup" -f "$HERE/agent-host/values.yaml" \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 agent_host_off_no_prometheus "agent host off, Prometheus switches on"
+agent_host_grpc_projection "agent host grpc port" on -f "$HERE/agent-host/values.yaml" \
+  --set agentHost.grpcPort=9096 --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
+agent_host_grpc_projection "agent host without grpc port" off -f "$HERE/agent-host/values.yaml" \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
+agent_host_grpc_projection "grpc port with agent host off" none \
+  --set agentHost.enabled=false --set agentHost.grpcPort=9096
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi
 exit "$ec"

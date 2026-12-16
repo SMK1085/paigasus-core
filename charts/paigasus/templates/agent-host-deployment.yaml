@@ -54,6 +54,11 @@ spec:
           ports:
             - name: http
               containerPort: 8086
+{{- with include "paigasus.agentHostGrpcPort" . }}
+            # agentHost.grpcPort is set (SMA-795). configToml grpc_addr uses the same port.
+            - name: grpc
+              containerPort: {{ . }}
+{{- end }}
           env:
             # One opaque DSN from the operator's Secret, never composed by the chart. It is the
             # agent host's OWN database, not postgres.existingSecret.

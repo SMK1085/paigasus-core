@@ -50,6 +50,17 @@ paigasus.validateAgentHost refuses a non-boolean value, so a quoted "false" neve
 {{- if $w.v -}}true{{- end -}}
 {{- end -}}
 
+{{/*
+paigasus.agentHostGrpcPort (SMA-795) yields agentHost.grpcPort as decimal text, or "" when the value
+is nil or absent. A values file gives float64 and --set gives int64; int normalizes both.
+paigasus.validateAgentHost (R9) refuses every other kind, so the cast never sees a string here.
+*/}}
+{{- define "paigasus.agentHostGrpcPort" -}}
+{{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $o.v (list "grpcPort") "") -}}
+{{- if $w.v -}}{{- printf "%d" (int $w.v) -}}{{- end -}}
+{{- end -}}
+
 {{- define "paigasus.agentHostServiceMonitorEnabled" -}}
 {{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $o.v (list "metrics" "serviceMonitor" "enabled") false) -}}
@@ -103,7 +114,7 @@ an empty dict when configToml is not a string, and holds the key "Error" when it
 {{- end -}}
 
 {{/*
-paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R8 run only when agentHost.enabled
+paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R10 run only when agentHost.enabled
 is true.
 */}}
 {{- define "paigasus.validateAgentHost" -}}
@@ -213,6 +224,20 @@ is true.
 {{- fail (printf "agentHost.secretFiles[%d].name %q is already used by agentHost.secretFiles[%d]" $i $name (index $seen $name)) -}}
 {{- end -}}
 {{- $_ := set $seen $name $i -}}
+{{- end -}}
+{{- /* R9 (SMA-795). A nil value counts as not set, as --reuse-values from an older release gives. */ -}}
+{{- $g := dict -}}{{- include "paigasus.agentHostWalk" (list $g $a (list "grpcPort") nil) -}}
+{{- if not (kindIs "invalid" $g.v) -}}
+{{- $gk := kindOf $g.v -}}
+{{- if not (and (has $gk (list "int" "int64" "float64")) (eq (float64 $g.v) (floor (float64 $g.v))) (ge (float64 $g.v) 1.0) (le (float64 $g.v) 65535.0) (ne (int $g.v) 8086)) -}}
+{{- fail (printf "agentHost.grpcPort must be an integer from 1 to 65535 and not 8086 (the http port), got %s %v" $gk $g.v) -}}
+{{- end -}}
+{{- /* R10 (SMA-795). The agent host opens the listener from configToml, so the port must agree. */ -}}
+{{- $port := int $g.v -}}
+{{- $ga := dig "grpc_addr" "" $cfg -}}
+{{- if not (and (kindIs "string" $ga) (hasSuffix (printf ":%d" $port) $ga)) -}}
+{{- fail (printf "agentHost.grpcPort is %d, and agentHost.configToml has no grpc_addr with that port; set grpc_addr = \"0.0.0.0:%d\" (it needs [iam])" $port $port) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

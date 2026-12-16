@@ -975,13 +975,24 @@ a new pod signed.
    verifies. Roll again.
 3. Remove the old key after `approvals.ttl_secs`. Then no open link uses it.
 
+#### Console access to the gRPC port
+
+The confirmation page of gateway-console calls `ApprovalService` over gRPC. It needs two chart
+values. `agentHost.grpcPort` opens the port `grpc` on the Pod and the Service, and sets
+`PAIGASUS_AGENTS_GRPC_URL` in the console env. `grpc_addr` in `agentHost.configToml` must use the
+same port, for example `grpc_addr = "0.0.0.0:9096"`, and the host needs its `[iam]` section. The
+chart refuses a render where the two ports differ. If you use your own NetworkPolicy, allow
+gateway-console to reach the agent-host port `grpc`.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
    the host together. A new sidecar next to an old host waits with no time limit.
-3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` on
+3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
+   set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
+   sets `PAIGASUS_AGENTS_GRPC_URL` of gateway-console. Without the chart, set `grpc_addr` on
    the agent host and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. Until then, open the page with a well-formed
    test token: `/gateway/approvals/v1.` followed by 43 `A`, a `.`, and 43 `A` again. The page
