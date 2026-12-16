@@ -982,10 +982,13 @@ a new pod signed.
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
    the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` on
-   the agent host and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. Make sure that
-   the page reaches `ApprovalService` over gRPC. Keep `[approvals]` off until this works. Without
-   the page, each approval link opens a missing page, and the deferred call waits for the full
-   `approvals.ttl_secs`.
+   the agent host and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
+   `ApprovalService` only when `[approvals]` is on. Until then, open the page with a well-formed
+   test token: `/gateway/approvals/v1.` followed by 43 `A`, a `.`, and 43 `A` again. The page
+   must show `Approvals are not available in this deployment.` This text shows that the page
+   reaches the host over gRPC. Another error means that the page cannot reach the host. Fix that
+   before step 4. Without the page, each approval link opens a missing page, and the deferred
+   call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
    replica. From then on a Defer pauses the run.
 
