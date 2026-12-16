@@ -1694,8 +1694,11 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
    followed by 43 `A`, a `.`, and 43 `A` again. The page must show `Approvals are not available
    in this deployment.` The same text also shows when the URL is unset, and when the URL points at
    another gRPC server. So the text alone does not prove that the page reaches the host. The env
-   check together with this text proves that the page reaches the host. Another error means that the page cannot reach the host. Fix that
-   before step 4. Without the page, each approval link opens a missing page, and the deferred
+   check shows only that the URL is set and that it names the Service. The text shows only that the
+   page made a call that did not reach an `ApprovalService`. Neither one shows that the Service has
+   a ready pod. Run `kubectl get endpoints <agent host Service name>`. It must list the agent host
+   pods. An empty list means that the Service selects no ready pod. Another error means that the
+   page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
    Roll every replica. From then on a Defer pauses the run.
