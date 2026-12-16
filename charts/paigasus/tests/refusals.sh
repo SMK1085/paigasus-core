@@ -488,6 +488,9 @@ expect_fail "agentHost R9 above 65535" "$R9" "${AH[@]}" "${AHG[@]}" --set agentH
 expect_fail "agentHost R9 the http port" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=8086
 expect_fail "agentHost R10 no grpc_addr" "$R10" "${AH[@]}" --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 another port" "$R10" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9097
+expect_fail "agentHost R10 grpc_addr only inside a table" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="[iam]\ngrpc_addr = \"0.0.0.0:9096\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr an integer" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = 9096\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr a longer port" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:19096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort with a matching grpc_addr" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort null (reuse-values)" "${AH[@]}" --set agentHost.grpcPort=null
 expect_render "agentHost R9 and R10 do not run when disabled" --set agentHost.enabled=false --set agentHost.grpcPort=8086
