@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "36c8bbba62b2",
+  "strategy": "manual-commit",
+  "branch": "feature/entire-agent-setup",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "AGENTS.md",
+    "CLAUDE.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/36/c8bbba62b2/0/metadata.json",
+      "transcript": "/36/c8bbba62b2/0/full.jsonl",
+      "compact_transcript": "/36/c8bbba62b2/0/transcript.jsonl",
+      "content_hash": "/36/c8bbba62b2/0/content_hash.txt",
+      "prompt": "/36/c8bbba62b2/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 268,
+    "cache_creation_tokens": 458565,
+    "cache_read_tokens": 19426523,
+    "output_tokens": 50765,
+    "api_call_count": 121,
+    "subagent_tokens": {
+      "input_tokens": 16,
+      "cache_creation_tokens": 92114,
+      "cache_read_tokens": 570878,
+      "output_tokens": 4540,
+      "api_call_count": 8
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 31,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 31,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

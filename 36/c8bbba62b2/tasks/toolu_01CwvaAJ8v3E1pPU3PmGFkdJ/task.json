@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01CwvaAJ8v3E1pPU3PmGFkdJ",
+  "agent_id": "ac818ab8734b29396",
+  "subagent_type": "general-purpose",
+  "task_description": "Triage PR 629 CI failure",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 92114,
+    "cache_read_tokens": 570878,
+    "output_tokens": 4540,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-16T16:32:02.472112+01:00",
+  "completed_at": "2026-12-16T16:32:40.494515+01:00"
+}
