@@ -9,35 +9,25 @@
 mod support;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::approvals::hash::args_hash;
-use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, IssuerSettings, NonceSource};
-use paigasus_agent_host::adapters::approvals::token::TokenKeys;
-use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::id::MintIds;
-use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
-use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
-use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
-use paigasus_agent_host::adapters::persistence::session_store::prepare_rows;
 use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::deferral::approval::DeferredCall;
-use paigasus_agent_host_core::fault::NoFaults;
-use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId};
+use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::LeaseHandle;
-use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::ports::{LeaseRepository, TimerRepository};
 use paigasus_agent_host_core::run::{CommitError, RunClass, RunRecord, RunUsage, SessionRow};
 use paigasus_agent_host_core::timer::{BundledTzResolver, TimerOrigin};
-use paigasus_helikon::core::{PendingToolCall, SessionEvent};
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{Value, json};
+use support::approvals::{APPROVAL_TTL_SECS, LINK_BASE_URL, approvals_committer, deferred_call};
 use support::commit::{completed_record, inbox_scope};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
@@ -51,43 +41,8 @@ const ORG: u128 = 1;
 const INBOX: u128 = 2;
 const AGENT: u128 = 3;
 const PRINCIPAL: u128 = 4;
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
-const BASE_URL: &str = "https://console.example.test/gateway/approvals";
-/// The approval TTL of the tests: 72 hours.
-const APPROVAL_TTL_SECS: u32 = 259_200;
-
 fn u(n: u128) -> Uuid {
     Uuid::from_u128(n)
-}
-
-/// A nonce source that counts: 1, 2, 3, … in every byte.
-struct CountingNonces(AtomicU8);
-
-impl NonceSource for CountingNonces {
-    fn nonce(&self) -> [u8; 16] {
-        [self.0.fetch_add(1, Ordering::SeqCst) + 1; 16]
-    }
-}
-
-fn issuer(ttl_secs: u32) -> Arc<HmacApprovalIssuer> {
-    Arc::new(HmacApprovalIssuer::new(
-        Arc::new(TokenKeys::from_bytes(b"0123456789abcdef0123456789abcdef", None)),
-        IssuerSettings {
-            link_base_url: BASE_URL.to_owned(),
-            ttl_secs,
-            display_args_max_bytes: 4096,
-        },
-        Arc::new(MintIds),
-        Arc::new(CountingNonces(AtomicU8::new(0))),
-    ))
-}
-
-fn committer_on(db: &DatabaseConnection, ttl_secs: Option<u32>) -> PgRunCommitter {
-    let committer = PgRunCommitter::new(db.clone(), MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())), MemoryCaps::default(), Arc::new(NoFaults));
-    match ttl_secs {
-        Some(ttl) => committer.with_approvals(issuer(ttl)),
-        None => committer,
-    }
 }
 
 /// One test: a migrated database, one inbox with two channels, one claimed event, and a committer
@@ -116,24 +71,6 @@ async fn setup() -> Option<Setup> {
     Some(Setup { _node: node, db, handle, claim })
 }
 
-/// The `tool_deferred` session row of a call with the raw arguments `raw`, and the deferred call
-/// as the worker builds it: the hash over the stored form of the row, the redacted arguments.
-fn deferred(id: &str, raw: Value, redacted: Value) -> (SessionRow, DeferredCall) {
-    let call = PendingToolCall::new(id, format!("call_{id}"), "send_mail", raw, "The prompt.", vec![]);
-    let row = to_session_row(&SessionEvent::tool_deferred(&call)).expect("row");
-    let stored = prepare_rows(std::slice::from_ref(&row), NONCE);
-    let deferred_call = DeferredCall {
-        deferral_id: DeferralId::parse(id).expect("deferral id"),
-        call_id: CallId::parse(&format!("call_{id}")).expect("call id"),
-        tool: "send_mail".to_owned(),
-        handoff_path: vec![],
-        prompt: "The prompt.".to_owned(),
-        redacted_args: redacted,
-        args_hash: args_hash(&stored[0].payload["args"]),
-    };
-    (row, deferred_call)
-}
-
 /// A deferred record of the claim with the calls and their session rows.
 async fn deferred_record(s: &Setup, calls: Vec<(SessionRow, DeferredCall)>) -> RunRecord {
     let mut record = completed_record(&s.claim, inbox_scope(&s.db, &InboxId::new(u(ORG), u(INBOX))).await);
@@ -149,8 +86,8 @@ async fn deferred_record(s: &Setup, calls: Vec<(SessionRow, DeferredCall)>) -> R
 
 fn two_calls() -> Vec<(SessionRow, DeferredCall)> {
     vec![
-        deferred("d1", json!({"to": "a@example.test"}), json!({"to": "a@example.test"})),
-        deferred("d2", json!({"to": "b@example.test"}), json!({"to": "b@example.test"})),
+        deferred_call("d1", json!({"to": "a@example.test"}), json!({"to": "a@example.test"})),
+        deferred_call("d2", json!({"to": "b@example.test"}), json!({"to": "b@example.test"})),
     ]
 }
 
@@ -199,7 +136,7 @@ async fn assert_nothing_written(db: &DatabaseConnection) {
 async fn a_deferred_run_commits_one_row_timer_and_request_per_call() {
     let Some(mut s) = setup().await else { return };
     let record = deferred_record(&s, two_calls()).await;
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
 
     assert_eq!(text(&s.db, "SELECT status AS s FROM run").await.as_deref(), Some("deferred"));
     assert_eq!(text(&s.db, "SELECT final_output AS s FROM run").await.as_deref(), Some("waiting"));
@@ -254,7 +191,7 @@ async fn a_deferred_run_commits_one_row_timer_and_request_per_call() {
                  WHERE m.kind = 'approval_request' AND m.pacing_exempt AND m.subject = '{subject}' AND m.thread_id = r.thread_id \
                  AND m.payload->>'kind' = 'approval_request' AND m.payload->>'deferral_id' = p.deferral_id \
                  AND m.payload->>'args_hash' = encode(p.args_hash, 'hex') \
-                 AND m.payload->>'approval_url' = '{BASE_URL}/' || (m.payload->>'token') \
+                 AND m.payload->>'approval_url' = '{LINK_BASE_URL}/' || (m.payload->>'token') \
                  AND m.payload->>'expires_at' = to_char(p.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
                  AND m.payload->>'inbox_prn' = '{inbox_prn}' AND m.payload->>'agent_name' = '{agent}' \
                  AND position(m.payload->>'approval_url' IN m.body) > 0",
@@ -272,7 +209,7 @@ async fn a_deferred_run_commits_one_row_timer_and_request_per_call() {
 async fn the_request_does_not_count_as_a_report() {
     let Some(mut s) = setup().await else { return };
     let record = deferred_record(&s, two_calls()).await;
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
     assert_eq!(text(&s.db, "SELECT report AS s FROM run").await.as_deref(), Some("silent"));
 
     // A second inbox: a deferred run that also sent one message reports `message`.
@@ -281,7 +218,7 @@ async fn the_request_does_not_count_as_a_report() {
     let mut ws = OutboxWorkspace::new(5, true, Arc::new(MintIds));
     ws.queue(None, "a message".to_owned(), jiff::Timestamp::now()).expect("queue");
     record.outbox = ws.take();
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
     assert_eq!(text(&s.db, "SELECT report AS s FROM run").await.as_deref(), Some("message"));
 }
 
@@ -294,7 +231,7 @@ async fn the_request_is_outside_the_message_limit() {
     assert!(ws.queue(None, "a second message".to_owned(), jiff::Timestamp::now()).is_err(), "the limit holds for the model");
     let mut record = deferred_record(&s, two_calls()).await;
     record.outbox = ws.take();
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
     assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_message WHERE kind = 'message' AND NOT pacing_exempt").await, 1);
     assert_eq!(n(&s.db, "SELECT count(*) AS n FROM outbox_message WHERE kind = 'approval_request'").await, 2);
 }
@@ -308,7 +245,7 @@ async fn the_counter_has_a_kind_label() {
     record.outbox = ws.take();
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
     let series = snapshot(&recorder);
     let messages: Vec<_> = series
         .iter()
@@ -326,8 +263,8 @@ async fn the_counter_has_a_kind_label() {
 async fn the_stored_form_hash_matches() {
     let Some(mut s) = setup().await else { return };
     let raw: Value = serde_json::from_str(r#"{"one":1.0,"hundred":1e2,"nul":"a\u0000b","nested":{"z":[1.5,-0.0,true],"a":null}}"#).expect("json");
-    let record = deferred_record(&s, vec![deferred("d1", raw.clone(), json!({}))]).await;
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    let record = deferred_record(&s, vec![deferred_call("d1", raw.clone(), json!({}))]).await;
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
 
     let stored: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("stored json");
     let row_hash = text(&s.db, "SELECT encode(args_hash, 'hex') AS s FROM pending_tool_call").await.expect("hash");
@@ -365,7 +302,7 @@ async fn a_duplicate_key_in_the_stored_args_hashes_the_stored_form() {
     let stored: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("stored json");
     assert_eq!(stored, json!({"b": 100, "k": {"x": 1, "y": 2.5}}), "jsonb keeps the last value of a duplicate key");
 
-    let (_, mut call) = deferred("d1", json!({}), json!({}));
+    let (_, mut call) = deferred_call("d1", json!({}), json!({}));
     call.args_hash = args_hash(&stored);
     let mut record = deferred_record(&s, vec![]).await;
     record.class = RunClass::Deferred {
@@ -373,7 +310,7 @@ async fn a_duplicate_key_in_the_stored_args_hashes_the_stored_form() {
         usage: RunUsage::default(),
         calls: vec![call],
     };
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
 
     let row_hash = text(&s.db, "SELECT encode(args_hash, 'hex') AS s FROM pending_tool_call WHERE deferral_id = 'd1'").await.expect("hash");
     let reread: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("json");
@@ -388,8 +325,8 @@ async fn a_duplicate_key_in_the_stored_args_hashes_the_stored_form() {
 async fn no_raw_args_outside_the_session() {
     let Some(mut s) = setup().await else { return };
     let raw = json!({"api_key": "sk-SECRET-4242", "raw_only": "RAW-MARKER-77"});
-    let record = deferred_record(&s, vec![deferred("d1", raw, json!({"api_key": "[REDACTED]"}))]).await;
-    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+    let record = deferred_record(&s, vec![deferred_call("d1", raw, json!({"api_key": "[REDACTED]"}))]).await;
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
     for marker in ["sk-SECRET-4242", "RAW-MARKER-77"] {
         for table in ["pending_tool_call", "outbox_message", "timer", "outbox_delivery", "run"] {
             let sql = format!("SELECT count(*) AS n FROM {table} x WHERE position('{marker}' IN to_jsonb(x)::text) > 0");
@@ -411,9 +348,9 @@ async fn no_raw_args_outside_the_session() {
 #[tokio::test]
 async fn a_duplicate_deferral_id_rolls_back() {
     let Some(mut s) = setup().await else { return };
-    let calls = vec![deferred("d1", json!({"n": 1}), json!({"n": 1})), deferred("d1", json!({"n": 2}), json!({"n": 2}))];
+    let calls = vec![deferred_call("d1", json!({"n": 1}), json!({"n": 1})), deferred_call("d1", json!({"n": 2}), json!({"n": 2}))];
     let record = deferred_record(&s, calls).await;
-    let err = committer_on(&s.db, Some(APPROVAL_TTL_SECS))
+    let err = approvals_committer(&s.db, Some(APPROVAL_TTL_SECS))
         .commit_record(&mut s.handle, record)
         .await
         .expect_err("a duplicate is refused");
@@ -427,7 +364,7 @@ async fn a_duplicate_deferral_id_rolls_back() {
 async fn a_deferred_run_with_no_issuer_is_refused() {
     let Some(mut s) = setup().await else { return };
     let record = deferred_record(&s, two_calls()).await;
-    let err = committer_on(&s.db, None).commit_record(&mut s.handle, record).await.expect_err("no issuer");
+    let err = approvals_committer(&s.db, None).commit_record(&mut s.handle, record).await.expect_err("no issuer");
     assert_eq!(err, CommitError::Refused("a deferred run needs [approvals]".to_owned()));
     assert_nothing_written(&s.db).await;
 }
@@ -439,7 +376,7 @@ async fn the_expiry_timer_ignores_the_agent_timer_limits() {
     let Some(mut s) = setup().await else { return };
     let thirty_days = 2_592_000;
     let record = deferred_record(&s, two_calls()).await;
-    committer_on(&s.db, Some(thirty_days)).commit_record(&mut s.handle, record).await.expect("commit");
+    approvals_committer(&s.db, Some(thirty_days)).commit_record(&mut s.handle, record).await.expect("commit");
     assert_eq!(
         n(
             &s.db,

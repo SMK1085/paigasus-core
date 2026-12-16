@@ -26,9 +26,10 @@ use paigasus_observability::names::{self, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use uuid::Uuid;
 
-use super::commit::{CLOSE_THREAD_SQL, STORE_ATTEMPTS};
+use super::commit::STORE_ATTEMPTS;
 use super::{PgRunCommitter, abort, db_err, lock_lease, stmt};
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
+use crate::adapters::persistence::pending_calls::close_thread_with_cleanup;
 use crate::adapters::persistence::session_store::{append_compacted, prepare_rows};
 
 /// `$1` = thread, `$2` = inbox, `$3` = run, `$4` = token. Locks the thread row. No row means that
@@ -170,7 +171,9 @@ impl PgRunCommitter {
                 Ok(0)
             }
             Write::Close => {
-                txn.execute_raw(stmt(CLOSE_THREAD_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?;
+                // A guard only: the fence above refuses a thread with an open deferral, so the
+                // cleanup finds no live row here. Every close goes through the one helper (C35).
+                close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
                 Ok(0)
             }
             Write::Guard(GuardWrite::Failed) => count_of(txn.query_one_raw(stmt(FAILED_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?),

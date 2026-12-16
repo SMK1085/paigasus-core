@@ -6,10 +6,17 @@
 //! One attempt is one transaction at READ COMMITTED, in this step order:
 //!
 //! 1. lock the lease row, then check its expiry after the lock is held (`lock_lease`);
+//!    Step 1a, deferred commit only: lock the agent row `FOR SHARE`. When the agent is archived,
+//!    the run is `stopped` with `ARCHIVED_STOP`, step 4 closes the thread with the cleanup, and
+//!    step 5b writes nothing: no pending call row, no timer and no approval request. Step 5a
+//!    writes the messages of the agent, as for a completed run of an archived agent. Lock order: lease row, agent row, run row, thread row. The
+//!    archive locks the agent row, then the thread rows, and never a lease or run row;
 //! 2. move the run out of `running`, fenced by its token, `RETURNING thread_id`;
 //! 3. full commit only: `write_session`;
 //! 4. full commit only: the thread (`last_run_at`, the successor link); failure commit only: close
-//!    the thread when the record asks for it;
+//!    the thread when the record asks for it, with the thread-close cleanup
+//!    (`close_thread_with_cleanup`: the live pending call rows, their expiry timers, the
+//!    `open_deferral` flag and the parked events);
 //! 5. the memory scope check, then `apply_in` when the memory set is not empty.
 //!    Step 5a, full commit only: `write_outbox` writes the messages and their deliveries;
 //!    Step 5b, deferred commit only: the pending call rows, `thread.open_deferral`, the expiry
@@ -42,6 +49,7 @@ use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
 use super::{PgRunCommitter, check_handle, db_err, lock_lease, retry_events, stmt, usage_values};
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
+use crate::adapters::persistence::pending_calls::close_thread_with_cleanup;
 use crate::adapters::persistence::session_store::write_session;
 
 /// The attempts of one commit: the first one and at most 2 retries after a `Store` error.
@@ -66,9 +74,6 @@ const THREAD_SQL: &str = "UPDATE thread SET last_run_at = now() WHERE id = $1 AN
 /// `$1` = predecessor, `$2` = inbox, `$3` = the successor. An existing successor stays.
 const SUCCESSOR_SQL: &str = "UPDATE thread SET successor_id = $3 WHERE id = $1 AND inbox_id = $2 AND successor_id IS NULL";
 
-/// `$1` = thread, `$2` = inbox. The next claim then starts a fresh thread.
-pub(super) const CLOSE_THREAD_SQL: &str = "UPDATE thread SET closed = true WHERE id = $1 AND inbox_id = $2";
-
 /// `$1` = inbox, `$2` = org, `$3` = agent, `$4` = principal. No row means that the memory set is
 /// not of the scope of the inbox.
 const SCOPE_SQL: &str = "SELECT id FROM inbox WHERE id = $1 AND org_id = $2 AND agent_id = $3 AND principal_id = $4";
@@ -76,6 +81,15 @@ const SCOPE_SQL: &str = "SELECT id FROM inbox WHERE id = $1 AND org_id = $2 AND 
 /// `$1` = run, `$2` = the passed events. Only the passed events of this run.
 const DONE_SQL: &str = "UPDATE inbox_event SET status = 'done' \
      WHERE id = ANY($2) AND claimed_run_id = $1 AND status = 'pending' RETURNING id, attempts";
+
+/// `$1` = inbox. Locks the agent row of the inbox `FOR SHARE`. That lock conflicts with the
+/// archive `UPDATE` of the agent, so a deferred run cannot commit its rows after an archive that
+/// did not see them (C43). `FOR KEY SHARE` does not conflict with that update.
+const LOCK_AGENT_SQL: &str = "SELECT a.archived_at IS NOT NULL AS archived FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id \
+     WHERE i.id = $1 FOR SHARE OF a";
+
+/// The stop reason of a deferred run whose agent is archived. The run asks for no approval.
+const ARCHIVED_STOP: &str = "the agent is archived: the deferred tool calls are not sent for approval";
 
 /// The text of the scope refusal.
 const SCOPE_REFUSED: &str = "the memory scope is not the scope of the inbox";
@@ -167,8 +181,19 @@ impl PgRunCommitter {
             return Err(CommitError::LeaseLost);
         }
 
+        // Step 1a, deferred commit only: lock the agent row. An archived agent gets no approval
+        // request. The run stops, and step 4 closes the thread with the cleanup.
+        let archived = match &r.class {
+            RunClass::Deferred { .. } => agent_archived(txn, inbox).await?,
+            _ => false,
+        };
+
         // Step 2: move the run out of `running`, fenced by its token.
         let run_row = match &r.class {
+            RunClass::Deferred { output, usage, .. } if archived => {
+                txn.query_one_raw(run_done(run, token, "stopped", output.clone(), Some(ARCHIVED_STOP.to_string()), usage, report_of(r)))
+                    .await
+            }
             RunClass::Completed { output, usage } => txn.query_one_raw(run_done(run, token, "completed", output.clone(), None, usage, report_of(r))).await,
             RunClass::Stopped { output, reason, usage } => txn.query_one_raw(run_done(run, token, "stopped", output.clone(), Some(reason.clone()), usage, report_of(r))).await,
             RunClass::Deferred { output, usage, .. } => txn.query_one_raw(run_done(run, token, "deferred", output.clone(), None, usage, report_of(r))).await,
@@ -190,10 +215,16 @@ impl PgRunCommitter {
                         txn.execute_raw(stmt(SUCCESSOR_SQL, [predecessor.into(), inbox.into(), thread.into()])).await.map_err(db_err)?;
                     }
                 }
+                if archived {
+                    tracing::warn!(run_id = %run, "a deferred run of an archived agent stops, and its thread closes");
+                    close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
+                }
             }
             RunClass::Deterministic { .. } => {
+                // The next claim then starts a fresh thread. The cleanup ends an open deferral of
+                // the thread too (C35): a resuming run that fills the context window ends here.
                 if r.close_thread {
-                    txn.execute_raw(stmt(CLOSE_THREAD_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?;
+                    close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
                 }
             }
         }
@@ -214,7 +245,7 @@ impl PgRunCommitter {
 
         // Step 5b: the deferred calls.
         let approvals = match &r.class {
-            RunClass::Deferred { calls, .. } => {
+            RunClass::Deferred { calls, .. } if !archived => {
                 let issuer = self.approvals.as_deref().ok_or_else(|| CommitError::Refused(NO_APPROVALS.to_string()))?;
                 let facts = DeferFacts {
                     inbox: inbox_id.clone(),
@@ -269,6 +300,16 @@ impl PgRunCommitter {
             MemoryApplyError::Store(_) | MemoryApplyError::Partial { .. } => CommitError::Store(e.to_string()),
         })
     }
+}
+
+/// Step 1a: lock the agent row of `inbox` and read its archive flag.
+async fn agent_archived(txn: &DatabaseTransaction, inbox: Uuid) -> Result<bool, CommitError> {
+    let row = txn
+        .query_one_raw(stmt(LOCK_AGENT_SQL, [inbox.into()]))
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| CommitError::Store("the agent of the inbox is missing".to_string()))?;
+    row.try_get("", "archived").map_err(db_err)
 }
 
 /// The status description of a failed commit attempt: a fixed class, never the error text.

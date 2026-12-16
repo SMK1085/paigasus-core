@@ -1,21 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Helpers for the tests of the reply endpoint of deferred tool calls: the callers of the fake
-//! IAM, the token of a row, and an in-memory `ApprovalStore`.
+//! Helpers for the tests of deferred tool calls: the callers of the fake IAM, the token of a row,
+//! an in-memory `ApprovalStore`, and the issuer, committer and deferred calls of a defer commit.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
+use paigasus_agent_host::adapters::approvals::hash::args_hash;
+use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, IssuerSettings, NonceSource};
 use paigasus_agent_host::adapters::approvals::token::{MacFields, TokenKeys, sign};
+use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::iam::{Iam, IamClient};
+use paigasus_agent_host::adapters::id::MintIds;
+use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
+use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
+use paigasus_agent_host::adapters::persistence::session_store::prepare_rows;
 use paigasus_agent_host::application::approvals::{ApprovalRow, ApprovalStore, DecideResult, StoredApproval};
 use paigasus_agent_host::config::{IamClientConfig, IamTlsConfig};
+use paigasus_agent_host_core::deferral::approval::DeferredCall;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
+use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, PrincipalId, ThreadId};
+use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::StoreError;
+use paigasus_agent_host_core::run::SessionRow;
+use paigasus_helikon::core::{PendingToolCall, SessionEvent};
+use sea_orm::DatabaseConnection;
+use serde_json::Value;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -192,4 +207,71 @@ impl ApprovalStore for MemoryApprovals {
             expired: row.expires_at <= now,
         })
     }
+}
+
+/// The session nonce of the defer-commit tests. It is the nonce of `commit::completed_record`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const SESSION_NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+/// The link base URL of the test issuer.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const LINK_BASE_URL: &str = "https://console.example.test/gateway/approvals";
+
+/// The approval TTL of the tests: 72 hours.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const APPROVAL_TTL_SECS: u32 = 259_200;
+
+/// A nonce source that counts: 1, 2, 3, … in every byte.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub struct CountingNonces(pub AtomicU8);
+
+impl NonceSource for CountingNonces {
+    fn nonce(&self) -> [u8; 16] {
+        [self.0.fetch_add(1, Ordering::SeqCst) + 1; 16]
+    }
+}
+
+/// The approval issuer of the tests: the key [`KEY`], [`LINK_BASE_URL`] and counting nonces.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn approval_issuer(ttl_secs: u32) -> Arc<HmacApprovalIssuer> {
+    Arc::new(HmacApprovalIssuer::new(
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        IssuerSettings {
+            link_base_url: LINK_BASE_URL.to_owned(),
+            ttl_secs,
+            display_args_max_bytes: 4096,
+        },
+        Arc::new(MintIds),
+        Arc::new(CountingNonces(AtomicU8::new(0))),
+    ))
+}
+
+/// A committer on `db` with the in-transaction memory store, and with the test issuer of
+/// `ttl_secs` when it is set.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn approvals_committer(db: &DatabaseConnection, ttl_secs: Option<u32>) -> PgRunCommitter {
+    let committer = PgRunCommitter::new(db.clone(), MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())), MemoryCaps::default(), Arc::new(NoFaults));
+    match ttl_secs {
+        Some(ttl) => committer.with_approvals(approval_issuer(ttl)),
+        None => committer,
+    }
+}
+
+/// The `tool_deferred` session row of a call with the raw arguments `raw`, and the deferred call
+/// as the worker builds it: the hash over the stored form of the row, the redacted arguments.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn deferred_call(id: &str, raw: Value, redacted: Value) -> (SessionRow, DeferredCall) {
+    let call = PendingToolCall::new(id, format!("call_{id}"), "send_mail", raw, "The prompt.", vec![]);
+    let row = to_session_row(&SessionEvent::tool_deferred(&call)).expect("row");
+    let stored = prepare_rows(std::slice::from_ref(&row), SESSION_NONCE);
+    let deferred_call = DeferredCall {
+        deferral_id: DeferralId::parse(id).expect("deferral id"),
+        call_id: CallId::parse(&format!("call_{id}")).expect("call id"),
+        tool: "send_mail".to_owned(),
+        handoff_path: vec![],
+        prompt: "The prompt.".to_owned(),
+        redacted_args: redacted,
+        args_hash: args_hash(&stored[0].payload["args"]),
+    };
+    (row, deferred_call)
 }
