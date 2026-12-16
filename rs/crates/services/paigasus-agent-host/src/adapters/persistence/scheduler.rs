@@ -520,7 +520,7 @@ fn read_ctx(row: &QueryResult) -> Result<(Ctx, Uuid), DbErr> {
     Ok((ctx, row.try_get("", "org_id")?))
 }
 
-async fn db_now_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
+pub(crate) async fn db_now_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
     let row = txn
         .query_one_raw(stmt("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS n", vec![]))
         .await?

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fakes of the three permission ports, for tests.
+//! Fakes of the permission ports, for tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use paigasus_kernel::agent_policy::{AgentPolicies, DEFAULT_AGENT_POLICY, compile
 use uuid::Uuid;
 
 use super::decider::ToolCallRecord;
-use super::ports::{AgentPolicySource, DecisionRecorder, PolicyLoadError, RecordError, ScreenCallError, ScreenResult, ToolCall, ToolCallScreen};
+use super::ports::{AgentPolicySource, DecisionRecorder, DeferGate, GateVerdict, PolicyLoadError, RecordError, ScreenCallError, ScreenResult, ToolCall, ToolCallScreen};
 
 /// Compile and load a Cedar agent policy text.
 ///
@@ -167,5 +167,32 @@ impl DecisionRecorder for MemoryRecorder {
         }
         self.records.lock().expect("the recorder lock is not poisoned").push(record.clone());
         Ok(())
+    }
+}
+
+/// A deferral gate that gives one fixed verdict and counts the calls.
+pub struct FixedGate {
+    verdict: GateVerdict,
+    calls: AtomicUsize,
+}
+
+impl FixedGate {
+    /// A gate that gives this verdict.
+    #[must_use]
+    pub fn new(verdict: GateVerdict) -> Self {
+        Self { verdict, calls: AtomicUsize::new(0) }
+    }
+
+    /// The number of `gate` calls.
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl DeferGate for FixedGate {
+    fn gate(&self, _call: &ToolCall) -> GateVerdict {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.verdict.clone()
     }
 }

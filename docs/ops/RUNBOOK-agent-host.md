@@ -140,7 +140,7 @@ timestamp is older than the staleness threshold. The stale alert then fires afte
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_runs_total` | counter | `class` | Runs that ended. |
+| `agent_host_runs_total` | counter | `class` (`completed`, `stopped`, `deferred`, `waiting`, `skipped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded`, `shutdown`) | Runs that ended. An archived agent stops a deferred run, so it counts `stopped`. |
 | `agent_host_run_duration_seconds` | histogram | none | The duration of a run, from before the claim to the end of the commit. |
 | `agent_host_events_screened_total` | counter | none | Events that the screen flagged. |
 | `agent_host_commit_memory_conflicts_total` | counter | none | Run commits that the memory store refused with a version conflict. |
@@ -169,7 +169,7 @@ The flush and summary tokens are in the counters only. The per-run histograms ho
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_outbox_messages_total` | counter | none | Messages that a committed run wrote. |
+| `agent_host_outbox_messages_total` | counter | `kind` (`message`, `approval_request`) | Messages that a committed run wrote. Both `kind` values start at 0. |
 | `agent_host_outbox_undeliverable_total` | counter | none | Messages that a run wrote with no delivery. |
 | `agent_host_outbox_recent_skipped_total` | counter | none | Run commits whose `/messages/recent.md` line was dropped. |
 | `agent_host_outbox_deliveries_total` | counter | `kind`, `result` (`sent`, `retry`, `dead`) | Sends that reached a result. A digest is one send, so it counts once. `dead` starts at 0 for each `kind`. |
@@ -184,6 +184,7 @@ The flush and summary tokens are in the counters only. The per-run histograms ho
 The delivery latency base time is `coalesce(outbox_delivery.redriven_at, outbox_message.created_at)`.
 The value includes any planned delay: a back-off, a pacing hold, or a quiet-hours hold before a
 digest. So a high latency does not always mean that the dispatcher is slow.
+
 
 ### 2.7 Tool-call decisions
 
@@ -231,6 +232,17 @@ gauges cover that case.
 The sidecar suspends all runs in two cases. The first case: two store checks fail in a row. The
 suspension ends after the first good check. The second case: the re-check task ended. That
 suspension stays until you restart the pod. The alerts that read these metrics are in section 4.
+
+### 2.10 Deferred tool call approvals
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
+| `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply that fails with no credential (401), an IAM fault, a bad decision body, a store fault or an internal fault is not counted. |
+| `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts at most once, after the commit that resolved it. A commit with an unknown outcome counts no row, also when it landed. Each `outcome` starts at 0. |
+| `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
+| `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
+| `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. Each replica reports the same value: use `max()`, not `sum()`. |
 
 ---
 
@@ -918,6 +930,82 @@ them yet.
    The answer lists a trace with `rootTraceName` `agent_host.run`. Grafana shows the same trace in
    the Traces row of the dashboard.
 5. Stop the stack with `docker compose down`. Tempo has no volume, so this also removes the traces.
+
+Alert on a value of `agent_host_approval_oldest_open_seconds` that grows toward `approvals.ttl_secs`.
+It shows an approval that nobody answers. The expiry then ends the call.
+
+An overdue parked event waits at least 60 seconds before the host tries it again. The host claims
+it normally, and its overdue rows expire at the resolution step. So a lost expiry timer delays the
+end of a call, and does not stop it.
+
+#### Keys and settings
+
+The section `[approvals]` of `agentHost.configToml` holds these keys. The detail is in the crate
+README, section "Approvals".
+
+| Key | Default | Note |
+|---|---|---|
+| `approvals.token_key_file` | none | Required. The whole file is the key, a trailing newline included. 32 to 4096 bytes. |
+| `approvals.previous_token_key_file` | none | The old key of a rotation. It only verifies. |
+| `approvals.link_base_url` | none | Required. An `https` URL. |
+| `approvals.ttl_secs` | `259200` | 72 hours. Range 300 to 2592000. |
+| `approvals.display_args_max_bytes` | `4096` | Range 256 to 16384. |
+| `approvals.max_open_per_inbox` | `20` | Range 1 to 500. |
+
+Make the key file with a command that writes no newline, and make the Secret from the file:
+
+```sh
+openssl rand -base64 32 | tr -d '\n' > token-key
+kubectl create secret generic agent-host-approvals --from-file=token-key=./token-key
+```
+
+Do not use `echo` for the key. `echo` adds a newline. Two replicas that read files made in
+different ways get different keys, and each refuses the tokens of the other. The host refuses a key
+file over 4096 bytes at boot.
+
+#### Rotate the token key
+
+Use two phases. A one-phase swap fails during the pod roll: an old pod cannot verify a token that
+a new pod signed.
+
+1. Put the NEW key in the entry for `previous_token_key_file`. Keep the old key in
+   `token_key_file`. Change `agentHost.secretsVersion`, so the pods roll. Every replica now
+   accepts both keys and still signs with the old key.
+2. After every pod runs phase 1, swap the two keys. The new key signs, and the old key only
+   verifies. Roll again.
+3. Remove the old key after `approvals.ttl_secs`. Then no open link uses it.
+
+#### Rollout order
+
+1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
+2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
+   sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
+   the host together. A new sidecar next to an old host waits with no time limit.
+3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` on
+   the agent host and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
+   `ApprovalService` only when `[approvals]` is on. Until then, open the page with a well-formed
+   test token: `/gateway/approvals/v1.` followed by 43 `A`, a `.`, and 43 `A` again. The page
+   must show `Approvals are not available in this deployment.` This text shows that the page
+   reaches the host over gRPC. Another error means that the page cannot reach the host. Fix that
+   before step 4. Without the page, each approval link opens a missing page, and the deferred
+   call waits for the full `approvals.ttl_secs`.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
+   replica. From then on a Defer pauses the run.
+
+The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits with no
+time limit.
+
+#### What happens when a thread closes
+
+When a commit closes a thread, the host ends its open rows in the same transaction. A hash
+mismatch gives the outcome `refused`. Every other close gives `abandoned`. The host also cancels the
+expiry timers and unparks the events of the thread.
+
+If `agent_host_approval_resolutions_total{outcome="abandoned"}` or `{outcome="refused"}` increases,
+read the logs. The host writes an `error` line for each `abandoned` row and a `warn` line for each
+`refused` row.
+
+An archived agent does not resume. Its deferred run stops and writes no approval request.
 
 ---
 

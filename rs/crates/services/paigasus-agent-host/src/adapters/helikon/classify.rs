@@ -146,8 +146,9 @@ fn outcome(r: RunResult) -> RunEnd {
             reason: replace_nul(&reason),
             usage,
         },
-        // Not reachable: the run context turns deferral off, so a `Defer` is a deny.
-        StopReason::Deferred { .. } => deterministic("the run stopped on a deferred tool call, but deferral is off".to_owned(), false),
+        // A deferred stop with no call is a host defect.
+        StopReason::Deferred { calls } if calls.is_empty() => deterministic("the run stopped on a deferred tool call with no call".to_owned(), false),
+        StopReason::Deferred { calls } => RunEnd::Deferred { output: r.final_output, calls, usage },
         other => transient(replace_nul(&format!("the run stopped for an unknown reason: {other:?}")), None),
     }
 }
@@ -156,7 +157,10 @@ fn run_error(e: RunError) -> RunEnd {
     let text = replace_nul(&e.to_string());
     match e {
         RunError::Agent(a) => agent_error(a, text),
-        RunError::MaxIterations | RunError::Timeout | RunError::InvalidResume(_) => deterministic(text, false),
+        RunError::MaxIterations | RunError::Timeout => deterministic(text, false),
+        // C17: a resume that Helikon rejects cannot succeed on a retry. The failure commit closes
+        // the thread with the thread-close cleanup, and the next event starts a successor thread.
+        RunError::InvalidResume(_) => deterministic(text, true),
         // The worker decides between Transient, Discarded and Shutdown.
         RunError::Cancelled => RunEnd::Cancelled,
         // A failed session read reaches here as `Other` (runtime-tokio `load_and_record`).
@@ -302,6 +306,7 @@ mod tests {
         match end {
             RunEnd::Completed { .. } => "completed".to_owned(),
             RunEnd::Stopped { .. } => "stopped".to_owned(),
+            RunEnd::Deferred { calls, .. } => format!("deferred+{}", calls.len()),
             RunEnd::Deterministic { close_thread: false, .. } => "deterministic".to_owned(),
             RunEnd::Deterministic { close_thread: true, .. } => "deterministic+close".to_owned(),
             RunEnd::Transient { retry_after: None, .. } => "transient".to_owned(),
@@ -322,6 +327,21 @@ mod tests {
 
     /// `ToolCallsNotRun` and `MalformedModelTurn` are `#[non_exhaustive]`, so no code outside Helikon
     /// can make them. `run_session_pg` and `worker_pg` reach them through the real runner.
+    /// C17: a resume that Helikon rejects cannot succeed on a retry. Every kind closes the thread,
+    /// and the failure commit then runs the thread-close cleanup.
+    #[test]
+    fn an_invalid_resume_closes_the_thread() {
+        for invalid in [
+            InvalidResume::NoOpenDeferrals,
+            InvalidResume::SessionModified,
+            InvalidResume::CallNotInHistory { call_id: "c1".into() },
+            InvalidResume::UnresolvedDeferrals { missing: vec!["d1".into()] },
+        ] {
+            let end = classify(Err(RunError::InvalidResume(invalid.clone())), None);
+            assert_eq!(label(&end), "deterministic+close", "{invalid:?}");
+        }
+    }
+
     #[test]
     fn every_named_variant_has_its_class() {
         let cases: Vec<(Result<RunResult, RunError>, &str)> = vec![
@@ -330,7 +350,7 @@ mod tests {
             (ok(StopReason::Deferred { calls: vec![] }), "deterministic"),
             (Err(RunError::MaxIterations), "deterministic"),
             (Err(RunError::Timeout), "deterministic"),
-            (Err(RunError::InvalidResume(InvalidResume::NoOpenDeferrals)), "deterministic"),
+            (Err(RunError::InvalidResume(InvalidResume::NoOpenDeferrals)), "deterministic+close"),
             (Err(agent(AgentError::MaxTurnsExceeded(16))), "deterministic"),
             (Err(agent(AgentError::MaxIterationsExceeded { max: 3 })), "deterministic"),
             (Err(agent(AgentError::Guardrail { kind: GuardrailKind::InputPolicy })), "deterministic"),
@@ -607,6 +627,41 @@ mod tests {
     fn a_full_window_without_limits_or_usage_keeps_its_end() {
         assert_eq!(label(&classify(ended_with(StopReason::Completed, 190_000, 10_000), None)), "completed");
         assert_eq!(label(&classify(ok(StopReason::Completed), Some(WINDOW))), "completed", "no model call, no usage");
+    }
+
+    /// A deferred stop with no call is a host defect. It stays the deterministic failure.
+    #[test]
+    fn an_empty_deferred_stop_is_a_deterministic_failure() {
+        let end = classify(ok(StopReason::Deferred { calls: vec![] }), None);
+        assert_eq!(
+            end,
+            RunEnd::Deterministic {
+                error: "the run stopped on a deferred tool call with no call".to_owned(),
+                close_thread: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_deferred_stop_with_calls_is_a_deferred_end() {
+        use paigasus_helikon::core::PendingToolCall;
+        let calls = vec![
+            PendingToolCall::new("def-1", "call_1", "send_mail", serde_json::json!({"to": "a"}), "p", vec![]),
+            PendingToolCall::new("def-2", "call_2", "send_mail", serde_json::json!({"to": "b"}), "p", vec!["sub".to_owned()]),
+        ];
+        // The window rule does not apply: the last call fills the window, and the end stays deferred.
+        let mut result = ended_with(StopReason::Deferred { calls: calls.clone() }, 190_000, 10_000).expect("ok");
+        result.usage.input_tokens = 7;
+        result.usage.output_tokens = 9;
+        let end = classify(Ok(result), Some(WINDOW));
+        match end {
+            RunEnd::Deferred { output, calls: got, usage } => {
+                assert_eq!(output, "cut");
+                assert_eq!(got, calls);
+                assert_eq!((usage.input_tokens, usage.output_tokens), (7, 9));
+            }
+            other => panic!("expected a deferred end, got {other:?}"),
+        }
     }
 
     /// The window rule applies only to `Completed` and `Stopped`. Another stop keeps its class.

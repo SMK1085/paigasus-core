@@ -244,7 +244,25 @@ async fn active_agent_count(txn: &DatabaseTransaction, inbox: &InboxId) -> Resul
     u32::try_from(row.try_get::<i64>("", "n").map_err(store_err)?).map_err(store_err)
 }
 
-async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr> {
+/// Cancel the active expiry timers of the deferred calls `deferral_ids` of `inbox`, in the
+/// transaction of the caller (spec §6.12, C35). It returns the number of cancelled timers. A timer
+/// that fired or that a cancel ended before stays as it is. The partial index
+/// `timer_deferral_active` serves the statement.
+pub(crate) async fn cancel_deferral_timers_in(txn: &DatabaseTransaction, inbox: uuid::Uuid, deferral_ids: &[String]) -> Result<u64, DbErr> {
+    if deferral_ids.is_empty() {
+        return Ok(0);
+    }
+    let done = txn
+        .execute_raw(stmt(
+            "UPDATE timer SET status = 'cancelled', updated_at = now() \
+             WHERE inbox_id = $1 AND deferral_id = ANY($2) AND status = 'active'",
+            vec![inbox.into(), deferral_ids.to_vec().into()],
+        ))
+        .await?;
+    Ok(done.rows_affected())
+}
+
+pub(crate) async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr> {
     let (cron, tz, slot, second): (Option<String>, Option<String>, Option<String>, Option<bool>) = match t.kind() {
         TimerKind::FollowUp => (None, None, None, None),
         TimerKind::Schedule { schedule, next_slot } => (
@@ -267,10 +285,11 @@ async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr>
         t.note().as_str().into(),
         t.scheduled_at().as_second().into(),
         t.next_fire_at().as_second().into(),
+        t.deferral_id().map(|d| d.as_str().to_string()).into(),
     ];
     txn.execute_raw(stmt(
-        "INSERT INTO timer (id, inbox_id, kind, origin, status, thread_id, cron, tz, next_slot, next_slot_second, note, scheduled_at, next_fire_at, created_at) \
-         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8::timestamp, $9, $10, to_timestamp($11::bigint), to_timestamp($12::bigint), statement_timestamp())",
+        "INSERT INTO timer (id, inbox_id, kind, origin, status, thread_id, cron, tz, next_slot, next_slot_second, note, scheduled_at, next_fire_at, deferral_id, created_at) \
+         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8::timestamp, $9, $10, to_timestamp($11::bigint), to_timestamp($12::bigint), $13, statement_timestamp())",
         values,
     ))
     .await?;

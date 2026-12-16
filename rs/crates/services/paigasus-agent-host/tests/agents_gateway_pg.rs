@@ -74,6 +74,7 @@ fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
             ingress: None,
             agents: Some(admin),
             delivery: None,
+            approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())),
         },
         None,

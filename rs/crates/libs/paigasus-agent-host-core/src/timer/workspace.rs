@@ -339,6 +339,7 @@ impl TimerWorkspace {
             status: TimerStatus::Active,
             scheduled_at: due,
             next_fire_at: due,
+            deferral_id: None,
         }));
         Ok(FollowUpSet { id, due, beyond_thread_ttl })
     }
@@ -395,6 +396,7 @@ impl TimerWorkspace {
             status: TimerStatus::Active,
             scheduled_at: first_at,
             next_fire_at: first_at,
+            deferral_id: None,
         }));
         Ok(ScheduleSet { id, schedule, next })
     }
@@ -522,6 +524,7 @@ mod tests {
             status,
             scheduled_at: start() + SignedDuration::from_secs(3600 * (n as i64 + 1)),
             next_fire_at: start() + SignedDuration::from_secs(3600 * (n as i64 + 1)),
+            deferral_id: None,
         });
         rig.store.seed(TimerView {
             timer,

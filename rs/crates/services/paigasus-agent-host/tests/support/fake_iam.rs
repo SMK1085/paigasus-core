@@ -3,7 +3,8 @@
 //! A fake IAM gRPC server for the tests that need a real gRPC link (the latency test). It serves
 //! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. It also serves
 //! `GetCompiledAgentPolicies` with the default agent set (SMA-793), because every tool call of
-//! the real binary loads that set. A test can set another answer with `set_agent_set`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
+//! the real binary loads that set. A test can set another answer with `set_agent_set`. It serves
+//! `Introspect` for the OIDC users that a test adds with `add_oidc_user`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ pub struct FakeIam {
     agent_policy_loads: AtomicUsize,
     /// The answer of `CheckAgentPrincipal`: `(in_org, active)`.
     standing: std::sync::Mutex<(bool, bool)>,
+    /// The principal kind of `CheckAgentPrincipal` for a member of the org.
+    principal_kind: std::sync::Mutex<pb::PrincipalKind>,
     /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
     principal_checks: std::sync::Mutex<Vec<(String, String)>>,
     /// The action of each `IsAuthorized` request, in arrival order.
@@ -59,6 +62,8 @@ pub struct FakeIam {
     self_query_principals: std::sync::Mutex<Vec<String>>,
     /// The actions that the self-query refuses.
     denied_actions: std::sync::Mutex<Vec<String>>,
+    /// Whether `CheckAgentPrincipal` fails with `unavailable`.
+    principal_check_fails: std::sync::atomic::AtomicBool,
     /// Whether `GetCompiledAgentPolicies` fails.
     policy_read_fails: std::sync::atomic::AtomicBool,
     /// The answer of `GetCompiledAgentPolicies`. `None`: the default agent set at version 1.
@@ -69,6 +74,10 @@ pub struct FakeIam {
     who_am_i_email: std::sync::Mutex<String>,
     /// The `authorization` metadata of each `WhoAmI` request, in arrival order.
     who_am_i_credentials: std::sync::Mutex<Vec<String>>,
+    /// The OIDC users that `Introspect` knows: token to `(principal, member orgs)`.
+    oidc_users: std::sync::Mutex<std::collections::HashMap<String, (Uuid, Vec<Uuid>)>>,
+    /// Whether both introspect RPCs fail with `unavailable`.
+    introspection_fails: std::sync::atomic::AtomicBool,
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -82,16 +91,31 @@ impl FakeIam {
             authorizations: AtomicUsize::new(0),
             agent_policy_loads: AtomicUsize::new(0),
             standing: std::sync::Mutex::new((true, true)),
+            principal_kind: std::sync::Mutex::new(pb::PrincipalKind::User),
             principal_checks: std::sync::Mutex::default(),
             actions: std::sync::Mutex::default(),
             self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
+            principal_check_fails: std::sync::atomic::AtomicBool::new(false),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
             agent_set: std::sync::Mutex::new(None),
             gateway_key_org: std::sync::Mutex::new(HOST_ORG),
             who_am_i_email: std::sync::Mutex::default(),
             who_am_i_credentials: std::sync::Mutex::default(),
+            oidc_users: std::sync::Mutex::default(),
+            introspection_fails: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Add an active OIDC user: `Introspect` answers `token` with `principal` and a membership of
+    /// each org of `orgs`.
+    pub fn add_oidc_user(&self, token: &str, principal: Uuid, orgs: &[Uuid]) {
+        self.oidc_users.lock().expect("the OIDC user lock").insert(token.to_owned(), (principal, orgs.to_vec()));
+    }
+
+    /// Make `Introspect` and `IntrospectApiKey` fail with `unavailable`: an IAM outage.
+    pub fn fail_introspection(&self) {
+        self.introspection_fails.store(true, Ordering::SeqCst);
     }
 
     /// Scope every gateway key to `org` (CodeRabbit T7: the boot refuses a gateway key of another
@@ -125,6 +149,12 @@ impl FakeIam {
         *self.standing.lock().expect("the standing lock") = (in_org, active);
     }
 
+    /// Set the principal kind of `CheckAgentPrincipal`. The default is `User`. Like IAM, the fake
+    /// answers `Unspecified` when the principal is not in the org.
+    pub fn set_principal_kind(&self, kind: pb::PrincipalKind) {
+        *self.principal_kind.lock().expect("the principal kind lock") = kind;
+    }
+
     /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
     pub fn principal_checks(&self) -> Vec<(String, String)> {
         self.principal_checks.lock().expect("the principal check lock").clone()
@@ -143,6 +173,11 @@ impl FakeIam {
     /// Make the self-query refuse `action`.
     pub fn deny_action(&self, action: &str) {
         self.denied_actions.lock().expect("the denied action lock").push(action.to_owned());
+    }
+
+    /// Make `CheckAgentPrincipal` fail with `unavailable`. The request is still recorded.
+    pub fn fail_principal_checks(&self) {
+        self.principal_check_fails.store(true, Ordering::SeqCst);
     }
 
     /// Make `GetCompiledAgentPolicies` fail.
@@ -173,12 +208,36 @@ struct Svc(Arc<FakeIam>);
 
 #[tonic::async_trait]
 impl AuthnService for Svc {
-    async fn introspect(&self, _request: Request<IntrospectRequest>) -> Result<Response<IntrospectResponse>, Status> {
-        Err(Status::unimplemented("the fake IAM does not serve Introspect"))
+    /// The OIDC users of `add_oidc_user`. Every other token is `unauthenticated`.
+    async fn introspect(&self, request: Request<IntrospectRequest>) -> Result<Response<IntrospectResponse>, Status> {
+        if self.0.introspection_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the introspection"));
+        }
+        let token = request.into_inner().token;
+        let Some((principal, orgs)) = self.0.oidc_users.lock().expect("the OIDC user lock").get(&token).cloned() else {
+            return Err(Status::unauthenticated("unknown token"));
+        };
+        let principal_prn = format!("prn:pgs:iam:::principal/{principal}");
+        Ok(Response::new(IntrospectResponse {
+            principal_prn: principal_prn.clone(),
+            status: "active".to_owned(),
+            memberships: orgs
+                .iter()
+                .map(|org| pb::Membership {
+                    principal_prn: principal_prn.clone(),
+                    node_prn: format!("prn:pgs:iam:::organization/{org}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }))
     }
 
     async fn introspect_api_key(&self, request: Request<IntrospectApiKeyRequest>) -> Result<Response<IntrospectApiKeyResponse>, Status> {
         self.0.introspections.fetch_add(1, Ordering::SeqCst);
+        if self.0.introspection_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the introspection"));
+        }
         let token = request.into_inner().token;
         if token == HOST_KEY {
             return Ok(Response::new(IntrospectApiKeyResponse {
@@ -221,16 +280,28 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
-    /// The answer is the standing that the test set (default: an active member of every org). The
-    /// request is recorded.
+    /// The answer is the standing and the kind that the test set (default: an active user that is
+    /// a member of every org). The request is recorded.
     async fn check_agent_principal(
         &self,
         request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
     ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
         let request = request.into_inner();
         self.0.principal_checks.lock().expect("the principal check lock").push((request.principal_prn, request.org_prn));
+        if self.0.principal_check_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the principal check"));
+        }
         let (in_org, active) = *self.0.standing.lock().expect("the standing lock");
-        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse { in_org, active }))
+        let kind = if in_org {
+            *self.0.principal_kind.lock().expect("the principal kind lock")
+        } else {
+            pb::PrincipalKind::Unspecified
+        };
+        Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse {
+            in_org,
+            active,
+            principal_kind: kind.into(),
+        }))
     }
 
     async fn check_principal_bind(

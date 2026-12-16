@@ -124,6 +124,9 @@ MANIFEST = (
      "every_agent_host_http_code_is_in_the_registry", "not_found() and ApiError::parts()"),
     ("rs/crates/services/paigasus-agent-host/src/adapters/http/agents/error.rs", "emits",
      "every_agent_api_code_is_in_the_registry", "AgentApiError::parts() — the agent API (SMA-852)"),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/http/approvals.rs", "emits",
+     "every_approval_reply_code_is_in_the_registry",
+     "reply_parts() — the reply endpoint of deferred tool calls; the gRPC ApprovalService reuses it"),
     ("rs/crates/services/paigasus-iam/src/adapters/http/system_retirement.rs", "emits",
      "every_system_retirement_code_is_declared_in_the_canonical_registry", "the two 409 refusals"),
     ("rs/crates/libs/paigasus-iam-core/src/tool_policy/check.rs", "emits",
@@ -171,6 +174,9 @@ MANIFEST = (
      "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
      "control-socket code, not an API error code; it collides with the registry's reason by "
      "spelling only."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
+     "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
+     "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.

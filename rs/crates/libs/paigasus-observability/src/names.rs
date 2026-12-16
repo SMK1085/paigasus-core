@@ -224,7 +224,7 @@ pub const AGENT_HOST_TIMER_FIRE_LAG_SECONDS: &str = "agent_host_timer_fire_lag_s
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
 // Agent host worker run loop (SMA-790 spec §6.14).
-/// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
+/// Runs that ended. Label: `class` (`completed`, `stopped`, `deferred`, `waiting`, `skipped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
 pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";
@@ -297,8 +297,27 @@ pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead
 /// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
 pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
 // Agent host outbox (SMA-792). No label holds an org, a principal, a target or a message text.
-/// Outbox messages that a committed run wrote. No label.
+/// Outbox messages that a committed run wrote. Label: `kind` (`message` or `approval_request`).
 pub const AGENT_HOST_OUTBOX_MESSAGES_TOTAL: &str = "agent_host_outbox_messages_total";
+// Agent host deferred tool call approvals. No label holds a token, an org, a principal, a tool
+// name or an argument.
+/// Deferred tool calls that a run commit wrote as approval requests. No label.
+pub const AGENT_HOST_APPROVAL_REQUESTS_TOTAL: &str = "agent_host_approval_requests_total";
+/// Replies to approval requests. Label: `result` (`recorded`, `repeated`, `closed`, `expired`,
+/// `forbidden` or `not_found`). Primed at 0 for each result.
+pub const AGENT_HOST_APPROVAL_REPLIES_TOTAL: &str = "agent_host_approval_replies_total";
+/// Approval rows that reached `resolved`, counted once each after the commit that resolved them.
+/// Label: `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused` or
+/// `abandoned`). Primed at 0 for each outcome.
+pub const AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL: &str = "agent_host_approval_resolutions_total";
+/// The time in seconds from `created_at` to `decided_at` of an approval that a person decided
+/// (approve or deny). No label.
+pub const AGENT_HOST_APPROVAL_WAIT_SECONDS: &str = "agent_host_approval_wait_seconds";
+/// Approval rows in the state `open`. The outbox housekeeping pass sets it. No label.
+pub const AGENT_HOST_APPROVALS_OPEN: &str = "agent_host_approvals_open";
+/// The age in seconds of the oldest approval row in the state `open`, by the database clock. It
+/// is 0 when no row is open. The outbox housekeeping pass sets it. No label.
+pub const AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS: &str = "agent_host_approval_oldest_open_seconds";
 /// Outbox messages that a committed run wrote with no delivery, because the principal has no
 /// enabled channel. No label.
 pub const AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL: &str = "agent_host_outbox_undeliverable_total";
@@ -329,7 +348,9 @@ pub const AGENT_HOST_RUN_REPORTS_TOTAL: &str = "agent_host_run_reports_total";
 // argument.
 /// Final decisions of agent tool calls. Labels: `decision` (`allow`, `deny`, `defer`), `tier`
 /// (`read_only`, `internal_write`, `external_write`, `destructive`, or `none` for a tool that the
-/// agent does not have).
+/// agent does not have). `defer` also counts the re-check of a call that a person approved: that
+/// call runs, and its decision record is `allow` with the basis `APPROVAL`. So `defer` is not the
+/// number of approval requests; `agent_host_approval_requests_total` counts them.
 pub const AGENT_HOST_TOOL_DECISIONS_TOTAL: &str = "agent_host_tool_decisions_total";
 /// The time of one tool-call decision, from the start of the check to the end of the record
 /// write, in seconds. A histogram. No label.
@@ -775,6 +796,12 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
     AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
     AGENT_HOST_RUN_REPORTS_TOTAL,
+    AGENT_HOST_APPROVAL_REQUESTS_TOTAL,
+    AGENT_HOST_APPROVAL_REPLIES_TOTAL,
+    AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL,
+    AGENT_HOST_APPROVAL_WAIT_SECONDS,
+    AGENT_HOST_APPROVALS_OPEN,
+    AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS,
     AGENT_HOST_TOOL_DECISIONS_TOTAL,
     AGENT_HOST_TOOL_DECISION_SECONDS,
     AGENT_HOST_TOOL_DECISION_RECORD_FAILURES_TOTAL,
@@ -925,6 +952,20 @@ mod tests {
             AGENT_HOST_OUTBOX_DELIVERY_LATENCY_SECONDS,
             AGENT_HOST_OUTBOX_LAST_DEAD_TIMESTAMP_SECONDS,
             AGENT_HOST_RUN_REPORTS_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_approval_families_are_registered() {
+        for name in [
+            AGENT_HOST_APPROVAL_REQUESTS_TOTAL,
+            AGENT_HOST_APPROVAL_REPLIES_TOTAL,
+            AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL,
+            AGENT_HOST_APPROVAL_WAIT_SECONDS,
+            AGENT_HOST_APPROVALS_OPEN,
+            AGENT_HOST_APPROVAL_OLDEST_OPEN_SECONDS,
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }

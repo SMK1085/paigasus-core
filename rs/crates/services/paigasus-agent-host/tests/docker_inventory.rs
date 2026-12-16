@@ -17,6 +17,12 @@ const NON_DOCKER: &[&str] = &[
     "agents_grpc",
     // The REST routes run in process with an in-memory registry and a stub IAM.
     "agents_http",
+    // The approval routes run in process with an in-memory approval store and a fake gRPC IAM
+    // on a loopback port.
+    "approvals_http",
+    // The approval gRPC service runs on a loopback port with an in-memory approval store and a
+    // fake gRPC IAM.
+    "approvals_grpc",
     // The ingress routes run in process with a fake inbox store and a stub IAM.
     "ingress_http",
     // The screen contract test runs a fake gateway on a loopback port.
