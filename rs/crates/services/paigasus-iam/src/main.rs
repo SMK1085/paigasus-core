@@ -728,11 +728,11 @@ async fn boot_deferred(
         });
     }
 
-    // SMA-937: gRPC health follows the database. The ping pool opens no connection, so a
+    // SMA-937: gRPC health follows the database. The ping opens no connection here, so a
     // database outage cannot fail this step. It is built before `install` reports SERVING, so
     // that no fallible step follows the install.
     let db_ping = if config.health.db_monitor_enabled {
-        Some(PgDatabasePing::connect_lazy(config.database_url.as_str(), config.health.db_ping_timeout()).await?)
+        Some(PgDatabasePing::connect_lazy(config.database_url.as_str())?)
     } else {
         None
     };

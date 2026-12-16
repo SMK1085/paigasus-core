@@ -882,7 +882,7 @@ impl Default for MigrationConfig {
 }
 
 /// `[health]` (SMA-937). The gRPC health service of IAM follows the database: a monitor pings
-/// the database through its own pool and reports `NOT_SERVING` after `db_failure_threshold`
+/// the database on its own connection and reports `NOT_SERVING` after `db_failure_threshold`
 /// failed pings in sequence. Every field has a default, so a partial table, or a single
 /// `IAM_HEALTH__*` env var, is valid. The `DpopConfig` pattern.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
