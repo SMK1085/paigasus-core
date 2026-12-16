@@ -16,6 +16,7 @@ const { approvalPath } = await import('../../lib/agents');
 const T = `v1.${'A'.repeat(43)}.${'b-_'.repeat(14)}c`;
 const HASH = 'ab'.repeat(32);
 const DECIDED_AT = '2026-12-15T09:00:00Z';
+const EXPIRES_AT_MS = Date.parse('2026-12-18T10:00:00Z');
 
 let env: IntegrationEnv;
 let agents: FakeAgents;
@@ -57,7 +58,7 @@ function approval(decision: ApprovalDecisionKind, over: Record<string, unknown> 
       displayArgs: '{}',
       displayArgsTruncated: false,
       argsHash: HASH,
-      expiresAt: seconds(Date.now() + 3_600_000),
+      expiresAt: seconds(EXPIRES_AT_MS),
       state: ApprovalState.DECIDED,
       decision,
       decidedAt: seconds(Date.parse(DECIDED_AT)),
