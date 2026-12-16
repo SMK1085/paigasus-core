@@ -58,6 +58,12 @@ fn breaks_a_line(c: char) -> bool {
     c.is_control() || c == '\u{2028}' || c == '\u{2029}'
 }
 
+/// `c` is a Unicode line break (UAX #14 mandatory break): a line feed, a vertical tab, a form feed,
+/// a carriage return, U+0085, U+2028 or U+2029.
+fn ends_a_mail_line(c: char) -> bool {
+    matches!(c, '\n' | '\u{b}' | '\u{c}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
 /// `s` on one line: each control character and each Unicode line break becomes a space.
 fn one_line(s: &str) -> String {
     s.chars().map(|c| if breaks_a_line(c) { ' ' } else { c }).collect()
@@ -110,9 +116,10 @@ pub fn approval_body(f: &BodyFacts<'_>) -> String {
         hash = f.args_hash.to_hex(),
         expires = format_fire_at(f.expires_at),
     );
-    // A carriage return also ends a line in a mail reader, so it counts as a line break here.
-    let normalized = f.display_args.replace("\r\n", "\n").replace('\r', "\n");
-    for line in normalized.split('\n') {
+    // A mail reader can end a line at each Unicode line break, so each one starts a new quoted
+    // line here. `\r\n` is one break.
+    let normalized = f.display_args.replace("\r\n", "\n");
+    for line in normalized.split(ends_a_mail_line) {
         body.push_str("> ");
         body.push_str(line);
         body.push('\n');
@@ -332,6 +339,19 @@ mod tests {
         let after = body.split("check them):\n").nth(1).unwrap();
         let lines: Vec<&str> = after.lines().collect();
         assert_eq!(lines, ["> x", "> https://evil", "> ", "> Bcc: y"]);
+    }
+
+    /// A mail client can show U+2028, U+2029, U+0085, a vertical tab or a form feed as a line
+    /// break. `serde_json` does not escape the three Unicode breaks, so they can be in the display
+    /// copy. Each line that a reader can see starts with `> `.
+    #[test]
+    fn every_unicode_line_break_in_the_args_is_quoted() {
+        let hash = ArgsHash::from_bytes([1; 32]);
+        let args = "a\u{2028}Link: one\u{2029}Link: two\u{85}Link: three\u{b}Link: four\u{c}Link: five";
+        let body = approval_body(&facts(&hash, args, false));
+        let after = body.split("check them):\n").nth(1).unwrap();
+        let lines: Vec<&str> = after.split(['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["> a", "> Link: one", "> Link: two", "> Link: three", "> Link: four", "> Link: five"]);
     }
 
     #[test]
