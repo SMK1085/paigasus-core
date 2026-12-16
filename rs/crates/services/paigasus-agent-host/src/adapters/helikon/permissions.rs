@@ -345,8 +345,8 @@ mod tests {
     use paigasus_agent_host_core::memory::{MemoryCaps, MemoryWorkspace};
     use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
     use paigasus_agent_host_core::permission::{
-        APPROVAL_NEEDED, AgentPolicySource, Basis, CHECK_FAILED, DecisionRecorder, Detection, PolicyLoadError, RecordError, ScreenCallError, ScreenRecord, ScreenResult, TOOL_NOT_AVAILABLE,
-        ToolCallRecord, ToolCallScreen, code,
+        APPROVAL_NEEDED, AgentPolicySource, Basis, CHECK_FAILED, DecisionRecorder, Detection, PolicyLoadError, RecordError, ScreenCallError, ScreenRecord, ScreenResult, ToolCallRecord,
+        ToolCallScreen, code,
     };
     use paigasus_helikon::core::{AgentInput, ContentPart, Item, LlmAgent, MemorySession, PermissionMode, RunConfig, Runner, SessionEvent, Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
     use paigasus_helikon::runtime_tokio::TokioRunner;
@@ -506,8 +506,11 @@ mod tests {
         assert_eq!(seen, vec![(6, "the deferring message".to_owned()), (7, "do it".to_owned())]);
     }
 
-    /// Helikon pin (spec §5.5, C1): the context has mode `Default` and the policy, and every tool
-    /// call reaches the policy, also a call to a name that the agent does not have.
+    /// Helikon pin (spec §5.5, C1): the context has mode `Default` and the policy, and every call
+    /// to a tool that the agent has reaches the policy. Since paigasus-helikon-core 0.9.4 (SMA-903),
+    /// a call to a name that the agent does not have skips the permission check: the policy makes
+    /// no record, and the model gets `unknown tool: <name>`. A name that helikon knows but the tier
+    /// map refuses still gets the policy's `ToolUnavailable` Deny (`flush_pg.rs`).
     #[tokio::test]
     async fn the_runner_context_reaches_the_policy_for_every_call() {
         let recorder = Arc::new(MemoryRecorder::new());
@@ -531,12 +534,11 @@ mod tests {
         let (agent, tools) = scripted_agent(vec![vec![call("c1", "memory", view())], vec![call("c2", "nope", json!({}))]]);
         let (events, _) = run(&agent, tools, policy).await;
         let records = recorder.records();
-        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Allow, Basis::Policy));
-        assert_eq!((records[1].decision, records[1].basis), (FinalDecision::Deny, Basis::ToolUnavailable));
         let texts = results(&events);
         assert_eq!(texts.len(), 2, "{events:?}");
-        assert_eq!(texts[1], format!("permission denied: {TOOL_NOT_AVAILABLE}"));
+        assert_eq!(texts[1], "unknown tool: nope");
     }
 
     #[test]
