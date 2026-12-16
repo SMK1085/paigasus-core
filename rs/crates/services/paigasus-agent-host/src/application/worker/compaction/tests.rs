@@ -231,6 +231,7 @@ fn rig(parts: Parts) -> Rig {
         resolved.definition.tool_names = vec![MEMORY_TOOL_NAME.to_owned()];
     }
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: leases.clone(),
         claims: Arc::new(FakeClaims::new(vec![claim()])),
@@ -246,6 +247,7 @@ fn rig(parts: Parts) -> Rig {
         capabilities: Arc::new(FakeCapabilities(Some(LIMITS))),
         compacted_row,
         principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
+        resolutions: Arc::new(crate::application::worker::test_fakes::FakeResolutions::default()),
     };
     Rig {
         leases,

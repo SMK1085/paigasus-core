@@ -1,9 +1,5 @@
 {
-  "deniedMcpServers": [
-    {
-      "serverName": "claude-in-chrome"
-    }
-  ],
+  "deniedMcpServers": [],
   "enabledPlugins": {
     "microsoft-docs@claude-plugins-official": false
   },

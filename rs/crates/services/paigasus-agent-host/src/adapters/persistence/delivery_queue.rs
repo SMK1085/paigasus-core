@@ -92,6 +92,7 @@ use paigasus_agent_host_core::ports::{RepositoryError, TzResolver};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
+use super::pending_calls::open_stats;
 use super::time::{from_micros, parse_time, to_micros};
 
 /// The most candidate heads that one claim reads.
@@ -174,7 +175,7 @@ const HOLD_SQL: &str = "UPDATE outbox_delivery SET held = true WHERE id IN (SELE
 /// The columns of one claimed item (`row_to_item`), from `d` (the delivery), `m`, `i` and `a`.
 macro_rules! item_columns {
     () => {
-        "d.id, d.seq, d.digest_id, d.message_id, m.kind, m.org_id, m.inbox_id, m.thread_id, m.run_id, m.subject, m.body, \
+        "d.id, d.seq, d.digest_id, d.message_id, m.kind, m.org_id, m.inbox_id, m.thread_id, m.run_id, m.subject, m.body, m.payload::text AS payload, \
          a.id AS agent_id, a.name AS agent_name, (EXTRACT(EPOCH FROM m.created_at) * 1000000)::bigint AS created_us"
     };
 }
@@ -645,8 +646,15 @@ fn row_to_item(row: &QueryResult) -> Result<ClaimedItem, RepositoryError> {
         run: RunId::new(org, row.try_get("", "run_id").map_err(store)?),
         subject: row.try_get("", "subject").map_err(store)?,
         body: row.try_get("", "body").map_err(store)?,
+        payload: payload_value(&row.try_get::<String>("", "payload").map_err(store)?)?,
         created_at: from_micros(row.try_get("", "created_us").map_err(store)?).map_err(store)?,
     })
+}
+
+/// The `payload` column as JSON. The column is `jsonb`, so its text always parses. The error
+/// text holds only the position of the fault, never the payload, which can hold a token.
+fn payload_value(text: &str) -> Result<serde_json::Value, RepositoryError> {
+    serde_json::from_str(text).map_err(|e| RepositoryError::Store(format!("the payload of an outbox message is not JSON: line {}, column {}", e.line(), e.column())))
 }
 
 /// A count from a non-negative `i32` column, for `backoff` and the rate limit.
@@ -791,6 +799,9 @@ impl DeliveryQueue for PgDeliveryQueue {
             .try_get::<i64>("", "n")
             .map_err(store)?;
         let dead = u64::try_from(dead).map_err(store)?;
+        // The approval stats come before the swap below: an error in this read must keep the
+        // claim-time counts for the next pass.
+        let (approvals_open, approvals_oldest_open_secs) = open_stats(&self.db).await.map_err(store)?;
         // Read the claim-time counts last, so that an error above keeps them for the next pass.
         let expired_by_kind = expired_counts
             .into_iter()
@@ -803,6 +814,8 @@ impl DeliveryQueue for PgDeliveryQueue {
             oldest_pending_secs,
             dead,
             expired_by_kind,
+            approvals_open,
+            approvals_oldest_open_secs,
         })
     }
 }

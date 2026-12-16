@@ -1,21 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The `AgentRunner` port (spec §6.5, §6.7). It lives in the service and not in the core, because
-//! `RunSpec` holds a tokio `Mutex` and a cancellation token. Every other type in it is a core type:
-//! the Helikon adapter converts from the Helikon types.
+//! `RunSpec` holds a tokio `Mutex` and a cancellation token. `RunSpec` also holds two service
+//! types of the deferred tool calls: the deferral gate (`RunDeferGate`) and the invoke log of a
+//! resume (`InvokeLog`). Most other types in it are core types: the Helikon adapter converts from
+//! the Helikon types.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::deferral::plan::{ResumeResolution, SessionFacts};
+use paigasus_agent_host_core::ids::{DeferralId, InboxId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
-use paigasus_agent_host_core::run::{RunUsage, SessionRow};
+use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunUsage, SessionRow};
+use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+use super::resolution::{ResolutionRequest, ResolutionStep};
+use crate::adapters::approvals::gate::RunDeferGate;
+use crate::adapters::helikon::resume::InvokeLog;
 
 /// The user turn of a run (spec §6.4): one user message with up to two text parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,13 +89,28 @@ pub struct RunSpec {
     /// `Completed` or `Deterministic`.
     pub cancel: CancellationToken,
     pub limits: RunLimits,
+    /// The deferral gate of the run, with the inputs that the worker read at the run start
+    /// (spec §6.3). [`RunDeferGate::none`] when the run cannot defer.
+    pub defer: Arc<RunDeferGate>,
+    /// The resolutions of a resuming run (spec §6.11). `None` for a run that does not resume.
+    pub resume: Option<RunResume>,
+}
+
+/// The resume part of a run: the resolution of each row of the deferred turn, and the log of
+/// the real invokes of its tools (C54).
+#[derive(Debug, Clone)]
+pub struct RunResume {
+    /// One resolution for each row of the deferred turn, in id order.
+    pub resolutions: Vec<(DeferralId, ResumeResolution)>,
+    /// The tools of the run record each real invoke here.
+    pub log: Arc<InvokeLog>,
 }
 
 /// How a run ended, in the classes of spec §6.7. The worker checks the lease and the shutdown
 /// token after EVERY end, because only it knows them, and a cancel can give any end: a lost
 /// lease makes the run Discarded (no write), then a cancelled shutdown token makes it Shutdown.
 /// Only when neither holds does the end decide the class, and `Cancelled` is then Transient.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunEnd {
     Completed {
         output: String,
@@ -93,6 +119,13 @@ pub enum RunEnd {
     Stopped {
         output: String,
         reason: String,
+        usage: RunUsage,
+    },
+    /// The run stopped on tool calls that wait for a human approval. `calls` are the Helikon calls
+    /// of the run result: the redacted copies. The raw arguments are only in the session rows.
+    Deferred {
+        output: String,
+        calls: Vec<PendingToolCall>,
         usage: RunUsage,
     },
     Deterministic {
@@ -225,4 +258,54 @@ pub enum SummaryEnd {
 #[async_trait]
 pub trait Summarizer: Send + Sync {
     async fn summarize(&self, spec: SummarySpec) -> SummaryEnd;
+}
+
+/// The store facts of the deferral preconditions at the start of a run (spec §6.3, C53).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ApprovalFacts {
+    /// The approval requests of the inbox in the state `open`.
+    pub open: u32,
+    /// The `(tool, args_hash)` pairs of the rows of the thread that resolved with the outcome
+    /// `outcome_unknown`.
+    pub unknown_pairs: BTreeSet<(String, ArgsHash)>,
+}
+
+/// Read the store facts of the deferral preconditions.
+#[async_trait]
+pub trait ApprovalFactsSource: Send + Sync {
+    /// The facts of `inbox` and `thread`. An error makes the run transient: no call defers
+    /// without the facts.
+    async fn read(&self, inbox: &InboxId, thread: ThreadId) -> Result<ApprovalFacts, String>;
+}
+
+/// The worker side of `[approvals]`: the limit and the source of the store facts. `None` in
+/// `WorkerPorts` means that `[approvals]` is not configured.
+#[derive(Clone)]
+pub struct RunApprovals {
+    /// `approvals.max_open_per_inbox`.
+    pub max_open_per_inbox: u32,
+    pub facts: Arc<dyn ApprovalFactsSource>,
+}
+
+/// The resolution step of a deferred thread (spec §6.11 steps 0 to 10).
+#[async_trait]
+pub trait ResolutionStore: Send + Sync {
+    /// Step 0, before the transaction and with no lock: the open deferrals of the stored session
+    /// of `thread` and the hash of the stored args of each `ToolDeferred` event (C46). `None` when
+    /// the thread has no open deferral: the session is then not read. An error makes the run
+    /// transient.
+    async fn session_facts(&self, inbox: &InboxId, thread: ThreadId) -> Result<Option<SessionFacts>, String>;
+
+    /// Steps 1 to 10 in one fenced transaction: lock the lease, lock the live rows, read the
+    /// database clock once, plan, apply each change with a guarded update and commit through
+    /// `commit_or_poison` (C57). Any error leaves the rows as they were, or as the commit left
+    /// them when its outcome is unknown. The caller then drops the claim and starts no run.
+    async fn resolve(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError>;
+
+    /// Undo the marker of step 8 when the run does not start: a shutdown came after the marker
+    /// commit and before the run start. In one fenced transaction, each row of `thread` that `run`
+    /// marked `executing` goes back to `decided`. No tool ran, so the next claim marks the row and
+    /// runs the call. It returns the number of rows. On an error the marker stays, and the next
+    /// claim resolves the row as `outcome_unknown`.
+    async fn release_markers(&self, h: &mut LeaseHandle, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError>;
 }

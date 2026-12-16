@@ -43,6 +43,7 @@ impl InMemoryTimerRepository {
                 status,
                 scheduled_at: v.timer.scheduled_at(),
                 next_fire_at: v.timer.next_fire_at(),
+                deferral_id: v.timer.deferral_id().cloned(),
             };
             v.timer = super::Timer::new(parts);
         }

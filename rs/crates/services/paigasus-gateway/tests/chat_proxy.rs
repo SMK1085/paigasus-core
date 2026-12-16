@@ -35,7 +35,7 @@ use tonic::Status;
 use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::openai::OpenAiClient;
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_logging::test_support::capture_logs_at;
@@ -96,6 +96,9 @@ impl FakeIam {
 
 #[async_trait::async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         match self.introspect {
             Introspect::Active => Ok(active_response()),
@@ -659,6 +662,9 @@ struct DpopIam {
 
 #[async_trait::async_trait]
 impl Iam for DpopIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         panic!("D15: the DPoP scheme skips the API-key leg")
     }

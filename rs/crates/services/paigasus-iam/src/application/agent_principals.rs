@@ -55,10 +55,17 @@ use uuid::Uuid;
 pub struct AgentPrincipalStanding {
     pub in_org: bool,
     pub active: bool,
+    /// The stored kind of the principal. It is `None` whenever `in_org` is false, so the answer
+    /// does not tell the caller the kind of a principal of another org.
+    pub kind: Option<PrincipalKind>,
 }
 
 impl AgentPrincipalStanding {
-    const MISSING: Self = Self { in_org: false, active: false };
+    const MISSING: Self = Self {
+        in_org: false,
+        active: false,
+        kind: None,
+    };
 }
 
 /// The principal checks of an agent run. See the module docs.
@@ -171,7 +178,11 @@ impl AgentPrincipalService {
             // tell the caller which principals exist in other orgs (Task 6 fix round 1).
             return Ok(AgentPrincipalStanding::MISSING);
         }
-        Ok(AgentPrincipalStanding { in_org, active })
+        Ok(AgentPrincipalStanding {
+            in_org,
+            active,
+            kind: Some(stored.kind),
+        })
     }
 
     /// A membership row or a node-scoped role grant at `org` or under it.

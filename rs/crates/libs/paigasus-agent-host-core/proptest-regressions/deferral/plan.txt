@@ -1,0 +1,16 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 86e2202643bf7f87f2fff02f312814a7729a6ee4c75ed19ea359b48694d8857b # shrinks to rows = [LiveRow { id: PendingCallId(00000000-0000-0000-0000-000000000064), deferral_id: DeferralId("d0"), tool: "send", args_hash: ArgsHash([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), status: CallStatus { state: Open, decision: None, outcome: None }, expires_at: 1970-01-12T13:46:40Z, executing_run: None }], mut batch = [], kind = 0, pick = 0, now = 0
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 138bbe96974cadce924e8b95399bd725b414f7d528fa4c0b3532bab626c5a049 # shrinks to rows = [LiveRow { id: PendingCallId(00000000-0000-0000-0000-000000000064), deferral_id: DeferralId("d0"), tool: "send", args_hash: ArgsHash([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), status: CallStatus { state: Open, decision: None, outcome: None }, expires_at: 1970-01-12T13:46:40Z, executing_run: None }], batch = [], kind = 0, pick = 0, now = 0
+cc 320513b1d15776003ebc08487d002ea7a8630d59a76d6850ed40e1f8a6f4a2f9 # shrinks to rows = [LiveRow { id: PendingCallId(00000000-0000-0000-0000-000000000064), deferral_id: DeferralId("d0"), tool: "send", args_hash: ArgsHash([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), status: CallStatus { state: Open, decision: None, outcome: None }, expires_at: 1970-01-12T13:46:40Z, executing_run: None }], mut batch = [], kind = 0, pick = 0, now = -1
+cc 5096cdaacb07e67c5e5d80202a47cb876549c7412196408b3ef8764145d2c179 # shrinks to rows = [LiveRow { id: PendingCallId(00000000-0000-0000-0000-000000000064), deferral_id: DeferralId("d0"), tool: "send", args_hash: ArgsHash([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), status: CallStatus { state: Open, decision: None, outcome: None }, expires_at: 1970-01-12T13:46:40Z, executing_run: None }, LiveRow { id: PendingCallId(00000000-0000-0000-0000-000000000065), deferral_id: DeferralId("d1"), tool: "send", args_hash: ArgsHash([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]), status: CallStatus { state: Open, decision: None, outcome: None }, expires_at: 1970-01-12T13:46:44Z, executing_run: None }], batch = [], kind = 4, pick = 0, now = 0

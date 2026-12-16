@@ -10,6 +10,16 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-15
+
+### Fixed
+
+- The organization switcher no longer lists an archived organization (SMA-941, #641).
+
+### Changed
+
+- Next.js is now 16.5.0 (#592).
+
 ## [0.4.0] - 2026-12-04
 
 ### Added

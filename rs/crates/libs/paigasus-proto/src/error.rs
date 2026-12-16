@@ -300,6 +300,10 @@ mod tests {
         "invalid-credential-field",
         "credential-changed",
         "vault-unavailable",
+        "approval-not-found",
+        "approval-forbidden",
+        "approval-expired",
+        "approval-closed",
     ];
 
     #[test]
@@ -311,7 +315,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 126, "the registry should hold 126 reasons");
+        assert_eq!(actual.len(), 130, "the registry should hold 130 reasons");
     }
 
     #[test]

@@ -142,6 +142,7 @@ mod tests {
             status: TimerStatus::Active,
             scheduled_at: "2026-06-01T02:00:00Z".parse().unwrap(),
             next_fire_at: "2026-06-01T02:00:00Z".parse().unwrap(),
+            deferral_id: None,
         })
     }
 

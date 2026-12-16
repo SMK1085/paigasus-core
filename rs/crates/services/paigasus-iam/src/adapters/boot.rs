@@ -43,6 +43,7 @@ use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 use tower::{Layer, ServiceExt};
 
+use crate::adapters::db_health::{DbHealth, HealthStatusSink};
 use crate::adapters::grpc::convert;
 use crate::adapters::http::AppState;
 
@@ -86,6 +87,27 @@ impl Serving {
     }
 }
 
+/// The only handle that can change gRPC health after the boot (SMA-937 D7). It has no public
+/// constructor: [`BootSlot::install`] returns it. It sets the service `""` and the gauge
+/// `iam_grpc_health_serving` together.
+#[derive(Clone)]
+pub struct HealthHandle {
+    reporter: HealthReporter,
+}
+
+#[async_trait::async_trait]
+impl HealthStatusSink for HealthHandle {
+    async fn set(&self, status: DbHealth) {
+        let (wire, gauge) = match status {
+            DbHealth::Serving => (ServingStatus::Serving, 1.0),
+            DbHealth::NotServing => (ServingStatus::NotServing, 0.0),
+        };
+        // The gauge goes first: a reader that sees the new status also sees the new gauge.
+        metrics::gauge!(paigasus_observability::names::IAM_GRPC_HEALTH_SERVING).set(gauge);
+        self.reporter.set_service_status("", wire).await;
+    }
+}
+
 /// The slot itself, plus the gRPC health reporter it flips.
 ///
 /// Cheap to clone: an `Arc` and tonic-health's own `Arc`-backed handle.
@@ -103,7 +125,8 @@ impl BootSlot {
         }
     }
 
-    /// The ONLY way to become ready.
+    /// Fills the slot and raises the gRPC health the first time. After that, only the returned
+    /// [`HealthHandle`] can change the health (SMA-937 D7).
     ///
     /// `async` and reporter-owning deliberately: `HealthReporter::set_service_status` is
     /// `async`, so leaving the flip to a second call from `main.rs` would reintroduce exactly the
@@ -112,11 +135,19 @@ impl BootSlot {
     /// would notice.
     ///
     /// Ordered slot-first: a request arriving between the two sees a working service whose health
-    /// has not yet flipped, which is safe. The reverse is not.
-    pub async fn install(&self, serving: Serving) -> Result<(), AlreadyInstalled> {
+    /// has not yet flipped, which is safe. The reverse is not. The handle sets the gauge to `1`
+    /// with the status.
+    pub async fn install(&self, serving: Serving) -> Result<HealthHandle, AlreadyInstalled> {
         self.serving.set(serving).map_err(|_| AlreadyInstalled)?;
-        self.reporter.set_service_status("", ServingStatus::Serving).await;
-        Ok(())
+        let handle = self.health_handle();
+        handle.set(DbHealth::Serving).await;
+        Ok(handle)
+    }
+
+    /// Private on purpose: `BootSlot` must not hand out the reporter (SMA-937 D7). `install`
+    /// builds the handle through this.
+    fn health_handle(&self) -> HealthHandle {
+        HealthHandle { reporter: self.reporter.clone() }
     }
 
     pub(crate) fn get(&self) -> Option<&Serving> {
@@ -228,7 +259,8 @@ async fn migrating_response(_req: axum::extract::Request) -> Result<axum::respon
 }
 
 /// The gRPC routes bound BEFORE the migration: the health service (reporting whatever
-/// `slot`'s reporter says — `NOT_SERVING` until [`BootSlot::install`] flips it) plus a catch-all
+/// `slot`'s reporter says — `NOT_SERVING` until [`BootSlot::install`] flips it, then whatever
+/// the [`HealthHandle`] sets; the gateway reads this health since SMA-937) plus a catch-all
 /// that answers a well-formed `UNAVAILABLE` while the slot is empty and delegates to the real,
 /// `AuthLayer`-wrapped routes afterwards.
 ///
@@ -273,9 +305,9 @@ async fn deferred_grpc_fallback(State(slot): State<BootSlot>, req: axum::extract
         // details") — carrying the SAME registered `MIGRATING` reason the HTTP fallback puts in
         // its error envelope, so the two transports report one machine-readable picture of the
         // same condition rather than an HTTP client getting a decodable code and a gRPC client
-        // getting nothing. `Code::Unavailable` is non-negotiable: every version of
-        // `paigasus-gateway`'s readiness probe (`readyz` in `gateway/src/adapters/http/mod.rs`)
-        // classifies it as NOT ready, but version 0.4.0 and before read `Unimplemented` as ready.
+        // getting nothing. `Code::Unavailable` is non-negotiable: the gateway reads gRPC health
+        // now (SMA-937), and `Unavailable` stays NOT ready. Version 0.4.0 and before read
+        // `Unimplemented` as ready.
         // The probe does not read the `ErrorDetails` of an `Unavailable`, so attaching them cannot
         // change which arm the gateway takes.
         None => {
@@ -338,5 +370,67 @@ mod tests {
             ["code", "message"].into_iter().collect::<std::collections::BTreeSet<_>>(),
             "the error object's key set must match every other IAM error body"
         );
+    }
+
+    /// Serves `boot_grpc_routes` on a loopback port and returns a health client for it.
+    async fn health_client(
+        slot: BootSlot,
+        health: tonic_health::pb::health_server::HealthServer<impl tonic_health::pb::health_server::Health>,
+    ) -> tonic_health::pb::health_client::HealthClient<tonic::transport::Channel> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+        let routes = boot_grpc_routes(slot, health);
+        tokio::spawn(async move {
+            tonic::transport::Server::builder().add_routes(routes).serve_with_incoming(incoming).await.unwrap();
+        });
+        let channel = tonic::transport::Endpoint::new(format!("http://{addr}")).unwrap().connect().await.unwrap();
+        tonic_health::pb::health_client::HealthClient::new(channel)
+    }
+
+    async fn check(client: &mut tonic_health::pb::health_client::HealthClient<tonic::transport::Channel>) -> i32 {
+        client.check(tonic_health::pb::HealthCheckRequest { service: String::new() }).await.unwrap().into_inner().status
+    }
+
+    #[tokio::test]
+    async fn the_handle_drives_the_health_service_of_the_boot_routes() {
+        use tonic_health::pb::health_check_response::ServingStatus as Wire;
+
+        let (reporter, health) = crate::adapters::grpc::health_service().await;
+        let slot = BootSlot::new(reporter);
+        let mut client = health_client(slot.clone(), health).await;
+        let handle = slot.health_handle();
+        handle.set(DbHealth::NotServing).await;
+        assert_eq!(check(&mut client).await, Wire::NotServing as i32);
+        handle.set(DbHealth::Serving).await;
+        assert_eq!(check(&mut client).await, Wire::Serving as i32);
+    }
+
+    #[test]
+    fn the_handle_sets_the_gauge() {
+        use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (status, expected) in [(DbHealth::NotServing, 0.0), (DbHealth::Serving, 1.0)] {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            metrics::with_local_recorder(&recorder, || {
+                rt.block_on(async {
+                    let (reporter, _health) = crate::adapters::grpc::health_service().await;
+                    BootSlot::new(reporter).health_handle().set(status).await;
+                });
+            });
+            let value = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .find(|(key, _, _, _)| key.key().name() == paigasus_observability::names::IAM_GRPC_HEALTH_SERVING)
+                .map(|(_, _, _, value)| value)
+                .expect("the gauge must be set");
+            match value {
+                DebugValue::Gauge(g) => assert_eq!(g.into_inner(), expected),
+                other => panic!("the health gauge must be a gauge, got {other:?}"),
+            }
+        }
     }
 }

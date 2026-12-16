@@ -152,6 +152,8 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
     let before = rig.fake.requests().len();
     let workspace = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(rig.db.clone())), fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
+        defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
+        resume: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: definition(policy),
         run: support::permissions::any_run(),

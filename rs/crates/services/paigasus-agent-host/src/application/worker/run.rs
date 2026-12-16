@@ -6,8 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::deferral::ResolutionOutcome;
+use paigasus_agent_host_core::deferral::classify::EventClass;
+use paigasus_agent_host_core::deferral::plan::{ResumeResolution, executed_or_refused};
 use paigasus_agent_host_core::fault::FaultStage;
-use paigasus_agent_host_core::ids::InboxId;
+use paigasus_agent_host_core::ids::{EventId, InboxId};
 use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::ClaimError;
 use paigasus_agent_host_core::lease::LeaseHandle;
@@ -19,7 +22,7 @@ use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::ports::{AgentResolver, ClaimRepository, EventScreen, FaultPoint, IdSource, LeaseRepository, MemoryStore, PrincipalCheck, RunCapabilities, RunCommitter, SessionReader};
 use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
-use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
+use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, ResolvedCall, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
 use paigasus_observability::names;
 use paigasus_telemetry::{add_event, link_traceparent, prepare_trace_ids, set_error_status, set_trace_ids};
@@ -30,8 +33,12 @@ use tracing::Instrument as _;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
+use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, UserTurn};
+use super::resolution::{ResolutionRequest, ResolutionStep, ResumeCall, classify};
+use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
+use crate::adapters::helikon::resume::InvokeLog;
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -82,11 +89,21 @@ pub struct WorkerPorts {
     pub principals: Arc<dyn PrincipalCheck>,
     /// The ids of the queued outbox messages.
     pub ids: Arc<dyn IdSource>,
+    /// `[approvals]`: the open limit and the store facts of the deferral preconditions. `None`
+    /// when `[approvals]` is not configured: then no new call defers (spec §6.3, C2).
+    pub approvals: Option<RunApprovals>,
+    /// The resolution step of a deferred thread at claim time (spec §6.11). Every replica has it,
+    /// also with no `[approvals]`: a thread that deferred on another replica still resolves here.
+    pub resolutions: Arc<dyn ResolutionStore>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
 /// org of the agent. It is user-facing text.
 pub const PRINCIPAL_NOT_ALLOWED: &str = "the inbox principal is not an active member of the agent's org";
+
+/// The reason of the deterministic end when the deferred tool calls of the thread do not agree
+/// with its session (spec §6.11 step 7). The step closed the thread. It is user-facing text.
+pub const THREAD_MISMATCH: &str = "the deferred tool calls do not agree with the session of the thread; the thread is closed";
 
 /// How the worker ended one lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,7 +295,7 @@ impl RunWorker {
         // runs before the memory read and before any model call. An IAM error is transient, never
         // a pass. The result is valid for this run only. The check is raced against a lost lease
         // and a shutdown, as the store reads are: an interrupted check is never a pass.
-        match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
+        let standing = match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
             Err(why) => return interrupted_run(why),
             Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Ok(Ok(standing)) if !standing.in_org || !standing.active => {
@@ -298,9 +315,36 @@ impl RunWorker {
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
             }
-            Ok(Ok(_)) => {}
-        }
+            Ok(Ok(standing)) => standing,
+        };
 
+        // The resolution step (spec §6.11, C34): classify the passed events on every claim,
+        // before anything is rendered. A trigger never goes to the model (A8); it goes `done` with
+        // the run. The step runs after the principal check, so a run of a removed principal
+        // writes no marker (§6.12).
+        let classes: Vec<EventClass> = passed.iter().map(|e| classify(e, claim.thread)).collect();
+        let (triggers, others): (Vec<_>, Vec<_>) = passed.iter().zip(&classes).partition(|(_, c)| matches!(c, EventClass::Trigger(_)));
+        let triggers: Vec<_> = triggers.into_iter().map(|(e, _)| e.id).collect();
+        let rendered: Vec<InboxEvent> = others.into_iter().map(|(e, _)| e.clone()).collect();
+        let other_ids: Vec<_> = rendered.iter().map(|e| e.id).collect();
+
+        // The reads of the run start come before the resolution step. The step can write the
+        // `executing` marker, and after the marker a failed read gives "outcome unknown" for a
+        // call that never ran (a shutdown there releases the marker, see below). Before the marker, the rows stay `decided` and the
+        // next claim resumes them. A waiting or skipped run does not use these reads.
+        //
+        // The store facts of the deferral gate (spec §6.3, C23). With no `[approvals]` the store
+        // is not read. A read error is transient, so no call defers without the facts. The step
+        // can only lower the open count (it expires overdue rows), so a count from before the
+        // step is not too low.
+        let approval_facts = match &p.approvals {
+            Some(RunApprovals { facts, .. }) => match guarded(keeper, shutdown, facts.read(inbox, claim.thread)).await {
+                Ok(Ok(facts)) => Some(facts),
+                Ok(Err(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
+                Err(why) => return interrupted_run(why),
+            },
+            None => None,
+        };
         let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
         let ws = Arc::new(Mutex::new(MemoryWorkspace::new(p.memory.clone(), scope, self.settings.caps)));
         let nonce = (p.nonce)();
@@ -309,9 +353,110 @@ impl RunWorker {
             Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Err(why) => return interrupted_run(why),
         };
-        let turn = UserTurn {
-            memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
-            events: render::events::events(&passed, &nonce),
+        // A shutdown before the step writes no marker.
+        if shutdown.is_cancelled() {
+            count_run("shutdown");
+            return Step::Shutdown;
+        }
+
+        let resume = match self.resolve_deferred(keeper, shutdown, inbox, claim, &classes, &triggers, &other_ids).await {
+            Ok(ResolutionStep::NotDeferred) => None,
+            Ok(ResolutionStep::Waited) => {
+                count_run("waiting");
+                return Step::NEXT;
+            }
+            Ok(ResolutionStep::Skipped) => {
+                count_run("skipped");
+                return Step::NEXT;
+            }
+            Ok(ResolutionStep::Close { refused }) => {
+                // F26: the step closed the thread with the cleanup. The run ends as a
+                // deterministic failure that closes the thread, and the events back off.
+                tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), refused = refused.len(), "the deferred thread does not agree with its session; the run fails and the thread is closed");
+                let memory = MemoryCommitSet::new(MemoryScope::new(agent.definition.id.clone(), agent.principal.clone()), MemoryChangeSet::new());
+                let ids = passed.iter().map(|e| e.id).collect::<Vec<_>>();
+                let class = RunClass::Deterministic {
+                    error: THREAD_MISMATCH.to_owned(),
+                    retry: self.delays(&passed, None),
+                    usage: None,
+                };
+                let closed = record(claim, ids, class, Vec::new(), (p.nonce)(), true, memory, Vec::new());
+                return match self.commit(keeper, closed).await {
+                    Committed::Yes(step) => step,
+                    Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
+                };
+            }
+            // D4: the marker of every approved call is durable before the run starts. The run
+            // resumes the thread with one resolution for each row of the deferred turn. The planner
+            // gives `Approved` only to a row that this step marked, so the fault point is reached
+            // only when the commit wrote a new marker.
+            Ok(ResolutionStep::Resume { calls }) => {
+                if calls.iter().any(|c| c.resolution == ResumeResolution::Approved) {
+                    p.faults.reach(FaultStage::AfterExecutingMarker).await;
+                }
+                Some(calls)
+            }
+            Err(Resolve::Interrupted(why)) => return interrupted_run(why),
+            Err(Resolve::Transient(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
+            // C57: any error of the step drops the claim, and no run starts. The rows are as the
+            // step found them, or as the commit left them when its outcome is unknown.
+            Err(Resolve::Drop(e)) => {
+                match e {
+                    CommitError::LeaseLost => count_run("discarded"),
+                    CommitError::OutcomeUnknown => {
+                        metrics::counter!(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL).increment(1);
+                        mark_run_failed(OUTCOME_UNKNOWN);
+                    }
+                    e => {
+                        tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the resolution step failed; the worker drops the claim");
+                        mark_run_failed("transient");
+                    }
+                }
+                return Step::Drop;
+            }
+        };
+
+        // The inputs of the deferral gate (spec §6.3, C23): the principal kind of the check above,
+        // the delivery channel of the resolver, and the store facts that the run start read.
+        // A resuming run has deferral on (C39), and its approved calls skip the preconditions
+        // once each on the re-check (C4).
+        let mut inputs = DeferInputs {
+            kind: standing.kind,
+            has_channel: agent.has_delivery_channel,
+            resuming: resume.is_some(),
+            approved: resume
+                .iter()
+                .flatten()
+                .filter(|c| c.resolution == ResumeResolution::Approved)
+                .map(|c| (c.tool.clone(), c.args_hash, c.approver_prn.clone().unwrap_or_default()))
+                .collect(),
+            ..DeferInputs::off()
+        };
+        if let (Some(RunApprovals { max_open_per_inbox, .. }), Some(facts)) = (&p.approvals, approval_facts) {
+            inputs.approvals_on = true;
+            inputs.max_open = *max_open_per_inbox;
+            inputs.open_at_start = facts.open;
+            inputs.unknown_pairs = facts.unknown_pairs;
+            // C53: a stale `executing` row of this resume is `outcome_unknown` now, but its row
+            // is resolved only at this run's commit. So the store read above does not hold its
+            // pair yet.
+            inputs.unknown_pairs.extend(
+                resume
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.outcome == ResolutionOutcome::OutcomeUnknown)
+                    .map(|c| (c.tool.clone(), c.args_hash)),
+            );
+        }
+
+        // C55: a resuming run with no rendered event sends no user message, so no memory block.
+        let turn = if resume.is_some() && rendered.is_empty() {
+            UserTurn { memory: None, events: String::new() }
+        } else {
+            UserTurn {
+                memory: (!items.is_empty()).then(|| render_run_start(&items, &nonce)),
+                events: render::events::events(&rendered, &nonce),
+            }
         };
         // Review Focus 3: the lease can be lost during the run start. No model call on a lost lease.
         if keeper.is_lost() {
@@ -323,6 +468,15 @@ impl RunWorker {
         // run first, so it cannot stop a run that has not started.
         if shutdown.is_cancelled() {
             count_run("shutdown");
+            // The marker commit does not watch the shutdown token, so a shutdown can come after
+            // it. The approved calls did not start: put their rows back to `decided`, so the next
+            // claim runs them. If this write fails, the marker stays and the next claim gives
+            // "outcome unknown".
+            if resume.iter().flatten().any(|c| c.resolution == ResumeResolution::Approved)
+                && let Err(e) = keeper.release_markers(p.resolutions.as_ref(), &claim.run, claim.lease_token, claim.thread).await
+            {
+                tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the markers of the approved calls were not released at shutdown; the next claim gives outcome unknown");
+            }
             return Step::Shutdown;
         }
 
@@ -330,6 +484,7 @@ impl RunWorker {
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
         let calls = CallCounter::default();
+        let invokes = Arc::new(InvokeLog::new());
         let outbox = Arc::new(Mutex::new(OutboxWorkspace::new(self.settings.outbox_max_messages_per_run, agent.has_delivery_channel, p.ids.clone())));
         let spec = RunSpec {
             agent: agent.definition,
@@ -343,6 +498,11 @@ impl RunWorker {
             outbox: outbox.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
+            defer: Arc::new(RunDeferGate::new(inputs)),
+            resume: resume.as_ref().map(|calls| RunResume {
+                resolutions: calls.iter().map(|c| (c.deferral_id.clone(), c.resolution)).collect(),
+                log: Arc::clone(&invokes),
+            }),
         };
         // The run token is a child of the keeper token, and a shutdown cancels it too. A select
         // keeps the same run future, so the run ends in its own way after the cancel.
@@ -383,7 +543,7 @@ impl RunWorker {
         // The usage of all model calls of the run. A `Completed` or `Stopped` end holds its own
         // total (spec D6). Every other end reads the total of the runner output.
         let usage = match &out.end {
-            RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } => Some(*usage),
+            RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } | RunEnd::Deferred { usage, .. } => Some(*usage),
             _ => out.usage,
         };
         if let Some(u) = &usage {
@@ -397,6 +557,27 @@ impl RunWorker {
             RunEnd::HostFault { error, retry_after } => return self.host_fault(keeper, claim, &passed, error, retry_after, run_started, usage).await,
             RunEnd::Completed { output, usage } => (RunClass::Completed { output: Some(output), usage }, out.session, false),
             RunEnd::Stopped { output, reason, usage } => (RunClass::Stopped { output: Some(output), reason, usage }, out.session, false),
+            // A call with no `tool_deferred` row is a defect: the run fails, and no call defers.
+            RunEnd::Deferred { output, calls, usage: total } => match deferred_calls(&calls, &out.session, &nonce) {
+                Ok(calls) => (
+                    RunClass::Deferred {
+                        output: Some(output),
+                        usage: total,
+                        calls,
+                    },
+                    out.session,
+                    false,
+                ),
+                Err(error) => (
+                    RunClass::Deterministic {
+                        error: error.to_owned(),
+                        retry: self.delays(&passed, None),
+                        usage,
+                    },
+                    Vec::new(),
+                    false,
+                ),
+            },
             RunEnd::Deterministic { error, close_thread } => (
                 RunClass::Deterministic {
                     error,
@@ -407,7 +588,10 @@ impl RunWorker {
                 close_thread,
             ),
         };
-        let full = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. });
+        let full = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
+        // A deferred thread has an open deferral, and the compaction refuses it. So only a
+        // `Completed` or `Stopped` commit leads to a compaction.
+        let compacts = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. });
         // F6: the failure commit after an unencodable full commit keeps the memory changes of the
         // agent only: no host line in `recent.md`, and no message.
         let (memory, queued, fallback) = if full {
@@ -426,12 +610,18 @@ impl RunWorker {
         } else {
             (ws.lock().await.take_changes(), Vec::new(), None)
         };
-        let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        // A full commit of a resuming run resolves every row of the deferred turn (spec §6.11).
+        // A failure commit does not: the rows stay, unless the thread closes (§6.12).
+        if full {
+            full_record.resolved = resume.iter().flatten().map(|c| resolved_call(c, &invokes)).collect();
+        }
         match self.commit(keeper, full_record).await {
             // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
-            Committed::Yes(Step::Next { .. }) if full => Step::Next { compaction: Some(Box::new(job)) },
+            Committed::Yes(Step::Next { .. }) if compacts => Step::Next { compaction: Some(Box::new(job)) },
             Committed::Yes(step) => step,
-            Committed::No(e) if e.is_unencodable() => match fallback {
+            // An unencodable text or a refusal: the failure commit keeps the memory changes.
+            Committed::No(e) if e.needs_failure_commit() => match fallback {
                 Some(memory) => {
                     let class = RunClass::Deterministic {
                         error: e.to_string(),
@@ -448,6 +638,44 @@ impl RunWorker {
             },
             Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
         }
+    }
+
+    /// Steps 0 to 10 of spec §6.11. A fresh thread has no deferral, so a batch with no trigger
+    /// on it needs no store call. Step 0 reads the session only on a deferred thread. A thread
+    /// with no open deferral and a batch with no trigger needs no transaction either.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one resolution request, and the guards of the read")]
+    async fn resolve_deferred(
+        &self,
+        keeper: &LeaseKeeper,
+        shutdown: &CancellationToken,
+        inbox: &InboxId,
+        claim: &Claim,
+        batch: &[EventClass],
+        triggers: &[EventId],
+        others: &[EventId],
+    ) -> Result<ResolutionStep, Resolve> {
+        let store = &self.ports.resolutions;
+        if claim.fresh_thread && triggers.is_empty() {
+            return Ok(ResolutionStep::NotDeferred);
+        }
+        let session = match guarded(keeper, shutdown, store.session_facts(inbox, claim.thread)).await {
+            Ok(Ok(session)) => session,
+            Ok(Err(e)) => return Err(Resolve::Transient(e)),
+            Err(why) => return Err(Resolve::Interrupted(why)),
+        };
+        if session.is_none() && triggers.is_empty() {
+            return Ok(ResolutionStep::NotDeferred);
+        }
+        let req = ResolutionRequest {
+            thread: claim.thread,
+            run: &claim.run,
+            token: claim.lease_token,
+            batch,
+            session: session.as_ref(),
+            triggers,
+            others,
+        };
+        keeper.resolve(store.as_ref(), req).await.map_err(Resolve::Drop)
     }
 
     /// Put the lines of the queued messages at the top of `/messages/recent.md` (spec §5.9). A cap
@@ -491,12 +719,14 @@ impl RunWorker {
         let class = match record.class {
             RunClass::Completed { .. } => "completed",
             RunClass::Stopped { .. } => "stopped",
+            RunClass::Deferred { .. } => "deferred",
             RunClass::Deterministic { .. } => "deterministic",
         };
-        let ends_a_row = matches!(record.class, RunClass::Completed { .. } | RunClass::Stopped { .. });
+        let ends_a_row = matches!(record.class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
         match keeper.commit(record).await {
-            Ok(_) => {
-                count_run(class);
+            Ok(committed) => {
+                // An archived agent stops a deferred run: the run row says `stopped`, so the metric does.
+                count_run(if committed.agent_archived { "stopped" } else { class });
                 if ends_a_row {
                     self.breaker.record_completed();
                 }
@@ -719,6 +949,16 @@ async fn release(keeper: LeaseKeeper, inbox: &InboxId, end: LeaseEnd) -> LeaseEn
     }
 }
 
+/// Why the resolution step stopped the run before the model call.
+enum Resolve {
+    /// A shutdown or a lost lease during the read of step 0.
+    Interrupted(Interrupted),
+    /// The read of step 0 failed. Nothing was written.
+    Transient(String),
+    /// The transaction failed. The worker drops the claim (C57).
+    Drop(CommitError),
+}
+
 /// Why the host line of `recent.md` stopped the commit.
 enum Recent {
     Interrupted(Interrupted),
@@ -747,6 +987,22 @@ fn record(
         close_thread,
         memory,
         outbox,
+        resolved: Vec::new(),
+    }
+}
+
+/// The outcome of one row of the deferred turn at the full commit of the resuming run. An
+/// approved row gets `executed` when the tool wrapper saw its invoke, else `refused` (C54).
+fn resolved_call(call: &ResumeCall, invokes: &InvokeLog) -> ResolvedCall {
+    let outcome = match call.resolution {
+        ResumeResolution::Approved => executed_or_refused(invokes.take_one(&call.tool, &call.args_hash)),
+        ResumeResolution::Denied(_) => call.outcome,
+    };
+    ResolvedCall {
+        id: call.id,
+        deferral_id: call.deferral_id.clone(),
+        expected: call.state,
+        outcome,
     }
 }
 
@@ -758,6 +1014,7 @@ mod tests {
 
     use metrics_util::debugging::DebuggingRecorder;
     use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+    use paigasus_agent_host_core::deferral::classify::EventClass;
     use paigasus_agent_host_core::fault::NoFaults;
     use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, RunId, ThreadId};
     use paigasus_agent_host_core::inbox::{EventStatus, InboxEvent};
@@ -766,23 +1023,23 @@ mod tests {
     use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, RepositoryError};
     use paigasus_agent_host_core::render;
     use paigasus_agent_host_core::retry::RetryPolicy;
-    use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunClass, RunUsage, SessionRow, ThreadGuard, UNENCODABLE_PREFIX};
+    use paigasus_agent_host_core::run::{CommitError, Committed as StoredCommit, LeaseToken, RunClass, RunUsage, SessionRow, ThreadGuard, UNENCODABLE_PREFIX};
     use paigasus_observability::names;
     use serde_json::json;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
-    use paigasus_agent_host_core::permission::PrincipalStanding;
+    use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
     use paigasus_agent_host_core::ports::PrincipalCheckError;
 
-    use super::{LeaseEnd, PRINCIPAL_NOT_ALLOWED, RunWorker, WorkerPorts, WorkerSettings};
+    use super::{LeaseEnd, PRINCIPAL_NOT_ALLOWED, RunWorker, THREAD_MISMATCH, WorkerPorts, WorkerSettings};
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits, RunOutput, SummaryEnd};
+    use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, RunApprovals, RunEnd, RunLimits, RunOutput, SummaryEnd};
     use crate::application::worker::test_fakes::{
-        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore,
-        counter, empty_tail, resolved_agent,
+        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolutions, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer,
+        TestMemoryStore, counter, empty_tail, resolved_agent,
     };
 
     const NONCE: &str = "N1";
@@ -890,6 +1147,8 @@ mod tests {
         runner: Arc<FakeRunner>,
         memory: Arc<TestMemoryStore>,
         principals: Arc<FakePrincipalCheck>,
+        sessions: Arc<FakeSessionReader>,
+        resolutions: Arc<FakeResolutions>,
         worker: RunWorker,
     }
 
@@ -906,6 +1165,12 @@ mod tests {
         /// The resolver read hangs and never returns.
         resolver_blocks: bool,
         caps: MemoryCaps,
+        /// The model limits. With limits and a last call usage, a full commit starts a compaction.
+        limits: Option<paigasus_agent_host_core::context::ModelLimits>,
+        /// `[approvals]` of the worker. `None`: not configured.
+        approvals: Option<RunApprovals>,
+        resolutions: FakeResolutions,
+        faults: Arc<dyn paigasus_agent_host_core::fault::FaultPoint>,
     }
 
     impl Default for Parts {
@@ -922,6 +1187,10 @@ mod tests {
                 max_runs_per_lease: 8,
                 resolver_blocks: false,
                 caps: MemoryCaps::default(),
+                limits: None,
+                approvals: None,
+                resolutions: FakeResolutions::default(),
+                faults: Arc::new(NoFaults),
             }
         }
     }
@@ -932,9 +1201,12 @@ mod tests {
         let runner = Arc::new(parts.runner);
         let memory = Arc::new(parts.memory);
         let principals = Arc::new(parts.principals);
+        let sessions = Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail()));
+        let resolutions = Arc::new(parts.resolutions);
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            approvals: parts.approvals,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(parts.claims)),
@@ -943,16 +1215,19 @@ mod tests {
             screen: Arc::new(parts.screen),
             runner: runner.clone(),
             memory: memory.clone(),
-            faults: Arc::new(NoFaults),
+            faults: parts.faults,
             nonce,
-            sessions: Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail())),
+            sessions: sessions.clone(),
+            resolutions: resolutions.clone(),
             summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
-            capabilities: Arc::new(FakeCapabilities(None)),
+            capabilities: Arc::new(FakeCapabilities(parts.limits)),
             compacted_row,
             principals: principals.clone(),
         };
         Rig {
             principals,
+            sessions,
+            resolutions,
             leases,
             committer,
             runner,
@@ -1216,7 +1491,11 @@ mod tests {
                 flag: HashSet::from([EventId::from_uuid(u(101))]),
                 ..FakeScreen::default()
             },
-            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: false })),
+            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            })),
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -1230,7 +1509,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_principal_outside_the_org_ends_the_run_with_no_model_call() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
         // The check names the INBOX principal and the org of the agent.
         assert_eq!(*r.principals.seen.lock().unwrap(), vec![(principal(), u(1))]);
@@ -1238,13 +1525,29 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_in_org_flag_alone_is_not_enough() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: true,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_inactive_principal_ends_the_run_with_no_model_call() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
@@ -1266,12 +1569,155 @@ mod tests {
         );
     }
 
+    /// The store facts of the deferral preconditions, or an error. It counts the reads.
+    struct FakeFacts {
+        answer: Result<ApprovalFacts, String>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalFactsSource for FakeFacts {
+        async fn read(&self, _inbox: &InboxId, _thread: ThreadId) -> Result<ApprovalFacts, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answer.clone()
+        }
+    }
+
+    fn approvals_with(answer: Result<ApprovalFacts, String>, max_open: u32) -> (RunApprovals, Arc<FakeFacts>) {
+        let facts = Arc::new(FakeFacts {
+            answer,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        (
+            RunApprovals {
+                max_open_per_inbox: max_open,
+                facts: facts.clone(),
+            },
+            facts,
+        )
+    }
+
+    /// One tool call for a gate test, with the arguments `args`.
+    fn gate_call(args: serde_json::Value) -> paigasus_agent_host_core::permission::ToolCall {
+        paigasus_agent_host_core::permission::ToolCall {
+            agent: agent(),
+            principal: principal(),
+            run: RunId::new(u(1), u(2)),
+            thread: ThreadId::from_uuid(u(3)),
+            turn: 1,
+            call_index: 0,
+            tool: "send_email".to_owned(),
+            tier: None,
+            args,
+            schema: None,
+            messages: Arc::new(paigasus_agent_host_core::permission::ScreenMessages {
+                instructions: String::new(),
+                first_user: String::new(),
+                latest_user: String::new(),
+            }),
+        }
+    }
+
+    fn deny_code(verdict: &paigasus_agent_host_core::permission::GateVerdict) -> &'static str {
+        match verdict {
+            paigasus_agent_host_core::permission::GateVerdict::Deny { code, .. } => code,
+            paigasus_agent_host_core::permission::GateVerdict::Defer { .. } => "defer",
+            paigasus_agent_host_core::permission::GateVerdict::Approved { .. } => "approved",
+        }
+    }
+
+    /// With `[approvals]`, the gate of the run holds the run-start inputs: the kind of the
+    /// principal check, the channel of the resolver, the open count and the limit.
+    #[tokio::test(start_paused = true)]
+    async fn the_run_gets_a_gate_with_the_run_start_inputs() {
+        use paigasus_agent_host_core::permission::{DeferGate, code};
+        let gate_for = |kind: PrincipalKind, channel: bool, open: u32| {
+            let (approvals, facts) = approvals_with(
+                Ok(ApprovalFacts {
+                    open,
+                    unknown_pairs: Default::default(),
+                }),
+                2,
+            );
+            let mut resolved = resolved_agent(agent(), principal());
+            resolved.has_delivery_channel = channel;
+            let r = rig(Parts {
+                principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: true, kind })),
+                resolver: Ok(resolved),
+                approvals: Some(approvals),
+                ..Parts::default()
+            });
+            (r, facts)
+        };
+        let args = serde_json::json!({"to": "a"});
+        for (kind, channel, open, want) in [
+            (PrincipalKind::User, true, 0, "defer"),
+            (PrincipalKind::ServiceAccount, true, 0, code::APPROVAL_NO_APPROVER),
+            (PrincipalKind::User, false, 0, code::APPROVAL_NO_CHANNEL),
+            (PrincipalKind::User, true, 2, code::APPROVAL_LIMIT),
+        ] {
+            let (r, facts) = gate_for(kind, channel, open);
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(facts.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let gates = r.runner.gates();
+            assert_eq!(gates.len(), 1);
+            assert!(gates[0].deferral_on());
+            assert_eq!(deny_code(&gates[0].gate(&gate_call(args.clone()))), want, "{kind:?} {channel} {open}");
+        }
+    }
+
+    /// With no `[approvals]`, the worker reads no store fact, and the gate of the run never
+    /// defers.
+    #[tokio::test(start_paused = true)]
+    async fn without_approvals_the_gate_is_off() {
+        use paigasus_agent_host_core::permission::{DeferGate, code};
+        let r = rig(Parts::default());
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let gates = r.runner.gates();
+        assert_eq!(gates.len(), 1);
+        assert!(!gates[0].deferral_on());
+        assert_eq!(deny_code(&gates[0].gate(&gate_call(serde_json::json!({})))), code::APPROVAL_NEEDED);
+    }
+
+    /// A failed read of the store facts is transient: no model call, a back-off of the events.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_facts_read_is_transient() {
+        let (approvals, facts) = approvals_with(Err("the database is down".into()), 20);
+        let r = rig(Parts {
+            approvals: Some(approvals),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(facts.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert!(r.committer.commits().is_empty());
+        let back_offs = r.committer.back_offs();
+        assert_eq!(back_offs.len(), 1);
+        assert_eq!(back_offs[0].error, "the database is down");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_check_runs_before_the_memory_read() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0);
         // With a failing memory store, a denied principal still ends deterministic, not transient.
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), true).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            true,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
@@ -1449,6 +1895,168 @@ mod tests {
         // F6: the failure commit keeps the memory changes of the run.
         assert_eq!(commits[1].memory, commits[0].memory);
         assert_eq!(commits[1].memory.changes.len(), 1);
+        assert!(r.committer.back_offs().is_empty());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
+    }
+
+    fn deferred_end(ids: &[&str]) -> RunEnd {
+        RunEnd::Deferred {
+            output: "waiting".into(),
+            calls: ids
+                .iter()
+                .map(|id| paigasus_helikon::core::PendingToolCall::new(*id, format!("call_{id}"), "send_mail", json!({"key": "[REDACTED]"}), "the prompt", vec![]))
+                .collect(),
+            usage: run_usage(),
+        }
+    }
+
+    fn tool_deferred_row(id: &str, raw: serde_json::Value) -> SessionRow {
+        let call = paigasus_helikon::core::PendingToolCall::new(id, format!("call_{id}"), "send_mail", raw, "the prompt", vec![]);
+        crate::adapters::helikon::session::to_session_row(&paigasus_helikon::core::SessionEvent::tool_deferred(&call)).expect("row")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_run_commits_its_calls_with_the_hash_of_the_raw_args() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let row = tool_deferred_row("d1", json!({"key": "secret"}));
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![row.clone()],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        let RunClass::Deferred { output, usage, calls } = &commits[0].class else {
+            panic!("expected a deferred commit, got {:?}", commits[0].class);
+        };
+        assert_eq!(output.as_deref(), Some("waiting"));
+        assert_eq!(*usage, run_usage());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args_hash, crate::adapters::approvals::hash::args_hash(&json!({"key": "secret"})));
+        assert_eq!(calls[0].redacted_args, json!({"key": "[REDACTED]"}));
+        assert_eq!(commits[0].session, vec![row]);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 1);
+    }
+
+    /// An archived agent stops a deferred run: the run row says `stopped`, so the runs counter
+    /// does too, and `deferred` stays at 0.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_run_of_an_archived_agent_counts_as_stopped() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let row = tool_deferred_row("d1", json!({}));
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![row],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            committer: FakeCommitter::with_commit_results(vec![Ok(StoredCommit {
+                run: RunId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                done: Vec::new(),
+                agent_archived: true,
+            })]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let counts = Counters::take(&recorder);
+        assert_eq!(counts.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "stopped"))), 1);
+        assert_eq!(counts.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 0);
+    }
+
+    /// A deferred thread has an open deferral, so its commit starts no compaction. A completed run
+    /// with the same limits and usage does start one: it reads the guard of the thread.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_commit_starts_no_compaction() {
+        let limits = Some(paigasus_agent_host_core::context::ModelLimits {
+            max_output_tokens: 1_000,
+            context_window_tokens: 10_000,
+        });
+        let last = Some(RunUsage {
+            input_tokens: 9_000,
+            ..RunUsage::default()
+        });
+        let output = |end, session| RunOutput {
+            end,
+            session,
+            last_call_usage: last,
+            usage: None,
+            overhead_tokens: 0,
+        };
+        let completed_rig = rig(Parts {
+            runner: FakeRunner::new(output(completed(), vec![session_row()])),
+            limits,
+            ..Parts::default()
+        });
+        assert_eq!(completed_rig.serve().await, LeaseEnd::Released);
+        assert_eq!(completed_rig.sessions.reads().0, 1, "the control: a completed run reads the guard");
+
+        let deferred_rig = rig(Parts {
+            runner: FakeRunner::new(output(deferred_end(&["d1"]), vec![tool_deferred_row("d1", json!({}))])),
+            limits,
+            ..Parts::default()
+        });
+        assert_eq!(deferred_rig.serve().await, LeaseEnd::Released);
+        assert!(matches!(deferred_rig.committer.commits()[0].class, RunClass::Deferred { .. }));
+        assert_eq!(deferred_rig.sessions.reads(), (0, 0), "no compaction after a deferred commit");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_call_with_no_tool_deferred_row_fails_the_run() {
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1", "d2"]),
+                session: vec![tool_deferred_row("d1", json!({}))],
+                last_call_usage: None,
+                usage: Some(run_usage()),
+                overhead_tokens: 0,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        let RunClass::Deterministic { error, retry, usage } = &commits[0].class else {
+            panic!("expected a deterministic commit, got {:?}", commits[0].class);
+        };
+        assert_eq!(error, super::super::deferred::NO_DEFERRED_ROW);
+        assert_eq!(retry.len(), 2);
+        assert_eq!(*usage, Some(run_usage()));
+        assert!(commits[0].session.is_empty(), "nothing defers");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_deferred_commit_becomes_a_failure_commit() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![tool_deferred_row("d1", json!({}))],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::Refused("a deferred run needs [approvals]".into()))]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 2, "{:?}", r.committer.calls());
+        let RunClass::Deterministic { error, .. } = &commits[1].class else {
+            panic!("expected a deterministic second commit, got {:?}", commits[1].class);
+        };
+        assert_eq!(error, "a deferred run needs [approvals]");
+        assert!(commits[1].session.is_empty());
         assert!(r.committer.back_offs().is_empty());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
     }
@@ -2201,7 +2809,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_denied_run_holds_the_langfuse_ids() {
         let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: true,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
         let spans = cap.spans("a");
         let run = the_run(&spans);
@@ -2364,5 +2980,246 @@ mod tests {
         drop(tracing::info_span!("agent_host.run"));
         let spans = cap.spans("a");
         assert_eq!(spans.len(), 1, "only the control span: {spans:?}");
+    }
+
+    // The resolution step (spec §6.11, C34).
+
+    use crate::application::worker::resolution::ResolutionStep;
+    use paigasus_agent_host_core::deferral::classify::{APPROVAL_SOURCE, Trigger};
+    use paigasus_agent_host_core::deferral::plan::ResumeResolution;
+    use paigasus_agent_host_core::fault::{FaultPoint, FaultStage};
+
+    /// A decision event for the deferral `d1`.
+    fn decision_event(n: u128) -> InboxEvent {
+        InboxEvent {
+            source: APPROVAL_SOURCE.into(),
+            envelope: json!({"data": {"deferralId": "d1"}}),
+            data: json!({"deferralId": "d1"}),
+            ..event(n)
+        }
+    }
+
+    /// A claim on a thread that ran before, so it can have an open deferral.
+    fn live_claim(events: Vec<InboxEvent>) -> Claim {
+        Claim {
+            fresh_thread: false,
+            ..claim(1, events)
+        }
+    }
+
+    fn resolving(events: Vec<InboxEvent>, step: Result<ResolutionStep, CommitError>) -> Rig {
+        rig(Parts {
+            claims: vec![live_claim(events)],
+            resolutions: FakeResolutions::answering(step),
+            ..Parts::default()
+        })
+    }
+
+    /// A fault point that records each stage in order.
+    #[derive(Default)]
+    struct Stages(std::sync::Mutex<Vec<FaultStage>>);
+
+    #[async_trait::async_trait]
+    impl FaultPoint for Stages {
+        async fn reach(&self, stage: FaultStage) {
+            self.0.lock().expect("stages").push(stage);
+        }
+    }
+
+    /// A8, C34: the trigger goes to the store as a trigger, never to the model, and it goes
+    /// `done` with the run.
+    #[tokio::test(start_paused = true)]
+    async fn a_trigger_is_never_rendered_and_goes_done_with_the_run() {
+        // The claim gives each event the thread of the run. The envelope of the user event names
+        // that thread, so the event supersedes.
+        let user = InboxEvent {
+            thread: Some(ThreadId::from_uuid(u(300))),
+            envelope: json!({"threadid": u(300).to_string()}),
+            ..event(2)
+        };
+        let r = resolving(vec![decision_event(1), user.clone()], Ok(ResolutionStep::NotDeferred));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let calls = r.resolutions.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].batch,
+            vec![
+                EventClass::Trigger(Trigger::Decision {
+                    deferral: Some(paigasus_agent_host_core::ids::DeferralId::parse("d1").unwrap())
+                }),
+                EventClass::Superseding
+            ]
+        );
+        assert_eq!((calls[0].triggers.clone(), calls[0].others.clone()), (vec![event(1).id], vec![event(2).id]));
+        assert!(calls[0].had_session);
+        assert_eq!(r.runner.turns()[0].events, render::events::events(&[user], NONCE));
+        assert_eq!(r.committer.commits()[0].passed, vec![event(1).id, event(2).id], "the trigger goes done with the run");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_step_makes_no_model_call() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = resolving(vec![decision_event(1)], Ok(ResolutionStep::Waited));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 0);
+        assert!(r.committer.calls().is_empty(), "the step itself ended the run");
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "waiting"))), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skipped_step_makes_no_model_call() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = resolving(vec![decision_event(1)], Ok(ResolutionStep::Skipped));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 0);
+        assert!(r.committer.calls().is_empty());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "skipped"))), 1);
+    }
+
+    /// F26: a mismatch ends the run as a deterministic failure that closes the thread, and the
+    /// events back off. No model call.
+    #[tokio::test(start_paused = true)]
+    async fn a_mismatch_ends_the_run_with_a_closing_failure() {
+        let refused = vec![paigasus_agent_host_core::ids::PendingCallId::from_uuid(u(77))];
+        let r = resolving(vec![decision_event(1), event(2)], Ok(ResolutionStep::Close { refused }));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 0);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1);
+        let RunClass::Deterministic { error, retry, .. } = &commits[0].class else {
+            panic!("a deterministic failure: {:?}", commits[0].class);
+        };
+        assert_eq!(error, THREAD_MISMATCH);
+        assert_eq!(retry.iter().map(|d| d.event).collect::<Vec<_>>(), vec![event(1).id, event(2).id], "every event backs off");
+        assert!(commits[0].close_thread);
+    }
+
+    /// C57: an error of the step drops the claim, and no run starts.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_resolution_drops_the_claim_and_starts_no_run() {
+        for e in [CommitError::OutcomeUnknown, CommitError::Store("x".into()), CommitError::LeaseLost] {
+            let r = resolving(vec![decision_event(1)], Err(e.clone()));
+            assert_eq!(r.serve().await, LeaseEnd::Dropped, "{e:?}");
+            assert_eq!(r.runner.calls(), 0, "{e:?}");
+            assert!(r.committer.calls().is_empty(), "{e:?}");
+        }
+    }
+
+    /// One row of a resume: `Approved` (the step marked it now), or denied.
+    fn resume_call(n: u128, resolution: ResumeResolution) -> crate::application::worker::resolution::ResumeCall {
+        use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCallState, ResolutionOutcome};
+        let approved = resolution == ResumeResolution::Approved;
+        crate::application::worker::resolution::ResumeCall {
+            id: paigasus_agent_host_core::ids::PendingCallId::from_uuid(u(n)),
+            deferral_id: paigasus_agent_host_core::ids::DeferralId::parse(&format!("d{n}")).expect("deferral id"),
+            tool: "send_mail".to_owned(),
+            args_hash: ArgsHash::from_bytes([1; 32]),
+            approver_prn: approved.then(|| "prn:test".to_owned()),
+            state: if approved { PendingToolCallState::Executing } else { PendingToolCallState::Expired },
+            resolution,
+            outcome: if approved { ResolutionOutcome::Executed } else { ResolutionOutcome::Expired },
+        }
+    }
+
+    /// D4: the worker reaches the marker fault point after the marker commit and before the run.
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_reaches_the_marker_fault_point_before_the_run() {
+        let stages = Arc::new(Stages::default());
+        let r = rig(Parts {
+            claims: vec![live_claim(vec![decision_event(1)])],
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Approved)],
+            })),
+            faults: stages.clone(),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let seen = stages.0.lock().expect("stages").clone();
+        assert_eq!(seen.first(), Some(&FaultStage::AfterExecutingMarker), "{seen:?}");
+        assert!(seen.contains(&FaultStage::AfterRun), "{seen:?}");
+    }
+
+    /// A resume with no approved call writes no marker, so the worker does not reach the marker
+    /// fault point. A crash test at that point would otherwise stop before the boundary it tests.
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_with_no_approved_call_skips_the_marker_fault_point() {
+        let stages = Arc::new(Stages::default());
+        let r = rig(Parts {
+            claims: vec![live_claim(vec![decision_event(1)])],
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Denied(paigasus_agent_host_core::deferral::plan::APPROVAL_EXPIRED))],
+            })),
+            faults: stages.clone(),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let seen = stages.0.lock().expect("stages").clone();
+        assert!(!seen.contains(&FaultStage::AfterExecutingMarker), "{seen:?}");
+        assert!(seen.contains(&FaultStage::AfterRun), "{seen:?}");
+    }
+
+    /// A fault point that starts a shutdown when the worker reaches `stage`.
+    struct ShutdownAt {
+        stage: FaultStage,
+        shutdown: CancellationToken,
+    }
+
+    #[async_trait::async_trait]
+    impl FaultPoint for ShutdownAt {
+        async fn reach(&self, stage: FaultStage) {
+            if stage == self.stage {
+                self.shutdown.cancel();
+            }
+        }
+    }
+
+    /// A shutdown that comes after the marker commit starts no run. The approved calls did not
+    /// start, so the worker puts their rows back to `decided`: the next claim runs them, and they
+    /// do not end as "outcome unknown".
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_after_the_marker_releases_the_markers() {
+        let shutdown = CancellationToken::new();
+        let claim = live_claim(vec![decision_event(1)]);
+        let run = claim.run.clone();
+        let r = rig(Parts {
+            claims: vec![claim],
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Approved)],
+            })),
+            faults: Arc::new(ShutdownAt {
+                stage: FaultStage::AfterExecutingMarker,
+                shutdown: shutdown.clone(),
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
+        assert_eq!(r.runner.calls(), 0, "no run starts during the shutdown");
+        assert_eq!(r.resolutions.released(), vec![run], "the markers of the run go back");
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
+    }
+
+    /// A fresh thread has no deferral: with no trigger, no session read and no transaction.
+    #[tokio::test(start_paused = true)]
+    async fn a_fresh_thread_with_no_trigger_needs_no_resolution() {
+        let r = rig(Parts::default());
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.resolutions.facts_reads(), 0);
+        assert!(r.resolutions.calls().is_empty());
+        assert_eq!(r.runner.calls(), 1);
+    }
+
+    /// A thread with no open deferral and no trigger needs no transaction.
+    #[tokio::test(start_paused = true)]
+    async fn a_thread_with_no_deferral_and_no_trigger_needs_no_transaction() {
+        let r = rig(Parts {
+            claims: vec![live_claim(vec![event(1)])],
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.resolutions.facts_reads(), 1);
+        assert!(r.resolutions.calls().is_empty());
+        assert_eq!(r.runner.calls(), 1);
     }
 }

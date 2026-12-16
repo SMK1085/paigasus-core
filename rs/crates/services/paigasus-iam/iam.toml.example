@@ -307,3 +307,12 @@
 #                                # a port with the tenancy/authn/authz HTTP API. unset (default)
 #                                # merges /metrics onto http_addr instead. MUST differ from
 #                                # http_addr (rejected by IamConfig::validate).
+
+# --- Health (SMA-937: the gRPC health service follows the database) ---
+
+# [health]
+# db_monitor_enabled = true     # default shown; false is the emergency switch: no monitor runs,
+#                                # and IAM then reports SERVING after the boot for good
+# db_ping_interval_ms = 5000    # time between two pings; 1000 to 60000
+# db_ping_timeout_ms = 2000     # time bound of one ping; 100 to 10000, and less than the interval
+# db_failure_threshold = 3      # failed pings in sequence that make the state NOT_SERVING; 1 to 100

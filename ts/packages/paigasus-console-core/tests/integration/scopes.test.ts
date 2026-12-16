@@ -7,6 +7,7 @@
 import { Code } from '@connectrpc/connect';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { organizationPrn, ROOT_PRN, projectPrn, teamPrn } from '../../src/prn-tenancy';
 import { SCOPE_CAP, cedarCapabilityOf, loadMyScopes } from '../../src/scopes';
@@ -58,6 +59,8 @@ function ports() {
   return { tenancy, authz };
 }
 
+const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
+
 /** GetOrganization, GetTeam and GetProject from one name table. An unknown PRN is NotFound. */
 function tenancyTable(names: Readonly<Record<string, string>>): FakeIamHandlers {
   const name = (prn: string): string => {
@@ -66,9 +69,9 @@ function tenancyTable(names: Readonly<Record<string, string>>): FakeIamHandlers 
     return value;
   };
   return {
-    'tenancy.getOrganization': (req: { prn: string }) => ({ organization: { prn: req.prn, slug: 'slug', name: name(req.prn) } }),
-    'tenancy.getTeam': (req: { prn: string }) => ({ team: { prn: req.prn, orgPrn: ORG_A, slug: 'slug', name: name(req.prn) } }),
-    'tenancy.getProject': (req: { prn: string }) => ({ project: { prn: req.prn, teamPrn: TEAM_B1, orgPrn: ORG_B, slug: 'slug', name: name(req.prn) } }),
+    'tenancy.getOrganization': (req: { prn: string }) => ({ organization: { prn: req.prn, slug: 'slug', name: name(req.prn), ...ACTIVE } }),
+    'tenancy.getTeam': (req: { prn: string }) => ({ team: { prn: req.prn, orgPrn: ORG_A, slug: 'slug', name: name(req.prn), ...ACTIVE } }),
+    'tenancy.getProject': (req: { prn: string }) => ({ project: { prn: req.prn, teamPrn: TEAM_B1, orgPrn: ORG_B, slug: 'slug', name: name(req.prn), ...ACTIVE } }),
   };
 }
 
@@ -91,8 +94,8 @@ describe('loadMyScopes', () => {
       grantsListed: false,
       hiddenCount: 0,
       entries: [
-        { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', denied: false },
-        { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', denied: false },
+        { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', lifecycle: ACTIVE, denied: false },
+        { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', lifecycle: ACTIVE, denied: false },
       ],
     });
     expect(calls('authz.listRoleGrants')).toHaveLength(0);
@@ -106,8 +109,8 @@ describe('loadMyScopes', () => {
 
     expect(result.grantsListed).toBe(true);
     expect(result.entries).toEqual([
-      { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', denied: false },
-      { kind: 'project', prn: PROJECT_B1, orgId: IDS.orgB, teamId: IDS.teamB1, projectId: IDS.projectB1, label: 'Models', denied: false },
+      { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', lifecycle: ACTIVE, denied: false },
+      { kind: 'project', prn: PROJECT_B1, orgId: IDS.orgB, teamId: IDS.teamB1, projectId: IDS.projectB1, label: 'Models', lifecycle: ACTIVE, denied: false },
     ]);
     const [listed] = calls('authz.listRoleGrants');
     expect(listed?.request).toMatchObject({ principalPrn: IDS.principalPrn, limit: 200, offset: 0n });
@@ -124,7 +127,25 @@ describe('loadMyScopes', () => {
 
     expect(calls('authz.listRoleGrants')).toHaveLength(0);
     expect(result.grantsListed).toBe(false);
-    expect(result.entries).toEqual([{ kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', denied: false }]);
+    expect(result.entries).toEqual([{ kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: 'Acme', lifecycle: ACTIVE, denied: false }]);
+  });
+
+  it('keeps an archived node in the list and carries both statuses', async () => {
+    const archived = { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED };
+    const archivedParent = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED };
+    iam.setHandlers({
+      'tenancy.getOrganization': (req: { prn: string }) => ({ organization: { prn: req.prn, slug: 'slug', name: 'Acme', ...archived } }),
+      'tenancy.getTeam': (req: { prn: string }) => ({ team: { prn: req.prn, orgPrn: ORG_A, slug: 'slug', name: 'Platform', ...archivedParent } }),
+      'tenancy.getProject': (req: { prn: string }) => ({ project: { prn: req.prn, teamPrn: TEAM_B1, orgPrn: ORG_B, slug: 'slug', name: 'Models', ...archivedParent } }),
+    });
+
+    const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A, TEAM_A1, PROJECT_B1), cedarCapability: false });
+
+    expect(result.entries.map((entry) => [entry.kind, entry.lifecycle])).toEqual([
+      ['organization', archived],
+      ['team', archivedParent],
+      ['project', archivedParent],
+    ]);
   });
 
   it('gives a team-only scope a direct entry and never asks for its organization', async () => {
@@ -133,7 +154,7 @@ describe('loadMyScopes', () => {
 
     const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
 
-    expect(result.entries).toEqual([{ kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', denied: false }]);
+    expect(result.entries).toEqual([{ kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', lifecycle: ACTIVE, denied: false }]);
     expect(calls('tenancy.getOrganization')).toHaveLength(0);
     expect(calls('tenancy.getTeam')).toHaveLength(1);
   });
@@ -144,7 +165,7 @@ describe('loadMyScopes', () => {
 
     const result = await loadMyScopes({ ...ports(), principal: principal(), cedarCapability: true });
 
-    expect(result.entries).toEqual([{ kind: 'project', prn: PROJECT_B1, orgId: IDS.orgB, teamId: IDS.teamB1, projectId: IDS.projectB1, label: 'Models', denied: false }]);
+    expect(result.entries).toEqual([{ kind: 'project', prn: PROJECT_B1, orgId: IDS.orgB, teamId: IDS.teamB1, projectId: IDS.projectB1, label: 'Models', lifecycle: ACTIVE, denied: false }]);
     expect(calls('tenancy.getProject')).toHaveLength(1);
   });
 
@@ -178,8 +199,8 @@ describe('loadMyScopes', () => {
     const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A, TEAM_A1), cedarCapability: false });
 
     expect(result.entries).toEqual([
-      { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: null, denied: true },
-      { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', denied: false },
+      { kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: null, lifecycle: null, denied: true },
+      { kind: 'team', prn: TEAM_A1, orgId: IDS.orgA, teamId: IDS.teamA1, label: 'Platform', lifecycle: ACTIVE, denied: false },
     ]);
   });
 
@@ -188,7 +209,7 @@ describe('loadMyScopes', () => {
 
     const result = await loadMyScopes({ ...ports(), principal: principal(ORG_A), cedarCapability: false });
 
-    expect(result.entries).toEqual([{ kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: null, denied: false }]);
+    expect(result.entries).toEqual([{ kind: 'organization', prn: ORG_A, orgId: IDS.orgA, label: null, lifecycle: null, denied: false }]);
   });
 
   it('shows at most SCOPE_CAP scopes, asks IAM about those only, and counts the rest', async () => {

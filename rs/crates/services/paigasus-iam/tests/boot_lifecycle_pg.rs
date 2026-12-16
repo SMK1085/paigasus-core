@@ -36,7 +36,7 @@ use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
 struct Child {
     child: std::process::Child,
     /// BOTH the child's stdout AND stderr, drained on background threads into one buffer and
-    /// capped at 16KiB — surfaced in panic messages below. `Stdio::piped()` with nobody reading
+    /// capped at 512KiB (the migration's SQL logs alone fill 16KiB, which hid the SMA-937 lines) — surfaced in panic messages below. `Stdio::piped()` with nobody reading
     /// it is a real deadlock risk (a full OS pipe buffer blocks the child's next write, which
     /// during the migration wait would silently hang the very boot sequence this test is
     /// timing), not merely a missed diagnostic — draining it is load-bearing, the capture is the
@@ -201,7 +201,7 @@ fn spawn_iam_with(db_url: &str, http_port: u16, grpc_port: u16, extra_env: &[(&s
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(reader).lines().map_while(Result::ok) {
                     let mut buf = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if buf.len() < 16 * 1024 {
+                    if buf.len() < 512 * 1024 {
                         buf.push_str(&format!("[{name}] {line}\n"));
                     }
                 }
@@ -302,6 +302,13 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
         "AC 2: gRPC health must report NOT_SERVING while migrating — not merely avoid UNAVAILABLE"
     );
 
+    // SMA-937: the gauge follows the same state as the service "": 0 before the migration.
+    assert_eq!(
+        sample_value(&metrics, "iam_grpc_health_serving"),
+        Some("0"),
+        "SMA-937: the gRPC health gauge is 0 while migrating; /metrics:\n{metrics}"
+    );
+
     let err = tenancy_client
         .create_organization(CreateOrganizationRequest {
             slug: "sma-571-migrating".to_string(),
@@ -339,6 +346,12 @@ async fn a_lock_blocked_replica_is_bound_and_reports_migrating() {
         .expect("gRPC health check once installed")
         .into_inner();
     assert_eq!(resp.status, ServingStatus::Serving as i32, "gRPC health must flip to SERVING once the boot slot is installed");
+    let (_, metrics) = http_status(http_port, "/metrics").await.expect("metrics once installed");
+    assert_eq!(
+        sample_value(&metrics, "iam_grpc_health_serving"),
+        Some("1"),
+        "SMA-937: the gRPC health gauge is 1 once installed; /metrics:\n{metrics}"
+    );
 
     let err = tenancy_client
         .create_organization(CreateOrganizationRequest {
@@ -496,4 +509,122 @@ async fn sigterm_during_the_deferred_phase_exits_promptly() {
         !log.contains("drain timed out"),
         "a clean SIGTERM-during-boot exit must not need the drain's timeout budget at all; stderr:\n{log}"
     );
+}
+
+/// Polls `check("")` every 200 ms until the status is `want` or the budget ends.
+async fn wait_for_health(client: &mut HealthClient<tonic::transport::Channel>, want: ServingStatus, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        if let Ok(resp) = client.check(HealthCheckRequest { service: String::new() }).await
+            && resp.into_inner().status == want as i32
+        {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+const FAST_PING_ENV: [(&str, &str); 3] = [
+    ("IAM_HEALTH__DB_PING_INTERVAL_MS", "1000"),
+    ("IAM_HEALTH__DB_PING_TIMEOUT_MS", "500"),
+    ("IAM_HEALTH__DB_FAILURE_THRESHOLD", "2"),
+];
+
+async fn gauge(http_port: u16) -> Option<String> {
+    let (_, metrics) = http_status(http_port, "/metrics").await?;
+    sample_value(&metrics, "iam_grpc_health_serving").map(str::to_owned)
+}
+
+/// SMA-937: a database outage sets the gRPC health `NOT_SERVING`. A recovery sets it `SERVING`.
+/// The container is paused, not stopped, so the mapped port stays the same.
+#[tokio::test]
+async fn a_database_outage_sets_grpc_health_not_serving_and_recovery_sets_serving() {
+    let Some((node, _pinned)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot lifecycle test: Docker unavailable");
+        return;
+    };
+    let url = support::connection_url(&node).await;
+    let (http_port, grpc_port) = (free_port(), free_port());
+    let child = spawn_iam_with(&url, http_port, grpc_port, &FAST_PING_ENV);
+    wait_for_healthz(http_port, &child).await;
+    let mut client = HealthClient::new(connect_grpc(grpc_port).await);
+
+    assert!(
+        wait_for_health(&mut client, ServingStatus::Serving, Duration::from_secs(60)).await,
+        "health must be SERVING after the boot; log:\n{}",
+        child.tail()
+    );
+
+    node.pause().await.expect("pause the database");
+    assert!(
+        wait_for_health(&mut client, ServingStatus::NotServing, Duration::from_secs(20)).await,
+        "health must be NOT_SERVING after the database stops answering; log:\n{}",
+        child.tail()
+    );
+    assert_eq!(gauge(http_port).await.as_deref(), Some("0"), "the gauge is 0 during the outage");
+
+    node.unpause().await.expect("unpause the database");
+    assert!(
+        wait_for_health(&mut client, ServingStatus::Serving, Duration::from_secs(20)).await,
+        "health must be SERVING again after the database answers; log:\n{}",
+        child.tail()
+    );
+    assert_eq!(gauge(http_port).await.as_deref(), Some("1"), "the gauge is 1 after the recovery");
+
+    // The monitor logs the recovery after it sets the status, and the pipe reader adds a delay.
+    let transitions = |log: &str| log.contains("gRPC health is NOT_SERVING") && log.contains("gRPC health is SERVING again");
+    for _ in 0..25 {
+        if transitions(&child.tail()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let log = child.tail();
+    assert!(log.contains("gRPC health is NOT_SERVING"), "the transition to NOT_SERVING must be logged; log:\n{log}");
+    assert!(log.contains("gRPC health is SERVING again"), "the recovery must be logged; log:\n{log}");
+    assert!(!log.contains("postgres://"), "no log line may carry the database URL; log:\n{log}");
+}
+
+/// SMA-937: with `health.db_monitor_enabled = false` the gRPC health ignores the database.
+#[tokio::test]
+async fn the_switch_off_keeps_grpc_health_serving_through_an_outage() {
+    let Some((node, _pinned)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot lifecycle test: Docker unavailable");
+        return;
+    };
+    let url = support::connection_url(&node).await;
+    let (http_port, grpc_port) = (free_port(), free_port());
+    let mut env = FAST_PING_ENV.to_vec();
+    env.push(("IAM_HEALTH__DB_MONITOR_ENABLED", "false"));
+    let child = spawn_iam_with(&url, http_port, grpc_port, &env);
+    wait_for_healthz(http_port, &child).await;
+    let mut client = HealthClient::new(connect_grpc(grpc_port).await);
+
+    assert!(
+        wait_for_health(&mut client, ServingStatus::Serving, Duration::from_secs(60)).await,
+        "health must be SERVING after the boot; log:\n{}",
+        child.tail()
+    );
+    // The warning follows the install by a few microseconds, and the pipe reader adds a delay.
+    for _ in 0..25 {
+        if child.tail().contains("health.db_monitor_enabled = false") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(
+        child.tail().contains("health.db_monitor_enabled = false"),
+        "the switch-off warning must be logged; log:\n{}",
+        child.tail()
+    );
+
+    node.pause().await.expect("pause the database");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let status = client.check(HealthCheckRequest { service: String::new() }).await.expect("health check").into_inner().status;
+    assert_eq!(status, ServingStatus::Serving as i32, "health must stay SERVING with the monitor off; log:\n{}", child.tail());
+    assert_eq!(gauge(http_port).await.as_deref(), Some("1"), "the gauge stays 1 with the monitor off");
+    node.unpause().await.expect("unpause the database");
 }

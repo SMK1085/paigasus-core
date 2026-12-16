@@ -95,10 +95,12 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
     let db = &rig.db;
     let models = Arc::new(rig.models.clone());
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,
         committer: committer(db),
+        resolutions: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), support::permissions::test_policy())),

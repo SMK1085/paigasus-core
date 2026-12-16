@@ -29,9 +29,9 @@ const SCOPES: IamResult<MyScopes> = {
   ok: true,
   value: {
     entries: [
-      { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG}`, orgId: ORG, label: 'Acme', denied: false },
-      { kind: 'team', prn: `prn:pgs:iam::${ORG}:team/${TEAM}`, orgId: ORG, teamId: TEAM, label: 'Platform Team', denied: false },
-      { kind: 'project', prn: `prn:pgs:iam::${ORG}:project/${PROJECT}`, orgId: ORG, teamId: TEAM, projectId: PROJECT, label: null, denied: false },
+      { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG}`, orgId: ORG, label: 'Acme', lifecycle: null, denied: false },
+      { kind: 'team', prn: `prn:pgs:iam::${ORG}:team/${TEAM}`, orgId: ORG, teamId: TEAM, label: 'Platform Team', lifecycle: null, denied: false },
+      { kind: 'project', prn: `prn:pgs:iam::${ORG}:project/${PROJECT}`, orgId: ORG, teamId: TEAM, projectId: PROJECT, label: null, lifecycle: null, denied: false },
     ],
     hiddenCount: 2,
     grantsListed: true,
@@ -42,8 +42,8 @@ const SCOPES_WITH_DENIED: IamResult<MyScopes> = {
   ok: true,
   value: {
     entries: [
-      { kind: 'team', prn: `prn:pgs:iam::${ORG}:team/${DENIED_TEAM}`, orgId: ORG, teamId: DENIED_TEAM, label: null, denied: true },
-      { kind: 'project', prn: `prn:pgs:iam::${ORG}:project/${DENIED_PROJECT}`, orgId: ORG, teamId: null, projectId: DENIED_PROJECT, label: null, denied: true },
+      { kind: 'team', prn: `prn:pgs:iam::${ORG}:team/${DENIED_TEAM}`, orgId: ORG, teamId: DENIED_TEAM, label: null, lifecycle: null, denied: true },
+      { kind: 'project', prn: `prn:pgs:iam::${ORG}:project/${DENIED_PROJECT}`, orgId: ORG, teamId: null, projectId: DENIED_PROJECT, label: null, lifecycle: null, denied: true },
     ],
     hiddenCount: 0,
     grantsListed: true,
