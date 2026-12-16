@@ -247,6 +247,10 @@ is true.
 {{- if regexMatch "(?i)^(127\\.[0-9]+\\.[0-9]+\\.[0-9]+|localhost|\\[::1\\]):" $ga -}}
 {{- fail (printf "agentHost.configToml grpc_addr %q is a loopback address, so the console cannot reach it; set grpc_addr = \"0.0.0.0:%d\"" $ga $port) -}}
 {{- end -}}
+{{- /* R10, socket address. The agent host parses grpc_addr as a SocketAddr, so a named host stops its start. */ -}}
+{{- if not (regexMatch "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|\\[[0-9A-Fa-f:.]+\\]):[0-9]+$" $ga) -}}
+{{- fail (printf "agentHost.configToml grpc_addr %q must be an IPv4 literal or a bracketed IPv6 literal with a port, because the agent host parses it as a socket address and refuses a host name; set grpc_addr = \"0.0.0.0:%d\"" $ga $port) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

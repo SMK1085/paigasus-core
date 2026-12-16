@@ -482,6 +482,7 @@ AHG=(--set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[iam]\ngrpc
 R9='agentHost.grpcPort must be an integer from 1 to 65535 and not 8086'
 R10='agentHost.configToml has no grpc_addr with that port'
 R10L='is a loopback address, so the console cannot reach it'
+R10S='must be an IPv4 literal or a bracketed IPv6 literal with a port'
 expect_fail "agentHost R9 a string" "$R9" "${AH[@]}" "${AHG[@]}" --set-string agentHost.grpcPort=abc
 expect_fail "agentHost R9 not integral" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096.5
 expect_fail "agentHost R9 zero" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=0
@@ -497,7 +498,8 @@ expect_fail "agentHost R10 grpc_addr a longer port" "$R10" "${AH[@]}" --set-json
 expect_fail "agentHost R10 loopback 127.0.0.1" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"127.0.0.1:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 loopback localhost" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"localhost:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 loopback [::1]" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::1]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
-expect_render "agentHost grpcPort with a named host" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"agent-host.example.test:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr a named host" "$R10S" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"agent-host.example.test:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort with a bracketed IPv6 any address" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort with a matching grpc_addr" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort null (reuse-values)" "${AH[@]}" --set agentHost.grpcPort=null
 expect_render "agentHost R9 and R10 do not run when disabled" --set agentHost.enabled=false --set agentHost.grpcPort=8086
