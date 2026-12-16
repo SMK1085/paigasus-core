@@ -5,15 +5,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { SESSION_COOKIE } from '@paigasus/auth/server';
+import { CORRELATION_HEADER } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
-import { setRequestCookies, setRequestHeaders } from '../support/next-headers';
 import { stubConsoleEnv } from '../support/env';
 
 async function load(overrides: Record<string, string | undefined> = {}) {
   vi.resetModules();
   stubConsoleEnv(overrides);
-  return import('../../lib/agents');
+  // vi.resetModules() drops the next/headers double too. The setters must come from the copy that
+  // the fresh lib/agents reads, so they are imported after the reset and handed back with it.
+  const { setRequestCookies, setRequestHeaders } = await import('../support/next-headers');
+  const agents = await import('../../lib/agents');
+  return { ...agents, setRequestCookies, setRequestHeaders };
 }
 
 afterEach(() => {
@@ -23,6 +27,7 @@ afterEach(() => {
 
 const PART_A = 'A'.repeat(43);
 const PART_B = '_'.repeat(43);
+const REQUEST_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const TOKEN = `v1.${PART_A}.${PART_B}`;
 
 describe('isApprovalTokenShape', () => {
@@ -58,9 +63,11 @@ describe('approvalPath', () => {
 
 describe('callAgents', () => {
   it('logs one line with exactly six fields and no token', async () => {
-    const { approvalPath, callAgents } = await load();
+    const { approvalPath, callAgents, setRequestHeaders } = await load();
     const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    setRequestHeaders({ 'x-paigasus-request-path': approvalPath(TOKEN) });
+    // The path header holds the secret token. The correlation header proves that the setter reaches
+    // the next/headers copy that lib/agents reads: the log line must carry that id and no path.
+    setRequestHeaders({ 'x-paigasus-request-path': approvalPath(TOKEN), [CORRELATION_HEADER]: REQUEST_ID });
 
     const result = await callAgents('GetApproval', () => Promise.reject(agentsError(Code.NotFound, 'approval-not-found', `SERVER-TEXT ${TOKEN}`)));
 
@@ -74,6 +81,7 @@ describe('callAgents', () => {
     expect(line.event).toBe('agents.call_failed');
     expect(Object.keys(line.fields).sort()).toEqual(['code', 'correlation_id', 'method', 'presentation', 'reason', 'request_correlation_id']);
     expect(line.fields['method']).toBe('GetApproval');
+    expect(line.fields['request_correlation_id']).toBe(REQUEST_ID);
     expect(text).not.toContain(TOKEN);
     expect(text).not.toContain('/approvals/');
     expect(text).not.toContain('SERVER-TEXT');
@@ -105,7 +113,7 @@ describe('approvalClientForAction', () => {
   });
 
   it('returns relogin with a URL and no session', async () => {
-    const { approvalClientForAction } = await load({ PAIGASUS_AGENTS_GRPC_URL: 'http://agent-host:9096' });
+    const { approvalClientForAction, setRequestCookies } = await load({ PAIGASUS_AGENTS_GRPC_URL: 'http://agent-host:9096' });
     setRequestCookies({ [SESSION_COOKIE]: 'an-unknown-sid' });
     await expect(approvalClientForAction()).resolves.toEqual({ kind: 'relogin' });
   });
