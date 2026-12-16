@@ -61,9 +61,13 @@ groups:
           runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostschedulerstale"
       - alert: AgentHostEgressRegistrationFailures
         # The egress proxy sidecar refused a RegisterRun call, for any reason. The counter series are
-        # primed at 0 for every known reason at start (`prime_all` in the sidecar), so increase()
-        # sees the first failure of a new pod. `sum by (job)`: the sidecar has no org label.
-        expr: sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0
+        # primed at 0 for every known reason at start (`prime_all` in the sidecar). A failure before
+        # the first scrape of a pod still gives a first sample above 0, and increase() reads 0 for
+        # it, so the last-failure timestamp gauge (primed at 0) covers that case.
+        # `sum by (job)`: the sidecar has no org label.
+        expr: >-
+          sum by (job) (increase(agent_host_egress_registration_failures_total[15m])) > 0
+          or max by (job) (agent_host_egress_last_registration_failure_timestamp_seconds) > time() - 900
         for: 0m
         labels: { severity: warning }
         annotations:
@@ -72,8 +76,11 @@ groups:
           runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegressregistrationfailures"
       - alert: AgentHostEgressRefreshFailures
         # A token refresh ended with `invalid_grant`, `error` or `commit_failed`. The outcomes `ok` and
-        # `reused` are healthy and are not in the matcher. The series are primed at 0 at start.
-        expr: sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0
+        # `reused` are healthy and are not in the matcher. The series are primed at 0 at start. The
+        # last-failure timestamp gauge (primed at 0) covers a failure before the first scrape.
+        expr: >-
+          sum by (job) (increase(agent_host_egress_refreshes_total{outcome=~"invalid_grant|error|commit_failed"}[15m])) > 0
+          or max by (job) (agent_host_egress_last_refresh_failure_timestamp_seconds) > time() - 900
         for: 0m
         labels: { severity: warning }
         annotations:

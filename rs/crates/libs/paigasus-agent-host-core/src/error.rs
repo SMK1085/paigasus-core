@@ -19,4 +19,7 @@ pub enum DomainError {
     /// The state machine of a pending tool call does not allow the change.
     #[error("invalid transition from {from:?} to {to:?}")]
     InvalidTransition { from: PendingToolCallState, to: PendingToolCallState },
+    /// The parts of a timer break a rule of the timer.
+    #[error("invalid timer: {reason}")]
+    InvalidTimer { reason: &'static str },
 }

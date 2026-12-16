@@ -166,6 +166,7 @@ fn claim(agent_name: &str, subject: Option<&str>) -> ClaimedSend {
             run: RunId::new(org, Uuid::from_u128(0x08)),
             subject: subject.map(str::to_string),
             body: "body".into(),
+            payload: serde_json::json!({"kind": "message", "subject": subject, "body": "body"}),
             created_at: Timestamp::from_second(1_800_000_000).unwrap(),
         }],
     }

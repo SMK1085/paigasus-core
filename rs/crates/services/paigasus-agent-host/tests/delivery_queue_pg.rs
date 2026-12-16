@@ -404,6 +404,22 @@ async fn the_age_limit_makes_a_delivery_dead() {
     assert_eq!(s.queue.housekeep().await.expect("housekeep").expired_by_kind, vec![]);
 }
 
+/// A failed approval read in housekeeping must not lose the claim-time expiry counts. The counts
+/// are swapped to 0 only after every read succeeded, so the next pass still reports them.
+#[tokio::test]
+async fn a_failed_approval_read_keeps_the_claim_time_expiry_counts() {
+    let Some(s) = setup().await else { return };
+    webhook(&s).await;
+    let m1 = queue_message(&s.db, u(INBOX), u(RUN), false).await;
+    age_message(&s.db, m1, "169 hours").await;
+    assert!(claim(&s.queue).await.is_none(), "the claim expires the delivery");
+    exec(&s.db, "ALTER TABLE pending_tool_call RENAME TO pending_tool_call_off").await;
+    assert!(s.queue.housekeep().await.is_err(), "the approval read fails");
+    exec(&s.db, "ALTER TABLE pending_tool_call_off RENAME TO pending_tool_call").await;
+    let h = s.queue.housekeep().await.expect("housekeep");
+    assert_eq!(h.expired_by_kind, vec![(ChannelKind::Webhook, 1)], "the claim-time count survived the failed pass");
+}
+
 #[tokio::test]
 async fn a_redrive_restarts_the_age_from_redriven_at() {
     let Some(s) = setup().await else { return };

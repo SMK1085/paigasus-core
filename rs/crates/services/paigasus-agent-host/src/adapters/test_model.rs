@@ -67,6 +67,7 @@ pub fn parse_stage(value: &str) -> Option<FaultStage> {
         "after_run" => Some(FaultStage::AfterRun),
         "before_commit" => Some(FaultStage::BeforeCommit),
         "after_commit" => Some(FaultStage::AfterCommit),
+        "after_executing_marker" => Some(FaultStage::AfterExecutingMarker),
         _ => None,
     }
 }
@@ -215,6 +216,7 @@ mod tests {
         assert_eq!(parse_stage("after_run"), Some(FaultStage::AfterRun));
         assert_eq!(parse_stage("before_commit"), Some(FaultStage::BeforeCommit));
         assert_eq!(parse_stage("after_commit"), Some(FaultStage::AfterCommit));
+        assert_eq!(parse_stage("after_executing_marker"), Some(FaultStage::AfterExecutingMarker));
     }
 
     /// Counts the WARN events that reach it.

@@ -4,7 +4,7 @@
 //! microseconds, and the civil `next_slot` as text.
 
 use jiff::civil;
-use paigasus_agent_host_core::ids::{InboxId, ThreadId, TimerId};
+use paigasus_agent_host_core::ids::{DeferralId, InboxId, ThreadId, TimerId};
 use paigasus_agent_host_core::ports::TzResolver;
 use paigasus_agent_host_core::timer::{CronSchedule, CronScheduleError, Note, Slot, Timer, TimerKind, TimerOrigin, TimerParts, TimerStatus, TimerView};
 use sea_orm::QueryResult;
@@ -19,7 +19,7 @@ pub(crate) const TIMER_COLUMNS: &str = "t.id, t.inbox_id, t.kind, t.origin, t.st
      (EXTRACT(EPOCH FROM t.scheduled_at) * 1000000)::bigint AS scheduled_us, \
      (EXTRACT(EPOCH FROM t.next_fire_at) * 1000000)::bigint AS next_fire_us, \
      (EXTRACT(EPOCH FROM t.last_fired_at) * 1000000)::bigint AS last_fired_us, \
-     t.fire_count, t.fire_attempts::bigint AS fire_attempts, t.failure, \
+     t.fire_count, t.fire_attempts::bigint AS fire_attempts, t.failure, t.deferral_id, \
      (EXTRACT(EPOCH FROM t.created_at) * 1000000)::bigint AS created_us, \
      (EXTRACT(EPOCH FROM t.updated_at) * 1000000)::bigint AS updated_us";
 
@@ -61,6 +61,7 @@ pub(crate) fn row_to_view(row: &QueryResult, org: Uuid, tz: &dyn TzResolver) -> 
     let last_fired_us: Option<i64> = col(row, "last_fired_us")?;
     let fire_count: i64 = col(row, "fire_count")?;
     let created_us: i64 = col(row, "created_us")?;
+    let deferral: Option<String> = col(row, "deferral_id")?;
 
     let kind = match kind.as_str() {
         "follow_up" => TimerKind::FollowUp,
@@ -84,7 +85,7 @@ pub(crate) fn row_to_view(row: &QueryResult, org: Uuid, tz: &dyn TzResolver) -> 
         }
         other => return Err(bad(format!("unknown timer kind {other:?}"))),
     };
-    let timer = Timer::new(TimerParts {
+    let timer = Timer::try_new(TimerParts {
         id: TimerId::from_uuid(id),
         inbox: InboxId::new(org, inbox),
         kind,
@@ -94,7 +95,9 @@ pub(crate) fn row_to_view(row: &QueryResult, org: Uuid, tz: &dyn TzResolver) -> 
         status: TimerStatus::parse(&status).ok_or_else(|| bad(format!("unknown timer status {status:?}")))?,
         scheduled_at: from_micros(scheduled_us).map_err(|e| bad(e.0))?,
         next_fire_at: from_micros(next_fire_us).map_err(|e| bad(e.0))?,
-    });
+        deferral_id: deferral.map(|d| DeferralId::parse(&d)).transpose().map_err(|_| bad("the stored deferral id is not valid"))?,
+    })
+    .map_err(|e| bad(e.to_string()))?;
     Ok(TimerView {
         timer,
         fire_count: u64::try_from(fire_count).map_err(|_| bad("fire_count is negative"))?,

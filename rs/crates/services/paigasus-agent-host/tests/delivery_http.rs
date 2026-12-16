@@ -36,6 +36,7 @@ fn router(f: &Fixture) -> Router {
             ingress: None,
             agents: None,
             delivery: Some(std::sync::Arc::clone(&f.admin)),
+            approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
         },
         None,

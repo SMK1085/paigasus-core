@@ -328,6 +328,8 @@ fn run_spec(db: &DatabaseConnection, thread: Uuid, fresh_thread: bool, memory: O
     let store = Arc::new(PgMemoryStore::new(db.clone()));
     let workspace = Arc::new(tokio::sync::Mutex::new(MemoryWorkspace::new(store, fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
+        defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
+        resume: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: scripted_agent(),
         run: support::permissions::any_run(),
@@ -973,13 +975,14 @@ async fn user_turns_read_the_summary_first_and_do_not_count_it() {
     };
     let fx = fixture(&db).await;
     let fresh = PgRunSession::new(db.clone(), ThreadId::from_uuid(fx.thread), true);
-    assert_eq!(fresh.user_turns().await.expect("user_turns"), UserTurns { first: None, count: 0 });
+    assert_eq!(fresh.user_turns().await.expect("user_turns"), UserTurns { first: None, latest: None, count: 0 });
 
     write_plain(&db, &fx, 6).await;
     assert_eq!(
         session_of(&db, &fx).user_turns().await.expect("user_turns"),
         UserTurns {
             first: Some("m0".to_owned()),
+            latest: Some("m5".to_owned()),
             count: 6
         }
     );
@@ -990,6 +993,7 @@ async fn user_turns_read_the_summary_first_and_do_not_count_it() {
         session_of(&db, &fx).user_turns().await.expect("user_turns"),
         UserTurns {
             first: Some("S1".to_owned()),
+            latest: Some("m5".to_owned()),
             count: 2
         }
     );
@@ -1013,6 +1017,7 @@ async fn the_first_user_turn_is_the_events_part_of_a_run_message() {
         session_of(&db, &fx).user_turns().await.expect("user_turns"),
         UserTurns {
             first: Some("the events".to_owned()),
+            latest: Some("the events".to_owned()),
             count: 1
         }
     );

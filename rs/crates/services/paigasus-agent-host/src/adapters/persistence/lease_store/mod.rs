@@ -18,6 +18,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTran
 use uuid::Uuid;
 
 pub use claim::DEAD_REASON;
+pub(crate) use claim::PARK_MIN_WAIT_SECS;
 pub use take::TAKE_SQL;
 use take::{Taken, take, ttl_micros};
 

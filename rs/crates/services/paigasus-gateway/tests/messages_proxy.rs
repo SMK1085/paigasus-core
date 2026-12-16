@@ -17,7 +17,7 @@ use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, PolicyCache, RequestToolPolicy};
@@ -64,6 +64,9 @@ impl RecordingIam {
 
 #[async_trait::async_trait]
 impl Iam for RecordingIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         self.tokens.lock().expect("not poisoned").push(token.to_owned());
         Ok(IntrospectApiKeyResponse {

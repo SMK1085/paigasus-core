@@ -2,14 +2,24 @@
 
 //! The CloudEvent of an outbox send (spec §5.7), and its `data`: the proto3 JSON of
 //! `paigasus.agents.v1.OutboxMessage`. A digest (spec §5.6) is one event of type
-//! `agents.outbox.digest` with an item per held message.
+//! `agents.outbox.digest` with an item per held message. An approval request is one event of type
+//! `agents.outbox.approval_request`, and its `data` is the proto3 JSON of
+//! `paigasus.agents.v1.ApprovalRequest` (`approval_request_data`).
 
 use std::fmt::Write as _;
 
 use jiff::Timestamp;
-use paigasus_agent_host_core::outbox::{ClaimedItem, ClaimedSend, DIGEST_EVENT_TYPE};
+use paigasus_agent_host_core::outbox::{ClaimedItem, ClaimedSend, DIGEST_EVENT_TYPE, OutboxKind, OutboxPayload};
 use paigasus_cloudevents::{CloudEvent, ExtensionValue};
 use serde_json::{Value, json};
+
+use crate::adapters::approvals::decision_data::approval_request_data;
+
+/// The payload of an approval request is not a valid approval request. The text names no part
+/// of the payload, because the payload holds the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the payload of an approval request is not valid")]
+pub struct BadPayload;
 
 /// The `source` of every outbox event.
 pub const OUTBOX_SOURCE: &str = "urn:paigasus:agents:outbox";
@@ -18,17 +28,34 @@ pub const OUTBOX_SOURCE: &str = "urn:paigasus:agents:outbox";
 /// same message has the same id, and `time` is the message's `created_at`. A digest (a claim
 /// with a `digest_id`): `id` is the digest id, so a retry has the same id, the type is
 /// `agents.outbox.digest`, `time` and the extensions come from the newest item, and `data.items`
-/// holds one item per message in `seq` order, each body cut to `item_max_chars` characters.
+/// holds one item per message in `seq` order, each body cut to `item_max_chars` characters. A
+/// single approval request has the data of its payload. Approval requests are exempt from pacing,
+/// so they are never in a digest.
+///
+/// # Errors
+///
+/// [`BadPayload`] when the payload of an approval request is not an approval request.
+///
+/// # Secrets
+///
+/// The `data` of an approval request event holds the approval token and the approval URL.
+/// `CloudEvent` derives `Debug`, so never print the event with `Debug`, and never put the event,
+/// its data or its bytes into a log line, a span attribute or an error text.
 ///
 /// # Panics
 ///
 /// When the claim has no item. The channels refuse such a claim before they call this.
-#[must_use]
-pub fn outbox_event(claim: &ClaimedSend, item_max_chars: usize) -> CloudEvent {
+pub fn outbox_event(claim: &ClaimedSend, item_max_chars: usize) -> Result<CloudEvent, BadPayload> {
     let item = claim.items.last().expect("a claim holds at least its head message");
     let (id, ty, data) = match claim.digest_id {
         Some(digest) => (digest.hyphenated().to_string(), DIGEST_EVENT_TYPE, digest_data(claim, item_max_chars)),
-        None => (item.message.uuid().hyphenated().to_string(), item.kind.event_type(), message_data(item)),
+        None => {
+            let data = match item.kind {
+                OutboxKind::Message => message_data(item),
+                OutboxKind::ApprovalRequest => approval_data(item)?,
+            };
+            (item.message.uuid().hyphenated().to_string(), item.kind.event_type(), data)
+        }
     };
     let mut event = CloudEvent::new_text_id(&id, OUTBOX_SOURCE, ty, item.created_at)
         .and_then(|e| e.with_datacontenttype("application/json"))
@@ -42,7 +69,13 @@ pub fn outbox_event(claim: &ClaimedSend, item_max_chars: usize) -> CloudEvent {
     ] {
         event.set_extension(name, value).expect("static names and PRN or UUID values are valid");
     }
-    event
+    Ok(event)
+}
+
+/// The proto3 JSON of `ApprovalRequest` from the payload of the item.
+fn approval_data(item: &ClaimedItem) -> Result<Value, BadPayload> {
+    let payload: OutboxPayload = serde_json::from_value(item.payload.clone()).map_err(|_| BadPayload)?;
+    approval_request_data(&payload).ok_or(BadPayload)
 }
 
 /// The plain text of a digest: a heading line, then each message in `seq` order with its time
@@ -112,7 +145,7 @@ fn digest_data(claim: &ClaimedSend, item_max_chars: usize) -> Value {
 
 /// A timestamp in the proto3 JSON form: RFC 3339 in UTC with `Z`, and 0, 3, 6 or 9 fraction
 /// digits.
-fn proto_timestamp(t: Timestamp) -> String {
+pub(crate) fn proto_timestamp(t: Timestamp) -> String {
     prost_types::Timestamp {
         seconds: t.as_second(),
         nanos: t.subsec_nanosecond(),
@@ -161,6 +194,7 @@ mod tests {
                 run: RunId::new(ORG, Uuid::from_u128(8)),
                 subject: subject.map(str::to_string),
                 body: "the body".into(),
+                payload: json!({"kind": "message", "subject": subject, "body": "the body"}),
                 created_at: "2026-12-07T10:00:00.123456Z".parse().unwrap(),
             }],
         }
@@ -169,7 +203,7 @@ mod tests {
     #[test]
     fn the_event_has_the_spec_fields() {
         let c = claim_one(Some("hi"));
-        let e = outbox_event(&c, 2000);
+        let e = outbox_event(&c, 2000).unwrap();
         assert_eq!((e.source(), e.ty()), ("urn:paigasus:agents:outbox", "agents.outbox.message"));
         assert_eq!(e.id(), MESSAGE_ID);
         assert_eq!(e.threadid(), Some(THREAD));
@@ -190,13 +224,46 @@ mod tests {
         assert_eq!(parsed.id(), MESSAGE_ID);
     }
 
+    fn approval_payload() -> OutboxPayload {
+        use paigasus_agent_host_core::deferral::ArgsHash;
+        use paigasus_agent_host_core::ids::{CallId, DeferralId, PendingCallId};
+        use paigasus_agent_host_core::outbox::ApprovalRequestPayload;
+        OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
+            pending_call: PendingCallId::from_uuid(Uuid::from_u128(9)),
+            deferral_id: DeferralId::parse("def-1").unwrap(),
+            call_id: CallId::parse("call_1").unwrap(),
+            tool: "send_mail".into(),
+            prompt: "p".into(),
+            display_args: "{}".into(),
+            display_truncated: false,
+            args_hash: ArgsHash::from_bytes([1; 32]),
+            expires_at: "2026-12-18T10:00:01Z".parse().unwrap(),
+            approval_url: "https://x.test/a/v1.t.m".into(),
+            token: "v1.t.m".into(),
+            inbox_prn: "prn:pgs:agents::org:inbox/i".into(),
+            agent_id: AgentId::new(ORG, Uuid::from_u128(6)),
+            agent_name: "helper".into(),
+        }))
+    }
+
     #[test]
-    fn an_approval_request_has_its_own_type_and_no_subject_is_empty() {
+    fn an_approval_request_has_its_own_type_and_the_request_data() {
         let mut c = claim_one(None);
         c.items[0].kind = OutboxKind::ApprovalRequest;
-        let e = outbox_event(&c, 2000);
+        c.items[0].payload = serde_json::to_value(approval_payload()).unwrap();
+        let e = outbox_event(&c, 2000).unwrap();
         assert_eq!(e.ty(), "agents.outbox.approval_request");
-        assert_eq!(e.data().unwrap()["subject"], "");
+        assert_eq!(e.id(), MESSAGE_ID);
+        assert_eq!(e.data(), approval_request_data(&approval_payload()).as_ref());
+    }
+
+    #[test]
+    fn an_approval_request_with_a_message_payload_is_refused() {
+        let mut c = claim_one(None);
+        c.items[0].kind = OutboxKind::ApprovalRequest;
+        assert_eq!(outbox_event(&c, 2000).err(), Some(BadPayload));
+        c.items[0].payload = json!({"kind": "approval_request"});
+        assert_eq!(outbox_event(&c, 2000).err(), Some(BadPayload));
     }
 
     const DIGEST_ID: &str = "00000000-0000-0000-0000-0000000000d1";
@@ -227,7 +294,7 @@ mod tests {
     #[test]
     fn the_digest_event() {
         let c = digest_claim(3);
-        let e = outbox_event(&c, 2000);
+        let e = outbox_event(&c, 2000).unwrap();
         assert_eq!((e.ty(), e.id()), ("agents.outbox.digest", DIGEST_ID));
         assert_eq!(e.threadid(), Some(NEWEST_THREAD));
         // The time and the extensions are those of the newest item.
@@ -249,7 +316,7 @@ mod tests {
         assert_eq!(d["createdAt"], "2026-12-07T10:03:00Z");
         assert_eq!(d["inboxPrn"], c.items[2].inbox.as_prn().canonical());
         // A single send with no digest id keeps the message event.
-        assert_eq!(outbox_event(&claim_one(None), 2000).ty(), "agents.outbox.message");
+        assert_eq!(outbox_event(&claim_one(None), 2000).unwrap().ty(), "agents.outbox.message");
     }
 
     #[test]
@@ -257,7 +324,7 @@ mod tests {
         let mut c = digest_claim(2);
         // A multi-byte char: the cut counts chars, not bytes.
         c.items[0].body = "é".repeat(5000);
-        let e = outbox_event(&c, 2000);
+        let e = outbox_event(&c, 2000).unwrap();
         let body = e.data().unwrap()["items"][0]["body"].as_str().unwrap().to_string();
         assert_eq!(body.chars().count(), 2000);
         assert_eq!(body, "é".repeat(2000));
@@ -296,7 +363,7 @@ mod tests {
         for key in ["subject", "body", "inboxPrn", "agentId", "createdAt"] {
             assert!(names.contains(&key), "`{key}` is not a json_name of OutboxMessage: {names:?}");
         }
-        let e = outbox_event(&claim_one(Some("hi")), 2000);
+        let e = outbox_event(&claim_one(Some("hi")), 2000).unwrap();
         let data = e.data().unwrap().as_object().unwrap();
         assert_eq!(data.len(), 5, "{data:?}");
         for key in data.keys() {
@@ -305,7 +372,7 @@ mod tests {
         // A digest adds `items`, and each item has the fields of `OutboxItem`.
         let item = file.message_type.iter().find(|m| m.name() == "OutboxItem").unwrap();
         let item_names: Vec<&str> = item.field.iter().map(|f| f.json_name()).collect();
-        let e = outbox_event(&digest_claim(2), 2000);
+        let e = outbox_event(&digest_claim(2), 2000).unwrap();
         let data = e.data().unwrap().as_object().unwrap();
         assert_eq!(data.len(), 6, "{data:?}");
         for key in data.keys() {

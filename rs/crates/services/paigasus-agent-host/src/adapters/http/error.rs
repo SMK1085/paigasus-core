@@ -76,7 +76,7 @@ impl IntoResponse for ApiError {
 }
 
 /// The error envelope `{"error":{"code":"…","message":"…"}}`.
-fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn envelope(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
 }
 

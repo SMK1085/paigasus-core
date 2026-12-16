@@ -49,6 +49,12 @@ impl<A: GrpcAdmin> GrpcSlot<A> {
         self.0.set(admin).map_err(|_| anyhow::anyhow!("the gRPC {} slot was already installed", A::SERVICE))
     }
 
+    /// The installed admin, or the `UNAVAILABLE` answer of a slot that boot has not filled yet.
+    /// For a service that authenticates the caller itself, as the approval service does.
+    pub(super) fn admin(&self) -> Result<Arc<A>, Status> {
+        self.0.get().map(Arc::clone).ok_or_else(migrating)
+    }
+
     /// The common path of an RPC: the slot, the authentication, then `f` with the admin, the
     /// caller and the message. It records the call in the metrics.
     pub(super) async fn call<T, R, F, Fut>(&self, method: &'static str, request: Request<T>, f: F) -> Result<Response<R>, Status>
@@ -67,7 +73,7 @@ impl<A: GrpcAdmin> GrpcSlot<A> {
         F: FnOnce(Arc<A>, Caller, T) -> Fut,
         Fut: Future<Output = Result<R, AdminError>>,
     {
-        let admin = Arc::clone(self.0.get().ok_or_else(migrating)?);
+        let admin = self.admin()?;
         let token = bearer_token(&request.metadata().clone().into_headers()).map_err(|e| to_status(&from_api_error(e)))?;
         let caller = authenticate(admin.iam().as_ref(), &token).await.map_err(|e| to_status(&from_api_error(e)))?;
         f(admin, caller, request.into_inner()).await.map(Response::new).map_err(|e| to_status(&e))

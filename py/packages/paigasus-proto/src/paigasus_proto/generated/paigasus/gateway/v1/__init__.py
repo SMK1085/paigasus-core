@@ -110,6 +110,8 @@ class AgentDecisionBasis(betterproto2.Enum):
 
     FAILURE = 3
 
+    APPROVAL = 4
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -117,6 +119,7 @@ class AgentDecisionBasis(betterproto2.Enum):
             1: "AGENT_DECISION_BASIS_POLICY",
             2: "AGENT_DECISION_BASIS_TOOL_UNAVAILABLE",
             3: "AGENT_DECISION_BASIS_FAILURE",
+            4: "AGENT_DECISION_BASIS_APPROVAL",
         }
 
     @classmethod
@@ -126,6 +129,7 @@ class AgentDecisionBasis(betterproto2.Enum):
             "AGENT_DECISION_BASIS_POLICY": 1,
             "AGENT_DECISION_BASIS_TOOL_UNAVAILABLE": 2,
             "AGENT_DECISION_BASIS_FAILURE": 3,
+            "AGENT_DECISION_BASIS_APPROVAL": 4,
         }
 
 
@@ -551,6 +555,11 @@ class AgentToolDecisionEvent(betterproto2.Message):
     )
 
     reason_code: "str" = betterproto2.field(21, betterproto2.TYPE_STRING)
+
+    approver_prn: "str" = betterproto2.field(22, betterproto2.TYPE_STRING)
+    """
+    The PRN of the approver. Set only when the basis is APPROVAL.
+    """
 
 
 default_message_pool.register_message(
