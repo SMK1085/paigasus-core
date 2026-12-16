@@ -329,8 +329,8 @@ impl RunWorker {
         let other_ids: Vec<_> = rendered.iter().map(|e| e.id).collect();
 
         // The reads of the run start come before the resolution step. The step can write the
-        // `executing` marker, and after the marker a failed read or a shutdown gives "outcome
-        // unknown" for a call that never ran. Before the marker, the rows stay `decided` and the
+        // `executing` marker, and after the marker a failed read gives "outcome unknown" for a
+        // call that never ran (a shutdown there releases the marker, see below). Before the marker, the rows stay `decided` and the
         // next claim resumes them. A waiting or skipped run does not use these reads.
         //
         // The store facts of the deferral gate (spec §6.3, C23). With no `[approvals]` the store
@@ -387,9 +387,13 @@ impl RunWorker {
                 };
             }
             // D4: the marker of every approved call is durable before the run starts. The run
-            // resumes the thread with one resolution for each row of the deferred turn.
+            // resumes the thread with one resolution for each row of the deferred turn. The planner
+            // gives `Approved` only to a row that this step marked, so the fault point is reached
+            // only when the commit wrote a new marker.
             Ok(ResolutionStep::Resume { calls }) => {
-                p.faults.reach(FaultStage::AfterExecutingMarker).await;
+                if calls.iter().any(|c| c.resolution == ResumeResolution::Approved) {
+                    p.faults.reach(FaultStage::AfterExecutingMarker).await;
+                }
                 Some(calls)
             }
             Err(Resolve::Interrupted(why)) => return interrupted_run(why),
@@ -464,6 +468,15 @@ impl RunWorker {
         // run first, so it cannot stop a run that has not started.
         if shutdown.is_cancelled() {
             count_run("shutdown");
+            // The marker commit does not watch the shutdown token, so a shutdown can come after
+            // it. The approved calls did not start: put their rows back to `decided`, so the next
+            // claim runs them. If this write fails, the marker stays and the next claim gives
+            // "outcome unknown".
+            if resume.iter().flatten().any(|c| c.resolution == ResumeResolution::Approved)
+                && let Err(e) = keeper.release_markers(p.resolutions.as_ref(), &claim.run, claim.lease_token, claim.thread).await
+            {
+                tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the markers of the approved calls were not released at shutdown; the next claim gives outcome unknown");
+            }
             return Step::Shutdown;
         }
 
@@ -2257,7 +2270,7 @@ mod tests {
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 1);
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
@@ -2281,7 +2294,7 @@ mod tests {
             ..Parts::default()
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         // One snapshot for both reads: a snapshot resets every counter.
         let runs = Counters::take(&recorder);
         assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
@@ -2304,7 +2317,7 @@ mod tests {
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2324,7 +2337,7 @@ mod tests {
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2379,7 +2392,7 @@ mod tests {
         shutdown.cancel();
         assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
         assert_eq!(r.runner.calls(), 0, "the model ran after the shutdown");
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(r.leases.releases(), 1);
     }
 
@@ -2471,7 +2484,7 @@ mod tests {
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0, "no memory read");
         assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
 
@@ -2491,7 +2504,7 @@ mod tests {
         });
         assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
         assert_eq!(r.runner.calls(), 0, "the model ran on a lost lease");
-        assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
         assert_eq!(r.leases.releases(), 0);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
     }
@@ -2973,6 +2986,7 @@ mod tests {
 
     use crate::application::worker::resolution::ResolutionStep;
     use paigasus_agent_host_core::deferral::classify::{APPROVAL_SOURCE, Trigger};
+    use paigasus_agent_host_core::deferral::plan::ResumeResolution;
     use paigasus_agent_host_core::fault::{FaultPoint, FaultStage};
 
     /// A decision event for the deferral `d1`.
@@ -3093,13 +3107,31 @@ mod tests {
         }
     }
 
+    /// One row of a resume: `Approved` (the step marked it now), or denied.
+    fn resume_call(n: u128, resolution: ResumeResolution) -> crate::application::worker::resolution::ResumeCall {
+        use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCallState, ResolutionOutcome};
+        let approved = resolution == ResumeResolution::Approved;
+        crate::application::worker::resolution::ResumeCall {
+            id: paigasus_agent_host_core::ids::PendingCallId::from_uuid(u(n)),
+            deferral_id: paigasus_agent_host_core::ids::DeferralId::parse(&format!("d{n}")).expect("deferral id"),
+            tool: "send_mail".to_owned(),
+            args_hash: ArgsHash::from_bytes([1; 32]),
+            approver_prn: approved.then(|| "prn:test".to_owned()),
+            state: if approved { PendingToolCallState::Executing } else { PendingToolCallState::Expired },
+            resolution,
+            outcome: if approved { ResolutionOutcome::Executed } else { ResolutionOutcome::Expired },
+        }
+    }
+
     /// D4: the worker reaches the marker fault point after the marker commit and before the run.
     #[tokio::test(start_paused = true)]
     async fn a_resume_reaches_the_marker_fault_point_before_the_run() {
         let stages = Arc::new(Stages::default());
         let r = rig(Parts {
             claims: vec![live_claim(vec![decision_event(1)])],
-            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume { calls: Vec::new() })),
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Approved)],
+            })),
             faults: stages.clone(),
             ..Parts::default()
         });
@@ -3107,6 +3139,65 @@ mod tests {
         let seen = stages.0.lock().expect("stages").clone();
         assert_eq!(seen.first(), Some(&FaultStage::AfterExecutingMarker), "{seen:?}");
         assert!(seen.contains(&FaultStage::AfterRun), "{seen:?}");
+    }
+
+    /// A resume with no approved call writes no marker, so the worker does not reach the marker
+    /// fault point. A crash test at that point would otherwise stop before the boundary it tests.
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_with_no_approved_call_skips_the_marker_fault_point() {
+        let stages = Arc::new(Stages::default());
+        let r = rig(Parts {
+            claims: vec![live_claim(vec![decision_event(1)])],
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Denied(paigasus_agent_host_core::deferral::plan::APPROVAL_EXPIRED))],
+            })),
+            faults: stages.clone(),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let seen = stages.0.lock().expect("stages").clone();
+        assert!(!seen.contains(&FaultStage::AfterExecutingMarker), "{seen:?}");
+        assert!(seen.contains(&FaultStage::AfterRun), "{seen:?}");
+    }
+
+    /// A fault point that starts a shutdown when the worker reaches `stage`.
+    struct ShutdownAt {
+        stage: FaultStage,
+        shutdown: CancellationToken,
+    }
+
+    #[async_trait::async_trait]
+    impl FaultPoint for ShutdownAt {
+        async fn reach(&self, stage: FaultStage) {
+            if stage == self.stage {
+                self.shutdown.cancel();
+            }
+        }
+    }
+
+    /// A shutdown that comes after the marker commit starts no run. The approved calls did not
+    /// start, so the worker puts their rows back to `decided`: the next claim runs them, and they
+    /// do not end as "outcome unknown".
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_after_the_marker_releases_the_markers() {
+        let shutdown = CancellationToken::new();
+        let claim = live_claim(vec![decision_event(1)]);
+        let run = claim.run.clone();
+        let r = rig(Parts {
+            claims: vec![claim],
+            resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                calls: vec![resume_call(1, ResumeResolution::Approved)],
+            })),
+            faults: Arc::new(ShutdownAt {
+                stage: FaultStage::AfterExecutingMarker,
+                shutdown: shutdown.clone(),
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
+        assert_eq!(r.runner.calls(), 0, "no run starts during the shutdown");
+        assert_eq!(r.resolutions.released(), vec![run], "the markers of the run go back");
+        assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "no run commit");
     }
 
     /// A fresh thread has no deferral: with no trigger, no session read and no transaction.

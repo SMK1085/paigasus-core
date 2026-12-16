@@ -1569,7 +1569,9 @@ non-executed cases is `the approver denied this call`, `approval expired`,
 
 The host writes the `executing` marker in the same transaction that approves the resume. If the
 worker stops after the marker and before the run commit, the tool may have run. The next resume
-does not run the tool again. It resolves the row as `outcome_unknown`. A later approval request
+does not run the tool again. It resolves the row as `outcome_unknown`. A shutdown after the marker
+and before the run starts is different: no tool started, so the host puts the rows back to
+`decided`, and the next claim runs the calls. A later approval request
 for the same tool and arguments then gets a warning line: an earlier approved call with the same
 tool and arguments may have run already, and its outcome is unknown. The approver must read it.
 

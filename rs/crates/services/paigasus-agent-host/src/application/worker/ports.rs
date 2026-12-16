@@ -19,7 +19,7 @@ use paigasus_agent_host_core::ids::{DeferralId, InboxId, PrincipalId, RunId, Thr
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
-use paigasus_agent_host_core::run::{CommitError, RunUsage, SessionRow};
+use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunUsage, SessionRow};
 use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -301,4 +301,11 @@ pub trait ResolutionStore: Send + Sync {
     /// `commit_or_poison` (C57). Any error leaves the rows as they were, or as the commit left
     /// them when its outcome is unknown. The caller then drops the claim and starts no run.
     async fn resolve(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError>;
+
+    /// Undo the marker of step 8 when the run does not start: a shutdown came after the marker
+    /// commit and before the run start. In one fenced transaction, each row of `thread` that `run`
+    /// marked `executing` goes back to `decided`. No tool ran, so the next claim marks the row and
+    /// runs the call. It returns the number of rows. On an error the marker stays, and the next
+    /// claim resolves the row as `outcome_unknown`.
+    async fn release_markers(&self, h: &mut LeaseHandle, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError>;
 }

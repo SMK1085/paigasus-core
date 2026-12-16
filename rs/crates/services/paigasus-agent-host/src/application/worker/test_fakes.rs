@@ -989,6 +989,7 @@ pub(crate) struct FakeResolutions {
     pub step: StdMutex<Option<Result<super::resolution::ResolutionStep, CommitError>>>,
     facts_reads: AtomicUsize,
     calls: StdMutex<Vec<ResolveCall>>,
+    released: StdMutex<Vec<paigasus_agent_host_core::ids::RunId>>,
 }
 
 impl FakeResolutions {
@@ -1008,6 +1009,11 @@ impl FakeResolutions {
     pub fn calls(&self) -> Vec<ResolveCall> {
         lock(&self.calls).clone()
     }
+
+    /// The runs whose markers the worker released, in order.
+    pub fn released(&self) -> Vec<paigasus_agent_host_core::ids::RunId> {
+        lock(&self.released).clone()
+    }
 }
 
 #[async_trait]
@@ -1025,5 +1031,16 @@ impl super::ports::ResolutionStore for FakeResolutions {
             had_session: req.session.is_some(),
         });
         lock(&self.step).take().unwrap_or(Ok(super::resolution::ResolutionStep::NotDeferred))
+    }
+
+    async fn release_markers(
+        &self,
+        _h: &mut LeaseHandle,
+        run: &paigasus_agent_host_core::ids::RunId,
+        _token: paigasus_agent_host_core::run::LeaseToken,
+        _thread: ThreadId,
+    ) -> Result<u64, CommitError> {
+        lock(&self.released).push(run.clone());
+        Ok(1)
     }
 }

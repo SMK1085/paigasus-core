@@ -109,6 +109,22 @@ impl FaultPoint for HangAt {
     }
 }
 
+/// A fault point that starts a shutdown when the worker reaches `stage`. The worker then ends
+/// with a shutdown, as after a signal during that stage.
+struct ShutdownAt {
+    stage: FaultStage,
+    shutdown: CancellationToken,
+}
+
+#[async_trait]
+impl FaultPoint for ShutdownAt {
+    async fn reach(&self, stage: FaultStage) {
+        if stage == self.stage {
+            self.shutdown.cancel();
+        }
+    }
+}
+
 /// One inbox of an agent with the test tool, whose principal has a delivery channel.
 struct Rig {
     _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -681,6 +697,42 @@ async fn a_fault_after_the_marker_gives_outcome_unknown() {
     assert_eq!(r.run_status_of(decision).await, "completed");
     assert!(!r.open_deferral(thread).await);
     assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run on the next run either");
+}
+
+/// A shutdown that comes after the marker commit and before the run start. The approved call did
+/// not start, so its row goes back to `decided` and is not `outcome_unknown`. The next worker
+/// marks it again and runs the tool once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_after_the_marker_runs_the_call_on_the_next_claim() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    let decision = r.approve_with_event(thread, &d1).await;
+
+    let (store, handle) = r.take_lease().await;
+    let shutdown = CancellationToken::new();
+    let fault = Arc::new(ShutdownAt {
+        stage: FaultStage::AfterExecutingMarker,
+        shutdown: shutdown.clone(),
+    });
+    let worker = r.worker(store, Vec::new(), fault);
+    let end = tokio::time::timeout(STEP_TIMEOUT, worker.serve(handle, &shutdown)).await.expect("the worker ends");
+    assert_eq!(end, LeaseEnd::Shutdown);
+    assert_eq!(r.state_of(&d1).await, "decided", "the marker goes back");
+    assert!(
+        r.b(&format!(
+            "SELECT executing_run_id IS NULL AND executing_at IS NULL AS v FROM pending_tool_call WHERE deferral_id = '{d1}'"
+        ))
+        .await
+    );
+    assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run");
+
+    r.crash().await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+    assert_eq!(r.state_of(&d1).await, "resolved/executed");
+    assert_eq!(TestExternalTool::invocations(), 1, "the approved call runs once");
+    assert_eq!(r.run_status_of(decision).await, "completed");
+    assert!(!r.open_deferral(thread).await);
 }
 
 /// C53: a stale `executing` row becomes `outcome_unknown` in this run, and the row is resolved only

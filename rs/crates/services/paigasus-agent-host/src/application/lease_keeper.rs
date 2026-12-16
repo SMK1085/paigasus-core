@@ -17,9 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::ids::{RunId, ThreadId};
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter, StoreError};
-use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult};
 use paigasus_observability::names::LeaseLostOperation;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -206,6 +207,18 @@ impl LeaseKeeper {
         let result = store.resolve(handle, req).await;
         let finished = matches!(result, Ok(ResolutionStep::Waited | ResolutionStep::Skipped));
         self.settle(handle, &result, finished);
+        result
+    }
+
+    /// Undo the marker of the resolution step under the mutex, for a run that does not start. The
+    /// claim stays open: the caller ends the lease with a shutdown.
+    pub async fn release_markers(&self, store: &dyn ResolutionStore, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = store.release_markers(handle, run, token, thread).await;
+        self.settle(handle, &result, false);
         result
     }
 

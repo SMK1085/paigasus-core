@@ -130,6 +130,10 @@ impl ResolutionStore for PgRunCommitter {
     async fn resolve(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
         self.resolve_thread(h, req).await
     }
+
+    async fn release_markers(&self, h: &mut LeaseHandle, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError> {
+        self.release_markers_of(h, run, token, thread).await
+    }
 }
 
 /// The check of a handle before a fenced write of `operation`. A poisoned handle sends no SQL and

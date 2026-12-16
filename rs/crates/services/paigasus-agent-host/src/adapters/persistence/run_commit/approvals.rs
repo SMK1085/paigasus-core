@@ -191,6 +191,11 @@ const REPARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, attempts = GREA
          clock_timestamp() + ($5::bigint * interval '1 second')) \
      WHERE inbox_id = $1 AND id = ANY($3) AND claimed_run_id = $4 AND status = 'pending'";
 
+/// `$1` = inbox, `$2` = thread, `$3` = run. The rows that `$3` marked `executing` go back to
+/// `decided`: the run did not start, so no tool ran (see `release_markers_of`).
+const RELEASE_MARKERS_SQL: &str = "UPDATE pending_tool_call SET state = 'decided', executing_run_id = NULL, executing_at = NULL \
+     WHERE inbox_id = $1 AND thread_id = $2 AND executing_run_id = $3 AND state = 'executing'";
+
 /// The error of a guarded update that changed no row. The row lock makes it a defect.
 pub(super) const GUARD_MISMATCH: &str = "a pending call row did not have the expected state";
 
@@ -258,6 +263,40 @@ impl PgRunCommitter {
             Err(e) => Err(abort(txn, e, RESOLVE_OPERATION).await),
         }
     }
+}
+
+impl PgRunCommitter {
+    /// Undo the marker of step 8 for a run that does not start (a shutdown after the marker
+    /// commit). The transaction is fenced like the step: the lease, then the thread, then the rows.
+    /// A failed COMMIT is `OutcomeUnknown` and poisons the handle.
+    pub(super) async fn release_markers_of(&self, h: &mut LeaseHandle, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError> {
+        check_handle(h, run, token, RESOLVE_OPERATION)?;
+        let txn = self.db.begin().await.map_err(db_err)?;
+        match release_in(&txn, h.inbox(), h.token(), run, thread).await {
+            Ok(released) => {
+                commit_or_poison(h, txn.commit()).await.map_err(|_| CommitError::OutcomeUnknown)?;
+                Ok(released)
+            }
+            Err(e) => Err(abort(txn, e, RESOLVE_OPERATION).await),
+        }
+    }
+}
+
+/// The statements of `release_markers_of` before COMMIT. The thread is locked before its rows, as
+/// in the step and the archive.
+async fn release_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToken, run: &RunId, thread: ThreadId) -> Result<u64, CommitError> {
+    if !lock_lease(txn, inbox.uuid(), token).await? {
+        return Err(CommitError::LeaseLost);
+    }
+    txn.query_one_raw(stmt(LOCK_THREAD_SQL, [thread.uuid().into(), inbox.uuid().into()]))
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| CommitError::Store("the thread of the run is missing".to_owned()))?;
+    let done = txn
+        .execute_raw(stmt(RELEASE_MARKERS_SQL, [inbox.uuid().into(), thread.uuid().into(), run.uuid().into()]))
+        .await
+        .map_err(db_err)?;
+    Ok(done.rows_affected())
 }
 
 /// The statements before COMMIT.
