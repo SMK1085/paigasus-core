@@ -24,6 +24,7 @@ use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
 use super::session::{PgRunSession, UserTurns, to_session_row};
 use super::{build_agent, build_flush_agent};
+use crate::adapters::approvals::gate::RunDeferGate;
 use crate::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
 
 /// The error text when the registry does not hold the model of the agent.
@@ -75,6 +76,8 @@ struct TurnIds<'a> {
     thread: ThreadId,
     /// The call index counter of the run. A flush turn gets the counter of its run.
     calls: CallCounter,
+    /// The deferral gate of the turn. A flush turn gets [`RunDeferGate::none`].
+    defer: Arc<RunDeferGate>,
 }
 
 /// The user context of a turn (spec §5.5, T15-7, T15-8). `first_user` is the first user message
@@ -88,7 +91,17 @@ fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, latest_user: Stri
         latest_user,
     };
     let turn = i64::try_from(turns.count).unwrap_or(i64::MAX - 1) + 1;
-    Arc::new(RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, ids.calls, Arc::new(messages), tools))
+    Arc::new(RunCtx::new(
+        ids.agent.id.clone(),
+        ids.principal,
+        ids.thread,
+        turn,
+        ids.run,
+        ids.calls,
+        Arc::new(messages),
+        tools,
+        ids.defer,
+    ))
 }
 
 /// The user turn as one user message: the memory text (when present), then the events.
@@ -156,9 +169,11 @@ impl AgentRunner for HelikonAgentRunner {
             principal: spec.principal,
             thread: spec.thread,
             calls: spec.calls,
+            defer: Arc::clone(&spec.defer),
         };
+        let deferral = spec.defer.deferral_on();
         let run_ctx = run_ctx(ids, turns, &spec.turn.events, spec.turn.events.clone(), tools);
-        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
+        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, deferral);
         if self.content_capture {
             set_content(&span, INPUT_KEY, &spec.turn.events);
         }
@@ -219,9 +234,11 @@ impl AgentRunner for HelikonAgentRunner {
             principal: spec.principal,
             thread: spec.thread,
             calls: spec.calls,
+            // A flush turn has no approver: it never defers (spec §6.3).
+            defer: Arc::new(RunDeferGate::none()),
         };
         let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, FLUSH_REQUEST.to_owned(), tools);
-        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
+        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
             memory: spec.turn.memory,
@@ -341,6 +358,7 @@ mod tests {
         let calls = CallCounter::default();
         calls.next();
         let ids = |calls: &CallCounter| TurnIds {
+            defer: std::sync::Arc::new(crate::adapters::approvals::gate::RunDeferGate::none()),
             agent: &agent,
             run: run.clone(),
             principal: principal.clone(),

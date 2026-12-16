@@ -8,9 +8,9 @@
 //!   principal, the thread, the turn, the run, the screen messages and the tools from it.
 //! - [`ToolCallPolicy`]: the Helikon `PermissionPolicy`. It gives every tool call to the
 //!   `ToolCallDecider` and maps the outcome. Every failure gives Deny (A2).
-//! - [`run_context`]: the one place that builds the `RunContext` of a run or a flush turn. Deferral
-//!   is off, the mode stays `Default` and no allow rule is set, so every tool call reaches the
-//!   policy (spec §5.5, C1).
+//! - [`run_context`]: the one place that builds the `RunContext` of a run or a flush turn. The
+//!   mode stays `Default` and no allow rule is set, so every tool call reaches the policy (spec
+//!   §5.5, C1). Deferral is on only when the caller says so (spec §6.3, C39).
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -21,10 +21,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::FutureExt;
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
-use paigasus_agent_host_core::permission::{APPROVAL_NEEDED, CHECK_FAILED, Evaluation, FinalDecision, NoDeferral, Outcome, RiskTier, ScreenMessages, ToolCall, ToolCallDecider};
+use paigasus_agent_host_core::permission::{CHECK_FAILED, Evaluation, FinalDecision, Outcome, RiskTier, ScreenMessages, ToolCall, ToolCallDecider};
 use paigasus_helikon::core::{CancellationToken, HookRegistry, PermissionDecision, PermissionPolicy, RunContext, Session, TracerHandle};
 use paigasus_observability::names;
 
+use crate::adapters::approvals::gate::RunDeferGate;
 use crate::application::worker::ports::CallCounter;
 
 /// The risk tier of a tool. Each agent-host tool implements it next to Helikon's `Tool`.
@@ -67,12 +68,24 @@ pub struct RunCtx {
     calls: CallCounter,
     /// True after a decision-path failure in this run. A flush turn then fails (T15-3).
     failed: AtomicBool,
+    /// The deferral gate of the run (spec §6.3). A flush turn has [`RunDeferGate::none`].
+    pub defer: Arc<RunDeferGate>,
 }
 
 impl RunCtx {
     #[must_use]
     #[allow(clippy::too_many_arguments, reason = "one field each; a builder adds nothing here")]
-    pub fn new(agent: AgentId, principal: PrincipalId, thread: ThreadId, turn: i64, run: RunId, calls: CallCounter, messages: Arc<ScreenMessages>, tools: Arc<ToolTiers>) -> Self {
+    pub fn new(
+        agent: AgentId,
+        principal: PrincipalId,
+        thread: ThreadId,
+        turn: i64,
+        run: RunId,
+        calls: CallCounter,
+        messages: Arc<ScreenMessages>,
+        tools: Arc<ToolTiers>,
+        defer: Arc<RunDeferGate>,
+    ) -> Self {
         Self {
             agent,
             principal,
@@ -83,6 +96,7 @@ impl RunCtx {
             tools,
             calls,
             failed: AtomicBool::new(false),
+            defer,
         }
     }
 
@@ -180,7 +194,7 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
         let tool_field = log_tool_name(&call.tool);
         // A panic in the decider must not end the run or the worker: it is a failure, and the call
         // is denied (M1).
-        let evaluate = AssertUnwindSafe(self.decider.evaluate(&call, &NoDeferral)).catch_unwind();
+        let evaluate = AssertUnwindSafe(self.decider.evaluate(&call, run.defer.as_ref())).catch_unwind();
         let evaluation = match tokio::time::timeout(self.timeout, evaluate).await {
             Ok(Ok(evaluation)) => evaluation,
             Ok(Err(_)) => {
@@ -192,6 +206,9 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
                 Evaluation::interrupted(call.tier)
             }
         };
+        // The record that the commit writes. If the call ends denied after all (a failed write or
+        // a panic), the gate gets back what this verdict took.
+        let gated = evaluation.record().clone();
         let outcome = match AssertUnwindSafe(self.decider.commit(&call, evaluation)).catch_unwind().await {
             Ok(outcome) => outcome,
             Err(_) => {
@@ -205,6 +222,9 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
         } else {
             outcome
         };
+        if outcome.decision == FinalDecision::Deny {
+            run.defer.undo(&call, &gated);
+        }
         if outcome.failed {
             run.failed.store(true, Ordering::SeqCst);
         }
@@ -239,24 +259,36 @@ fn permission_decision(outcome: &Outcome) -> PermissionDecision {
         FinalDecision::Deny => PermissionDecision::Deny {
             reason: outcome.reason.unwrap_or(CHECK_FAILED).to_owned(),
         },
-        // Every run context turns deferral off, and Helikon would show a deferred call's prompt
-        // to the model as the deny text. So a Defer is still a Deny with the fixed approval text.
-        FinalDecision::Defer => PermissionDecision::Deny { reason: APPROVAL_NEEDED.to_owned() },
+        // A Defer passed the deferral gate, or it is an approved call on the re-check. A Defer
+        // with no prompt is a defect: deny with the failure text, never defer.
+        FinalDecision::Defer => match &outcome.prompt {
+            Some(prompt) => PermissionDecision::Defer { prompt: prompt.clone() },
+            None => PermissionDecision::Deny { reason: CHECK_FAILED.to_owned() },
+        },
     }
 }
 
-/// The `RunContext` of a run or a flush turn: deferral off, mode `Default`, no allow rule, and
-/// the tool-call policy. Every tool call then reaches the policy (spec §5.5, C1). `tracer` carries
-/// the Langfuse metadata to the Helikon spans (spec §7.3).
-pub fn run_context(ctx: Arc<RunCtx>, session: Arc<dyn Session>, cancel: CancellationToken, policy: Arc<ToolCallPolicy>, tracer: TracerHandle) -> RunContext<RunCtx> {
+/// The `RunContext` of a run or a flush turn: mode `Default`, no allow rule, and the tool-call
+/// policy. Every tool call then reaches the policy (spec §5.5, C1). `tracer` carries the Langfuse
+/// metadata to the Helikon spans (spec §7.3).
+///
+/// `deferral` turns on deferred tool calls (spec §6.3, C39): true when `[approvals]` is configured
+/// or the run resumes. A flush turn always passes false: it has no approver.
+pub fn run_context(ctx: Arc<RunCtx>, session: Arc<dyn Session>, cancel: CancellationToken, policy: Arc<ToolCallPolicy>, tracer: TracerHandle, deferral: bool) -> RunContext<RunCtx> {
     RunContext::new(ctx, session, HookRegistry::new(), tracer, cancel)
-        .with_deferred_tool_calls(false)
+        .with_deferred_tool_calls(deferral)
         .with_permission_policy(policy)
 }
 
-/// A run context for a unit test, with `tools`.
+/// A run context for a unit test, with `tools` and a gate that never defers.
 #[cfg(test)]
 pub(crate) fn test_run_ctx(tools: Arc<ToolTiers>) -> RunCtx {
+    test_run_ctx_with(tools, Arc::new(RunDeferGate::none()))
+}
+
+/// A run context for a unit test, with `tools` and the deferral gate `defer`.
+#[cfg(test)]
+pub(crate) fn test_run_ctx_with(tools: Arc<ToolTiers>, defer: Arc<RunDeferGate>) -> RunCtx {
     use uuid::Uuid;
     let org = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00aa);
     let messages = ScreenMessages {
@@ -273,6 +305,7 @@ pub(crate) fn test_run_ctx(tools: Arc<ToolTiers>) -> RunCtx {
         CallCounter::default(),
         Arc::new(messages),
         tools,
+        defer,
     )
 }
 
@@ -362,7 +395,7 @@ mod tests {
     async fn run(agent: &LlmAgent<RunCtx, SharedModel, String>, tools: Arc<ToolTiers>, policy: Arc<ToolCallPolicy>) -> (Vec<SessionEvent>, Arc<RunCtx>) {
         let session = Arc::new(MemorySession::new());
         let ctx = Arc::new(test_run_ctx(tools));
-        let run_ctx = run_context(Arc::clone(&ctx), session.clone() as Arc<dyn Session>, CancellationToken::new(), policy, TracerHandle::default());
+        let run_ctx = run_context(Arc::clone(&ctx), session.clone() as Arc<dyn Session>, CancellationToken::new(), policy, TracerHandle::default(), false);
         let mut input = AgentInput::new();
         input.messages = vec![Item::UserMessage {
             content: vec![ContentPart::Text { text: "go".to_owned() }],
@@ -414,6 +447,7 @@ mod tests {
             CancellationToken::new(),
             Arc::clone(&policy),
             TracerHandle::default(),
+            false,
         );
         assert_eq!(ctx.permission_mode(), PermissionMode::Default);
         assert!(ctx.permission_policy().is_some());
@@ -533,6 +567,119 @@ mod tests {
         assert!(!ctx.check_failed(), "a Defer is not a failure");
     }
 
+    /// A gate where every precondition holds, with `approved` as the approved calls.
+    fn passing_gate(approved: Vec<(String, paigasus_agent_host_core::deferral::ArgsHash, String)>) -> Arc<RunDeferGate> {
+        Arc::new(RunDeferGate::new(crate::adapters::approvals::gate::DeferInputs {
+            approvals_on: true,
+            max_open: 20,
+            kind: paigasus_agent_host_core::permission::PrincipalKind::User,
+            has_channel: true,
+            open_at_start: 0,
+            unknown_pairs: BTreeSet::new(),
+            approved,
+        }))
+    }
+
+    /// With deferral on and a passing gate, the policy Defer reaches Helikon as a `Defer` with the
+    /// fixed prompt. The run stops on the deferred call, and the tool does not run.
+    #[tokio::test]
+    async fn a_passing_gate_defers_the_call() {
+        let recorder = Arc::new(MemoryRecorder::new());
+        let (agent, tiers, calls) = external();
+        let policy = policy(Arc::new(FixedScreen::clean()), recorder.clone(), Duration::from_secs(5));
+        let ctx = Arc::new(test_run_ctx_with(tiers, passing_gate(Vec::new())));
+        let decision = policy
+            .check(
+                &run_context(
+                    Arc::clone(&ctx),
+                    Arc::new(MemorySession::new()),
+                    CancellationToken::new(),
+                    Arc::clone(&policy),
+                    TracerHandle::default(),
+                    true,
+                ),
+                "send_email",
+                &json!({"to": "a"}),
+            )
+            .await;
+        let prompt = paigasus_agent_host_core::deferral::approval::approval_prompt("send_email", false);
+        assert!(matches!(&decision, PermissionDecision::Defer { prompt: p } if *p == prompt), "{decision:?}");
+        assert_eq!(recorder.records()[0].decision, FinalDecision::Defer);
+        assert_eq!(recorder.records()[0].reason_code, code::APPROVAL_NEEDED);
+
+        // The whole run with Helikon: it stops on the deferred call.
+        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), policy, TracerHandle::default(), true);
+        let mut input = AgentInput::new();
+        input.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "go".to_owned() }],
+        }];
+        let result = TokioRunner.run(&agent, run_ctx, input, RunConfig::new()).await.expect("the run finishes");
+        match result.stop_reason {
+            paigasus_helikon::core::StopReason::Deferred { calls: deferred } => {
+                assert_eq!(deferred.len(), 1);
+                assert_eq!(deferred[0].tool(), "send_email");
+            }
+            other => panic!("expected a deferred stop, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "the tool did not run");
+        assert!(!ctx.check_failed(), "a Defer is not a failure");
+    }
+
+    /// A recorder that fails its first write and then keeps each record.
+    #[derive(Default)]
+    struct FailsOnce {
+        writes: AtomicU64,
+        records: StdMutex<Vec<ToolCallRecord>>,
+    }
+
+    #[async_trait]
+    impl DecisionRecorder for FailsOnce {
+        async fn record(&self, _call: &ToolCall, record: &ToolCallRecord) -> Result<(), RecordError> {
+            if self.writes.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(RecordError::NoAck);
+            }
+            self.records.lock().expect("lock").push(record.clone());
+            Ok(())
+        }
+    }
+
+    /// Task 8 review: the gate uses up an approved entry inside `evaluate`. When the record write
+    /// then fails, the call is denied with the failure text, and the entry comes back. The next
+    /// call of the same pair uses it, and a third call meets the preconditions (one-shot).
+    #[tokio::test]
+    async fn a_failed_record_write_gives_the_approval_back() {
+        const APPROVER: &str = "prn:pgs:iam:::principal/00000000-0000-0000-0000-000000000009";
+        let args = json!({"to": "a"});
+        let hash = crate::adapters::approvals::hash::args_hash(&args);
+        let recorder = Arc::new(FailsOnce::default());
+        let (_agent, tiers, _calls) = external();
+        let policy = policy(Arc::new(FixedScreen::clean()), recorder.clone(), Duration::from_secs(5));
+        let gate = passing_gate(vec![("send_email".to_owned(), hash, APPROVER.to_owned())]);
+        let ctx = Arc::new(test_run_ctx_with(tiers, gate));
+        let run_ctx = run_context(
+            Arc::clone(&ctx),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+            true,
+        );
+        let prompt = paigasus_agent_host_core::deferral::approval::approval_prompt("send_email", false);
+
+        let first = policy.check(&run_ctx, "send_email", &args).await;
+        assert!(matches!(&first, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{first:?}");
+        let second = policy.check(&run_ctx, "send_email", &args).await;
+        assert!(matches!(&second, PermissionDecision::Defer { prompt: p } if *p == prompt), "{second:?}");
+        let third = policy.check(&run_ctx, "send_email", &args).await;
+        assert!(matches!(&third, PermissionDecision::Defer { .. }), "{third:?}");
+
+        let records = recorder.records.lock().expect("lock").clone();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Allow, Basis::Approval), "the second call used the approval");
+        assert_eq!(records[0].approver_prn.as_deref(), Some(APPROVER));
+        assert_eq!((records[1].decision, records[1].basis), (FinalDecision::Defer, Basis::Policy), "the third call is a new deferral");
+    }
+
     /// F8: a Defer with no prompt is a defect of the host. It becomes a failure and a Deny with
     /// the failure text, never an Allow or a Defer.
     #[test]
@@ -555,6 +702,9 @@ mod tests {
         assert_eq!(check_failed().decision, FinalDecision::Deny);
         assert!(check_failed().failed);
         assert!(matches!(permission_decision(&check_failed()), PermissionDecision::Deny { reason } if reason == CHECK_FAILED));
+        // The mapping itself never defers with no prompt, and maps a prompt to a `Defer`.
+        assert!(matches!(permission_decision(&bare), PermissionDecision::Deny { reason } if reason == CHECK_FAILED));
+        assert!(matches!(permission_decision(&with_prompt), PermissionDecision::Defer { prompt } if with_prompt.prompt.as_deref() == Some(prompt.as_str())));
     }
 
     /// A screen that waits longer than any deadline.
@@ -580,7 +730,14 @@ mod tests {
         let (_agent, tiers, _calls) = external();
         let policy = policy(Arc::new(SlowScreen), recorder.clone(), Duration::from_millis(5000));
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
+        let run_ctx = run_context(
+            Arc::clone(&ctx),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+            false,
+        );
         let started = tokio::time::Instant::now();
         let decision = policy.check(&run_ctx, "send_email", &json!({"to": "a"})).await;
         assert!(matches!(&decision, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{decision:?}");
@@ -627,7 +784,14 @@ mod tests {
         );
         tiers = Arc::new(entries);
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
+        let run_ctx = run_context(
+            Arc::clone(&ctx),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+            false,
+        );
         let decision = policy.check(&run_ctx, tool, &json!({})).await;
         assert!(matches!(&decision, PermissionDecision::Deny { reason } if reason == CHECK_FAILED), "{decision:?}");
         assert!(ctx.check_failed());
@@ -749,7 +913,14 @@ mod tests {
         let policy = Arc::new(ToolCallPolicy::new(Arc::new(decider), Duration::from_secs(5)));
         let (_agent, tiers) = scripted_agent(vec![]);
         let ctx = Arc::new(test_run_ctx(tiers));
-        let run_ctx = run_context(Arc::clone(&ctx), Arc::new(MemorySession::new()), CancellationToken::new(), Arc::clone(&policy), TracerHandle::default());
+        let run_ctx = run_context(
+            Arc::clone(&ctx),
+            Arc::new(MemorySession::new()),
+            CancellationToken::new(),
+            Arc::clone(&policy),
+            TracerHandle::default(),
+            false,
+        );
         let decision = policy.check(&run_ctx, "memory", &view()).await;
         (decision, ctx, logs.text())
     }
@@ -811,6 +982,7 @@ mod tests {
             CancellationToken::new(),
             Arc::clone(&policy),
             TracerHandle::default(),
+            false,
         );
         policy.check(&run_ctx, &name, &json!({})).await;
         let text = logs.text();

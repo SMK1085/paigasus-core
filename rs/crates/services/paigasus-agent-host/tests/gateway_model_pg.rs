@@ -95,6 +95,7 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
     let db = &rig.db;
     let models = Arc::new(rig.models.clone());
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,

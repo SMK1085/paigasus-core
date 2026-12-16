@@ -242,6 +242,7 @@ fn worker(
     committer: Arc<dyn RunCommitter>,
 ) -> RunWorker {
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,

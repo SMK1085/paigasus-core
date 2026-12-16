@@ -32,7 +32,8 @@ use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
 use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, RunApprovals, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
+use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
 
 /// The longest delay of a host fault, `retry_after` included.
@@ -83,6 +84,9 @@ pub struct WorkerPorts {
     pub principals: Arc<dyn PrincipalCheck>,
     /// The ids of the queued outbox messages.
     pub ids: Arc<dyn IdSource>,
+    /// `[approvals]`: the open limit and the store facts of the deferral preconditions. `None`
+    /// when `[approvals]` is not configured: then no new call defers (spec §6.3, C2).
+    pub approvals: Option<RunApprovals>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -279,7 +283,7 @@ impl RunWorker {
         // runs before the memory read and before any model call. An IAM error is transient, never
         // a pass. The result is valid for this run only. The check is raced against a lost lease
         // and a shutdown, as the store reads are: an interrupted check is never a pass.
-        match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
+        let standing = match guarded(keeper, shutdown, p.principals.check(&agent.principal, agent.definition.id.org())).await {
             Err(why) => return interrupted_run(why),
             Ok(Err(e)) => return self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
             Ok(Ok(standing)) if !standing.in_org || !standing.active => {
@@ -299,7 +303,27 @@ impl RunWorker {
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
             }
-            Ok(Ok(_)) => {}
+            Ok(Ok(standing)) => standing,
+        };
+
+        // The inputs of the deferral gate (spec §6.3, C23): the principal kind of the check above,
+        // the delivery channel of the resolver, and the store facts. With no `[approvals]` the
+        // store is not read. A read error is transient, so no call defers without the facts.
+        let mut inputs = DeferInputs {
+            kind: standing.kind,
+            has_channel: agent.has_delivery_channel,
+            ..DeferInputs::off()
+        };
+        if let Some(RunApprovals { max_open_per_inbox, facts }) = &p.approvals {
+            let facts = match guarded(keeper, shutdown, facts.read(inbox, claim.thread)).await {
+                Ok(Ok(facts)) => facts,
+                Ok(Err(e)) => return self.transient(keeper, claim, &passed, e, None, None).await,
+                Err(why) => return interrupted_run(why),
+            };
+            inputs.approvals_on = true;
+            inputs.max_open = *max_open_per_inbox;
+            inputs.open_at_start = facts.open;
+            inputs.unknown_pairs = facts.unknown_pairs;
         }
 
         let scope = MemoryScope::new(agent.definition.id.clone(), agent.principal.clone());
@@ -344,6 +368,7 @@ impl RunWorker {
             outbox: outbox.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
+            defer: Arc::new(RunDeferGate::new(inputs)),
         };
         // The run token is a child of the keeper token, and a shutdown cancels it too. A select
         // keeps the same run future, so the run ends in its own way after the cancel.
@@ -806,7 +831,7 @@ mod tests {
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits, RunOutput, SummaryEnd};
+    use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, RunApprovals, RunEnd, RunLimits, RunOutput, SummaryEnd};
     use crate::application::worker::test_fakes::{
         CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore,
         counter, empty_tail, resolved_agent,
@@ -936,6 +961,8 @@ mod tests {
         caps: MemoryCaps,
         /// The model limits. With limits and a last call usage, a full commit starts a compaction.
         limits: Option<paigasus_agent_host_core::context::ModelLimits>,
+        /// `[approvals]` of the worker. `None`: not configured.
+        approvals: Option<RunApprovals>,
     }
 
     impl Default for Parts {
@@ -953,6 +980,7 @@ mod tests {
                 resolver_blocks: false,
                 caps: MemoryCaps::default(),
                 limits: None,
+                approvals: None,
             }
         }
     }
@@ -967,6 +995,7 @@ mod tests {
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            approvals: parts.approvals,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(parts.claims)),
@@ -1325,6 +1354,133 @@ mod tests {
             vec![EventId::from_uuid(u(101)), EventId::from_uuid(u(102))],
             "the back-off targets are the passed events"
         );
+    }
+
+    /// The store facts of the deferral preconditions, or an error. It counts the reads.
+    struct FakeFacts {
+        answer: Result<ApprovalFacts, String>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ApprovalFactsSource for FakeFacts {
+        async fn read(&self, _inbox: &InboxId, _thread: ThreadId) -> Result<ApprovalFacts, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.answer.clone()
+        }
+    }
+
+    fn approvals_with(answer: Result<ApprovalFacts, String>, max_open: u32) -> (RunApprovals, Arc<FakeFacts>) {
+        let facts = Arc::new(FakeFacts {
+            answer,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        });
+        (
+            RunApprovals {
+                max_open_per_inbox: max_open,
+                facts: facts.clone(),
+            },
+            facts,
+        )
+    }
+
+    /// One tool call for a gate test, with the arguments `args`.
+    fn gate_call(args: serde_json::Value) -> paigasus_agent_host_core::permission::ToolCall {
+        paigasus_agent_host_core::permission::ToolCall {
+            agent: agent(),
+            principal: principal(),
+            run: RunId::new(u(1), u(2)),
+            thread: ThreadId::from_uuid(u(3)),
+            turn: 1,
+            call_index: 0,
+            tool: "send_email".to_owned(),
+            tier: None,
+            args,
+            schema: None,
+            messages: Arc::new(paigasus_agent_host_core::permission::ScreenMessages {
+                instructions: String::new(),
+                first_user: String::new(),
+                latest_user: String::new(),
+            }),
+        }
+    }
+
+    fn deny_code(verdict: &paigasus_agent_host_core::permission::GateVerdict) -> &'static str {
+        match verdict {
+            paigasus_agent_host_core::permission::GateVerdict::Deny { code, .. } => code,
+            paigasus_agent_host_core::permission::GateVerdict::Defer { .. } => "defer",
+            paigasus_agent_host_core::permission::GateVerdict::Approved { .. } => "approved",
+        }
+    }
+
+    /// With `[approvals]`, the gate of the run holds the run-start inputs: the kind of the
+    /// principal check, the channel of the resolver, the open count and the limit.
+    #[tokio::test(start_paused = true)]
+    async fn the_run_gets_a_gate_with_the_run_start_inputs() {
+        use paigasus_agent_host_core::permission::{DeferGate, code};
+        let gate_for = |kind: PrincipalKind, channel: bool, open: u32| {
+            let (approvals, facts) = approvals_with(
+                Ok(ApprovalFacts {
+                    open,
+                    unknown_pairs: Default::default(),
+                }),
+                2,
+            );
+            let mut resolved = resolved_agent(agent(), principal());
+            resolved.has_delivery_channel = channel;
+            let r = rig(Parts {
+                principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: true, kind })),
+                resolver: Ok(resolved),
+                approvals: Some(approvals),
+                ..Parts::default()
+            });
+            (r, facts)
+        };
+        let args = serde_json::json!({"to": "a"});
+        for (kind, channel, open, want) in [
+            (PrincipalKind::User, true, 0, "defer"),
+            (PrincipalKind::ServiceAccount, true, 0, code::APPROVAL_NO_APPROVER),
+            (PrincipalKind::User, false, 0, code::APPROVAL_NO_CHANNEL),
+            (PrincipalKind::User, true, 2, code::APPROVAL_LIMIT),
+        ] {
+            let (r, facts) = gate_for(kind, channel, open);
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(facts.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let gates = r.runner.gates();
+            assert_eq!(gates.len(), 1);
+            assert!(gates[0].deferral_on());
+            assert_eq!(deny_code(&gates[0].gate(&gate_call(args.clone()))), want, "{kind:?} {channel} {open}");
+        }
+    }
+
+    /// With no `[approvals]`, the worker reads no store fact, and the gate of the run never
+    /// defers.
+    #[tokio::test(start_paused = true)]
+    async fn without_approvals_the_gate_is_off() {
+        use paigasus_agent_host_core::permission::{DeferGate, code};
+        let r = rig(Parts::default());
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let gates = r.runner.gates();
+        assert_eq!(gates.len(), 1);
+        assert!(!gates[0].deferral_on());
+        assert_eq!(deny_code(&gates[0].gate(&gate_call(serde_json::json!({})))), code::APPROVAL_NEEDED);
+    }
+
+    /// A failed read of the store facts is transient: no model call, a back-off of the events.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_facts_read_is_transient() {
+        let (approvals, facts) = approvals_with(Err("the database is down".into()), 20);
+        let r = rig(Parts {
+            approvals: Some(approvals),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(facts.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert!(r.committer.commits().is_empty());
+        let back_offs = r.committer.back_offs();
+        assert_eq!(back_offs.len(), 1);
+        assert_eq!(back_offs[0].error, "the database is down");
     }
 
     #[tokio::test(start_paused = true)]

@@ -4,19 +4,23 @@
 //! `RunSpec` holds a tokio `Mutex` and a cancellation token. Every other type in it is a core type:
 //! the Helikon adapter converts from the Helikon types.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
-use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::ids::{InboxId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow};
 use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+use crate::adapters::approvals::gate::RunDeferGate;
 
 /// The user turn of a run (spec §6.4): one user message with up to two text parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +83,9 @@ pub struct RunSpec {
     /// `Completed` or `Deterministic`.
     pub cancel: CancellationToken,
     pub limits: RunLimits,
+    /// The deferral gate of the run, with the inputs that the worker read at the run start
+    /// (spec §6.3). [`RunDeferGate::none`] when the run cannot defer.
+    pub defer: Arc<RunDeferGate>,
 }
 
 /// How a run ended, in the classes of spec §6.7. The worker checks the lease and the shutdown
@@ -233,4 +240,31 @@ pub enum SummaryEnd {
 #[async_trait]
 pub trait Summarizer: Send + Sync {
     async fn summarize(&self, spec: SummarySpec) -> SummaryEnd;
+}
+
+/// The store facts of the deferral preconditions at the start of a run (spec §6.3, C53).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ApprovalFacts {
+    /// The approval requests of the inbox in the state `open`.
+    pub open: u32,
+    /// The `(tool, args_hash)` pairs of the rows of the thread that resolved with the outcome
+    /// `outcome_unknown`.
+    pub unknown_pairs: BTreeSet<(String, ArgsHash)>,
+}
+
+/// Read the store facts of the deferral preconditions.
+#[async_trait]
+pub trait ApprovalFactsSource: Send + Sync {
+    /// The facts of `inbox` and `thread`. An error makes the run transient: no call defers
+    /// without the facts.
+    async fn read(&self, inbox: &InboxId, thread: ThreadId) -> Result<ApprovalFacts, String>;
+}
+
+/// The worker side of `[approvals]`: the limit and the source of the store facts. `None` in
+/// `WorkerPorts` means that `[approvals]` is not configured.
+#[derive(Clone)]
+pub struct RunApprovals {
+    /// `approvals.max_open_per_inbox`.
+    pub max_open_per_inbox: u32,
+    pub facts: Arc<dyn ApprovalFactsSource>,
 }

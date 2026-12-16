@@ -279,6 +279,7 @@ mod tests {
         let leases = Arc::new(leases);
         let runner = Arc::new(runner);
         let ports = WorkerPorts {
+            approvals: None,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
             claims: Arc::new(FakeClaims::new(claims)),

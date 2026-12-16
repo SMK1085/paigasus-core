@@ -107,6 +107,7 @@ fn spec(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> RunSpec {
     let store = Arc::new(PgMemoryStore::new(rig.db.clone()));
     let workspace = Arc::new(tokio::sync::Mutex::new(MemoryWorkspace::new(store, fresh_scope(), MemoryCaps::default())));
     RunSpec {
+        defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: AgentDefinition {
             id: AgentId::new(Uuid::new_v4(), Uuid::new_v4()),

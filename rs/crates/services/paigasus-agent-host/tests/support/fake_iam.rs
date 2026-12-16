@@ -61,6 +61,8 @@ pub struct FakeIam {
     self_query_principals: std::sync::Mutex<Vec<String>>,
     /// The actions that the self-query refuses.
     denied_actions: std::sync::Mutex<Vec<String>>,
+    /// Whether `CheckAgentPrincipal` fails with `unavailable`.
+    principal_check_fails: std::sync::atomic::AtomicBool,
     /// Whether `GetCompiledAgentPolicies` fails.
     policy_read_fails: std::sync::atomic::AtomicBool,
     /// The answer of `GetCompiledAgentPolicies`. `None`: the default agent set at version 1.
@@ -89,6 +91,7 @@ impl FakeIam {
             actions: std::sync::Mutex::default(),
             self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
+            principal_check_fails: std::sync::atomic::AtomicBool::new(false),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
             agent_set: std::sync::Mutex::new(None),
             gateway_key_org: std::sync::Mutex::new(HOST_ORG),
@@ -152,6 +155,11 @@ impl FakeIam {
     /// Make the self-query refuse `action`.
     pub fn deny_action(&self, action: &str) {
         self.denied_actions.lock().expect("the denied action lock").push(action.to_owned());
+    }
+
+    /// Make `CheckAgentPrincipal` fail with `unavailable`. The request is still recorded.
+    pub fn fail_principal_checks(&self) {
+        self.principal_check_fails.store(true, Ordering::SeqCst);
     }
 
     /// Make `GetCompiledAgentPolicies` fail.
@@ -238,6 +246,9 @@ impl AuthorizationService for Svc {
     ) -> Result<Response<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse>, Status> {
         let request = request.into_inner();
         self.0.principal_checks.lock().expect("the principal check lock").push((request.principal_prn, request.org_prn));
+        if self.0.principal_check_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the principal check"));
+        }
         let (in_org, active) = *self.0.standing.lock().expect("the standing lock");
         let kind = if in_org {
             *self.0.principal_kind.lock().expect("the principal kind lock")

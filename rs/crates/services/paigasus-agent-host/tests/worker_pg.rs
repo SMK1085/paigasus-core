@@ -97,6 +97,7 @@ fn worker_with_screen(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: 
     models.register("scripted", SharedModel::new(model));
     let models = Arc::new(models);
     let ports = WorkerPorts {
+        approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
         claims: store,

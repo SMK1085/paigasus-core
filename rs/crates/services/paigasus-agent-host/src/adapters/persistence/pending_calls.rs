@@ -5,8 +5,15 @@
 //! A row holds no raw argument and no token. It holds the redacted display copy, the args hash and
 //! the token nonce.
 
-use paigasus_agent_host_core::deferral::PendingToolCall;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, Statement, Value};
+use std::collections::BTreeSet;
+
+use async_trait::async_trait;
+use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCall};
+use paigasus_agent_host_core::ids::{InboxId, ThreadId};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, Value};
+use uuid::Uuid;
+
+use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource};
 
 /// `$1` = id, `$2` = inbox, `$3` = thread, `$4` = run, `$5` = deferral id, `$6` = call id,
 /// `$7` = tool, `$8` = handoff path, `$9` = prompt, `$10` = display args, `$11` = display truncated,
@@ -37,4 +44,59 @@ pub(crate) async fn insert_pending_call(txn: &DatabaseTransaction, row: &Pending
     ];
     txn.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, INSERT_SQL, values)).await?;
     Ok(())
+}
+
+/// The open rows of an inbox. The partial index `pending_tool_call_open_inbox` serves it.
+const OPEN_COUNT_SQL: &str = "SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = $1 AND state = 'open'";
+
+/// The pairs of the rows of a thread that resolved with an unknown outcome.
+const OUTCOME_UNKNOWN_SQL: &str = "SELECT DISTINCT tool, args_hash FROM pending_tool_call WHERE thread_id = $1 AND state = 'resolved' AND outcome = 'outcome_unknown'";
+
+/// The number of open approval requests of `inbox` (spec §6.3, the limit row).
+pub async fn open_count(db: &DatabaseConnection, inbox: Uuid) -> Result<u32, DbErr> {
+    let row = db
+        .query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, OPEN_COUNT_SQL, [inbox.into()]))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound("the open count".to_owned()))?;
+    let n: i64 = row.try_get("", "n")?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The `(tool, args_hash)` pairs of the rows of `thread` with the outcome `outcome_unknown`
+/// (spec §6.3, C53).
+pub async fn outcome_unknown_pairs(db: &DatabaseConnection, thread: Uuid) -> Result<BTreeSet<(String, ArgsHash)>, DbErr> {
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, OUTCOME_UNKNOWN_SQL, [thread.into()]))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            let tool: String = row.try_get("", "tool")?;
+            let bytes: Vec<u8> = row.try_get("", "args_hash")?;
+            let hash = <[u8; 32]>::try_from(bytes).map_err(|_| DbErr::Type("an args hash is not 32 bytes".to_owned()))?;
+            Ok((tool, ArgsHash::from_bytes(hash)))
+        })
+        .collect()
+}
+
+/// The Postgres source of the store facts of the deferral preconditions.
+pub struct PgApprovalFacts {
+    db: DatabaseConnection,
+}
+
+impl PgApprovalFacts {
+    #[must_use]
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl ApprovalFactsSource for PgApprovalFacts {
+    async fn read(&self, inbox: &InboxId, thread: ThreadId) -> Result<ApprovalFacts, String> {
+        let open = open_count(&self.db, inbox.uuid()).await.map_err(|e| format!("the open approval requests cannot be read: {e}"))?;
+        let unknown_pairs = outcome_unknown_pairs(&self.db, thread.uuid())
+            .await
+            .map_err(|e| format!("the approval outcomes of the thread cannot be read: {e}"))?;
+        Ok(ApprovalFacts { open, unknown_pairs })
+    }
 }

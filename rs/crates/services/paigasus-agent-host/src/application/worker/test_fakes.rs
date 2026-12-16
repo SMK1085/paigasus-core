@@ -362,6 +362,8 @@ pub(crate) struct FakeRunner {
     pub also_write: Option<(&'static str, &'static str)>,
     calls: AtomicUsize,
     turns: StdMutex<Vec<UserTurn>>,
+    /// The deferral gate of each run, in order.
+    gates: StdMutex<Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>>>,
     panic_next: AtomicBool,
     /// The outputs of the next calls, in order. The last one repeats. Empty: `output` repeats.
     sequence: StdMutex<VecDeque<RunOutput>>,
@@ -402,6 +404,7 @@ impl FakeRunner {
             also_write: None,
             calls: AtomicUsize::new(0),
             turns: StdMutex::new(Vec::new()),
+            gates: StdMutex::new(Vec::new()),
             panic_next: AtomicBool::new(false),
             sequence: StdMutex::new(VecDeque::new()),
             first_call_delay: StdMutex::new(None),
@@ -475,6 +478,11 @@ impl FakeRunner {
     pub fn turns(&self) -> Vec<UserTurn> {
         lock(&self.turns).clone()
     }
+
+    /// The deferral gate of each run so far, in order.
+    pub fn gates(&self) -> Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>> {
+        lock(&self.gates).clone()
+    }
 }
 
 #[async_trait]
@@ -486,6 +494,7 @@ impl AgentRunner for FakeRunner {
         // No lock is held here, so the panic poisons no mutex.
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
+        lock(&self.gates).push(Arc::clone(&spec.defer));
         if let Some((path, content)) = self.write {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");

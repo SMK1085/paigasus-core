@@ -62,6 +62,7 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
+use paigasus_agent_host::adapters::persistence::pending_calls::PgApprovalFacts;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
@@ -76,7 +77,7 @@ use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prim
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
-use paigasus_agent_host::application::worker::ports::RunLimits;
+use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
@@ -548,7 +549,14 @@ fn worker_pool_task(
         }
         ScreenAdapter::AllowAll => tracing::warn!(adapter = "allow_all", "the event screen is off"),
     }
+    // `[approvals]` turns on new deferrals (spec §6.3, C2). The committer gets the issuer from
+    // the same section, so a run that defers can always commit.
+    let approvals = config.approvals.as_ref().map(|a| RunApprovals {
+        max_open_per_inbox: a.max_open_per_inbox,
+        facts: Arc::new(PgApprovalFacts::new(db.clone())),
+    });
     let ports = WorkerPorts {
+        approvals,
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults))?),
