@@ -103,6 +103,10 @@ overrides:
   # stringify output, plus a later advisory. next@16.3.1 already pins a patched 8.5.23;
   # the vulnerable copy came from vite@8 (now floored to 8.5.26).
   'postcss@>=8.0.0 <8.5.23': '>=8.5.23 <9'
+  # GHSA-rfgr-cjwv-66j6 (CVE-2026-137201) — semver. Two majors in the graph (6.x and 7.x),
+  # so each line needs its own floor. Fixed in 6.3.2 and 7.8.6.
+  'semver@>=6.0.0 <6.3.2': '>=6.3.2 <7'
+  'semver@>=7.0.0 <7.8.6': '>=7.8.6 <8'
   # GHSA-4cwx-7wf7-3272 / GHSA-8xcm-r25x-g524 / GHSA-v3r7-h72x-cjcm / GHSA-jr45-8vmc-qm54 /
   # GHSA-m8rv-5g2x-5cg5 — undici. Two majors in the graph (6.x under @actions/http-client,
   # 7.x under @semantic-release/github). GHSA-4qv8-2p9j-2685 / GHSA-xjj6-f33q-929c (both
@@ -195,7 +199,7 @@ catalog:
   # specifier (not a workspace member), and pnpm does NOT install a dependency's devDeps — so
   # the CLI must be a devDep of @paigasus/kernel (the consumer) to be runnable from the ts
   # workspace. Catalog-listed so it bumps centrally; matches the crate's `^3` devDep range.
-  '@napi-rs/cli': ^3.11.1
+  '@napi-rs/cli': ^3.12.0
   # Vite wasm handling for the browser-condition kernel round-trip test (SMA-427). The bundler-target
   # wasm-pack glue does a bundler-style `import * as wasm from './…_bg.wasm'`; vitest (Vite) needs
   # this plugin to instantiate it. Browser vitest project only. (vite-plugin-top-level-await was
