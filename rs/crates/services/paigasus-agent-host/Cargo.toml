@@ -157,7 +157,7 @@ paigasus-agent-host-core = { workspace = true, features = ["test-support"] }
 # `tests/run_session_pg.rs` runs the Helikon sessions conformance suite against `PgRunSession`
 # and a write-through wrapper of `write_session` (spec §6.6). Exact pin: a testkit release can
 # add a sub-test or move the core requirement.
-paigasus-helikon-sessions-testkit = "=0.4.0"
+paigasus-helikon-sessions-testkit = "=0.4.5"
 
 # `adapters::memory_s3::client` tests write a throwaway CA bundle (SMA-829), as the gateway does.
 tempfile = "3"
