@@ -124,6 +124,11 @@ struct RecordLine<'a> {
     screen: ScreenLine<'a>,
     arguments: Option<DigestLine<'a>>,
     reason_code: &'a str,
+    /// The PRN of the person who approved the call. Only a record with the basis `approval` has
+    /// it. The line has no `approver_prn` key when the record has no approver, so a line of every
+    /// other basis is the same as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approver_prn: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -198,6 +203,7 @@ fn record_line(r: &AgentDecisionRecord) -> RecordLine<'_> {
             AgentRecordBasis::Policy => "policy",
             AgentRecordBasis::ToolUnavailable => "tool_unavailable",
             AgentRecordBasis::Failure => "failure",
+            AgentRecordBasis::Approval => "approval",
             _ => "unknown",
         },
         invoke: action_line(&r.invoke),
@@ -227,6 +233,7 @@ fn record_line(r: &AgentDecisionRecord) -> RecordLine<'_> {
             key_id: &a.key_id,
         }),
         reason_code: &r.reason_code,
+        approver_prn: r.approver_prn.as_deref(),
     }
 }
 
@@ -366,6 +373,39 @@ mod tests {
             stored_at: SystemTime::UNIX_EPOCH,
             bytes: Bytes::from(event.encode_to_vec()),
         }
+    }
+
+    /// An approval record exports the basis `approval` and the PRN of the approver. A record of
+    /// another basis has no `approver_prn` key.
+    #[test]
+    fn an_approval_record_exports_its_basis_and_its_approver() {
+        const APPROVER: &str = "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1";
+        let event = |basis: pb::AgentDecisionBasis, approver: &str| pb::AgentToolDecisionEvent {
+            decision_id: Uuid::from_u128(0xd1).to_string(),
+            instance_id: Uuid::from_u128(0xe1).to_string(),
+            org_id: ORG.to_string(),
+            decided_at: Some(prost_types::Timestamp { seconds: 1_700_000_000, nanos: 0 }),
+            decision: pb::AgentDecision::Allow as i32,
+            basis: basis as i32,
+            screen: Some(pb::AgentScreen {
+                state: pb::AgentScreenState::NotNeeded as i32,
+                ..Default::default()
+            }),
+            approver_prn: approver.to_owned(),
+            ..Default::default()
+        };
+        let line = |e: pb::AgentToolDecisionEvent| {
+            let record = from_agent_event(e).expect("a valid record");
+            serde_json::to_value(record_line(&record)).expect("the line")
+        };
+
+        let approved = line(event(pb::AgentDecisionBasis::Approval, APPROVER));
+        assert_eq!(approved["basis"], "approval");
+        assert_eq!(approved["approver_prn"], APPROVER);
+
+        let policy = line(event(pb::AgentDecisionBasis::Policy, ""));
+        assert_eq!(policy["basis"], "policy");
+        assert!(policy.get("approver_prn").is_none(), "{policy}");
     }
 
     /// A message of another org is skipped and counted. The log names its decision id only when the id is a

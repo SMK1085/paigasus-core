@@ -1370,9 +1370,9 @@ pub enum ConfigError {
     ApprovalsLinkFragment,
     #[error("{key}: the file {} cannot be read", path.display())]
     ApprovalsKeyRead { key: &'static str, path: PathBuf },
-    #[error("{key}: the file {} must hold at least 32 bytes", path.display())]
+    #[error("{key}: the file {} must hold at least {min} bytes", path.display(), min = crate::adapters::approvals::token::MIN_KEY_BYTES)]
     ApprovalsKeyShort { key: &'static str, path: PathBuf },
-    #[error("{key}: the file {} must hold at most 4096 bytes", path.display())]
+    #[error("{key}: the file {} must hold at most {max} bytes", path.display(), max = crate::adapters::approvals::token::MAX_KEY_BYTES)]
     ApprovalsKeyLong { key: &'static str, path: PathBuf },
     #[error("approvals.link_base_url must not hold a user name or a password")]
     ApprovalsLinkUserinfo,
@@ -4502,6 +4502,17 @@ mod tests {
                 })
             );
         });
+    }
+
+    /// The error texts of the key size take the numbers from the size constants.
+    #[test]
+    fn the_key_size_errors_name_the_size_constants() {
+        use crate::adapters::approvals::token::{MAX_KEY_BYTES, MIN_KEY_BYTES};
+        let path = PathBuf::from("/k");
+        let short = ConfigError::ApprovalsKeyShort { key: "k", path: path.clone() }.to_string();
+        let long = ConfigError::ApprovalsKeyLong { key: "k", path }.to_string();
+        assert!(short.ends_with(&format!("at least {MIN_KEY_BYTES} bytes")), "{short}");
+        assert!(long.ends_with(&format!("at most {MAX_KEY_BYTES} bytes")), "{long}");
     }
 
     #[test]

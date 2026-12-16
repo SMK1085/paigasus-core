@@ -218,6 +218,29 @@ async fn a_bad_body_is_400() {
     assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
 }
 
+/// The ledger ruling: a decided row past its expiry answers by its decision. The same decision is
+/// 200, another decision is 409 `approval-closed`, not 410.
+#[tokio::test]
+async fn a_decided_row_past_its_expiry_answers_by_its_decision() {
+    let f = fixture().await;
+    let mut row = open_row(3);
+    row.expires_at = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 5).unwrap();
+    row.state = PendingToolCallState::Decided;
+    row.decision = Some(Decision::Deny);
+    row.decided_at = Some(jiff::Timestamp::now());
+    row.decided_by = Some(principal_prn(OWNER));
+    f.store.insert(row.clone());
+    let token = token_of(KEY, &row);
+
+    let (status, body) = send(&f.app, Method::POST, &path(&token), Some(OWNER_TOKEN), Some(r#"{"decision":"deny"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["decision"], "deny");
+    let (status, body) = send(&f.app, Method::POST, &path(&token), Some(OWNER_TOKEN), Some(APPROVE)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "approval-closed");
+    assert_eq!(f.store.events(), 0);
+}
+
 #[tokio::test]
 async fn the_routes_are_absent_without_approvals() {
     let app = app_router(state(None), None);

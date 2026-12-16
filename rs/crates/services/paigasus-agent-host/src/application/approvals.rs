@@ -306,9 +306,16 @@ impl ApprovalDesk {
                 Ok((ApprovalView::of(&row, &auth.stored.agent_name), ReplyResult::Recorded))
             }
             DecideResult::Archived => Err(ReplyError::Closed),
+            // A row with a decision answers by that decision, also after its expiry time: the same
+            // decision is a repeat, and every other answer is closed. Only a row with no decision
+            // can be expired.
             DecideResult::NotOpen { row, expired } => {
-                if row.decision == Some(decision) && row.decided_by.as_deref() == Some(auth.approver_prn.as_str()) {
-                    Ok((ApprovalView::of(&row, &auth.stored.agent_name), ReplyResult::Repeated))
+                if row.decision.is_some() {
+                    if row.decision == Some(decision) && row.decided_by.as_deref() == Some(auth.approver_prn.as_str()) {
+                        Ok((ApprovalView::of(&row, &auth.stored.agent_name), ReplyResult::Repeated))
+                    } else {
+                        Err(ReplyError::Closed)
+                    }
                 } else if expired || row.state == PendingToolCallState::Expired {
                     Err(ReplyError::Expired)
                 } else {

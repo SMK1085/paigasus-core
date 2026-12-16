@@ -61,7 +61,9 @@ fn read_key_file(key: &'static str, path: &Path) -> Result<Zeroizing<Vec<u8>>, C
     use std::io::Read as _;
     let read_err = || ConfigError::ApprovalsKeyRead { key, path: path.to_path_buf() };
     let file = std::fs::File::open(path).map_err(|_| read_err())?;
-    let mut bytes = Zeroizing::new(Vec::new());
+    // The buffer has its full size before the read, so the read does not grow it. A growth frees
+    // the old buffer, and `Zeroizing` does not clear freed memory.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_BYTES + 1));
     // Read at most one byte more than the cap, so a wrong path (a log, a device) costs little.
     file.take(MAX_KEY_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| read_err())?;
     if bytes.len() > MAX_KEY_BYTES {

@@ -278,6 +278,34 @@ async fn a_reply_after_the_expiry_is_410_with_no_event() {
     assert_eq!(s.state().await, "open/-");
 }
 
+/// The ledger ruling: a row with a decision answers by that decision, also after its expiry time.
+/// The row is inserted with an expiry time in the past, so the token is signed over the stored
+/// `expires_at`. Only the decision columns change after the insert, and the MAC does not cover
+/// them.
+#[tokio::test]
+async fn a_decided_row_answers_by_its_decision_after_the_expiry() {
+    let mut row = row_of(1);
+    row.expires_at = Timestamp::from_second(Timestamp::now().as_second() - 5).unwrap();
+    let Some(s) = setup_with(row).await else { return };
+    s.exec(&format!(
+        "UPDATE pending_tool_call SET state = 'decided', decision = 'approve', decided_by = '{}', decided_at = now() WHERE id = '{}'",
+        principal_prn(OWNER),
+        s.row.id.uuid()
+    ))
+    .await;
+
+    let (status, body) = s.post(OWNER_TOKEN, APPROVE).await;
+    assert_eq!(status, StatusCode::OK, "the same decision is a repeat: {body}");
+    assert_eq!(body["decision"], "approve");
+
+    let (status, body) = s.post(OWNER_TOKEN, DENY).await;
+    assert_eq!(status, StatusCode::CONFLICT, "another decision is closed, not expired: {body}");
+    assert_eq!(body["error"]["code"], "approval-closed");
+
+    assert_eq!(s.state().await, "decided/approve");
+    assert_eq!(s.events().await, 0);
+}
+
 #[tokio::test]
 async fn a_row_in_the_expired_state_is_410() {
     let mut row = row_of(1);
