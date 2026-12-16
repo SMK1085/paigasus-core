@@ -193,10 +193,9 @@ function valueImports(source: string): string[] {
     if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && !node.isTypeOnly) found.push((node.moduleSpecifier as ts.StringLiteral).text);
     if (!ts.isImportDeclaration(node)) continue;
     const clause = node.importClause;
-    const named = clause?.namedBindings;
-    const typeOnly =
-      clause !== undefined &&
-      (clause.isTypeOnly || (clause.name === undefined && named !== undefined && ts.isNamedImports(named) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly)));
+    // verbatimModuleSyntax (ts/tsconfig.base.json) keeps `import { type A } from 'x'` as `import 'x'`,
+    // so only a clause-level `import type` is erased.
+    const typeOnly = clause !== undefined && clause.isTypeOnly;
     if (!typeOnly) found.push((node.moduleSpecifier as ts.StringLiteral).text);
   }
   return found;
@@ -209,7 +208,8 @@ describe('state.ts imports no value', () => {
 
   it('the checker bites: it finds a value import', () => {
     expect(valueImports("import { a } from 'x';\nimport type { B } from 'y';\nimport z from 'w';\nimport 'side';")).toEqual(['x', 'w', 'side']);
-    expect(valueImports("import { type A } from 'x';")).toEqual([]);
+    expect(valueImports("import { type A } from 'x';")).toEqual(['x']);
+    expect(valueImports("import type { A } from 'x';\nimport type D from 'z';")).toEqual([]);
     expect(valueImports("export { a } from 'x';\nexport type { B } from 'y';")).toEqual(['x']);
   });
 });
