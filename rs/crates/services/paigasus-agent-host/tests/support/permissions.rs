@@ -253,7 +253,11 @@ pub fn active_principals() -> Arc<dyn paigasus_agent_host_core::ports::Principal
     #[async_trait::async_trait]
     impl paigasus_agent_host_core::ports::PrincipalCheck for Active {
         async fn check(&self, _: &PrincipalId, _: Uuid) -> Result<paigasus_agent_host_core::permission::PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError> {
-            Ok(paigasus_agent_host_core::permission::PrincipalStanding { in_org: true, active: true })
+            Ok(paigasus_agent_host_core::permission::PrincipalStanding {
+                in_org: true,
+                active: true,
+                kind: paigasus_agent_host_core::permission::PrincipalKind::User,
+            })
         }
     }
     Arc::new(Active)

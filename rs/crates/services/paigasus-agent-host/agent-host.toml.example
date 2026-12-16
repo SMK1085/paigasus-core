@@ -187,6 +187,20 @@
 # extra_ca_bundle_path = "/etc/ssl/smtp-extra.pem"   # ADDs to the webpki roots of the SMTP client. Roots only
 # allow_plaintext = false                 # allow tls = "none". For local tests and development only
 
+# Deferred tool call approvals. No [approvals] section: a new deferral stays a deny, and the reply
+# routes are not mounted. The section needs [iam] and [outbox] with outbox.enabled = true. With
+# worker.enabled = true it also needs timers.enabled = true. The key file holds the whole key: a
+# trailing newline is part of it. Make it with `openssl rand -base64 32 | tr -d '\n' > key`.
+# Every replica must read the same bytes.
+# [approvals]
+# token_key_file = "/etc/paigasus/agent-host-secrets/approvals-key/token-key"   # required. 32 to 4096 bytes
+# previous_token_key_file = "/etc/paigasus/agent-host-secrets/approvals-previous-key/previous-token-key"   # optional. The old key of a rotation. It only verifies
+# link_base_url = "https://console.example.com/gateway/approvals"   # required. https, no query, no fragment. The token is added after a "/"
+# ttl_secs = 259200                       # 72 hours. The time from the defer commit to the expiry. Range 300 to 2592000
+# display_args_max_bytes = 4096           # the cut length of the argument copy that a person reads. Range 256 to 16384
+# max_open_per_inbox = 20                 # the most open approval requests of one inbox. Range 1 to 500
+# allow_plaintext_link = false            # allow an http link. For local tests and development only
+
 # The egress proxy and the credential vault (SMA-919). No [egress] section means no credential API.
 # The agent host seals a credential secret through the control socket of the sidecar. It never
 # holds a key. [egress] needs [iam]: a configuration with [egress] and no [iam] fails the boot.

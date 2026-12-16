@@ -140,6 +140,11 @@ uuid_id!(
     "thread"
 );
 uuid_id!(
+    /// The host id of a pending tool call. The token carries it.
+    PendingCallId,
+    "pending_tool_call"
+);
+uuid_id!(
     /// The identity of an event.
     EventId,
     "event"
@@ -159,7 +164,7 @@ uuid_id!(
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident, $kind:literal, $max:expr) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(String);
 
         impl $name {

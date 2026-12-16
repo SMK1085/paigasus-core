@@ -42,7 +42,7 @@ fn timer_fired_json_names() {
     let file = set.file.iter().find(|f| f.package() == "paigasus.agents.v1").expect("the agents file is in the set");
     let message = file.message_type.iter().find(|m| m.name() == "TimerFired").expect("TimerFired is in the file");
     let names: Vec<&str> = message.field.iter().map(|f| f.json_name()).collect();
-    assert_eq!(names, ["timerId", "kind", "origin", "fireAt", "note", "cron", "tz"]);
+    assert_eq!(names, ["timerId", "kind", "origin", "fireAt", "note", "cron", "tz", "deferralId"]);
 
     let values = |name: &str| -> Vec<(String, i32)> {
         file.enum_type
@@ -115,6 +115,10 @@ fn every_new_reason_round_trips() {
         ("invalid-credential-field", ErrorReason::InvalidCredentialField),
         ("credential-changed", ErrorReason::CredentialChanged),
         ("vault-unavailable", ErrorReason::VaultUnavailable),
+        ("approval-not-found", ErrorReason::ApprovalNotFound),
+        ("approval-forbidden", ErrorReason::ApprovalForbidden),
+        ("approval-expired", ErrorReason::ApprovalExpired),
+        ("approval-closed", ErrorReason::ApprovalClosed),
     ];
     for (wire, reason) in cases {
         assert_eq!(ErrorReason::from_wire_reason(wire), Some(reason), "{wire}");

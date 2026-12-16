@@ -45,6 +45,7 @@ fn app_with(db: &DatabaseConnection, iam: StubIam) -> Router {
             })),
             agents: None,
             delivery: None,
+            approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
         },
         None,

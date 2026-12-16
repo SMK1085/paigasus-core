@@ -7,6 +7,7 @@
 //! `commit_or_poison`. The `Drop` of a `DatabaseTransaction` can panic (see `migration_lock.rs`),
 //! so every error path rolls back explicitly.
 
+mod approvals;
 mod back_off;
 mod commit;
 mod compaction;
@@ -19,8 +20,10 @@ pub use compaction::prime_lost_metrics;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use paigasus_agent_host_core::deferral::approval::ApprovalIssuer;
+use paigasus_agent_host_core::deferral::plan::SessionFacts;
 use paigasus_agent_host_core::fault::FaultPoint;
-use paigasus_agent_host_core::ids::RunId;
+use paigasus_agent_host_core::ids::{InboxId, RunId, ThreadId};
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::RunCommitter;
@@ -33,6 +36,8 @@ use uuid::Uuid;
 
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{lock_live_lease, lost};
+use crate::application::worker::ports::ResolutionStore;
+use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
 
 /// The lock wait of one commit statement. A wait that ends with this timeout is a `Store` error.
 const LOCK_TIMEOUT_SQL: &str = "SET LOCAL lock_timeout = '5s'";
@@ -51,13 +56,29 @@ pub struct PgRunCommitter {
     memory: MemoryCommit,
     caps: MemoryCaps,
     faults: Arc<dyn FaultPoint>,
+    /// The issuer of the approval requests of a deferred run. `None` when `[approvals]` is not
+    /// set: a deferred run then cannot commit.
+    approvals: Option<Arc<dyn ApprovalIssuer>>,
 }
 
 impl PgRunCommitter {
     /// Build a committer. `memory` decides how the memory changes of a run commit.
     #[must_use]
     pub fn new(db: DatabaseConnection, memory: MemoryCommit, caps: MemoryCaps, faults: Arc<dyn FaultPoint>) -> Self {
-        PgRunCommitter { db, memory, caps, faults }
+        PgRunCommitter {
+            db,
+            memory,
+            caps,
+            faults,
+            approvals: None,
+        }
+    }
+
+    /// The same committer with the issuer of the approval requests (`[approvals]`).
+    #[must_use]
+    pub fn with_approvals(mut self, issuer: Arc<dyn ApprovalIssuer>) -> Self {
+        self.approvals = Some(issuer);
+        self
     }
 }
 
@@ -97,6 +118,21 @@ impl RunCommitter for PgRunCommitter {
 
     async fn update_compaction_guard(&self, h: &mut LeaseHandle, r: GuardUpdate) -> Result<u32, CommitError> {
         self.write_guard(h, r).await
+    }
+}
+
+#[async_trait]
+impl ResolutionStore for PgRunCommitter {
+    async fn session_facts(&self, inbox: &InboxId, thread: ThreadId) -> Result<Option<SessionFacts>, String> {
+        self.read_session_facts(inbox, thread).await
+    }
+
+    async fn resolve(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
+        self.resolve_thread(h, req).await
+    }
+
+    async fn release_markers(&self, h: &mut LeaseHandle, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError> {
+        self.release_markers_of(h, run, token, thread).await
     }
 }
 

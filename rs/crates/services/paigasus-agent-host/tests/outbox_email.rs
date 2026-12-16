@@ -11,6 +11,8 @@ use base64::Engine as _;
 use jiff::Timestamp;
 use paigasus_agent_host::adapters::outbox::email::{EmailChannel, SmtpConfig, SmtpTls};
 use paigasus_agent_host::adapters::outbox::event::digest_text;
+use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::deferral::approval::{BodyFacts, approval_body, approval_prompt, approval_subject};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, SendResult};
 use testcontainers::core::IntoContainerPort;
@@ -67,6 +69,7 @@ fn claim(subject: Option<&str>) -> ClaimedSend {
             run: RunId::new(org, Uuid::from_u128(0x08)),
             subject: subject.map(str::to_string),
             body: BODY.into(),
+            payload: serde_json::json!({"kind": "message", "subject": subject, "body": BODY}),
             created_at: Timestamp::from_second(1_800_000_000).unwrap(),
         }],
     }
@@ -181,6 +184,46 @@ async fn a_digest_mail_uses_the_digest_id() {
     assert_eq!(header(&mail, "Message-ID"), format!("<{digest}.{newest_thread}@paigasus.test>"));
     assert_eq!(header(&mail, "X-Paigasus-Message-Id"), digest);
     assert_eq!(decoded_body(&mail).replace("\r\n", "\n").trim_end(), digest_text(&c, ITEM_MAX).trim_end());
+}
+
+/// An approval request goes out as a message does: the subject and the body that the defer
+/// commit wrote (`approval_subject`, `approval_body`), as text/plain.
+#[tokio::test]
+async fn an_approval_request_email_matches_the_spec() {
+    let Some((_node, smtp, http)) = start_mailhog().await else { return };
+    let channel = EmailChannel::new(&config(smtp), ITEM_MAX).expect("build the channel");
+    let hash = ArgsHash::from_bytes([0xab; 32]);
+    let url = "https://approve.example.test/approvals/v1.APPROVALTOKENBODY.APPROVALTOKENMAC";
+    let display = "{\"api_key\":\"[redacted]\",\"note\":\"open https://evil.example.test now\",\"to\":\"x\"}";
+    let subject = approval_subject("helper", "send_mail");
+    let body = approval_body(&BodyFacts {
+        agent_name: "helper",
+        tool: "send_mail",
+        prompt: &approval_prompt("send_mail", false),
+        approval_url: url,
+        args_hash: &hash,
+        expires_at: "2026-12-18T10:00:01Z".parse().expect("a time"),
+        display_args: display,
+        display_truncated: false,
+    });
+    let mut c = claim(Some(&subject));
+    c.items[0].kind = OutboxKind::ApprovalRequest;
+    c.items[0].body = body.clone();
+    let result = channel.send(&c, &[]).await;
+    assert!(matches!(result, SendResult::Sent { .. }), "{result:?}");
+
+    let mail = only_message(http).await;
+    assert_eq!(header(&mail, "Subject"), "Approval needed: helper wants to run send_mail");
+    assert_eq!(header(&mail, "Subject"), subject);
+    assert!(header(&mail, "Content-Type").starts_with("text/plain"), "{}", header(&mail, "Content-Type"));
+    let got = decoded_body(&mail).replace("\r\n", "\n");
+    assert_eq!(got.trim_end(), body.trim_end());
+    // The real link and the hash come before the quoted args.
+    let link = got.find(url).expect("the link");
+    let hash_at = got.find(&format!("Argument hash: {}", "ab".repeat(32))).expect("the hash");
+    let quoted = got.find("\n> {").expect("the quoted args");
+    assert!(link < hash_at && hash_at < quoted, "{got}");
+    assert!(got.find("https://evil.example.test").expect("the args text") > quoted);
 }
 
 #[tokio::test]

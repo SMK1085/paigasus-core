@@ -17,14 +17,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::ids::{RunId, ThreadId};
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{ClaimRepository, LeaseRepository, RunCommitter, StoreError};
-use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, RunRecord, ScreenOut, ScreenResult};
+use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed, CompactionRecord, FlushRecord, GuardUpdate, LeaseToken, RunRecord, ScreenOut, ScreenResult};
 use paigasus_observability::names::LeaseLostOperation;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
+
+use crate::application::worker::ports::ResolutionStore;
+use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
 
 /// The timing of a keeper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +192,33 @@ impl LeaseKeeper {
         };
         let result = self.committer.host_fault(handle, b).await;
         self.settle(handle, &result, result.is_ok());
+        result
+    }
+
+    /// Run the resolution step of a deferred thread under the mutex (spec §6.11). The rules of
+    /// `commit` apply. A waiting or a skipped run finishes the claim. After the other steps the
+    /// claim stays open: a normal or a resumed run follows, or the failure commit of a closed
+    /// thread.
+    pub async fn resolve(&self, store: &dyn ResolutionStore, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = store.resolve(handle, req).await;
+        let finished = matches!(result, Ok(ResolutionStep::Waited | ResolutionStep::Skipped));
+        self.settle(handle, &result, finished);
+        result
+    }
+
+    /// Undo the marker of the resolution step under the mutex, for a run that does not start. The
+    /// claim stays open: the caller ends the lease with a shutdown.
+    pub async fn release_markers(&self, store: &dyn ResolutionStore, run: &RunId, token: LeaseToken, thread: ThreadId) -> Result<u64, CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = store.release_markers(handle, run, token, thread).await;
+        self.settle(handle, &result, false);
         result
     }
 
@@ -577,7 +608,11 @@ mod tests {
             if self.commit_lost {
                 return Err(CommitError::LeaseLost);
             }
-            Ok(Committed { run: r.run, done: Vec::new() })
+            Ok(Committed {
+                run: r.run,
+                done: Vec::new(),
+                agent_archived: false,
+            })
         }
 
         async fn screen_out(&self, handle: &mut LeaseHandle, s: ScreenOut) -> Result<ScreenResult, CommitError> {
@@ -663,6 +698,7 @@ mod tests {
             close_thread: false,
             memory: MemoryCommitSet::new(MemoryScope::new(AgentId::new(u(1), u(5)), PrincipalId::from_uuid(u(6))), MemoryChangeSet::new()),
             outbox: Vec::new(),
+            resolved: Vec::new(),
         }
     }
 

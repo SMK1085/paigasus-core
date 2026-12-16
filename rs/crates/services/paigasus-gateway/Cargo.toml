@@ -58,6 +58,9 @@ paigasus-proto = { workspace = true }
 # (G5 injects a fake in unit tests, G7 the real `IamClient`), which native AFIT can't yet do
 # object-safely.
 async-trait = { workspace = true }
+# `adapters::iam::client::IamClient::health` calls IAM's `grpc.health.v1.Health/Check` for the
+# service "" (SMA-937); `/readyz` reads the answer. Same workspace version as the IAM server.
+tonic-health = { workspace = true }
 # `config::OpenAiConfig::api_key` — redacts the OpenAI key out of `Debug`/`Serialize`
 # (`GatewayConfig` derives both for log/`readyz` dumps, mirroring iam's `RawPepper` posture).
 # NOT a workspace-pinned dep yet (root Cargo.toml carries no `secrecy` entry) — this crate is

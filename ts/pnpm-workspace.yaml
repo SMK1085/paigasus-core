@@ -103,6 +103,10 @@ overrides:
   # stringify output, plus a later advisory. next@16.3.1 already pins a patched 8.5.23;
   # the vulnerable copy came from vite@8 (now floored to 8.5.26).
   'postcss@>=8.0.0 <8.5.23': '>=8.5.23 <9'
+  # GHSA-rfgr-cjwv-66j6 (CVE-2026-137201) — semver. Two majors in the graph (6.x and 7.x),
+  # so each line needs its own floor. Fixed in 6.3.2 and 7.8.6.
+  'semver@>=6.0.0 <6.3.2': '>=6.3.2 <7'
+  'semver@>=7.0.0 <7.8.6': '>=7.8.6 <8'
   # GHSA-4cwx-7wf7-3272 / GHSA-8xcm-r25x-g524 / GHSA-v3r7-h72x-cjcm / GHSA-jr45-8vmc-qm54 /
   # GHSA-m8rv-5g2x-5cg5 — undici. Two majors in the graph (6.x under @actions/http-client,
   # 7.x under @semantic-release/github). GHSA-4qv8-2p9j-2685 / GHSA-xjj6-f33q-929c (both
