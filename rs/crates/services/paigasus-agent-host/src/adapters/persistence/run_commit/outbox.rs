@@ -40,7 +40,8 @@ pub(super) struct OutboxCounts {
 }
 
 /// One outbox message to write: its kind, its texts and its payload.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The body and the payload of an approval request hold the token, so `Debug` does not show them.
 pub(super) struct OutboxWrite<'a> {
     pub id: OutboxMessageId,
     pub kind: OutboxKind,
@@ -48,6 +49,19 @@ pub(super) struct OutboxWrite<'a> {
     pub body: &'a str,
     pub payload: serde_json::Value,
     pub pacing_exempt: bool,
+}
+
+impl std::fmt::Debug for OutboxWrite<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutboxWrite")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("subject", &self.subject)
+            .field("body", &"<redacted>")
+            .field("payload", &"<redacted>")
+            .field("pacing_exempt", &self.pacing_exempt)
+            .finish()
+    }
 }
 
 impl<'a> OutboxWrite<'a> {
@@ -111,4 +125,31 @@ pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread:
         }
     }
     Ok(counts)
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::ids::OutboxMessageId;
+    use paigasus_agent_host_core::outbox::OutboxKind;
+    use uuid::Uuid;
+
+    use super::OutboxWrite;
+
+    #[test]
+    fn the_debug_output_of_a_write_holds_no_token_and_no_url() {
+        let url = "https://x.test/approvals/v1.TOKENBODY.TOKENMAC";
+        let body = format!("open this link:\n{url}\n");
+        let write = OutboxWrite {
+            id: OutboxMessageId::from_uuid(Uuid::from_u128(1)),
+            kind: OutboxKind::ApprovalRequest,
+            subject: Some("Approval needed: a wants to run t"),
+            body: &body,
+            payload: serde_json::json!({"kind": "approval_request", "token": "v1.TOKENBODY.TOKENMAC", "approval_url": url}),
+            pacing_exempt: true,
+        };
+        let text = format!("{write:?}");
+        assert!(!text.contains("TOKEN"), "{text}");
+        assert!(!text.contains("x.test"), "{text}");
+        assert!(text.contains("Approval needed: a wants to run t") && text.contains("ApprovalRequest"), "{text}");
+    }
 }

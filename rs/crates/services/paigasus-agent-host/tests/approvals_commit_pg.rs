@@ -345,6 +345,43 @@ async fn the_stored_form_hash_matches() {
     assert_eq!(from_jsonb["k"], json!({"x": 1, "y": 2.5}));
 }
 
+/// C46 with a duplicate key: a `tool_deferred` row whose args are raw `jsonb` text with a
+/// duplicate key. The hash of the args as `jsonb` gives them back is the hash that the commit
+/// stores, and `jsonb` kept the last value of the key, as serde_json does.
+#[tokio::test]
+async fn a_duplicate_key_in_the_stored_args_hashes_the_stored_form() {
+    let Some(mut s) = setup().await else { return };
+    let raw_args = r#"{"k":1,"b":1e2,"k":{"y":2.50,"x":1}}"#;
+    let payload =
+        format!(r#"{{"type":"tool_deferred","deferral_id":"d1","call_id":"call_d1","name":"send_mail","args":{raw_args},"prompt":"The prompt.","handoff_path":[],"ts":"2026-12-15T10:00:00Z"}}"#);
+    s.db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO session_event (inbox_id, thread_id, sequence, run_id, kind, payload) VALUES ($1, $2, 0, $3, 'tool_deferred', $4::jsonb)",
+        [u(INBOX).into(), s.claim.thread.uuid().into(), s.claim.run.uuid().into(), payload.into()],
+    ))
+    .await
+    .expect("insert the raw row");
+    // Read the row back as the resolution step does: the args of the stored row.
+    let stored: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("stored json");
+    assert_eq!(stored, json!({"b": 100, "k": {"x": 1, "y": 2.5}}), "jsonb keeps the last value of a duplicate key");
+
+    let (_, mut call) = deferred("d1", json!({}), json!({}));
+    call.args_hash = args_hash(&stored);
+    let mut record = deferred_record(&s, vec![]).await;
+    record.class = RunClass::Deferred {
+        output: None,
+        usage: RunUsage::default(),
+        calls: vec![call],
+    };
+    committer_on(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
+
+    let row_hash = text(&s.db, "SELECT encode(args_hash, 'hex') AS s FROM pending_tool_call WHERE deferral_id = 'd1'").await.expect("hash");
+    let reread: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("json");
+    assert_eq!(row_hash, args_hash(&reread).to_hex(), "the row hash is the hash of the stored form");
+    let in_memory: Value = serde_json::from_str(raw_args).expect("serde json");
+    assert_eq!(row_hash, args_hash(&in_memory).to_hex(), "serde_json also keeps the last value");
+}
+
 /// A3: the raw arguments are only in the session. The row, the timer and the outbox message hold
 /// the redacted copy and the hash.
 #[tokio::test]

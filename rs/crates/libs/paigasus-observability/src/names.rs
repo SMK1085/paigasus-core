@@ -224,7 +224,7 @@ pub const AGENT_HOST_TIMER_FIRE_LAG_SECONDS: &str = "agent_host_timer_fire_lag_s
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
 // Agent host worker run loop (SMA-790 spec §6.14).
-/// Runs that ended. Label: `class` (`completed`, `stopped`, `deferred`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
+/// Runs that ended. Label: `class` (`completed`, `stopped`, `deferred`, `waiting`, `skipped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
 pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";

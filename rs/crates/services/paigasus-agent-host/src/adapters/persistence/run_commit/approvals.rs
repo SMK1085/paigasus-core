@@ -10,7 +10,7 @@
 
 use paigasus_agent_host_core::deferral::approval::{ApprovalIssuer, DeferredCall, IssueInput};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, RunId, ThreadId};
-use paigasus_agent_host_core::outbox::{OutboxKind, OutboxPayload};
+use paigasus_agent_host_core::outbox::{ApprovalRequestPayload, OutboxKind, OutboxPayload};
 use paigasus_agent_host_core::run::CommitError;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr};
 
@@ -26,6 +26,9 @@ const AGENT_SQL: &str = "SELECT a.id AS agent_id, a.org_id, a.name FROM inbox i 
 
 /// `$1` = thread, `$2` = inbox.
 const OPEN_DEFERRAL_SQL: &str = "UPDATE thread SET open_deferral = true WHERE id = $1 AND inbox_id = $2";
+
+/// The error text when the `open_deferral` update finds no thread row.
+const NO_THREAD: &str = "the thread of the deferred run is missing";
 
 /// The SQLSTATE of a unique violation.
 const UNIQUE_VIOLATION: &str = "23505";
@@ -73,7 +76,10 @@ pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalI
         insert_pending_call(txn, &a.row, &a.token_nonce).await.map_err(unique_or_store)?;
     }
     // 2. The thread waits for the decisions.
-    txn.execute_raw(stmt(OPEN_DEFERRAL_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?;
+    let marked = txn.execute_raw(stmt(OPEN_DEFERRAL_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?;
+    if marked.rows_affected() != 1 {
+        return Err(CommitError::Store(NO_THREAD.to_string()));
+    }
     // 3. One system expiry timer for each call.
     for a in &issued {
         insert_timer(txn, &a.timer).await.map_err(db_err)?;
@@ -83,7 +89,7 @@ pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalI
     let writes = issued
         .iter()
         .map(|a| {
-            let payload = serde_json::to_value(OutboxPayload::ApprovalRequest {
+            let payload = serde_json::to_value(OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
                 pending_call: a.row.id,
                 deferral_id: a.row.deferral_id.clone(),
                 call_id: a.row.call_id.clone(),
@@ -98,7 +104,7 @@ pub(super) async fn defer_step(txn: &DatabaseTransaction, issuer: &dyn ApprovalI
                 inbox_prn: inbox_prn.clone(),
                 agent_id: agent.clone(),
                 agent_name: agent_name.clone(),
-            })
+            })))
             .map_err(|e| CommitError::Store(e.to_string()))?;
             Ok(OutboxWrite {
                 id: OutboxMessageId::from_uuid(mint_uuid()),

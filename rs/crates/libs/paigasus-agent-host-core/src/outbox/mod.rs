@@ -29,37 +29,64 @@ pub use settings::{ChannelRecord, ChannelWrite, DeadDelivery, DeliverySettings, 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
-#[allow(clippy::large_enum_variant, reason = "a payload lives only to serialize one outbox row")]
 pub enum OutboxPayload {
     Message {
         subject: Option<String>,
         body: String,
     },
-    /// The approval request of one deferred tool call. The fields are those of the proto message
-    /// `ApprovalRequest`, plus the inbox PRN and the agent, so the dispatcher reads the payload only.
-    /// The payload holds the token. It holds no raw argument: `display_args` is the redacted copy.
-    ApprovalRequest {
-        #[serde(with = "text_form")]
-        pending_call: PendingCallId,
-        #[serde(with = "text_form")]
-        deferral_id: DeferralId,
-        #[serde(with = "text_form")]
-        call_id: CallId,
-        tool: String,
-        prompt: String,
-        display_args: String,
-        display_truncated: bool,
-        #[serde(with = "text_form")]
-        args_hash: ArgsHash,
-        #[serde(with = "text_form")]
-        expires_at: Timestamp,
-        approval_url: String,
-        token: String,
-        inbox_prn: String,
-        #[serde(with = "text_form")]
-        agent_id: AgentId,
-        agent_name: String,
-    },
+    /// The approval request of one deferred tool call.
+    ApprovalRequest(Box<ApprovalRequestPayload>),
+}
+
+/// The approval request of one deferred tool call. The fields are those of the proto message
+/// `ApprovalRequest`, plus the inbox PRN and the agent, so the dispatcher reads the payload only.
+/// It holds no raw argument: `display_args` is the redacted copy.
+///
+/// It holds the token and the approval URL, which are a bearer link. So `Debug` does not show
+/// them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequestPayload {
+    #[serde(with = "text_form")]
+    pub pending_call: PendingCallId,
+    #[serde(with = "text_form")]
+    pub deferral_id: DeferralId,
+    #[serde(with = "text_form")]
+    pub call_id: CallId,
+    pub tool: String,
+    pub prompt: String,
+    pub display_args: String,
+    pub display_truncated: bool,
+    #[serde(with = "text_form")]
+    pub args_hash: ArgsHash,
+    #[serde(with = "text_form")]
+    pub expires_at: Timestamp,
+    pub approval_url: String,
+    pub token: String,
+    pub inbox_prn: String,
+    #[serde(with = "text_form")]
+    pub agent_id: AgentId,
+    pub agent_name: String,
+}
+
+impl fmt::Debug for ApprovalRequestPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalRequestPayload")
+            .field("pending_call", &self.pending_call)
+            .field("deferral_id", &self.deferral_id)
+            .field("call_id", &self.call_id)
+            .field("tool", &self.tool)
+            .field("prompt", &self.prompt)
+            .field("display_args", &self.display_args)
+            .field("display_truncated", &self.display_truncated)
+            .field("args_hash", &self.args_hash)
+            .field("expires_at", &self.expires_at)
+            .field("approval_url", &"<redacted>")
+            .field("token", &"<redacted>")
+            .field("inbox_prn", &self.inbox_prn)
+            .field("agent_id", &self.agent_id)
+            .field("agent_name", &self.agent_name)
+            .finish()
+    }
 }
 
 /// The text form of a typed field of [`OutboxPayload`]. The core types have no serde form of
@@ -469,7 +496,7 @@ mod tests {
     }
 
     fn approval_request() -> OutboxPayload {
-        OutboxPayload::ApprovalRequest {
+        OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
             pending_call: PendingCallId::from_uuid(Uuid::from_u128(7)),
             deferral_id: DeferralId::parse("def-1").unwrap(),
             call_id: CallId::parse("call_1").unwrap(),
@@ -484,7 +511,15 @@ mod tests {
             inbox_prn: "prn:pgs:agents::org:inbox/i".into(),
             agent_id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(3)),
             agent_name: "Helper".into(),
-        }
+        }))
+    }
+
+    #[test]
+    fn the_debug_output_of_an_approval_request_holds_no_token_and_no_url() {
+        let text = format!("{:?}", approval_request());
+        assert!(!text.contains("v1.t.m"), "{text}");
+        assert!(!text.contains("x.test"), "{text}");
+        assert!(text.contains("send_mail") && text.contains("def-1"), "{text}");
     }
 
     #[test]

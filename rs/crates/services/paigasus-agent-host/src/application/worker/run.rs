@@ -917,6 +917,7 @@ mod tests {
         runner: Arc<FakeRunner>,
         memory: Arc<TestMemoryStore>,
         principals: Arc<FakePrincipalCheck>,
+        sessions: Arc<FakeSessionReader>,
         worker: RunWorker,
     }
 
@@ -933,6 +934,8 @@ mod tests {
         /// The resolver read hangs and never returns.
         resolver_blocks: bool,
         caps: MemoryCaps,
+        /// The model limits. With limits and a last call usage, a full commit starts a compaction.
+        limits: Option<paigasus_agent_host_core::context::ModelLimits>,
     }
 
     impl Default for Parts {
@@ -949,6 +952,7 @@ mod tests {
                 max_runs_per_lease: 8,
                 resolver_blocks: false,
                 caps: MemoryCaps::default(),
+                limits: None,
             }
         }
     }
@@ -959,6 +963,7 @@ mod tests {
         let runner = Arc::new(parts.runner);
         let memory = Arc::new(parts.memory);
         let principals = Arc::new(parts.principals);
+        let sessions = Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail()));
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
@@ -972,14 +977,15 @@ mod tests {
             memory: memory.clone(),
             faults: Arc::new(NoFaults),
             nonce,
-            sessions: Arc::new(FakeSessionReader::new(ThreadGuard::default(), empty_tail())),
+            sessions: sessions.clone(),
             summarizer: Arc::new(FakeSummarizer::new(vec![SummaryEnd::Failed { error: "not used".into() }])),
-            capabilities: Arc::new(FakeCapabilities(None)),
+            capabilities: Arc::new(FakeCapabilities(parts.limits)),
             compacted_row,
             principals: principals.clone(),
         };
         Rig {
             principals,
+            sessions,
             leases,
             committer,
             runner,
@@ -1568,6 +1574,43 @@ mod tests {
         assert_eq!(calls[0].redacted_args, json!({"key": "[REDACTED]"}));
         assert_eq!(commits[0].session, vec![row]);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 1);
+    }
+
+    /// A deferred thread has an open deferral, so its commit starts no compaction. A completed run
+    /// with the same limits and usage does start one: it reads the guard of the thread.
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_commit_starts_no_compaction() {
+        let limits = Some(paigasus_agent_host_core::context::ModelLimits {
+            max_output_tokens: 1_000,
+            context_window_tokens: 10_000,
+        });
+        let last = Some(RunUsage {
+            input_tokens: 9_000,
+            ..RunUsage::default()
+        });
+        let output = |end, session| RunOutput {
+            end,
+            session,
+            last_call_usage: last,
+            usage: None,
+            overhead_tokens: 0,
+        };
+        let completed_rig = rig(Parts {
+            runner: FakeRunner::new(output(completed(), vec![session_row()])),
+            limits,
+            ..Parts::default()
+        });
+        assert_eq!(completed_rig.serve().await, LeaseEnd::Released);
+        assert_eq!(completed_rig.sessions.reads().0, 1, "the control: a completed run reads the guard");
+
+        let deferred_rig = rig(Parts {
+            runner: FakeRunner::new(output(deferred_end(&["d1"]), vec![tool_deferred_row("d1", json!({}))])),
+            limits,
+            ..Parts::default()
+        });
+        assert_eq!(deferred_rig.serve().await, LeaseEnd::Released);
+        assert!(matches!(deferred_rig.committer.commits()[0].class, RunClass::Deferred { .. }));
+        assert_eq!(deferred_rig.sessions.reads(), (0, 0), "no compaction after a deferred commit");
     }
 
     #[tokio::test(start_paused = true)]
