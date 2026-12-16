@@ -499,6 +499,7 @@ expect_fail "agentHost R10 loopback 127.0.0.1" "$R10L" "${AH[@]}" --set-json 'ag
 expect_fail "agentHost R10 loopback localhost" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"localhost:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 loopback [::1]" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::1]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_fail "agentHost R10 grpc_addr a named host" "$R10S" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"agent-host.example.test:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr an IPv4 octet above 255" "$R10S" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"999.999.999.999:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort with a bracketed IPv6 any address" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort with a matching grpc_addr" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096
 expect_render "agentHost grpcPort null (reuse-values)" "${AH[@]}" --set agentHost.grpcPort=null
