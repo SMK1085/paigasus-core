@@ -7,19 +7,38 @@
 //! timer, token and text from that one instant. The SQL then binds the values of the issuer, so no
 //! statement of this step calls `now()` for them. The expiry timers do not go through the timer
 //! workspace: the agent timer limits, caps and budget do not apply to a system timer.
+//!
+//! The file also holds the resolution step of a deferred thread at claim time (spec §6.11):
+//! `PgRunCommitter::read_session_facts` (step 0) and `PgRunCommitter::resolve_thread` (steps 1
+//! to 10).
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::Timestamp;
+use paigasus_agent_host_core::deferral::ResolutionOutcome;
 use paigasus_agent_host_core::deferral::approval::{ApprovalIssuer, DeferredCall, IssueInput};
-use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, RunId, ThreadId};
+use paigasus_agent_host_core::deferral::classify::{EventClass, Trigger};
+use paigasus_agent_host_core::deferral::plan::{LiveRow, PlanVerdict, RowChange, SessionFacts, plan_resolution};
+use paigasus_agent_host_core::ids::{AgentId, DeferralId, EventId, InboxId, OutboxMessageId, PendingCallId, RunId, ThreadId};
+use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::outbox::{ApprovalRequestPayload, OutboxKind, OutboxPayload};
-use paigasus_agent_host_core::run::CommitError;
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr};
+use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunStatus};
+use paigasus_helikon::core::{SessionEvent, open_deferrals};
+use paigasus_observability::names::LeaseLostOperation;
+use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr, TransactionTrait};
+use serde_json::Value;
+use uuid::Uuid;
 
 use super::outbox::{OutboxCounts, OutboxWrite, write_outbox};
-use super::{db_err, sqlstate, stmt};
+use super::{PgRunCommitter, abort, check_handle, db_err, lock_lease, sqlstate, stmt};
+use crate::adapters::approvals::hash::args_hash;
 use crate::adapters::id::mint_uuid;
-use crate::adapters::persistence::pending_calls::insert_pending_call;
+use crate::adapters::persistence::lease_store::commit_or_poison;
+use crate::adapters::persistence::pending_calls::{apply_change, close_thread_with_cleanup, insert_pending_call, lock_live_rows};
 use crate::adapters::persistence::scheduler::db_now_in;
+use crate::adapters::persistence::session_store::read_session;
 use crate::adapters::persistence::timer_store::insert_timer;
+use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
 
 /// `$1` = inbox. The agent of the inbox: its id and its name.
 const AGENT_SQL: &str = "SELECT a.id AS agent_id, a.org_id, a.name FROM inbox i JOIN agent a ON a.id = i.agent_id WHERE i.id = $1";
@@ -125,5 +144,226 @@ fn unique_or_store(e: DbErr) -> CommitError {
         CommitError::Refused(DUPLICATE_DEFERRAL.to_string())
     } else {
         db_err(e)
+    }
+}
+
+// The resolution step of a deferred thread (spec §6.11 steps 0 to 10).
+//
+// Lock order of the transaction: the lease row (`lock_lease`), then the thread row `FOR NO KEY
+// UPDATE`, then the live pending call rows `FOR UPDATE` in id order, then (only for a closed
+// thread) the expiry timers, then the events of the run. The archive of an agent locks its
+// deferred threads in one statement before their rows, timers and parked events, and takes no
+// lease. The claim and the run commit hold the lease, so they never run at the same time as this
+// step. The reply endpoint locks one row and then inserts one event, which takes only a key-share
+// lock on the thread row, and `FOR NO KEY UPDATE` does not block it. So no two of these wait on
+// each other in a cycle.
+
+/// The operation label of a lost lease in the resolution step.
+const RESOLVE_OPERATION: LeaseLostOperation = LeaseLostOperation::Commit;
+
+/// The kind of the session row of a deferred call.
+const TOOL_DEFERRED: &str = "tool_deferred";
+
+/// `$1` = thread, `$2` = inbox. Step 0: the thread has an open deferral and is not closed.
+const DEFERRED_THREAD_SQL: &str = "SELECT open_deferral AND NOT closed AS v FROM thread WHERE id = $1 AND inbox_id = $2";
+
+/// `$1` = thread, `$2` = inbox. The thread, locked before its rows, as the archive does.
+const LOCK_THREAD_SQL: &str = "SELECT open_deferral AND NOT closed AS deferred FROM thread WHERE id = $1 AND inbox_id = $2 FOR NO KEY UPDATE";
+
+/// `$1` = run, `$2` = token, `$3` = the status (`waiting` or `skipped`). No row means that the
+/// lease is lost. The run made no model call, so it has no usage and no output.
+const RUN_NO_MODEL_SQL: &str = "UPDATE run SET status = $3, finished_at = now() WHERE id = $1 AND status = 'running' AND lease_token = $2";
+
+/// `$1` = run, `$2` = the triggers. Only the pending events of this run.
+const TRIGGERS_DONE_SQL: &str = "UPDATE inbox_event SET status = 'done' WHERE id = ANY($2) AND claimed_run_id = $1 AND status = 'pending'";
+
+/// `$1` = inbox, `$2` = thread, `$3` = the events, `$4` = run. Park the other events of a waiting
+/// run on the thread again until the earliest `expires_at` of its open rows (Parking step 2). The
+/// run made no model call, so each event gets back the attempt of the claim: a parked event keeps
+/// its attempts.
+const REPARK_SQL: &str = "UPDATE inbox_event SET parked_on = $2, attempts = GREATEST(attempts - 1, 0), \
+       not_before = (SELECT min(p.expires_at) FROM pending_tool_call p WHERE p.inbox_id = $1 AND p.thread_id = $2 AND p.state = 'open') \
+     WHERE inbox_id = $1 AND id = ANY($3) AND claimed_run_id = $4 AND status = 'pending'";
+
+/// The error of a guarded update that changed no row. The row lock makes it a defect.
+pub(super) const GUARD_MISMATCH: &str = "a pending call row did not have the expected state";
+
+/// The error of a thread with live rows whose session step 0 did not read.
+const NO_SESSION: &str = "the thread has live pending call rows, but step 0 found no open deferral";
+
+/// What the transaction does at its end.
+enum Ending {
+    Commit(ResolutionStep),
+    Rollback(ResolutionStep),
+}
+
+impl PgRunCommitter {
+    /// Step 0 of §6.11: the open deferrals of the stored session and the hash of the stored args
+    /// of each `ToolDeferred` row (C46). It holds no lock.
+    pub(super) async fn read_session_facts(&self, inbox: &InboxId, thread: ThreadId) -> Result<Option<SessionFacts>, String> {
+        let deferred = self
+            .db
+            .query_one_raw(stmt(DEFERRED_THREAD_SQL, [thread.uuid().into(), inbox.uuid().into()]))
+            .await
+            .map_err(|e| format!("the thread cannot be read: {e}"))?
+            .map(|row| row.try_get::<bool>("", "v"))
+            .transpose()
+            .map_err(|e| format!("the thread cannot be read: {e}"))?
+            .unwrap_or(false);
+        if !deferred {
+            return Ok(None);
+        }
+        let read = read_session(&self.db, thread.uuid(), None).await.map_err(|e| format!("the session cannot be read: {e}"))?;
+        let mut events = Vec::with_capacity(read.rows.len());
+        let mut stored_hashes = BTreeMap::new();
+        for (_, _, kind, payload) in read.rows {
+            if kind == TOOL_DEFERRED
+                && let (Some(id), Some(args)) = (payload.get("deferral_id").and_then(Value::as_str), payload.get("args"))
+            {
+                let id = DeferralId::parse(id).map_err(|_| "a tool_deferred row has a deferral id that is not valid".to_owned())?;
+                stored_hashes.insert(id, args_hash(args));
+            }
+            events.push(serde_json::from_value::<SessionEvent>(payload).map_err(|e| format!("a session row is not a session event: {e}"))?);
+        }
+        let open_deferrals = open_deferrals(&events)
+            .iter()
+            .map(|call| DeferralId::parse(call.deferral_id()).map_err(|_| "an open deferral has a deferral id that is not valid".to_owned()))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        Ok(Some(SessionFacts { open_deferrals, stored_hashes }))
+    }
+
+    /// Steps 1 to 10 of §6.11 in one fenced transaction. A failed COMMIT is `OutcomeUnknown` and
+    /// poisons the handle (C57).
+    pub(super) async fn resolve_thread(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
+        check_handle(h, req.run, h.token(), RESOLVE_OPERATION)?;
+        let txn = self.db.begin().await.map_err(db_err)?;
+        match resolve_in(&txn, h.inbox(), h.token(), &req).await {
+            Ok(Ending::Rollback(step)) => {
+                txn.rollback().await.map_err(db_err)?;
+                Ok(step)
+            }
+            Ok(Ending::Commit(step)) => {
+                commit_or_poison(h, txn.commit()).await.map_err(|_| CommitError::OutcomeUnknown)?;
+                Ok(step)
+            }
+            Err(e) => Err(abort(txn, e, RESOLVE_OPERATION).await),
+        }
+    }
+}
+
+/// The statements before COMMIT.
+async fn resolve_in(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToken, req: &ResolutionRequest<'_>) -> Result<Ending, CommitError> {
+    // Step 1: the lease.
+    if !lock_lease(txn, inbox.uuid(), token).await? {
+        return Err(CommitError::LeaseLost);
+    }
+    let thread = req.thread.uuid();
+    let run = req.run.uuid();
+    // Step 2: the thread, then its live rows in id order.
+    let deferred: bool = txn
+        .query_one_raw(stmt(LOCK_THREAD_SQL, [thread.into(), inbox.uuid().into()]))
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| CommitError::Store("the thread of the run is missing".to_owned()))?
+        .try_get("", "deferred")
+        .map_err(db_err)?;
+    let rows = if deferred { lock_live_rows(txn, inbox, thread).await.map_err(db_err)? } else { Vec::new() };
+    log_stale_triggers(req, &rows);
+
+    // F5 (C34, C21): with no live row there is nothing to resolve. A batch of only triggers is
+    // `skipped`; any other batch runs as a normal run.
+    if rows.is_empty() {
+        if !req.others.is_empty() {
+            return Ok(Ending::Rollback(ResolutionStep::NotDeferred));
+        }
+        finish_run(txn, req, token, RunStatus::Skipped).await?;
+        return Ok(Ending::Commit(ResolutionStep::Skipped));
+    }
+    let session = req.session.ok_or_else(|| CommitError::Store(NO_SESSION.to_owned()))?;
+
+    // Steps 3 to 9: one instant, then the pure planner.
+    let now = db_now_in(txn).await.map_err(db_err)?;
+    let plan = plan_resolution(&rows, req.batch, session, now, req.run.clone());
+    match plan.verdict {
+        // Step 6: the run waits. No model call, and `thread.last_run_at` does not change.
+        PlanVerdict::Wait => {
+            apply_changes(txn, &plan.changes, req.run, now).await?;
+            finish_run(txn, req, token, RunStatus::Waiting).await?;
+            if !req.others.is_empty() {
+                let others: Vec<Uuid> = req.others.iter().map(EventId::uuid).collect();
+                txn.execute_raw(stmt(REPARK_SQL, [inbox.uuid().into(), thread.into(), others.into(), run.into()]))
+                    .await
+                    .map_err(db_err)?;
+            }
+            Ok(Ending::Commit(ResolutionStep::Waited))
+        }
+        // Step 7: the rows do not agree with the session. The thread-close cleanup resolves every
+        // live row (`refused` for a hash mismatch, `abandoned` for the others), cancels their
+        // timers and unparks the parked events. No tool runs (A9).
+        PlanVerdict::CloseThread => {
+            let refused: Vec<PendingCallId> = plan.changes.iter().filter(|c| c.to.outcome == Some(ResolutionOutcome::Refused)).map(|c| c.id).collect();
+            let counts = close_thread_with_cleanup(txn, inbox.uuid(), thread, &refused).await.map_err(db_err)?;
+            tracing::error!(
+                run = %run,
+                inbox = %inbox.uuid(),
+                thread = %thread,
+                refused = counts.refused,
+                abandoned = counts.abandoned,
+                "the deferred tool calls do not agree with the session of the thread; the thread is closed"
+            );
+            Ok(Ending::Commit(ResolutionStep::Close { refused }))
+        }
+        // Step 8: the marker. Every approved call of the turn is `executing` by this run before
+        // the run starts (D4, C29).
+        PlanVerdict::Resume(_) => {
+            apply_changes(txn, &plan.changes, req.run, now).await?;
+            Ok(Ending::Commit(ResolutionStep::Resume { plan }))
+        }
+    }
+}
+
+/// Apply each change with the guarded update. A row count other than 1 is a defect: the caller
+/// rolls back, and the worker drops the claim.
+async fn apply_changes(txn: &DatabaseTransaction, changes: &[RowChange], run: &RunId, now: Timestamp) -> Result<(), CommitError> {
+    for change in changes {
+        let n = apply_change(txn, change, run, now).await.map_err(db_err)?;
+        if n != 1 {
+            tracing::error!(
+                run = %run.uuid(),
+                pending_call = %change.id.uuid(),
+                expected = change.expected.as_str(),
+                rows = n,
+                "a guarded pending call update changed no row; the resolution step rolls back"
+            );
+            return Err(CommitError::Store(GUARD_MISMATCH.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+/// A run with no model call: move it to `status` (fenced by its token) and mark the triggers
+/// `done`.
+async fn finish_run(txn: &DatabaseTransaction, req: &ResolutionRequest<'_>, token: LeaseToken, status: RunStatus) -> Result<(), CommitError> {
+    let run = req.run.uuid();
+    let moved = txn.execute_raw(stmt(RUN_NO_MODEL_SQL, [run.into(), token.0.into(), status.as_str().into()])).await.map_err(db_err)?;
+    if moved.rows_affected() == 0 {
+        return Err(CommitError::LeaseLost);
+    }
+    let triggers: Vec<Uuid> = req.triggers.iter().map(EventId::uuid).collect();
+    txn.execute_raw(stmt(TRIGGERS_DONE_SQL, [run.into(), triggers.into()])).await.map_err(db_err)?;
+    Ok(())
+}
+
+/// Step 9: a trigger that names no live row is stale. The classification already removed it from
+/// the input, so the step only logs it.
+fn log_stale_triggers(req: &ResolutionRequest<'_>, rows: &[LiveRow]) {
+    for class in req.batch {
+        let deferral = match class {
+            EventClass::Trigger(Trigger::Decision { deferral: Some(d) } | Trigger::Expiry { deferral: d }) => d,
+            _ => continue,
+        };
+        if !rows.iter().any(|r| &r.deferral_id == deferral) {
+            tracing::debug!(run = %req.run.uuid(), thread = %req.thread.uuid(), deferral_id = %deferral.as_str(), "a trigger names no live pending call row; it is stale");
+        }
     }
 }

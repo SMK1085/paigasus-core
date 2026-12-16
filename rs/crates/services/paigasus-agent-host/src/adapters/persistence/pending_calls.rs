@@ -8,8 +8,10 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use paigasus_agent_host_core::deferral::{ArgsHash, PendingToolCall};
-use paigasus_agent_host_core::ids::{InboxId, PendingCallId, ThreadId};
+use jiff::Timestamp;
+use paigasus_agent_host_core::deferral::plan::{LiveRow, RowChange};
+use paigasus_agent_host_core::deferral::{ArgsHash, CallStatus, Decision, PendingToolCall, PendingToolCallState, ResolutionOutcome};
+use paigasus_agent_host_core::ids::{DeferralId, InboxId, PendingCallId, RunId, ThreadId};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, Value};
 use uuid::Uuid;
 
@@ -171,6 +173,73 @@ pub async fn close_thread_with_cleanup(txn: &DatabaseTransaction, inbox: Uuid, t
 /// number of events.
 pub(crate) async fn unpark(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid) -> Result<u64, DbErr> {
     Ok(txn.execute_raw(stmt(UNPARK_SQL, [inbox.into(), thread.into()])).await?.rows_affected())
+}
+
+/// `$1` = inbox, `$2` = thread. The live rows of the thread, locked in id order (spec §6.11 step
+/// 2). The partial index `pending_tool_call_live` serves it.
+const LOCK_LIVE_SQL: &str = "SELECT id, deferral_id, tool, args_hash, state, decision, outcome, \
+       EXTRACT(EPOCH FROM expires_at)::bigint AS expires_secs, executing_run_id \
+     FROM pending_tool_call WHERE inbox_id = $1 AND thread_id = $2 AND state <> 'resolved' ORDER BY id FOR UPDATE";
+
+/// `$1` = id, `$2` = the expected state, `$3` = the new state, `$4` = the run, `$5` = the instant
+/// of the step in microseconds since the Unix epoch. The guarded update of spec §6.2: it changes
+/// the row only when the row still has the expected state. Only the move to `executing` writes the
+/// run and the instant (the marker, D4).
+const GUARDED_UPDATE_SQL: &str = "UPDATE pending_tool_call SET state = $3, \
+       executing_run_id = CASE WHEN $3 = 'executing' THEN $4 ELSE executing_run_id END, \
+       executing_at = CASE WHEN $3 = 'executing' THEN to_timestamp($5::bigint / 1000000.0) ELSE executing_at END \
+     WHERE id = $1 AND state = $2";
+
+/// The live rows (`state <> 'resolved'`) of `thread`, locked `FOR UPDATE` in id order, in the
+/// transaction of the resolution step. The caller holds the lease row and the thread row first.
+pub(crate) async fn lock_live_rows(txn: &DatabaseTransaction, inbox: &InboxId, thread: Uuid) -> Result<Vec<LiveRow>, DbErr> {
+    let bad = |e: &str| DbErr::Type(format!("a pending call row has {e}"));
+    let rows = txn.query_all_raw(stmt(LOCK_LIVE_SQL, [inbox.uuid().into(), thread.into()])).await?;
+    rows.into_iter()
+        .map(|row| {
+            let id: Uuid = row.try_get("", "id")?;
+            let deferral_id: String = row.try_get("", "deferral_id")?;
+            let bytes: Vec<u8> = row.try_get("", "args_hash")?;
+            let state: String = row.try_get("", "state")?;
+            let decision: Option<String> = row.try_get("", "decision")?;
+            let outcome: Option<String> = row.try_get("", "outcome")?;
+            let expires_secs: i64 = row.try_get("", "expires_secs")?;
+            let executing_run: Option<Uuid> = row.try_get("", "executing_run_id")?;
+            Ok(LiveRow {
+                id: PendingCallId::from_uuid(id),
+                deferral_id: DeferralId::parse(&deferral_id).map_err(|_| bad("a deferral id that is not valid"))?,
+                tool: row.try_get("", "tool")?,
+                args_hash: ArgsHash::from_bytes(<[u8; 32]>::try_from(bytes).map_err(|_| bad("an args hash that is not 32 bytes"))?),
+                status: CallStatus {
+                    state: PendingToolCallState::parse(&state).ok_or_else(|| bad("an unknown state"))?,
+                    decision: decision.as_deref().map(|d| Decision::parse(d).ok_or_else(|| bad("an unknown decision"))).transpose()?,
+                    outcome: outcome.as_deref().map(|o| ResolutionOutcome::parse(o).ok_or_else(|| bad("an unknown outcome"))).transpose()?,
+                },
+                expires_at: Timestamp::from_second(expires_secs).map_err(|_| bad("an expiry that is out of range"))?,
+                executing_run: executing_run.map(|r| RunId::new(inbox.org(), r)),
+            })
+        })
+        .collect()
+}
+
+/// Apply one planned change with the guarded update (spec §6.2): `WHERE id = $1 AND state =
+/// <expected>`. It returns the number of rows that changed: 1, or 0 when the row no longer has
+/// the expected state. The caller rolls back on any other count than 1. A change to a state that
+/// the resolution step never writes (`open`, `decided`, `resolved`) is a defect and gives an error
+/// with no SQL: only the thread-close cleanup resolves a row in this step.
+pub async fn apply_change(txn: &DatabaseTransaction, change: &RowChange, run: &RunId, now: Timestamp) -> Result<u64, DbErr> {
+    use PendingToolCallState::{Executing, Expired, Superseded};
+    if !matches!(change.to.state, Expired | Superseded | Executing) {
+        return Err(DbErr::Custom(format!("the resolution step cannot move a row to {}", change.to.state.as_str())));
+    }
+    let values = [
+        change.id.uuid().into(),
+        change.expected.as_str().into(),
+        change.to.state.as_str().into(),
+        run.uuid().into(),
+        now.as_microsecond().into(),
+    ];
+    Ok(txn.execute_raw(stmt(GUARDED_UPDATE_SQL, values)).await?.rows_affected())
 }
 
 fn stmt<const N: usize>(sql: &str, values: [Value; N]) -> Statement {

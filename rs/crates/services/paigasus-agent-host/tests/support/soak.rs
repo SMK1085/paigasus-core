@@ -247,6 +247,7 @@ fn worker(
         leases: store.clone(),
         claims: store,
         committer,
+        resolutions: super::commit::committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), super::permissions::test_policy()).with_content_capture(content_capture)),

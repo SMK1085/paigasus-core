@@ -26,6 +26,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::application::worker::ports::ResolutionStore;
+use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
+
 /// The timing of a keeper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeeperTiming {
@@ -188,6 +191,21 @@ impl LeaseKeeper {
         };
         let result = self.committer.host_fault(handle, b).await;
         self.settle(handle, &result, result.is_ok());
+        result
+    }
+
+    /// Run the resolution step of a deferred thread under the mutex (spec §6.11). The rules of
+    /// `commit` apply. A waiting or a skipped run finishes the claim. After the other steps the
+    /// claim stays open: a normal or a resumed run follows, or the failure commit of a closed
+    /// thread.
+    pub async fn resolve(&self, store: &dyn ResolutionStore, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError> {
+        let mut guard = self.lock_handle().await;
+        let Some(handle) = guard.slot.as_mut().filter(|_| !self.cancel.is_cancelled()) else {
+            return Err(CommitError::LeaseLost);
+        };
+        let result = store.resolve(handle, req).await;
+        let finished = matches!(result, Ok(ResolutionStep::Waited | ResolutionStep::Skipped));
+        self.settle(handle, &result, finished);
         result
     }
 

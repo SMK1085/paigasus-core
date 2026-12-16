@@ -98,6 +98,7 @@ fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<Mo
         leases: store.clone(),
         claims: store,
         committer: committer(db),
+        resolutions: committer(db),
         resolver: Arc::new(PgAgentResolver::new(db.clone())),
         screen: Arc::new(AllowAll),
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), support::permissions::test_policy())),

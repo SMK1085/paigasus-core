@@ -295,6 +295,7 @@ mod tests {
             capabilities: Arc::new(FakeCapabilities(None)),
             compacted_row,
             principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
+            resolutions: Arc::new(crate::application::worker::test_fakes::FakeResolutions::default()),
         };
         (Arc::new(RunWorker::new(ports, worker_settings())), leases, runner)
     }

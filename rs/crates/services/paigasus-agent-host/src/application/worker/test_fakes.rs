@@ -971,3 +971,59 @@ mod tests {
         assert_eq!(fake.calls(), [7, 9, 11]);
     }
 }
+
+/// One call of [`FakeResolutions::resolve`]: the classes, the triggers and the other events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolveCall {
+    pub batch: Vec<paigasus_agent_host_core::deferral::classify::EventClass>,
+    pub triggers: Vec<EventId>,
+    pub others: Vec<EventId>,
+    pub had_session: bool,
+}
+
+/// A fake resolution store. Step 0 answers `facts`. `resolve` records its request and answers
+/// `step`, or `NotDeferred` when `step` is `None`.
+#[derive(Default)]
+pub(crate) struct FakeResolutions {
+    pub facts: Option<paigasus_agent_host_core::deferral::plan::SessionFacts>,
+    pub step: StdMutex<Option<Result<super::resolution::ResolutionStep, CommitError>>>,
+    facts_reads: AtomicUsize,
+    calls: StdMutex<Vec<ResolveCall>>,
+}
+
+impl FakeResolutions {
+    /// A store whose thread has an open deferral and whose step answers `step`.
+    pub fn answering(step: Result<super::resolution::ResolutionStep, CommitError>) -> Self {
+        Self {
+            facts: Some(paigasus_agent_host_core::deferral::plan::SessionFacts::default()),
+            step: StdMutex::new(Some(step)),
+            ..Self::default()
+        }
+    }
+
+    pub fn facts_reads(&self) -> usize {
+        self.facts_reads.load(Ordering::SeqCst)
+    }
+
+    pub fn calls(&self) -> Vec<ResolveCall> {
+        lock(&self.calls).clone()
+    }
+}
+
+#[async_trait]
+impl super::ports::ResolutionStore for FakeResolutions {
+    async fn session_facts(&self, _inbox: &InboxId, _thread: ThreadId) -> Result<Option<paigasus_agent_host_core::deferral::plan::SessionFacts>, String> {
+        self.facts_reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.facts.clone())
+    }
+
+    async fn resolve(&self, _h: &mut LeaseHandle, req: super::resolution::ResolutionRequest<'_>) -> Result<super::resolution::ResolutionStep, CommitError> {
+        lock(&self.calls).push(ResolveCall {
+            batch: req.batch.to_vec(),
+            triggers: req.triggers.to_vec(),
+            others: req.others.to_vec(),
+            had_session: req.session.is_some(),
+        });
+        lock(&self.step).take().unwrap_or(Ok(super::resolution::ResolutionStep::NotDeferred))
+    }
+}

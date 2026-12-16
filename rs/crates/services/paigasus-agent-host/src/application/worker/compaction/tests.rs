@@ -247,6 +247,7 @@ fn rig(parts: Parts) -> Rig {
         capabilities: Arc::new(FakeCapabilities(Some(LIMITS))),
         compacted_row,
         principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
+        resolutions: Arc::new(crate::application::worker::test_fakes::FakeResolutions::default()),
     };
     Rig {
         leases,

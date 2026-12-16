@@ -12,14 +12,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::deferral::plan::SessionFacts;
 use paigasus_agent_host_core::ids::{InboxId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
-use paigasus_agent_host_core::run::{RunUsage, SessionRow};
+use paigasus_agent_host_core::run::{CommitError, RunUsage, SessionRow};
 use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use super::resolution::{ResolutionRequest, ResolutionStep};
 use crate::adapters::approvals::gate::RunDeferGate;
 
 /// The user turn of a run (spec §6.4): one user message with up to two text parts.
@@ -267,4 +270,20 @@ pub struct RunApprovals {
     /// `approvals.max_open_per_inbox`.
     pub max_open_per_inbox: u32,
     pub facts: Arc<dyn ApprovalFactsSource>,
+}
+
+/// The resolution step of a deferred thread (spec §6.11 steps 0 to 10).
+#[async_trait]
+pub trait ResolutionStore: Send + Sync {
+    /// Step 0, before the transaction and with no lock: the open deferrals of the stored session
+    /// of `thread` and the hash of the stored args of each `ToolDeferred` event (C46). `None` when
+    /// the thread has no open deferral: the session is then not read. An error makes the run
+    /// transient.
+    async fn session_facts(&self, inbox: &InboxId, thread: ThreadId) -> Result<Option<SessionFacts>, String>;
+
+    /// Steps 1 to 10 in one fenced transaction: lock the lease, lock the live rows, read the
+    /// database clock once, plan, apply each change with a guarded update and commit through
+    /// `commit_or_poison` (C57). Any error leaves the rows as they were, or as the commit left
+    /// them when its outcome is unknown. The caller then drops the claim and starts no run.
+    async fn resolve(&self, h: &mut LeaseHandle, req: ResolutionRequest<'_>) -> Result<ResolutionStep, CommitError>;
 }

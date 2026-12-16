@@ -8,6 +8,7 @@ mod deferred;
 pub(crate) mod guard;
 pub mod pool;
 pub mod ports;
+pub mod resolution;
 pub mod run;
 #[cfg(test)]
 pub(crate) mod test_fakes;

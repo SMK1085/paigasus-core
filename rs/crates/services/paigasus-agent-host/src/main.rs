@@ -563,11 +563,14 @@ fn worker_pool_task(
         max_open_per_inbox: a.max_open_per_inbox,
         facts: Arc::new(PgApprovalFacts::new(db.clone())),
     });
+    // The committer also runs the resolution step of a deferred thread (spec §6.11).
+    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults), approval_keys));
     let ports = WorkerPorts {
         approvals,
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
-        committer: Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults), approval_keys)),
+        committer: committer.clone(),
+        resolutions: committer,
         resolver: Arc::new(resolver),
         screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
