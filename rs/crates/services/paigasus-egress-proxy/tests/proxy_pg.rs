@@ -804,6 +804,24 @@ async fn a_refused_target_with_userinfo_is_not_logged() {
 }
 
 #[tokio::test]
+async fn an_absolute_form_connect_is_refused_with_no_tunnel() {
+    let Some(mut h) = harness(Case::default()).await else { return };
+    h.credential(100, "active", Plain::bearer(&["api.test:443"])).await;
+    h.register().await;
+    // The host and the port are bound, so only the form of the target can refuse these. The
+    // proxy refuses a scheme or a path. It does not cut the authority out of the URI.
+    for target in ["https://api.test:443", "https://api.test:443/", "http://api.test:443", "https://api.test/", "api.test:443/whoami"] {
+        let (status, _) = sandbox::connect(&h.socket, target).await;
+        assert_eq!(status, Some(400), "CONNECT {target}");
+    }
+    assert!(h.server.requests().is_empty(), "no request reached the upstream");
+    assert!(h.logged("denied_host"));
+    // The control: the authority form of the same target opens a tunnel.
+    let (status, _) = sandbox::connect(&h.socket, "api.test:443").await;
+    assert_eq!(status, Some(200), "CONNECT api.test:443");
+}
+
+#[tokio::test]
 async fn log_lines_hold_no_secret_and_no_query() {
     let Some(mut h) = harness(Case { trace: true, ..Case::default() }).await else {
         return;

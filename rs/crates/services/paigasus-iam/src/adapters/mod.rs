@@ -7,6 +7,7 @@ pub mod auth;
 pub mod authz;
 pub mod boot;
 pub mod clock;
+pub mod db_health;
 pub mod dpop_replay;
 pub(crate) mod error_chain;
 pub mod events;

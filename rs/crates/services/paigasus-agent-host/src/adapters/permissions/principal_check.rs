@@ -44,6 +44,7 @@ impl PrincipalCheck for IamPrincipalCheck {
 mod tests {
     use super::*;
     use crate::adapters::iam::{CompiledAgentSet, IamError};
+    use paigasus_agent_host_core::permission::PrincipalKind;
     use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
     use std::sync::Mutex;
 
@@ -89,11 +90,22 @@ mod tests {
 
     #[tokio::test]
     async fn it_asks_iam_about_the_principal_and_the_org() {
-        let (c, iam) = check(Ok(PrincipalStanding { in_org: true, active: false }));
+        let (c, iam) = check(Ok(PrincipalStanding {
+            in_org: true,
+            active: false,
+            kind: PrincipalKind::ServiceAccount,
+        }));
         let principal = PrincipalId::from_uuid(Uuid::from_u128(7));
         let org = Uuid::from_u128(9);
         let standing = c.check(&principal, org).await.unwrap();
-        assert_eq!(standing, PrincipalStanding { in_org: true, active: false });
+        assert_eq!(
+            standing,
+            PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::ServiceAccount
+            }
+        );
         assert_eq!(*iam.seen.lock().unwrap(), vec![(principal.as_prn().canonical(), format!("prn:pgs:iam:::organization/{org}"))]);
     }
 

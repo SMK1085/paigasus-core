@@ -468,6 +468,8 @@ message CheckAgentPrincipalRequest {
 message CheckAgentPrincipalResponse {
   bool in_org = 1;
   bool active = 2;
+  // The stored kind of the principal. UNSPECIFIED whenever in_org is false.
+  PrincipalKind principal_kind = 3;
 }
 
 // SMA-793, spec section 5.11. The answer is the same for "not found" and "not allowed".

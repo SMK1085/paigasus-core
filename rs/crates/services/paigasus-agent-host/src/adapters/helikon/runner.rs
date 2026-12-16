@@ -22,8 +22,10 @@ use super::classify::{classify, flush_end, last_call_usage, run_usage, to_run_us
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
 use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
+use super::resume::{resume_input, wrap_tools};
 use super::session::{PgRunSession, UserTurns, to_session_row};
 use super::{build_agent, build_flush_agent};
+use crate::adapters::approvals::gate::RunDeferGate;
 use crate::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, FlushSpec, RunEnd, RunOutput, RunSpec, UserTurn};
 
 /// The error text when the registry does not hold the model of the agent.
@@ -75,24 +77,42 @@ struct TurnIds<'a> {
     thread: ThreadId,
     /// The call index counter of the run. A flush turn gets the counter of its run.
     calls: CallCounter,
+    /// The deferral gate of the turn. A flush turn gets [`RunDeferGate::none`].
+    defer: Arc<RunDeferGate>,
 }
 
 /// The user context of a turn (spec §5.5, T15-7, T15-8). `first_user` is the first user message
 /// of the history that the model reads (the summary after a compaction), or `fallback` when the
-/// history has none. `turn` is 1 + the user messages of that history, without the summary: the
-/// user turn since the last compaction.
-fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, latest_user: String, tools: Arc<ToolTiers>) -> Arc<RunCtx> {
-    let messages = ScreenMessages {
+/// history has none. `new_user` is the user message that the turn adds. With `Some`, `turn` is
+/// 1 + the user messages of that history, without the summary: the user turn since the last
+/// compaction. With `None` (a resume with no rendered event, C55) the turn adds no user message:
+/// the screen reads the last stored user message, and `turn` is the turn of that message, so the
+/// re-check of an approved call reads the same facts as the call at defer time (spec §6.3). A
+/// resume that adds a user message keeps those facts as the deferring turn: an approved call is
+/// re-checked with them, and a new call of the model with the new message.
+fn run_ctx(ids: TurnIds<'_>, turns: UserTurns, fallback: &str, new_user: Option<String>, tools: Arc<ToolTiers>) -> Arc<RunCtx> {
+    let count = i64::try_from(turns.count).unwrap_or(i64::MAX - 1);
+    let first_user = turns.first.unwrap_or_else(|| fallback.to_owned());
+    let stored = |latest_user: String| ScreenMessages {
         instructions: ids.agent.instructions.clone(),
-        first_user: turns.first.unwrap_or_else(|| fallback.to_owned()),
+        first_user: first_user.clone(),
         latest_user,
     };
-    let turn = i64::try_from(turns.count).unwrap_or(i64::MAX - 1) + 1;
-    Arc::new(RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, ids.calls, Arc::new(messages), tools))
+    let deferring = (new_user.is_some() && ids.defer.has_approved()).then(|| (count.max(1), Arc::new(stored(turns.latest.clone().unwrap_or_default()))));
+    let (latest_user, turn) = match new_user {
+        Some(text) => (text, count + 1),
+        None => (turns.latest.unwrap_or_default(), count.max(1)),
+    };
+    let messages = stored(latest_user);
+    let ctx = RunCtx::new(ids.agent.id.clone(), ids.principal, ids.thread, turn, ids.run, ids.calls, Arc::new(messages), tools, ids.defer);
+    Arc::new(match deferring {
+        Some((turn, messages)) => ctx.with_deferring_turn(turn, messages),
+        None => ctx,
+    })
 }
 
 /// The user turn as one user message: the memory text (when present), then the events.
-fn user_message(turn: UserTurn) -> Item {
+pub(super) fn user_message(turn: UserTurn) -> Item {
     let mut content = Vec::with_capacity(2);
     if let Some(memory) = turn.memory {
         content.push(ContentPart::Text { text: memory });
@@ -131,7 +151,7 @@ impl AgentRunner for HelikonAgentRunner {
         let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this run only: its record cannot reach another run (M8).
         let recorder = CallRecorder::new(model);
-        let (agent, tools) = match build_agent(
+        let (mut agent, tools) = match build_agent(
             &spec.agent,
             SharedModel::new(recorder.clone()),
             limits.map(|l| l.max_output_tokens),
@@ -156,14 +176,30 @@ impl AgentRunner for HelikonAgentRunner {
             principal: spec.principal,
             thread: spec.thread,
             calls: spec.calls,
+            defer: Arc::clone(&spec.defer),
         };
-        let run_ctx = run_ctx(ids, turns, &spec.turn.events, spec.turn.events.clone(), tools);
-        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
+        let deferral = spec.defer.deferral_on();
+        // A resume with no rendered event adds no user message (C55).
+        let adds_user = spec.resume.is_none() || !spec.turn.events.is_empty();
+        let run_ctx = run_ctx(ids, turns, &spec.turn.events, adds_user.then(|| spec.turn.events.clone()), tools);
+        let ctx = run_context(run_ctx, session.clone() as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, deferral);
         if self.content_capture {
             set_content(&span, INPUT_KEY, &spec.turn.events);
         }
-        let mut input = AgentInput::new();
-        input.messages = vec![user_message(spec.turn)];
+        let input = match spec.resume {
+            // A resuming run (spec §6.11): the tools record each real invoke (C54), and the input
+            // holds the resolutions. With no rendered event it holds no user message (C55).
+            Some(resume) => {
+                agent.tools = wrap_tools(std::mem::take(&mut agent.tools), resume.log);
+                let turn = adds_user.then_some(spec.turn);
+                resume_input(&resume.resolutions, turn)
+            }
+            None => {
+                let mut input = AgentInput::new();
+                input.messages = vec![user_message(spec.turn)];
+                input
+            }
+        };
         let mut config = RunConfig::new().with_timeout(spec.limits.timeout);
         config.max_turns = spec.limits.max_turns;
 
@@ -219,9 +255,11 @@ impl AgentRunner for HelikonAgentRunner {
             principal: spec.principal,
             thread: spec.thread,
             calls: spec.calls,
+            // A flush turn has no approver: it never defers (spec §6.3).
+            defer: Arc::new(RunDeferGate::none()),
         };
-        let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, FLUSH_REQUEST.to_owned(), tools);
-        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer);
+        let run_ctx = run_ctx(ids, turns, FLUSH_REQUEST, Some(FLUSH_REQUEST.to_owned()), tools);
+        let ctx = run_context(Arc::clone(&run_ctx), session as Arc<dyn Session>, spec.cancel, Arc::clone(&self.policy), tracer, false);
         let mut input = AgentInput::new();
         input.messages = vec![user_message(UserTurn {
             memory: spec.turn.memory,
@@ -265,7 +303,7 @@ async fn read_or_cancel(session: &PgRunSession, cancel: &CancellationToken) -> O
     }
 }
 
-/// The output of a run. Only a full commit (Completed, Stopped) writes session rows (spec §6.7,
+/// The output of a run. Only a full commit (Completed, Stopped, Deferred) writes session rows (spec §6.7,
 /// §6.8), so only those ends carry rows, and only for them a serialize error makes the end
 /// transient. Every other end carries no rows, and its class does not change. `to_row` is a
 /// parameter so that a test can make a serialize error: a real `SessionEvent` does not fail.
@@ -286,7 +324,7 @@ fn finish(
         usage,
         overhead_tokens,
     };
-    if !matches!(end, RunEnd::Completed { .. } | RunEnd::Stopped { .. }) {
+    if !matches!(end, RunEnd::Completed { .. } | RunEnd::Stopped { .. } | RunEnd::Deferred { .. }) {
         return output(end, Vec::new());
     }
     match events.iter().map(to_row).collect::<Result<Vec<SessionRow>, _>>() {
@@ -341,6 +379,7 @@ mod tests {
         let calls = CallCounter::default();
         calls.next();
         let ids = |calls: &CallCounter| TurnIds {
+            defer: std::sync::Arc::new(crate::adapters::approvals::gate::RunDeferGate::none()),
             agent: &agent,
             run: run.clone(),
             principal: principal.clone(),
@@ -350,9 +389,10 @@ mod tests {
 
         let turns = UserTurns {
             first: Some("the summary".to_owned()),
+            latest: Some("the stored latest".to_owned()),
             count: 2,
         };
-        let ctx = run_ctx(ids(&calls), turns, "the fallback", "the latest".to_owned(), Arc::default());
+        let ctx = run_ctx(ids(&calls), turns.clone(), "the fallback", Some("the latest".to_owned()), Arc::default());
         assert_eq!(ctx.turn, 3, "the third user turn since the compaction");
         assert_eq!((&ctx.principal, &ctx.run, ctx.thread, &ctx.agent), (&principal, &run, thread, &agent.id));
         assert_eq!(ctx.messages.instructions, "the instructions");
@@ -360,9 +400,53 @@ mod tests {
         assert_eq!(ctx.messages.latest_user, "the latest");
         assert_eq!(ctx.next_call_index(), 1, "the context continues the counter of the spec");
 
-        let fresh = run_ctx(ids(&calls), UserTurns { first: None, count: 0 }, "the fallback", "the latest".to_owned(), Arc::default());
+        let fresh = run_ctx(
+            ids(&calls),
+            UserTurns { first: None, latest: None, count: 0 },
+            "the fallback",
+            Some("the latest".to_owned()),
+            Arc::default(),
+        );
         assert_eq!(fresh.turn, 1);
         assert_eq!(fresh.messages.first_user, "the fallback");
+
+        // C55: a resume with no rendered event adds no user turn. The screen reads the stored one.
+        let resumed = run_ctx(ids(&calls), turns, "", None, Arc::default());
+        assert_eq!(resumed.turn, 2, "the turn of the deferring run");
+        assert_eq!(resumed.messages.latest_user, "the stored latest");
+        assert_eq!(resumed.messages.first_user, "the summary");
+        assert!(resumed.deferring.is_none());
+        assert!(ctx.deferring.is_none(), "no approved call, no deferring turn");
+
+        // Spec §6.3: a resume with an approved call that also adds a user message. The run gets
+        // the new message and the next turn. The approved call keeps the deferring turn.
+        use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
+        let args = serde_json::json!({"to": "a@example.test"});
+        let approved = TurnIds {
+            defer: std::sync::Arc::new(RunDeferGate::new(DeferInputs {
+                resuming: true,
+                approved: vec![("send".to_owned(), crate::adapters::approvals::hash::args_hash(&args), "prn:approver".to_owned())],
+                ..DeferInputs::off()
+            })),
+            ..ids(&calls)
+        };
+        let stored = UserTurns {
+            first: Some("the summary".to_owned()),
+            latest: Some("the stored latest".to_owned()),
+            count: 2,
+        };
+        let both = run_ctx(approved, stored, "", Some("the new message".to_owned()), Arc::default());
+        assert_eq!((both.turn, both.messages.latest_user.as_str()), (3, "the new message"));
+        let (turn, messages) = both.screen_context("send", &args);
+        assert_eq!(
+            (turn, messages.latest_user.as_str(), messages.first_user.as_str()),
+            (2, "the stored latest", "the summary"),
+            "the approved call"
+        );
+        let (turn, messages) = both.screen_context("send", &serde_json::json!({"to": "b@example.test"}));
+        assert_eq!((turn, messages.latest_user.as_str()), (3, "the new message"), "a new call with other arguments");
+        let (turn, messages) = both.screen_context("other", &args);
+        assert_eq!((turn, messages.latest_user.as_str()), (3, "the new message"), "a new call of another tool");
     }
 
     fn event() -> SessionEvent {
@@ -436,6 +520,19 @@ mod tests {
         assert_eq!(out.end, completed());
         assert_eq!(out.session.len(), 1);
         assert_eq!(out.session[0].kind, "user_message");
+    }
+
+    /// A deferred end keeps its rows: the `tool_deferred` row holds the raw arguments.
+    #[test]
+    fn a_deferred_end_carries_its_rows() {
+        let end = RunEnd::Deferred {
+            output: "o".into(),
+            calls: vec![],
+            usage: RunUsage::default(),
+        };
+        let out = finish(end.clone(), None, None, 0, &[event()], to_session_row);
+        assert_eq!(out.end, end);
+        assert_eq!(out.session.len(), 1);
     }
 
     #[test]

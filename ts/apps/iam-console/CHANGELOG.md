@@ -10,6 +10,22 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-15
+
+### Fixed
+
+- The organization switcher no longer lists an archived organization. The organization cards
+  still show it with its status badge, so you can open it and restore it (SMA-941, #641).
+
+## [0.7.1] - 2026-12-14
+
+### Fixed
+
+- An archived organization, team or project has a status badge on the organization cards. Before,
+  it looked the same as an active one (SMA-941, #639).
+- The create form fills the `Add organization` dialog, so the spacing is even on all sides
+  (SMA-941, #639).
+
 ## [0.7.0] - 2026-12-14
 
 ### Changed

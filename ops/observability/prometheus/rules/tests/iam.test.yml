@@ -957,3 +957,35 @@ tests:
       - eval_time: 20m
         alertname: IamJitProvisioningFailures
         exp_alerts: []
+
+  # SMA-937: IamGrpcHealthNotServing. The scrape interval is 15s, as in production.
+  # `iam-down` is the control and MUST fire. `iam-dip` has a 1-minute dip and must stay silent.
+  # `iam-up` is healthy. `iam-split` has one replica that serves, so `max by (job)` keeps it silent.
+  # The zeros of `iam-down` start at 60s, so the `[2m]` window is all zero from 2m45s. The 2m hold
+  # is still pending at 4m. The alert fires at 4m45s.
+  - interval: 15s
+    input_series:
+      - series: 'iam_grpc_health_serving{job="iam-down", instance="a:8080"}'
+        values: '1x3 0x40'
+      - series: 'iam_grpc_health_serving{job="iam-dip", instance="a:8080"}'
+        values: '1x8 0x3 1x40'
+      - series: 'iam_grpc_health_serving{job="iam-up", instance="a:8080"}'
+        values: '1x50'
+      - series: 'iam_grpc_health_serving{job="iam-split", instance="a:8080"}'
+        values: '0x50'
+      - series: 'iam_grpc_health_serving{job="iam-split", instance="b:8080"}'
+        values: '1x50'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IamGrpcHealthNotServing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: IamGrpcHealthNotServing
+        exp_alerts:
+          - exp_labels: { severity: critical, job: iam-down }
+            exp_annotations: { summary: "IAM gRPC health is NOT_SERVING", description: "Every scraped IAM replica of iam-down has reported gRPC health NOT_SERVING for at least 2 minutes. The IAM database ping fails, or IAM is migrating. The gateway /readyz answers 503 in this state, so every gateway replica can leave the balancer. See RUNBOOK-observability section 4, IamGrpcHealthNotServing." }
+      - eval_time: 10m
+        alertname: IamGrpcHealthNotServing
+        exp_alerts:
+          - exp_labels: { severity: critical, job: iam-down }
+            exp_annotations: { summary: "IAM gRPC health is NOT_SERVING", description: "Every scraped IAM replica of iam-down has reported gRPC health NOT_SERVING for at least 2 minutes. The IAM database ping fails, or IAM is migrating. The gateway /readyz answers 503 in this state, so every gateway replica can leave the balancer. See RUNBOOK-observability section 4, IamGrpcHealthNotServing." }

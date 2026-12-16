@@ -3,9 +3,10 @@
 //! `ToolCallDecider`: the steps for each tool call (spec §5.7).
 //!
 //! `evaluate` does steps 1 to 4: the tool check, the tier, the policy load, the screen and
-//! `decide_agent_call`. `commit` does step 5: it writes the record, and only after the write
-//! succeeds it returns the decision. Every failure gives Deny with "the permission check failed"
-//! (A2). No error path gives Allow or Defer.
+//! `decide_agent_call`. When the policy defers the call, `evaluate` then asks the deferral gate
+//! for the preconditions (spec §6.3). `commit` does step 5: it writes the record, and only after
+//! the write succeeds it returns the decision. Every failure gives Deny with "the permission check
+//! failed" (A2). No error path gives Allow or Defer.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -14,9 +15,10 @@ use std::sync::Arc;
 use paigasus_kernel::agent_policy::{AgentCall, AgentDecision, AgentVerdict, decide_agent_call};
 use paigasus_kernel::to_cedar_uid;
 
-use super::ports::{AgentPolicySource, DecisionRecorder, Detection, ScreenFinding, Severity, ToolCall, ToolCallScreen};
+use super::ports::{AgentPolicySource, DecisionRecorder, DeferGate, Detection, GateVerdict, ScreenFinding, Severity, ToolCall, ToolCallScreen};
 use super::reasons::{APPROVAL_NEEDED, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, finding_text};
 use super::tier::RiskTier;
+use crate::deferral::approval::approval_prompt;
 
 /// The final decision for one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,8 @@ pub enum FinalDecision {
     Allow,
     /// The tool must not run.
     Deny,
-    /// The call needs a human approval. Until SMA-795, the caller maps it to a deny text.
+    /// The call needs a human approval. For an approved call on the re-check, the run answers
+    /// `Defer` too, and Helikon treats it as answered.
     Defer,
 }
 
@@ -38,6 +41,8 @@ pub enum Basis {
     ToolUnavailable,
     /// The decision path failed.
     Failure,
+    /// A person approved the call. The record names the approver.
+    Approval,
 }
 
 /// The screen state of the record.
@@ -68,6 +73,8 @@ pub struct ToolCallRecord {
     pub screen: ScreenRecord,
     /// The row of the deny-reason table (`super::code`), not the text.
     pub reason_code: &'static str,
+    /// The PRN of the approver. `Some` only when the basis is `Approval`.
+    pub approver_prn: Option<String>,
 }
 
 /// The result of steps 1 to 4: the record and the reason text. Only `commit` turns it into an
@@ -75,7 +82,11 @@ pub struct ToolCallRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evaluation {
     record: ToolCallRecord,
+    /// The decision that the caller applies. It differs from the record only for an approved
+    /// call: the record says `Allow`, and the answer is `Defer`.
+    answer: FinalDecision,
     reason: Option<&'static str>,
+    prompt: Option<String>,
 }
 
 impl Evaluation {
@@ -117,9 +128,41 @@ impl Evaluation {
                 verdict: None,
                 screen,
                 reason_code,
+                approver_prn: None,
             },
+            answer: FinalDecision::Deny,
             reason: Some(reason),
+            prompt: None,
         }
+    }
+
+    /// Apply the verdict of the deferral gate to a policy Defer (spec §6.3, C41). The record keeps
+    /// the policy verdict and the screen state.
+    fn with_gate(mut self, verdict: GateVerdict, tool: &str) -> Self {
+        match verdict {
+            GateVerdict::Approved { approver_prn } => {
+                self.record.decision = FinalDecision::Allow;
+                self.record.basis = Basis::Approval;
+                self.record.reason_code = code::APPROVAL;
+                self.record.approver_prn = Some(approver_prn);
+                self.answer = FinalDecision::Defer;
+                self.reason = None;
+                self.prompt = Some(approval_prompt(tool, false));
+            }
+            GateVerdict::Defer { prompt } => {
+                self.answer = FinalDecision::Defer;
+                self.reason = None;
+                self.prompt = Some(prompt);
+            }
+            GateVerdict::Deny { reason, code } => {
+                self.record.decision = FinalDecision::Deny;
+                self.record.reason_code = code;
+                self.answer = FinalDecision::Deny;
+                self.reason = Some(reason);
+                self.prompt = None;
+            }
+        }
+        self
     }
 
     /// The record that `commit` writes.
@@ -128,7 +171,7 @@ impl Evaluation {
         &self.record
     }
 
-    /// The reason text. `Some` for Deny and Defer.
+    /// The reason text. `Some` for Deny, and for a Defer before the gate.
     #[must_use]
     pub fn reason(&self) -> Option<&'static str> {
         self.reason
@@ -136,12 +179,14 @@ impl Evaluation {
 }
 
 /// The decision that the caller applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// The decision.
     pub decision: FinalDecision,
-    /// The fixed reason text. `Some` for Deny and Defer.
+    /// The fixed reason text. `Some` for Deny.
     pub reason: Option<&'static str>,
+    /// The approval prompt. `Some` for Defer. A Defer with no prompt is a defect of the host.
+    pub prompt: Option<String>,
     /// True for a failure of the decision path: a policy load error, a screen error, a failed
     /// verdict, a record error or an expired deadline. The decision is then Deny. A policy Deny
     /// and a tool that is not available are not failures.
@@ -149,6 +194,9 @@ pub struct Outcome {
 }
 
 /// Map a policy verdict and the screen state to an evaluation. Pure.
+///
+/// A Defer here is not final: `evaluate` then asks the deferral gate. A Defer that does not pass
+/// the gate has no prompt, so the caller cannot apply it.
 ///
 /// A verdict with `failed` gives Deny with basis `Failure`. A Deny of `InvokeTool` takes its text
 /// from the finding table when a finding is at or above `high`, else the policy text.
@@ -172,8 +220,11 @@ pub fn outcome_from_verdict(verdict: AgentVerdict, screen: ScreenRecord) -> Eval
             verdict: Some(verdict),
             screen,
             reason_code,
+            approver_prn: None,
         },
+        answer: decision,
         reason,
+        prompt: None,
     }
 }
 
@@ -218,8 +269,9 @@ impl ToolCallDecider {
         Self { source, screen, recorder }
     }
 
-    /// Steps 1 to 4 of §5.7. Every error gives a failure evaluation.
-    pub async fn evaluate(&self, call: &ToolCall) -> Evaluation {
+    /// Steps 1 to 4 of §5.7, then the deferral preconditions of §6.3. Every error gives a failure
+    /// evaluation. `gate` is asked only when the policy defers the call.
+    pub async fn evaluate(&self, call: &ToolCall, gate: &dyn DeferGate) -> Evaluation {
         // Steps 1 and 2: the tool and its tier. No policy load for a tool the agent does not have.
         let Some(tier) = call.tier else {
             return Evaluation::tool_unavailable();
@@ -254,7 +306,12 @@ impl ToolCallDecider {
             thread: call.thread.uuid().as_hyphenated().to_string(),
             turn: call.turn,
         };
-        outcome_from_verdict(decide_agent_call(&agent_call, &policies), screen)
+        let evaluation = outcome_from_verdict(decide_agent_call(&agent_call, &policies), screen);
+        if evaluation.record.decision == FinalDecision::Defer {
+            evaluation.with_gate(gate.gate(call), &call.tool)
+        } else {
+            evaluation
+        }
     }
 
     /// Step 5 of §5.7: write the record, then return the decision. A failed write gives Deny with
@@ -262,13 +319,15 @@ impl ToolCallDecider {
     pub async fn commit(&self, call: &ToolCall, evaluation: Evaluation) -> Outcome {
         match self.recorder.record(call, &evaluation.record).await {
             Ok(()) => Outcome {
-                decision: evaluation.record.decision,
+                decision: evaluation.answer,
                 reason: evaluation.reason,
                 failed: evaluation.record.basis == Basis::Failure,
+                prompt: evaluation.prompt,
             },
             Err(_) => Outcome {
                 decision: FinalDecision::Deny,
                 reason: Some(CHECK_FAILED),
+                prompt: None,
                 failed: true,
             },
         }
@@ -285,9 +344,11 @@ mod tests {
 
     use super::*;
     use crate::ids::{AgentId, PrincipalId, RunId, ThreadId};
-    use crate::permission::ports::{Detection, PolicyLoadError, RecordError, ScreenCallError, ScreenMessages, ScreenResult, Severity};
-    use crate::permission::reasons::{APPROVAL_NEEDED, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, deny_reason_for_finding};
-    use crate::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder, policies};
+    use crate::permission::ports::{DeferGate, Detection, GateVerdict, NoDeferral, PolicyLoadError, RecordError, ScreenCallError, ScreenMessages, ScreenResult, Severity};
+    use crate::permission::reasons::{
+        APPROVAL_LIMIT, APPROVAL_NEEDED, APPROVAL_NO_APPROVER, APPROVAL_NO_CHANNEL, APPROVAL_UNHASHABLE, CHECK_FAILED, POLICY_DENIED, TOOL_NOT_AVAILABLE, UNSAFE_CALL, code, deny_reason_for_finding,
+    };
+    use crate::permission::testing::{FixedGate, FixedPolicySource, FixedScreen, MemoryRecorder, policies};
     use crate::permission::tier::RiskTier;
 
     const ORG: Uuid = Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_00aa);
@@ -353,8 +414,13 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
     }
 
     impl Rig {
+        /// Decide with no deferral: every Defer of the policy is a Deny.
         async fn decide(&self, call: &ToolCall) -> Outcome {
-            let evaluation = self.decider.evaluate(call).await;
+            self.decide_with(call, &NoDeferral).await
+        }
+
+        async fn decide_with(&self, call: &ToolCall, gate: &dyn DeferGate) -> Outcome {
+            let evaluation = self.decider.evaluate(call, gate).await;
             self.decider.commit(call, evaluation).await
         }
     }
@@ -364,6 +430,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         Outcome {
             decision: FinalDecision::Deny,
             reason: Some(reason),
+            prompt: None,
             failed: false,
         }
     }
@@ -373,6 +440,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         Outcome {
             decision: FinalDecision::Deny,
             reason: Some(CHECK_FAILED),
+            prompt: None,
             failed: true,
         }
     }
@@ -409,6 +477,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
                 Outcome {
                     decision: FinalDecision::Allow,
                     reason: None,
+                    prompt: None,
                     failed: false,
                 },
                 "{tier:?}"
@@ -582,7 +651,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
     async fn no_allow_before_the_record_write_succeeds() {
         let failing = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::failing(RecordError::NoAck));
         let c = call(Some(RiskTier::ReadOnly), 0);
-        let evaluation = failing.decider.evaluate(&c).await;
+        let evaluation = failing.decider.evaluate(&c, &NoDeferral).await;
         assert_eq!(evaluation.record().decision, FinalDecision::Allow, "the policy allows; only the write fails");
         assert_eq!(failing.decider.commit(&c, evaluation).await, check_failed());
 
@@ -593,6 +662,7 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
             Outcome {
                 decision: FinalDecision::Allow,
                 reason: None,
+                prompt: None,
                 failed: false,
             }
         );
@@ -636,22 +706,126 @@ permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resourc
         assert_eq!(r.screen.calls(), 0);
     }
 
+    const APPROVER: &str = "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1";
+
+    /// With no deferral, the policy Defer is a Deny with the approval reason. The record says
+    /// `deny`, so the decision log shows what the model saw. The verdict still says Defer.
     #[tokio::test]
-    async fn a_defer_maps_to_the_approval_reason() {
+    async fn a_defer_without_a_gate_is_approval_needed() {
         let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
         let outcome = r.decide(&call(Some(RiskTier::ExternalWrite), 0)).await;
+        assert_eq!(outcome, denied(APPROVAL_NEEDED));
+        let records = r.recorder.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].decision, FinalDecision::Deny);
+        assert_eq!(records[0].basis, Basis::Policy);
+        assert_eq!(records[0].reason_code, code::APPROVAL_NEEDED);
+        assert_eq!(records[0].approver_prn, None);
+        assert_eq!(records[0].verdict.as_ref().map(|v| v.decision), Some(AgentDecision::Defer));
+    }
+
+    /// C41: each failed precondition commits a `deny` record with basis `Policy` and its own code.
+    #[tokio::test]
+    async fn a_failed_precondition_records_deny_with_its_code() {
+        let rows = [
+            (APPROVAL_NEEDED, code::APPROVAL_NEEDED),
+            (APPROVAL_NO_APPROVER, code::APPROVAL_NO_APPROVER),
+            (APPROVAL_UNHASHABLE, code::APPROVAL_UNHASHABLE),
+            (APPROVAL_NO_CHANNEL, code::APPROVAL_NO_CHANNEL),
+            (APPROVAL_LIMIT, code::APPROVAL_LIMIT),
+        ];
+        for (reason, reason_code) in rows {
+            let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+            let gate = FixedGate::new(GateVerdict::Deny { reason, code: reason_code });
+            let outcome = r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await;
+            assert_eq!(outcome, denied(reason), "{reason_code}");
+            assert_eq!(gate.calls(), 1, "{reason_code}");
+            let records = r.recorder.records();
+            assert_eq!(records.len(), 1, "{reason_code}");
+            assert_eq!(records[0].decision, FinalDecision::Deny, "{reason_code}");
+            assert_eq!(records[0].basis, Basis::Policy, "{reason_code}");
+            assert_eq!(records[0].reason_code, reason_code);
+            assert_eq!(records[0].approver_prn, None, "{reason_code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_passing_gate_records_defer_with_the_prompt() {
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        let prompt = approval_prompt("send_email", true);
+        let gate = FixedGate::new(GateVerdict::Defer { prompt: prompt.clone() });
+        let outcome = r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await;
         assert_eq!(
             outcome,
             Outcome {
                 decision: FinalDecision::Defer,
-                reason: Some(APPROVAL_NEEDED),
+                reason: None,
+                prompt: Some(prompt),
                 failed: false,
             }
         );
         let records = r.recorder.records();
+        assert_eq!(records.len(), 1);
         assert_eq!(records[0].decision, FinalDecision::Defer);
-        assert_eq!(records[0].reason_code, code::APPROVAL_NEEDED);
         assert_eq!(records[0].basis, Basis::Policy);
+        assert_eq!(records[0].reason_code, code::APPROVAL_NEEDED);
+        assert_eq!(records[0].approver_prn, None);
+    }
+
+    /// C41 and F8: the re-check of an approved call records `allow` with basis `Approval` and the
+    /// approver. The answer is `Defer` with the fixed prompt, never `Defer` with no prompt.
+    #[tokio::test]
+    async fn an_approved_pair_records_allow_with_the_approval_basis() {
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        let gate = FixedGate::new(GateVerdict::Approved { approver_prn: APPROVER.to_owned() });
+        let outcome = r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await;
+        assert_eq!(
+            outcome,
+            Outcome {
+                decision: FinalDecision::Defer,
+                reason: None,
+                prompt: Some(approval_prompt("send_email", false)),
+                failed: false,
+            }
+        );
+        let records = r.recorder.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].decision, FinalDecision::Allow);
+        assert_eq!(records[0].basis, Basis::Approval);
+        assert_eq!(records[0].reason_code, code::APPROVAL);
+        assert_eq!(records[0].approver_prn.as_deref(), Some(APPROVER));
+        assert_eq!(records[0].screen, ScreenRecord::On(Vec::new()), "the screen state stays in the record");
+        assert_eq!(records[0].verdict.as_ref().map(|v| v.decision), Some(AgentDecision::Defer));
+
+        // A failed record write still gives a check failure, not a Defer.
+        let failing = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::failing(RecordError::NoAck));
+        assert_eq!(failing.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await, check_failed());
+    }
+
+    /// The gate runs only for a policy Defer: never for an Allow, a policy Deny, a tool that is
+    /// not available or a failure.
+    #[tokio::test]
+    async fn an_allow_or_deny_never_reaches_the_gate() {
+        let gate = FixedGate::new(GateVerdict::Approved { approver_prn: APPROVER.to_owned() });
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        // Allow, a policy Deny and a tool that is not available.
+        assert_eq!(r.decide_with(&call(Some(RiskTier::ReadOnly), 0), &gate).await.decision, FinalDecision::Allow);
+        assert_eq!(r.decide_with(&call(Some(RiskTier::Destructive), 1), &gate).await, denied(POLICY_DENIED));
+        assert_eq!(r.decide_with(&call(None, 2), &gate).await, denied(TOOL_NOT_AVAILABLE));
+        // A policy Deny from a finding.
+        let r = rig(FixedPolicySource::default_set(), on(vec![finding("secret_in_args", Severity::High, "built_in")]), MemoryRecorder::new());
+        assert_eq!(r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await, denied(SECRET_TEXT));
+        // The failures: a load error and a screen error.
+        let r = rig(FixedPolicySource::err(PolicyLoadError::Denied), FixedScreen::clean(), MemoryRecorder::new());
+        assert_eq!(r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await, check_failed());
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::err(ScreenCallError::Timeout), MemoryRecorder::new());
+        assert_eq!(r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await, check_failed());
+        assert_eq!(gate.calls(), 0);
+
+        // Control: a policy Defer reaches the gate.
+        let r = rig(FixedPolicySource::default_set(), FixedScreen::clean(), MemoryRecorder::new());
+        r.decide_with(&call(Some(RiskTier::ExternalWrite), 0), &gate).await;
+        assert_eq!(gate.calls(), 1);
     }
 
     #[tokio::test]

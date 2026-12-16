@@ -52,6 +52,7 @@ pub fn completed_record(claim: &Claim, scope: MemoryScope) -> RunRecord {
         close_thread: false,
         memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
         outbox: Vec::new(),
+        resolved: Vec::new(),
     }
 }
 

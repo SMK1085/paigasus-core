@@ -6,6 +6,12 @@
 __all__ = (
     "Agent",
     "AgentServiceStub",
+    "Approval",
+    "ApprovalDecision",
+    "ApprovalDecisionKind",
+    "ApprovalRequest",
+    "ApprovalServiceStub",
+    "ApprovalState",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
     "BasicKind",
@@ -27,6 +33,8 @@ __all__ = (
     "CredentialServiceStub",
     "CredentialState",
     "DeadDelivery",
+    "DecideApprovalRequest",
+    "DecideApprovalResponse",
     "DeleteChannelRequest",
     "DeleteChannelResponse",
     "DeleteCredentialRequest",
@@ -36,6 +44,8 @@ __all__ = (
     "EgressDomains",
     "GetAgentRequest",
     "GetAgentResponse",
+    "GetApprovalRequest",
+    "GetApprovalResponse",
     "GetCredentialRequest",
     "GetCredentialResponse",
     "GetDeliverySettingsRequest",
@@ -94,6 +104,70 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class ApprovalDecisionKind(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    APPROVE = 1
+
+    DENY = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "APPROVAL_DECISION_KIND_UNSPECIFIED",
+            1: "APPROVAL_DECISION_KIND_APPROVE",
+            2: "APPROVAL_DECISION_KIND_DENY",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "APPROVAL_DECISION_KIND_UNSPECIFIED": 0,
+            "APPROVAL_DECISION_KIND_APPROVE": 1,
+            "APPROVAL_DECISION_KIND_DENY": 2,
+        }
+
+
+class ApprovalState(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    OPEN = 1
+
+    DECIDED = 2
+
+    EXPIRED = 3
+
+    SUPERSEDED = 4
+
+    EXECUTING = 5
+
+    RESOLVED = 6
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "APPROVAL_STATE_UNSPECIFIED",
+            1: "APPROVAL_STATE_OPEN",
+            2: "APPROVAL_STATE_DECIDED",
+            3: "APPROVAL_STATE_EXPIRED",
+            4: "APPROVAL_STATE_SUPERSEDED",
+            5: "APPROVAL_STATE_EXECUTING",
+            6: "APPROVAL_STATE_RESOLVED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "APPROVAL_STATE_UNSPECIFIED": 0,
+            "APPROVAL_STATE_OPEN": 1,
+            "APPROVAL_STATE_DECIDED": 2,
+            "APPROVAL_STATE_EXPIRED": 3,
+            "APPROVAL_STATE_SUPERSEDED": 4,
+            "APPROVAL_STATE_EXECUTING": 5,
+            "APPROVAL_STATE_RESOLVED": 6,
+        }
 
 
 class ChannelKind(betterproto2.Enum):
@@ -399,6 +473,136 @@ class Agent(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "Agent", Agent)
+
+
+@dataclass(eq=False, repr=False)
+class Approval(betterproto2.Message):
+    """
+    An approval of a deferred tool call. It never holds the token or the raw args.
+    """
+
+    deferral_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    tool: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    prompt: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    display_args: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    display_args_truncated: "bool" = betterproto2.field(5, betterproto2.TYPE_BOOL)
+
+    args_hash: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+
+    expires_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    state: "ApprovalState" = betterproto2.field(
+        8, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalState(0)
+    )
+
+    agent_name: "str" = betterproto2.field(9, betterproto2.TYPE_STRING)
+
+    inbox_prn: "str" = betterproto2.field(10, betterproto2.TYPE_STRING)
+
+    decision: "ApprovalDecisionKind" = betterproto2.field(
+        11, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalDecisionKind(0)
+    )
+    """
+    Set when the approval is decided.
+    """
+
+    decided_at: "datetime.datetime | None" = betterproto2.field(
+        12,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+
+default_message_pool.register_message("paigasus.agents.v1", "Approval", Approval)
+
+
+@dataclass(eq=False, repr=False)
+class ApprovalDecision(betterproto2.Message):
+    """
+    Direction: host to agent (inbox). CloudEvents `type`: `agents.approval.decision`. The envelope
+    `source` is `urn:paigasus:agents:approval`, `actorprn` is the approver, `time` is the decision
+    time and `threadid` is the thread of the call.
+    """
+
+    deferral_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    kind: "ApprovalDecisionKind" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalDecisionKind(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ApprovalDecision", ApprovalDecision
+)
+
+
+@dataclass(eq=False, repr=False)
+class ApprovalRequest(betterproto2.Message):
+    """
+    Direction: out. CloudEvents `type`: `agents.outbox.approval_request`. The envelope `source` is
+    `urn:paigasus:agents:outbox`, and `threadid` is the thread of the call.
+    """
+
+    deferral_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    call_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    tool: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    prompt: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    A fixed host text, redacted.
+    """
+
+    display_args: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The redacted args as JSON text. It is cut, and not valid JSON, when display_args_truncated.
+    """
+
+    display_args_truncated: "bool" = betterproto2.field(6, betterproto2.TYPE_BOOL)
+
+    args_hash: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
+    """
+    SHA-256 of the RFC 8785 form of the raw args, 64 lowercase hex characters.
+    """
+
+    expires_at: "datetime.datetime | None" = betterproto2.field(
+        8,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    approval_url: "str" = betterproto2.field(9, betterproto2.TYPE_STRING)
+    """
+    The confirmation page, with the token.
+    """
+
+    token: "str" = betterproto2.field(10, betterproto2.TYPE_STRING)
+    """
+    The approval token. It decides nothing without a signed-in inbox principal.
+    """
+
+    inbox_prn: "str" = betterproto2.field(11, betterproto2.TYPE_STRING)
+
+    agent_id: "str" = betterproto2.field(12, betterproto2.TYPE_STRING)
+
+    agent_name: "str" = betterproto2.field(13, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ApprovalRequest", ApprovalRequest
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -794,6 +998,32 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DecideApprovalRequest(betterproto2.Message):
+    token: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    decision: "ApprovalDecisionKind" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalDecisionKind(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DecideApprovalRequest", DecideApprovalRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DecideApprovalResponse(betterproto2.Message):
+    approval: "Approval | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DecideApprovalResponse", DecideApprovalResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeleteChannelRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -908,6 +1138,28 @@ class GetAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetAgentResponse", GetAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetApprovalRequest(betterproto2.Message):
+    token: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetApprovalRequest", GetApprovalRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetApprovalResponse(betterproto2.Message):
+    approval: "Approval | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetApprovalResponse", GetApprovalResponse
 )
 
 
@@ -1520,6 +1772,13 @@ class TimerFired(betterproto2.Message):
     The IANA time zone name of the schedule. Only a schedule has it.
     """
 
+    deferral_id: "str | None" = betterproto2.field(
+        8, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    The deferral ID of an approval expiry timer. Only that timer sets it.
+    """
+
 
 default_message_pool.register_message("paigasus.agents.v1", "TimerFired", TimerFired)
 
@@ -1748,6 +2007,48 @@ class AgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentService/ListInboxes",
             message,
             ListInboxesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The reply endpoint of a deferred tool call. The token names the approval.
+    """
+
+    async def get_approval(
+        self,
+        message: "GetApprovalRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetApprovalResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ApprovalService/GetApproval",
+            message,
+            GetApprovalResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def decide_approval(
+        self,
+        message: "DecideApprovalRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DecideApprovalResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ApprovalService/DecideApproval",
+            message,
+            DecideApprovalResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

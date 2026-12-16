@@ -1026,6 +1026,31 @@ class ErrorReason(betterproto2.Enum):
     UNAVAILABLE.
     """
 
+    APPROVAL_NOT_FOUND = 926
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "approval-not-found" — the approval token names no approval. HTTP 404, gRPC NOT_FOUND.
+    """
+
+    APPROVAL_FORBIDDEN = 927
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "approval-forbidden" — the caller is not the approver. HTTP 403, gRPC PERMISSION_DENIED.
+    """
+
+    APPROVAL_EXPIRED = 928
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "approval-expired" — the approval expired. HTTP 410, gRPC FAILED_PRECONDITION.
+    """
+
+    APPROVAL_CLOSED = 929
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "approval-closed" — the approval has a decision, or it ended. HTTP 409, gRPC
+    FAILED_PRECONDITION.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1156,6 +1181,10 @@ class ErrorReason(betterproto2.Enum):
             923: "ERROR_REASON_INVALID_CREDENTIAL_FIELD",
             924: "ERROR_REASON_CREDENTIAL_CHANGED",
             925: "ERROR_REASON_VAULT_UNAVAILABLE",
+            926: "ERROR_REASON_APPROVAL_NOT_FOUND",
+            927: "ERROR_REASON_APPROVAL_FORBIDDEN",
+            928: "ERROR_REASON_APPROVAL_EXPIRED",
+            929: "ERROR_REASON_APPROVAL_CLOSED",
         }
 
     @classmethod
@@ -1288,6 +1317,10 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_INVALID_CREDENTIAL_FIELD": 923,
             "ERROR_REASON_CREDENTIAL_CHANGED": 924,
             "ERROR_REASON_VAULT_UNAVAILABLE": 925,
+            "ERROR_REASON_APPROVAL_NOT_FOUND": 926,
+            "ERROR_REASON_APPROVAL_FORBIDDEN": 927,
+            "ERROR_REASON_APPROVAL_EXPIRED": 928,
+            "ERROR_REASON_APPROVAL_CLOSED": 929,
         }
 
 

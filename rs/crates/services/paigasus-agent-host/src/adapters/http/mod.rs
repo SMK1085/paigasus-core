@@ -4,6 +4,7 @@
 //! configured, the event ingress, `GET /v1/service-info` (spec §5) and the REST agent API.
 
 pub mod agents;
+pub mod approvals;
 pub mod auth;
 pub mod bytes;
 pub mod delivery;
@@ -46,6 +47,9 @@ pub struct AppState {
     pub agents: Option<Arc<crate::application::agents::AgentAdmin>>,
     /// The delivery settings API (SMA-792). It is `None` when no `[iam]` section is set.
     pub delivery: Option<Arc<crate::application::delivery::DeliveryAdmin>>,
+    /// The reply endpoint of deferred tool calls. It is `None` unless both `[iam]` and
+    /// `[approvals]` are set: the approval routes are then not mounted, and they answer 404.
+    pub approvals: Option<Arc<crate::application::approvals::ApprovalDesk>>,
     /// How the memory changes of a run commit. Chosen at boot from `memory.backend`.
     pub memory: crate::adapters::memory_commit::MemoryCommit,
 }
@@ -81,6 +85,9 @@ pub fn app_router(state: AppState, metrics: Option<Router>) -> Router {
     }
     if let Some(admin) = &state.delivery {
         api = api.merge(delivery::delivery_routes(admin.clone()));
+    }
+    if let Some(desk) = &state.approvals {
+        api = api.merge(approvals::approval_routes(desk.clone()));
     }
     let probes = Router::new().route("/healthz", get(healthz)).route("/readyz", get(readyz)).with_state(state);
     let api = api
@@ -126,6 +133,7 @@ mod tests {
                 ingress: None,
                 agents: None,
                 delivery: None,
+                approvals: None,
                 memory: crate::adapters::memory_commit::MemoryCommit::InTransaction(crate::adapters::persistence::memory::PgMemoryStore::new(DatabaseConnection::default())),
             },
             None,

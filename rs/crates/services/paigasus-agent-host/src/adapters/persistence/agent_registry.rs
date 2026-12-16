@@ -13,6 +13,7 @@ use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, F
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, QueryResult, SqlErr, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
+use super::pending_calls::{CleanupCounts, close_thread_with_cleanup};
 use super::time::from_micros;
 
 /// The name of the partial unique index on the name of an active agent.
@@ -53,6 +54,12 @@ const ARCHIVE_AGENT_SQL: &str = concat!("UPDATE agent SET archived_at = COALESCE
 
 const CANCEL_TIMERS_SQL: &str = "UPDATE timer SET status = 'cancelled', updated_at = now() \
      WHERE status = 'active' AND inbox_id IN (SELECT id FROM inbox WHERE org_id = $1 AND agent_id = $2)";
+
+/// `$1` = org, `$2` = agent. The threads of the agent's inboxes with an open deferral, locked in
+/// id order. `FOR NO KEY UPDATE` does not block the key-share lock of an event insert on the
+/// thread, so a reply that holds a pending call row can still insert its event and commit.
+const DEFERRED_THREADS_SQL: &str = "SELECT t.id, t.inbox_id FROM thread t JOIN inbox i ON i.id = t.inbox_id \
+     WHERE i.org_id = $1 AND i.agent_id = $2 AND t.open_deferral ORDER BY t.id FOR NO KEY UPDATE OF t";
 
 const LOCK_AGENT_SQL: &str = "SELECT archived_at IS NOT NULL AS archived FROM agent WHERE org_id = $1 AND id = $2 FOR SHARE";
 
@@ -354,8 +361,20 @@ impl AgentRegistry for PgAgentRegistry {
             return Err(RegistryError::NotFound);
         };
         let record = row_to_agent(&row)?;
+        // The thread-close cleanup of every deferred thread (C43) comes before the timer cancel.
+        // So the lock order is the thread row, the pending call rows, then the timer rows, as in
+        // the run commit. The other order can deadlock with a run commit that closes the thread.
+        let threads = tx.query_all_raw(stmt(DEFERRED_THREADS_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+        let mut cleanup = CleanupCounts::default();
+        for t in threads {
+            let thread: Uuid = t.try_get("", "id").map_err(store)?;
+            let inbox: Uuid = t.try_get("", "inbox_id").map_err(store)?;
+            cleanup.add(close_thread_with_cleanup(&tx, inbox, thread, &[]).await.map_err(store)?);
+        }
         tx.execute_raw(stmt(CANCEL_TIMERS_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         tx.commit().await.map_err(store)?;
+        // The archive committed, so the rows that the cleanup resolved count now.
+        cleanup.record(None);
         Ok(record)
     }
 

@@ -604,6 +604,7 @@ pub fn test_config_with(idps: &[(&MockIdp, bool)], jwks_refresh_cooldown_secs: u
         tool_policies: ToolPoliciesConfig::default(),
         metrics: MetricsConfig::default(),
         migration: MigrationConfig::default(),
+        health: paigasus_iam::config::HealthConfig::default(),
     }
 }
 
