@@ -109,6 +109,7 @@ fn write_number(x: f64, out: &mut String) {
     let (mantissa, exp) = sci.split_once('e').expect("`{:e}` always writes an exponent");
     let exp: i32 = exp.parse().expect("the `{:e}` exponent is an integer");
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = even_on_a_tie(x.abs(), digits, exp);
     let k = digits.len() as i32;
     // `n` is the position of the decimal point, as in the ECMAScript algorithm.
     let n = exp + 1;
@@ -133,6 +134,33 @@ fn write_number(x: f64, out: &mut String) {
         out.push(if exp < 0 { '-' } else { '+' });
         out.push_str(&exp.abs().to_string());
     }
+}
+
+/// Rust rounds an exact tie between two shortest digit strings up. ECMAScript `Number::toString`
+/// (and so RFC 8785) takes the even final digit. `digits` and `exp` are the shortest form of the
+/// positive `x`. When the last digit is odd, the value is exactly half way to the next lower
+/// digit string, and that string also reads back as `x`, this returns the lower string.
+fn even_on_a_tie(x: f64, digits: String, exp: i32) -> String {
+    let last = digits.as_bytes()[digits.len() - 1];
+    if (last - b'0') % 2 == 0 {
+        return digits;
+    }
+    // An odd digit is at least 1, so the decrement does not borrow.
+    let mut lower = digits[..digits.len() - 1].to_owned();
+    lower.push(char::from(last - 1));
+    // The exact decimal value of `x`. An `f64` has at most 767 significant digits, and Rust
+    // writes a fixed precision exactly.
+    let exact = format!("{x:.800e}");
+    let (exact_mantissa, exact_exp) = exact.split_once('e').expect("`{:e}` always writes an exponent");
+    let exact_exp: i32 = exact_exp.parse().expect("the `{:e}` exponent is an integer");
+    let exact_digits: String = exact_mantissa.chars().filter(|c| *c != '.').collect();
+    let exact_digits = exact_digits.trim_end_matches('0');
+    let midpoint = format!("{lower}5");
+    if exact_exp != exp || exact_digits != midpoint {
+        return digits;
+    }
+    let lower_text = format!("{}.{}e{exp}", &lower[..1], &lower[1..]);
+    if lower_text.parse::<f64>() == Ok(x) { lower } else { digits }
 }
 
 #[cfg(test)]
@@ -168,9 +196,48 @@ mod tests {
             ("4.5", "4.5"),
             ("2e-3", "0.002"),
             ("1e23", "1e+23"),
+            // Exact ties: the even final digit wins (RFC 8785 Appendix B).
+            ("1424953923781206.25", "1424953923781206.2"),
+            ("1234567890123456.25", "1234567890123456.2"),
         ];
         for (input, expected) in table {
             assert_eq!(num(input), expected, "input {input}");
+        }
+    }
+
+    /// RFC 8785 Appendix B and ECMAScript `Number::toString`: when two shortest digit strings
+    /// are equally close to the value, the even final digit wins.
+    #[test]
+    fn an_exact_tie_takes_the_even_digit() {
+        let table = [
+            // The RFC 8785 Appendix B vector: the value is exactly 1424953923781206.25.
+            (f64::from_bits(0x4314_3ff3_c1cb_0959), "1424953923781206.2"),
+            (1_234_567_890_123_456.25, "1234567890123456.2"),
+            // 2^50 + 0.25: the tie of `.2` and `.3`.
+            (1_125_899_906_842_624.25, "1125899906842624.2"),
+            // A tie whose even digit is the upper one stays as it is.
+            (1_424_953_923_781_206.75, "1424953923781206.8"),
+            (-1_424_953_923_781_206.25, "-1424953923781206.2"),
+        ];
+        for (x, expected) in table {
+            let text = to_jcs(&Value::from(x));
+            assert_eq!(text, expected, "bits {:#x}", x.to_bits());
+            assert_eq!(text.parse::<f64>().expect("a number"), x, "{text} reads back");
+        }
+    }
+
+    /// The tie rule never changes a value: every number text reads back as the same `f64`.
+    #[test]
+    fn every_number_text_reads_back() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..50_000 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let x = f64::from_bits(state);
+            if !x.is_finite() {
+                continue;
+            }
+            let text = to_jcs(&Value::from(x));
+            assert_eq!(text.parse::<f64>().expect("a number"), x, "bits {:#x}", x.to_bits());
         }
     }
 
