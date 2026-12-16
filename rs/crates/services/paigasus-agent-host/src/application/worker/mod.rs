@@ -4,6 +4,7 @@
 
 pub mod breaker;
 pub mod compaction;
+mod deferred;
 pub(crate) mod guard;
 pub mod pool;
 pub mod ports;

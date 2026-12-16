@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Step 5a of the full commit: the outbox messages of the run and their deliveries (SMA-792).
+//! Step 5b writes the approval requests of a deferred run through the same function.
 //!
 //! The messages are written in the transaction of the run commit, so a message exists if and only
 //! if the run commits. A delivery is one row for each enabled channel of the principal. The caller
 //! counts the metrics after COMMIT, from the counts that `write_outbox` returns.
 
+use paigasus_agent_host_core::ids::OutboxMessageId;
 use paigasus_agent_host_core::outbox::{OutboxKind, OutboxPayload, QueuedMessage};
 use paigasus_agent_host_core::run::CommitError;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
@@ -37,9 +39,39 @@ pub(super) struct OutboxCounts {
     pub undeliverable: u64,
 }
 
+/// One outbox message to write: its kind, its texts and its payload.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct OutboxWrite<'a> {
+    pub id: OutboxMessageId,
+    pub kind: OutboxKind,
+    pub subject: Option<&'a str>,
+    pub body: &'a str,
+    pub payload: serde_json::Value,
+    pub pacing_exempt: bool,
+}
+
+impl<'a> OutboxWrite<'a> {
+    /// The write of a message that the model queued with `send_message`.
+    pub(super) fn message(m: &'a QueuedMessage) -> Result<Self, CommitError> {
+        let payload = serde_json::to_value(OutboxPayload::Message {
+            subject: m.subject.clone(),
+            body: m.body.clone(),
+        })
+        .map_err(|e| CommitError::Store(e.to_string()))?;
+        Ok(Self {
+            id: m.id,
+            kind: OutboxKind::Message,
+            subject: m.subject.as_deref(),
+            body: &m.body,
+            payload,
+            pacing_exempt: OutboxKind::Message.pacing_exempt(),
+        })
+    }
+}
+
 /// Write the messages of a run, and one delivery of each message for each enabled channel of the
 /// principal. A message with no enabled channel stays as a row with no delivery.
-pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, messages: &[QueuedMessage]) -> Result<OutboxCounts, CommitError> {
+pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread: Uuid, run: Uuid, messages: &[OutboxWrite<'_>]) -> Result<OutboxCounts, CommitError> {
     let mut counts = OutboxCounts::default();
     if messages.is_empty() {
         return Ok(counts);
@@ -51,13 +83,7 @@ pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread:
         .ok_or_else(|| CommitError::Store("the inbox row of the run is missing".to_string()))?;
     let org: Uuid = owner.try_get("", "org_id").map_err(db_err)?;
     let principal: Uuid = owner.try_get("", "principal_id").map_err(db_err)?;
-    let kind = OutboxKind::Message;
     for m in messages {
-        let payload = serde_json::to_value(OutboxPayload::Message {
-            subject: m.subject.clone(),
-            body: m.body.clone(),
-        })
-        .map_err(|e| CommitError::Store(e.to_string()))?;
         let values = [
             m.id.uuid().into(),
             org.into(),
@@ -65,11 +91,11 @@ pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread:
             thread.into(),
             run.into(),
             principal.into(),
-            kind.as_str().into(),
-            m.subject.clone().into(),
-            m.body.clone().into(),
-            payload.into(),
-            kind.pacing_exempt().into(),
+            m.kind.as_str().into(),
+            m.subject.map(str::to_owned).into(),
+            m.body.to_owned().into(),
+            m.payload.clone().into(),
+            m.pacing_exempt.into(),
         ];
         let row = txn
             .query_one_raw(stmt(MESSAGE_SQL, values))
@@ -77,7 +103,7 @@ pub(super) async fn write_outbox(txn: &DatabaseTransaction, inbox: Uuid, thread:
             .map_err(db_err)?
             .ok_or_else(|| CommitError::Store("the outbox insert returned no row".to_string()))?;
         let seq: i64 = row.try_get("", "seq").map_err(db_err)?;
-        let delivery = [m.id.uuid().into(), inbox.into(), kind.pacing_exempt().into(), seq.into(), org.into(), principal.into()];
+        let delivery = [m.id.uuid().into(), inbox.into(), m.pacing_exempt.into(), seq.into(), org.into(), principal.into()];
         let inserted = txn.execute_raw(stmt(DELIVERY_SQL, delivery)).await.map_err(db_err)?.rows_affected();
         counts.messages += 1;
         if inserted == 0 {

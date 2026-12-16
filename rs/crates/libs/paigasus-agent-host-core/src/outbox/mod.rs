@@ -17,7 +17,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
+use crate::deferral::ArgsHash;
+use crate::ids::{AgentId, CallId, DeferralId, InboxId, OutboxMessageId, PendingCallId, PrincipalId, RunId, ThreadId};
 
 pub use ports::{Channel, DeliveryQueue};
 pub use retry::{BACKOFF_CAP, backoff};
@@ -28,13 +29,117 @@ pub use settings::{ChannelRecord, ChannelWrite, DeadDelivery, DeliverySettings, 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant, reason = "a payload lives only to serialize one outbox row")]
 pub enum OutboxPayload {
     Message {
         subject: Option<String>,
         body: String,
     },
-    /// A placeholder for SMA-795 (spec 5.13).
-    ApprovalRequest {},
+    /// The approval request of one deferred tool call. The fields are those of the proto message
+    /// `ApprovalRequest`, plus the inbox PRN and the agent, so the dispatcher reads the payload only.
+    /// The payload holds the token. It holds no raw argument: `display_args` is the redacted copy.
+    ApprovalRequest {
+        #[serde(with = "text_form")]
+        pending_call: PendingCallId,
+        #[serde(with = "text_form")]
+        deferral_id: DeferralId,
+        #[serde(with = "text_form")]
+        call_id: CallId,
+        tool: String,
+        prompt: String,
+        display_args: String,
+        display_truncated: bool,
+        #[serde(with = "text_form")]
+        args_hash: ArgsHash,
+        #[serde(with = "text_form")]
+        expires_at: Timestamp,
+        approval_url: String,
+        token: String,
+        inbox_prn: String,
+        #[serde(with = "text_form")]
+        agent_id: AgentId,
+        agent_name: String,
+    },
+}
+
+/// The text form of a typed field of [`OutboxPayload`]. The core types have no serde form of
+/// their own, so each field names its text here.
+mod text_form {
+    use jiff::Timestamp;
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::deferral::ArgsHash;
+    use crate::ids::{AgentId, CallId, DeferralId, PendingCallId};
+
+    /// A value with one text form.
+    pub(super) trait TextForm: Sized {
+        fn to_text(&self) -> String;
+        fn from_text(s: &str) -> Option<Self>;
+    }
+
+    impl TextForm for PendingCallId {
+        fn to_text(&self) -> String {
+            self.uuid().as_hyphenated().to_string()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for DeferralId {
+        fn to_text(&self) -> String {
+            self.as_str().to_owned()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for CallId {
+        fn to_text(&self) -> String {
+            self.as_str().to_owned()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    impl TextForm for ArgsHash {
+        fn to_text(&self) -> String {
+            self.to_hex()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::from_hex(s)
+        }
+    }
+
+    impl TextForm for Timestamp {
+        fn to_text(&self) -> String {
+            self.to_string()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            s.parse().ok()
+        }
+    }
+
+    impl TextForm for AgentId {
+        fn to_text(&self) -> String {
+            self.as_prn().canonical()
+        }
+        fn from_text(s: &str) -> Option<Self> {
+            Self::parse(s).ok()
+        }
+    }
+
+    pub(super) fn serialize<T: TextForm, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&value.to_text())
+    }
+
+    pub(super) fn deserialize<'de, T: TextForm, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        let text = String::deserialize(d)?;
+        T::from_text(&text).ok_or_else(|| D::Error::custom("a field of the approval request has no valid text form"))
+    }
 }
 
 /// The event type of a digest: the held messages of one lane in one send (spec 5.6).
@@ -361,6 +466,54 @@ mod tests {
             body: "b".into(),
         };
         assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({"kind": "message", "subject": "s", "body": "b"}));
+    }
+
+    fn approval_request() -> OutboxPayload {
+        OutboxPayload::ApprovalRequest {
+            pending_call: PendingCallId::from_uuid(Uuid::from_u128(7)),
+            deferral_id: DeferralId::parse("def-1").unwrap(),
+            call_id: CallId::parse("call_1").unwrap(),
+            tool: "send_mail".into(),
+            prompt: "p".into(),
+            display_args: "{\"to\":\"x\"}".into(),
+            display_truncated: false,
+            args_hash: ArgsHash::from_bytes([0xab; 32]),
+            expires_at: "2026-12-18T10:00:01Z".parse().unwrap(),
+            approval_url: "https://x.test/a/v1.t.m".into(),
+            token: "v1.t.m".into(),
+            inbox_prn: "prn:pgs:agents::org:inbox/i".into(),
+            agent_id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(3)),
+            agent_name: "Helper".into(),
+        }
+    }
+
+    #[test]
+    fn the_approval_request_wire_form() {
+        let value = serde_json::to_value(approval_request()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "kind": "approval_request",
+                "pending_call": "00000000-0000-0000-0000-000000000007",
+                "deferral_id": "def-1",
+                "call_id": "call_1",
+                "tool": "send_mail",
+                "prompt": "p",
+                "display_args": "{\"to\":\"x\"}",
+                "display_truncated": false,
+                "args_hash": "ab".repeat(32),
+                "expires_at": "2026-12-18T10:00:01Z",
+                "approval_url": "https://x.test/a/v1.t.m",
+                "token": "v1.t.m",
+                "inbox_prn": "prn:pgs:agents::org:inbox/i",
+                "agent_id": AgentId::new(Uuid::from_u128(1), Uuid::from_u128(3)).as_prn().canonical(),
+                "agent_name": "Helper",
+            })
+        );
+        assert_eq!(serde_json::from_value::<OutboxPayload>(value.clone()).unwrap(), approval_request());
+        let mut bad = value;
+        bad["args_hash"] = serde_json::json!("AB");
+        assert!(serde_json::from_value::<OutboxPayload>(bad).is_err());
     }
 
     #[test]

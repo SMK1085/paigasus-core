@@ -265,7 +265,7 @@ async fn read_or_cancel(session: &PgRunSession, cancel: &CancellationToken) -> O
     }
 }
 
-/// The output of a run. Only a full commit (Completed, Stopped) writes session rows (spec §6.7,
+/// The output of a run. Only a full commit (Completed, Stopped, Deferred) writes session rows (spec §6.7,
 /// §6.8), so only those ends carry rows, and only for them a serialize error makes the end
 /// transient. Every other end carries no rows, and its class does not change. `to_row` is a
 /// parameter so that a test can make a serialize error: a real `SessionEvent` does not fail.
@@ -286,7 +286,7 @@ fn finish(
         usage,
         overhead_tokens,
     };
-    if !matches!(end, RunEnd::Completed { .. } | RunEnd::Stopped { .. }) {
+    if !matches!(end, RunEnd::Completed { .. } | RunEnd::Stopped { .. } | RunEnd::Deferred { .. }) {
         return output(end, Vec::new());
     }
     match events.iter().map(to_row).collect::<Result<Vec<SessionRow>, _>>() {
@@ -436,6 +436,19 @@ mod tests {
         assert_eq!(out.end, completed());
         assert_eq!(out.session.len(), 1);
         assert_eq!(out.session[0].kind, "user_message");
+    }
+
+    /// A deferred end keeps its rows: the `tool_deferred` row holds the raw arguments.
+    #[test]
+    fn a_deferred_end_carries_its_rows() {
+        let end = RunEnd::Deferred {
+            output: "o".into(),
+            calls: vec![],
+            usage: RunUsage::default(),
+        };
+        let out = finish(end.clone(), None, None, 0, &[event()], to_session_row);
+        assert_eq!(out.end, end);
+        assert_eq!(out.session.len(), 1);
     }
 
     #[test]

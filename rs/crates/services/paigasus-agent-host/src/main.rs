@@ -24,6 +24,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
+use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, SystemNonces};
+use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::egress::SidecarSealer;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
@@ -549,7 +551,7 @@ fn worker_pool_task(
     let ports = WorkerPorts {
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
-        committer: Arc::new(PgRunCommitter::new(db.clone(), memory.clone(), caps, Arc::clone(&faults))),
+        committer: Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults))?),
         resolver: Arc::new(resolver),
         screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
@@ -587,6 +589,19 @@ fn worker_pool_task(
         holder_prefix: holder_prefix(),
     };
     Ok((pool, (sampler, sampler_settings)))
+}
+
+/// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred
+/// run can commit its approval requests.
+fn run_committer(db: &DatabaseConnection, config: &Config, memory: MemoryCommit, caps: paigasus_agent_host_core::memory::MemoryCaps, faults: Arc<dyn FaultPoint>) -> anyhow::Result<PgRunCommitter> {
+    use anyhow::Context;
+    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults);
+    let Some(approvals) = &config.approvals else {
+        return Ok(committer);
+    };
+    let keys = TokenKeys::from_files(&approvals.token_key_file, approvals.previous_token_key_file.as_deref()).context("read the approval token keys")?;
+    let issuer = HmacApprovalIssuer::new(Arc::new(keys), approvals.issuer_settings(), Arc::new(MintIds), Arc::new(SystemNonces));
+    Ok(committer.with_approvals(Arc::new(issuer)))
 }
 
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
@@ -975,7 +990,10 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_TRACE_EXPORT_FAILURES_TOTAL, "Failed trace exports, labeled by exporter (a configured name).");
     describe_counter!(names::AGENT_HOST_EVENTS_SCREENED_TOTAL, "Inbox events that the screen flagged.");
-    describe_counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "Outbox messages that a committed run wrote.");
+    describe_counter!(
+        names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL,
+        "Outbox messages that a committed run wrote, by kind (message or approval_request)."
+    );
     describe_counter!(
         names::AGENT_HOST_OUTBOX_UNDELIVERABLE_TOTAL,
         "Outbox messages written with no delivery, because the principal has no enabled channel."

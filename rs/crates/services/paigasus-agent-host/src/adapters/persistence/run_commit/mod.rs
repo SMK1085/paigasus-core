@@ -7,6 +7,7 @@
 //! `commit_or_poison`. The `Drop` of a `DatabaseTransaction` can panic (see `migration_lock.rs`),
 //! so every error path rolls back explicitly.
 
+mod approvals;
 mod back_off;
 mod commit;
 mod compaction;
@@ -19,6 +20,7 @@ pub use compaction::prime_lost_metrics;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use paigasus_agent_host_core::deferral::approval::ApprovalIssuer;
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ids::RunId;
 use paigasus_agent_host_core::lease::LeaseHandle;
@@ -51,13 +53,29 @@ pub struct PgRunCommitter {
     memory: MemoryCommit,
     caps: MemoryCaps,
     faults: Arc<dyn FaultPoint>,
+    /// The issuer of the approval requests of a deferred run. `None` when `[approvals]` is not
+    /// set: a deferred run then cannot commit.
+    approvals: Option<Arc<dyn ApprovalIssuer>>,
 }
 
 impl PgRunCommitter {
     /// Build a committer. `memory` decides how the memory changes of a run commit.
     #[must_use]
     pub fn new(db: DatabaseConnection, memory: MemoryCommit, caps: MemoryCaps, faults: Arc<dyn FaultPoint>) -> Self {
-        PgRunCommitter { db, memory, caps, faults }
+        PgRunCommitter {
+            db,
+            memory,
+            caps,
+            faults,
+            approvals: None,
+        }
+    }
+
+    /// The same committer with the issuer of the approval requests (`[approvals]`).
+    #[must_use]
+    pub fn with_approvals(mut self, issuer: Arc<dyn ApprovalIssuer>) -> Self {
+        self.approvals = Some(issuer);
+        self
     }
 }
 

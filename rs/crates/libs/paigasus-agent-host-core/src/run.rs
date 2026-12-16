@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use crate::deferral::approval::DeferredCall;
 use crate::ids::{EventId, InboxId, RunId, ThreadId};
 use crate::memory::MemoryCommitSet;
 use crate::outbox::QueuedMessage;
@@ -23,6 +24,10 @@ pub enum RunStatus {
     Failed,
     Screened,
     Discarded,
+    /// The run waits for a decision on a deferred call. It did not call the model.
+    Waiting,
+    /// The run had nothing to do: its trigger found no live deferred call.
+    Skipped,
 }
 
 impl RunStatus {
@@ -36,6 +41,8 @@ impl RunStatus {
             Self::Failed => "failed",
             Self::Screened => "screened",
             Self::Discarded => "discarded",
+            Self::Waiting => "waiting",
+            Self::Skipped => "skipped",
         }
     }
 }
@@ -109,6 +116,13 @@ pub enum RunClass {
         reason: String,
         usage: RunUsage,
     },
+    /// The run stopped on tool calls that wait for a human approval. The commit writes one pending
+    /// call row, one expiry timer and one approval request for each call.
+    Deferred {
+        output: Option<String>,
+        usage: RunUsage,
+        calls: Vec<DeferredCall>,
+    },
     /// `usage` is the usage of the model calls of the run. `None` writes null token columns.
     Deterministic {
         error: String,
@@ -128,8 +142,8 @@ pub struct RunRecord {
     pub nonce: String,
     pub close_thread: bool,
     pub memory: MemoryCommitSet,
-    /// The messages that the run queued. A `Completed` or `Stopped` commit writes them in its own
-    /// transaction. A `Deterministic` commit writes none.
+    /// The messages that the run queued. A `Completed`, `Stopped` or `Deferred` commit writes them in
+    /// its own transaction. A `Deterministic` commit writes none.
     pub outbox: Vec<QueuedMessage>,
 }
 
@@ -251,6 +265,11 @@ pub enum CommitError {
     /// The thread has an open deferral, is closed, or has a newer summary. Nothing was written.
     #[error("the thread cannot be compacted now")]
     NotCompactable,
+    /// A host defect makes the record impossible to commit, for example a deferred run with no
+    /// approval issuer. Nothing was written. A retry cannot help: the caller commits a
+    /// deterministic failure with this text.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// The prefix of a `CommitError::Store` text for a text that the store cannot encode.
@@ -260,6 +279,12 @@ impl CommitError {
     /// True when the store refused the text as not encodable.
     pub fn is_unencodable(&self) -> bool {
         matches!(self, Self::Store(text) if text.starts_with(UNENCODABLE_PREFIX))
+    }
+
+    /// True when the record cannot commit, so the caller commits a deterministic failure in its
+    /// place: an unencodable text or a refusal.
+    pub fn needs_failure_commit(&self) -> bool {
+        self.is_unencodable() || matches!(self, Self::Refused(_))
     }
 }
 
@@ -277,9 +302,9 @@ mod tests {
     #[test]
     fn run_status_texts_are_the_column_values() {
         use RunStatus::*;
-        let all = [Running, Completed, Deferred, Stopped, Failed, Screened, Discarded];
+        let all = [Running, Completed, Deferred, Stopped, Failed, Screened, Discarded, Waiting, Skipped];
         let texts: Vec<_> = all.iter().map(RunStatus::as_str).collect();
-        assert_eq!(texts, ["running", "completed", "deferred", "stopped", "failed", "screened", "discarded"]);
+        assert_eq!(texts, ["running", "completed", "deferred", "stopped", "failed", "screened", "discarded", "waiting", "skipped"]);
     }
 
     #[test]
@@ -294,6 +319,15 @@ mod tests {
         assert!(CommitError::Store(format!("{UNENCODABLE_PREFIX}22P05")).is_unencodable());
         assert!(!CommitError::Store("connection reset".into()).is_unencodable());
         assert!(!CommitError::LeaseLost.is_unencodable());
+    }
+
+    #[test]
+    fn a_refusal_or_an_unencodable_text_needs_a_failure_commit() {
+        assert!(CommitError::Refused("x".into()).needs_failure_commit());
+        assert!(CommitError::Store(format!("{UNENCODABLE_PREFIX}22P05")).needs_failure_commit());
+        assert!(!CommitError::Store("connection reset".into()).needs_failure_commit());
+        assert!(!CommitError::OutcomeUnknown.needs_failure_commit());
+        assert_eq!(CommitError::Refused("a deferred run needs [approvals]".into()).to_string(), "a deferred run needs [approvals]");
     }
 
     #[test]

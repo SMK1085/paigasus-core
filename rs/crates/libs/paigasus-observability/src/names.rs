@@ -224,7 +224,7 @@ pub const AGENT_HOST_TIMER_FIRE_LAG_SECONDS: &str = "agent_host_timer_fire_lag_s
 /// Calls of the timer tools. Labels: `tool`, `outcome` (`ok` or `refused`).
 pub const AGENT_HOST_TIMER_TOOL_CALLS_TOTAL: &str = "agent_host_timer_tool_calls_total";
 // Agent host worker run loop (SMA-790 spec §6.14).
-/// Runs that ended. Label: `class` (`completed`, `stopped`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
+/// Runs that ended. Label: `class` (`completed`, `stopped`, `deferred`, `deterministic`, `transient`, `host_fault`, `screened`, `discarded` or `shutdown`).
 pub const AGENT_HOST_RUNS_TOTAL: &str = "agent_host_runs_total";
 /// The duration of one run, from just before the claim to the end of the commit, in seconds. No label.
 pub const AGENT_HOST_RUN_DURATION_SECONDS: &str = "agent_host_run_duration_seconds";
@@ -297,7 +297,7 @@ pub const AGENT_HOST_OVERHEAD_BUDGET_BREACHES_TOTAL: &str = "agent_host_overhead
 /// `failed`, `ineffective`, `context_exceeded`, `no_memory_tool`). No label holds an agent.
 pub const AGENT_HOST_COMPACTIONS_TOTAL: &str = "agent_host_compactions_total";
 // Agent host outbox (SMA-792). No label holds an org, a principal, a target or a message text.
-/// Outbox messages that a committed run wrote. No label.
+/// Outbox messages that a committed run wrote. Label: `kind` (`message` or `approval_request`).
 pub const AGENT_HOST_OUTBOX_MESSAGES_TOTAL: &str = "agent_host_outbox_messages_total";
 /// Outbox messages that a committed run wrote with no delivery, because the principal has no
 /// enabled channel. No label.

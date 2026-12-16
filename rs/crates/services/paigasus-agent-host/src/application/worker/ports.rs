@@ -14,6 +14,7 @@ use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow};
+use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -84,7 +85,7 @@ pub struct RunSpec {
 /// token after EVERY end, because only it knows them, and a cancel can give any end: a lost
 /// lease makes the run Discarded (no write), then a cancelled shutdown token makes it Shutdown.
 /// Only when neither holds does the end decide the class, and `Cancelled` is then Transient.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RunEnd {
     Completed {
         output: String,
@@ -93,6 +94,13 @@ pub enum RunEnd {
     Stopped {
         output: String,
         reason: String,
+        usage: RunUsage,
+    },
+    /// The run stopped on tool calls that wait for a human approval. `calls` are the Helikon calls
+    /// of the run result: the redacted copies. The raw arguments are only in the session rows.
+    Deferred {
+        output: String,
+        calls: Vec<PendingToolCall>,
         usage: RunUsage,
     },
     Deterministic {

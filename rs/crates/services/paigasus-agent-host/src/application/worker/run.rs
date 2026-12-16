@@ -30,6 +30,7 @@ use tracing::Instrument as _;
 
 use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
+use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
 use super::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, UserTurn};
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
@@ -383,7 +384,7 @@ impl RunWorker {
         // The usage of all model calls of the run. A `Completed` or `Stopped` end holds its own
         // total (spec D6). Every other end reads the total of the runner output.
         let usage = match &out.end {
-            RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } => Some(*usage),
+            RunEnd::Completed { usage, .. } | RunEnd::Stopped { usage, .. } | RunEnd::Deferred { usage, .. } => Some(*usage),
             _ => out.usage,
         };
         if let Some(u) = &usage {
@@ -397,6 +398,27 @@ impl RunWorker {
             RunEnd::HostFault { error, retry_after } => return self.host_fault(keeper, claim, &passed, error, retry_after, run_started, usage).await,
             RunEnd::Completed { output, usage } => (RunClass::Completed { output: Some(output), usage }, out.session, false),
             RunEnd::Stopped { output, reason, usage } => (RunClass::Stopped { output: Some(output), reason, usage }, out.session, false),
+            // A call with no `tool_deferred` row is a defect: the run fails, and no call defers.
+            RunEnd::Deferred { output, calls, usage: total } => match deferred_calls(&calls, &out.session, &nonce) {
+                Ok(calls) => (
+                    RunClass::Deferred {
+                        output: Some(output),
+                        usage: total,
+                        calls,
+                    },
+                    out.session,
+                    false,
+                ),
+                Err(error) => (
+                    RunClass::Deterministic {
+                        error: error.to_owned(),
+                        retry: self.delays(&passed, None),
+                        usage,
+                    },
+                    Vec::new(),
+                    false,
+                ),
+            },
             RunEnd::Deterministic { error, close_thread } => (
                 RunClass::Deterministic {
                     error,
@@ -407,7 +429,10 @@ impl RunWorker {
                 close_thread,
             ),
         };
-        let full = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. });
+        let full = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
+        // A deferred thread has an open deferral, and the compaction refuses it. So only a
+        // `Completed` or `Stopped` commit leads to a compaction.
+        let compacts = matches!(class, RunClass::Completed { .. } | RunClass::Stopped { .. });
         // F6: the failure commit after an unencodable full commit keeps the memory changes of the
         // agent only: no host line in `recent.md`, and no message.
         let (memory, queued, fallback) = if full {
@@ -429,9 +454,10 @@ impl RunWorker {
         let full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
         match self.commit(keeper, full_record).await {
             // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
-            Committed::Yes(Step::Next { .. }) if full => Step::Next { compaction: Some(Box::new(job)) },
+            Committed::Yes(Step::Next { .. }) if compacts => Step::Next { compaction: Some(Box::new(job)) },
             Committed::Yes(step) => step,
-            Committed::No(e) if e.is_unencodable() => match fallback {
+            // An unencodable text or a refusal: the failure commit keeps the memory changes.
+            Committed::No(e) if e.needs_failure_commit() => match fallback {
                 Some(memory) => {
                     let class = RunClass::Deterministic {
                         error: e.to_string(),
@@ -491,9 +517,10 @@ impl RunWorker {
         let class = match record.class {
             RunClass::Completed { .. } => "completed",
             RunClass::Stopped { .. } => "stopped",
+            RunClass::Deferred { .. } => "deferred",
             RunClass::Deterministic { .. } => "deterministic",
         };
-        let ends_a_row = matches!(record.class, RunClass::Completed { .. } | RunClass::Stopped { .. });
+        let ends_a_row = matches!(record.class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
         match keeper.commit(record).await {
             Ok(_) => {
                 count_run(class);
@@ -1493,6 +1520,103 @@ mod tests {
         // F6: the failure commit keeps the memory changes of the run.
         assert_eq!(commits[1].memory, commits[0].memory);
         assert_eq!(commits[1].memory.changes.len(), 1);
+        assert!(r.committer.back_offs().is_empty());
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
+    }
+
+    fn deferred_end(ids: &[&str]) -> RunEnd {
+        RunEnd::Deferred {
+            output: "waiting".into(),
+            calls: ids
+                .iter()
+                .map(|id| paigasus_helikon::core::PendingToolCall::new(*id, format!("call_{id}"), "send_mail", json!({"key": "[REDACTED]"}), "the prompt", vec![]))
+                .collect(),
+            usage: run_usage(),
+        }
+    }
+
+    fn tool_deferred_row(id: &str, raw: serde_json::Value) -> SessionRow {
+        let call = paigasus_helikon::core::PendingToolCall::new(id, format!("call_{id}"), "send_mail", raw, "the prompt", vec![]);
+        crate::adapters::helikon::session::to_session_row(&paigasus_helikon::core::SessionEvent::tool_deferred(&call)).expect("row")
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_run_commits_its_calls_with_the_hash_of_the_raw_args() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let row = tool_deferred_row("d1", json!({"key": "secret"}));
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![row.clone()],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        let RunClass::Deferred { output, usage, calls } = &commits[0].class else {
+            panic!("expected a deferred commit, got {:?}", commits[0].class);
+        };
+        assert_eq!(output.as_deref(), Some("waiting"));
+        assert_eq!(*usage, run_usage());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args_hash, crate::adapters::approvals::hash::args_hash(&json!({"key": "secret"})));
+        assert_eq!(calls[0].redacted_args, json!({"key": "[REDACTED]"}));
+        assert_eq!(commits[0].session, vec![row]);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deferred"))), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_call_with_no_tool_deferred_row_fails_the_run() {
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1", "d2"]),
+                session: vec![tool_deferred_row("d1", json!({}))],
+                last_call_usage: None,
+                usage: Some(run_usage()),
+                overhead_tokens: 0,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        let RunClass::Deterministic { error, retry, usage } = &commits[0].class else {
+            panic!("expected a deterministic commit, got {:?}", commits[0].class);
+        };
+        assert_eq!(error, super::super::deferred::NO_DEFERRED_ROW);
+        assert_eq!(retry.len(), 2);
+        assert_eq!(*usage, Some(run_usage()));
+        assert!(commits[0].session.is_empty(), "nothing defers");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_deferred_commit_becomes_a_failure_commit() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            runner: FakeRunner::new(RunOutput {
+                end: deferred_end(&["d1"]),
+                session: vec![tool_deferred_row("d1", json!({}))],
+                last_call_usage: None,
+                usage: None,
+                overhead_tokens: 0,
+            }),
+            committer: FakeCommitter::with_commit_results(vec![Err(CommitError::Refused("a deferred run needs [approvals]".into()))]),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 2, "{:?}", r.committer.calls());
+        let RunClass::Deterministic { error, .. } = &commits[1].class else {
+            panic!("expected a deterministic second commit, got {:?}", commits[1].class);
+        };
+        assert_eq!(error, "a deferred run needs [approvals]");
+        assert!(commits[1].session.is_empty());
         assert!(r.committer.back_offs().is_empty());
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "deterministic"))), 1);
     }

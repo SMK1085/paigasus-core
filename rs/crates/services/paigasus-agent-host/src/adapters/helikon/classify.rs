@@ -146,8 +146,9 @@ fn outcome(r: RunResult) -> RunEnd {
             reason: replace_nul(&reason),
             usage,
         },
-        // Not reachable: the run context turns deferral off, so a `Defer` is a deny.
-        StopReason::Deferred { .. } => deterministic("the run stopped on a deferred tool call, but deferral is off".to_owned(), false),
+        // A deferred stop with no call is a host defect.
+        StopReason::Deferred { calls } if calls.is_empty() => deterministic("the run stopped on a deferred tool call with no call".to_owned(), false),
+        StopReason::Deferred { calls } => RunEnd::Deferred { output: r.final_output, calls, usage },
         other => transient(replace_nul(&format!("the run stopped for an unknown reason: {other:?}")), None),
     }
 }
@@ -302,6 +303,7 @@ mod tests {
         match end {
             RunEnd::Completed { .. } => "completed".to_owned(),
             RunEnd::Stopped { .. } => "stopped".to_owned(),
+            RunEnd::Deferred { calls, .. } => format!("deferred+{}", calls.len()),
             RunEnd::Deterministic { close_thread: false, .. } => "deterministic".to_owned(),
             RunEnd::Deterministic { close_thread: true, .. } => "deterministic+close".to_owned(),
             RunEnd::Transient { retry_after: None, .. } => "transient".to_owned(),
@@ -607,6 +609,41 @@ mod tests {
     fn a_full_window_without_limits_or_usage_keeps_its_end() {
         assert_eq!(label(&classify(ended_with(StopReason::Completed, 190_000, 10_000), None)), "completed");
         assert_eq!(label(&classify(ok(StopReason::Completed), Some(WINDOW))), "completed", "no model call, no usage");
+    }
+
+    /// A deferred stop with no call is a host defect. It stays the deterministic failure.
+    #[test]
+    fn an_empty_deferred_stop_is_a_deterministic_failure() {
+        let end = classify(ok(StopReason::Deferred { calls: vec![] }), None);
+        assert_eq!(
+            end,
+            RunEnd::Deterministic {
+                error: "the run stopped on a deferred tool call with no call".to_owned(),
+                close_thread: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_deferred_stop_with_calls_is_a_deferred_end() {
+        use paigasus_helikon::core::PendingToolCall;
+        let calls = vec![
+            PendingToolCall::new("def-1", "call_1", "send_mail", serde_json::json!({"to": "a"}), "p", vec![]),
+            PendingToolCall::new("def-2", "call_2", "send_mail", serde_json::json!({"to": "b"}), "p", vec!["sub".to_owned()]),
+        ];
+        // The window rule does not apply: the last call fills the window, and the end stays deferred.
+        let mut result = ended_with(StopReason::Deferred { calls: calls.clone() }, 190_000, 10_000).expect("ok");
+        result.usage.input_tokens = 7;
+        result.usage.output_tokens = 9;
+        let end = classify(Ok(result), Some(WINDOW));
+        match end {
+            RunEnd::Deferred { output, calls: got, usage } => {
+                assert_eq!(output, "cut");
+                assert_eq!(got, calls);
+                assert_eq!((usage.input_tokens, usage.output_tokens), (7, 9));
+            }
+            other => panic!("expected a deferred end, got {other:?}"),
+        }
     }
 
     /// The window rule applies only to `Completed` and `Stopped`. Another stop keeps its class.
