@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Structure of app/(approval)/ (SMA-795, plan D3). The approval path holds the token, so nothing
+// here may call the IAM runtime (callIam logs the path), read the request path, or log. A
+// negative control proves each check can fail on an inline source string.
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+
+const GROUP_DIR = fileURLToPath(new URL('../../app/(approval)', import.meta.url));
+const BANNED = ['callIam', 'requestPath', 'iamClients', 'myScopes', 'discovery', 'mayI'] as const;
+
+function sourceFiles(dir: string): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...sourceFiles(full));
+    else if (/\.tsx?$/.test(entry.name)) found.push(full);
+  }
+  return found.sort();
+}
+
+function violationsOf(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
+  const out: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && (BANNED as readonly string[]).includes(node.text)) out.push(`${file}: names ${node.text}`);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'console') {
+      out.push(`${file}: calls console.${node.expression.name.text}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return out;
+}
+
+describe('app/(approval) structure', () => {
+  it('has source files to check', () => {
+    expect(sourceFiles(GROUP_DIR).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('names no IAM runtime identifier and calls no console method', () => {
+    const violations = sourceFiles(GROUP_DIR).flatMap((file) => violationsOf(path.relative(GROUP_DIR, file), readFileSync(file, 'utf8')));
+    expect(violations).toEqual([]);
+  });
+
+  describe('the checker fails on each broken shape (negative controls)', () => {
+    it.each(BANNED.map((name) => [name] as const))('flags %s', (name) => {
+      expect(violationsOf('x.ts', `import { ${name} } from '../lib/console';\nvoid ${name};`).length).toBeGreaterThan(0);
+    });
+    it.each(['log', 'warn', 'error', 'info'])('flags console.%s', (method) => {
+      expect(violationsOf('x.ts', `console.${method}('x');`)).toEqual([`x.ts: calls console.${method}`]);
+    });
+    it('accepts a clean source', () => {
+      expect(violationsOf('x.ts', `export const a = 1;`)).toEqual([]);
+    });
+  });
+});
