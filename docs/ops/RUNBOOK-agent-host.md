@@ -981,7 +981,12 @@ a new pod signed.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
    the host together. A new sidecar next to an old host waits with no time limit.
-3. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
+3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` on
+   the agent host and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. Make sure that
+   the page reaches `ApprovalService` over gRPC. Keep `[approvals]` off until this works. Without
+   the page, each approval link opens a missing page, and the deferred call waits for the full
+   `approvals.ttl_secs`.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
    replica. From then on a Defer pauses the run.
 
 The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits with no

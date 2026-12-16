@@ -1679,7 +1679,11 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
-3. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
+3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr`
+   and point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. Make sure that the page reaches
+   `ApprovalService`. Keep `[approvals]` off until this works. Without the page, each approval
+   link opens a missing page, and the deferred call waits for the full `approvals.ttl_secs`.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
    Roll every replica. From then on a Defer pauses the run.
 
 The key is the whole file, a trailing newline included. Make the file with a command that writes

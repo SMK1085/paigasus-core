@@ -1554,10 +1554,13 @@ stage, `AfterExecutingMarker`, follows the marker commit.
   (C47).
 - Batch marker (C29): a turn with two approved calls and a fault at `AfterExecutingMarker`. The
   next run gives "outcome unknown" for both, and both tool counts are 0.
-- No raw args anywhere: a test puts a marker string in the raw args that the redaction does not
-  remove, and a known secret that it does remove. The secret is absent from the row, the outbox
-  payload, the email body, the webhook data, the API response and the logs. The raw marker exists
-  only in `session_event`.
+- No raw args anywhere: the raw args of a test call hold a known secret and a marker. The display
+  copy that the redaction gives replaces the secret with `[REDACTED]` and does not hold the
+  marker. The secret and the marker are absent from the row, the outbox payload, the email body,
+  the webhook data, the API response and the logs. Each of them exists only in `session_event`.
+  The outbox payload and the email body hold the display copy, not the raw args. Non-secret text
+  that the display copy keeps can show in these places, because they export the display copy
+  (§6.5).
 - RFC 8785: the Appendix B number vectors, key order by UTF-16 code units, and a stable hash for
   one value with two key orders.
 - The stored form (C46), against a real Postgres: args with `1.0`, `1e2`, a duplicate key and a
