@@ -356,3 +356,8 @@ a gate. Do not copy it here.
 Specs/plans live in `docs/superpowers/specs/` and `docs/superpowers/plans/` (date-prefixed,
 per Linear issue). Work flows brainstorm → spec → plan → implement. Linear keys are `SMA-NNN`;
 PRs auto-link to Linear by branch name (don't attach links manually).
+
+<!-- entire-agent:begin -->
+Read .entire/agent-guide.md for this repository's workflow, source inspection, and verification guidance.
+@.entire/agent-guide.md
+<!-- entire-agent:end -->
