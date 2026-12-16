@@ -1016,6 +1016,21 @@ fn decided_owned(decision: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// The per-thread lookup of the rows with the outcome `outcome_unknown` (`outcome_unknown_pairs`)
+/// has its own partial index. `pending_tool_call_live` leaves out the resolved rows, so it cannot
+/// serve the lookup.
+#[tokio::test]
+async fn m0013_indexes_the_outcome_unknown_lookup() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let def = "SELECT count(*)::bigint AS n FROM pg_indexes WHERE tablename = 'pending_tool_call' \
+               AND indexname = 'pending_tool_call_outcome_unknown' \
+               AND indexdef LIKE '%(thread_id) WHERE ((state = ''resolved''::text) AND (outcome = ''outcome_unknown''::text))'";
+    assert_eq!(support::scalar_i64(&db, def).await, 1, "the partial index on thread_id");
+}
+
 /// The expiry and the supersede set `decided_at` and no decision. m0013 allows that.
 #[tokio::test]
 async fn m0013_allows_an_expiry_without_a_decision() {

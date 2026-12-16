@@ -55,7 +55,8 @@ pub(crate) async fn insert_pending_call(txn: &DatabaseTransaction, row: &Pending
 /// The open rows of an inbox. The partial index `pending_tool_call_open_inbox` serves it.
 const OPEN_COUNT_SQL: &str = "SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = $1 AND state = 'open'";
 
-/// The pairs of the rows of a thread that resolved with an unknown outcome.
+/// The pairs of the rows of a thread that resolved with an unknown outcome. The partial index
+/// `pending_tool_call_outcome_unknown` serves it.
 const OUTCOME_UNKNOWN_SQL: &str = "SELECT DISTINCT tool, args_hash FROM pending_tool_call WHERE thread_id = $1 AND state = 'resolved' AND outcome = 'outcome_unknown'";
 
 /// The number of open approval requests of `inbox` (spec §6.3, the limit row).

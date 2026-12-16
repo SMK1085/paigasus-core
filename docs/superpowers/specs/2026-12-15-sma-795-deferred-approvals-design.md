@@ -484,6 +484,8 @@ CREATE TABLE pending_tool_call (
 CREATE INDEX pending_tool_call_live ON pending_tool_call (thread_id) WHERE state <> 'resolved';
 CREATE INDEX pending_tool_call_open_inbox ON pending_tool_call (inbox_id) WHERE state = 'open';
 CREATE INDEX pending_tool_call_open_age ON pending_tool_call (created_at) WHERE state = 'open';
+CREATE INDEX pending_tool_call_outcome_unknown ON pending_tool_call (thread_id)
+  WHERE state = 'resolved' AND outcome = 'outcome_unknown';
 ```
 
 The builder can reshape the CHECKs, within these rules: `resolved` has an outcome; `decision`

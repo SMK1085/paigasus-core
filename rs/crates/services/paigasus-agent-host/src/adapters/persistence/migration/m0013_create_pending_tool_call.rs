@@ -17,7 +17,7 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The statements of `up`, in order.
-const UP: [&str; 8] = [
+const UP: [&str; 9] = [
     "CREATE TABLE pending_tool_call (
         id uuid PRIMARY KEY,
         inbox_id uuid NOT NULL REFERENCES inbox (id),
@@ -55,6 +55,7 @@ const UP: [&str; 8] = [
     "CREATE INDEX pending_tool_call_live ON pending_tool_call (thread_id) WHERE state <> 'resolved'",
     "CREATE INDEX pending_tool_call_open_inbox ON pending_tool_call (inbox_id) WHERE state = 'open'",
     "CREATE INDEX pending_tool_call_open_age ON pending_tool_call (created_at) WHERE state = 'open'",
+    "CREATE INDEX pending_tool_call_outcome_unknown ON pending_tool_call (thread_id) WHERE state = 'resolved' AND outcome = 'outcome_unknown'",
     "ALTER TABLE timer ADD COLUMN deferral_id text,
         ADD CONSTRAINT timer_deferral_id_check CHECK (deferral_id IS NULL OR (origin = 'system' AND kind = 'follow_up'))",
     "CREATE INDEX timer_deferral_active ON timer (inbox_id, deferral_id) WHERE deferral_id IS NOT NULL AND status = 'active'",
