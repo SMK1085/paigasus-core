@@ -421,6 +421,15 @@ impl ApprovalsConfig {
         if url.fragment().is_some() {
             return Err(ConfigError::ApprovalsLinkFragment);
         }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(ConfigError::ApprovalsLinkUserinfo);
+        }
+        // The issuer uses the raw text. So the raw text must be the URL that was checked. The
+        // parser adds a `/` to an empty path, so one trailing `/` may differ.
+        let normal = url.as_str();
+        if normal != self.link_base_url && normal.strip_suffix('/') != Some(self.link_base_url.as_str()) {
+            return Err(ConfigError::ApprovalsLinkNotNormal);
+        }
         TokenKeys::from_files(&self.token_key_file, self.previous_token_key_file.as_deref()).map(|_| ())
     }
 }
@@ -1363,6 +1372,12 @@ pub enum ConfigError {
     ApprovalsKeyRead { key: &'static str, path: PathBuf },
     #[error("{key}: the file {} must hold at least 32 bytes", path.display())]
     ApprovalsKeyShort { key: &'static str, path: PathBuf },
+    #[error("{key}: the file {} must hold at most 4096 bytes", path.display())]
+    ApprovalsKeyLong { key: &'static str, path: PathBuf },
+    #[error("approvals.link_base_url must not hold a user name or a password")]
+    ApprovalsLinkUserinfo,
+    #[error("approvals.link_base_url must be in its normal URL form (no spaces, tabs, line breaks or backslashes, and \"//\" after the scheme)")]
+    ApprovalsLinkNotNormal,
     // Each check error already names its key, so the variant adds no prefix.
     #[error(transparent)]
     Telemetry(paigasus_telemetry::ConfigCheckError),
@@ -4462,6 +4477,58 @@ mod tests {
                 for value in [min - 1, max + 1] {
                     assert_eq!(set(&cfg, |a| setter(a, value)).validate(), Err(ConfigError::ValueOutOfRange { key, value, min, max }), "{key} {value}");
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_long_key() {
+        with_approvals(|dir, cfg| {
+            let long = key_file(dir, "long", 4097);
+            let max = key_file(dir, "max", 4096);
+            assert_eq!(set(&cfg, |a| a.token_key_file = max.clone()).validate(), Ok(()));
+            assert_eq!(
+                set(&cfg, |a| a.token_key_file = long.clone()).validate(),
+                Err(ConfigError::ApprovalsKeyLong {
+                    key: "approvals.token_key_file",
+                    path: long.clone()
+                })
+            );
+            assert_eq!(
+                set(&cfg, |a| a.previous_token_key_file = Some(long.clone())).validate(),
+                Err(ConfigError::ApprovalsKeyLong {
+                    key: "approvals.previous_token_key_file",
+                    path: long.clone()
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_link_with_user_info() {
+        with_approvals(|_, cfg| {
+            for url in ["https://u:p@c.test/a", "https://u@c.test/a", "https://:p@c.test/a"] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Err(ConfigError::ApprovalsLinkUserinfo), "{url}");
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_link_that_is_not_in_normal_form() {
+        with_approvals(|_, cfg| {
+            for url in [
+                "https://c.test/a\nb",
+                "https://c.test/a\tb",
+                " https://c.test/a",
+                "https:c.test/a",
+                "https://c.test\\a",
+                "https://C.test/a",
+            ] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Err(ConfigError::ApprovalsLinkNotNormal), "{url:?}");
+            }
+            // The parser adds a `/` to an empty path; that one difference is accepted.
+            for url in ["https://c.test", "https://c.test/", "https://c.test/a/"] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Ok(()), "{url:?}");
             }
         });
     }

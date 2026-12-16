@@ -27,6 +27,9 @@ use crate::config::ConfigError;
 /// The smallest key, in bytes.
 pub const MIN_KEY_BYTES: usize = 32;
 
+/// The largest key file, in bytes.
+pub const MAX_KEY_BYTES: usize = 4096;
+
 /// The first MAC field. It binds the MAC to this token version.
 const MAC_LABEL: &[u8] = b"paigasus-approval-v1";
 
@@ -52,9 +55,18 @@ impl std::fmt::Debug for TokenKeys {
     }
 }
 
-/// Read one key file. The whole file is the key. It must hold at least [`MIN_KEY_BYTES`] bytes.
+/// Read one key file. The whole file is the key. It must hold from [`MIN_KEY_BYTES`] to
+/// [`MAX_KEY_BYTES`] bytes.
 fn read_key_file(key: &'static str, path: &Path) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|_| ConfigError::ApprovalsKeyRead { key, path: path.to_path_buf() })?);
+    use std::io::Read as _;
+    let read_err = || ConfigError::ApprovalsKeyRead { key, path: path.to_path_buf() };
+    let file = std::fs::File::open(path).map_err(|_| read_err())?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    // Read at most one byte more than the cap, so a wrong path (a log, a device) costs little.
+    file.take(MAX_KEY_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| read_err())?;
+    if bytes.len() > MAX_KEY_BYTES {
+        return Err(ConfigError::ApprovalsKeyLong { key, path: path.to_path_buf() });
+    }
     if bytes.len() < MIN_KEY_BYTES {
         return Err(ConfigError::ApprovalsKeyShort { key, path: path.to_path_buf() });
     }
@@ -84,7 +96,8 @@ impl TokenKeys {
 }
 
 /// The fields of the MAC. The verifier takes them from the stored row, never from the token.
-#[derive(Debug, Clone, Copy)]
+/// `Debug` does not show the nonce.
+#[derive(Clone, Copy)]
 pub struct MacFields<'a> {
     pub inbox: &'a InboxId,
     pub thread: ThreadId,
@@ -94,6 +107,21 @@ pub struct MacFields<'a> {
     pub args_hash: &'a ArgsHash,
     pub expires_at: Timestamp,
     pub nonce: &'a [u8; 16],
+}
+
+impl std::fmt::Debug for MacFields<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MacFields")
+            .field("inbox", self.inbox)
+            .field("thread", &self.thread)
+            .field("id", &self.id)
+            .field("deferral_id", self.deferral_id)
+            .field("call_id", self.call_id)
+            .field("args_hash", self.args_hash)
+            .field("expires_at", &self.expires_at)
+            .field("nonce", &"<redacted>")
+            .finish()
+    }
 }
 
 fn push_field(out: &mut Vec<u8>, field: &[u8]) {
@@ -128,7 +156,8 @@ pub fn sign(keys: &TokenKeys, f: &MacFields<'_>) -> String {
 }
 
 /// A token in parts. `Debug` shows only the row id: the nonce and the MAC make the token.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// It has no `PartialEq`, so nothing compares a token with a non-constant-time `==`.
+#[derive(Clone, Copy)]
 pub struct ParsedToken {
     pub id: PendingCallId,
     pub nonce: [u8; 16],
@@ -424,6 +453,8 @@ mod tests {
         let token = sign(&k, &fields(&r));
         let parsed = parse(&token).unwrap();
         assert_eq!(format!("{k:?}"), r#"TokenKeys { current: "<redacted>", previous: Some("<redacted>") }"#);
+        let mac_fields = format!("{:?}", fields(&r));
+        assert!(mac_fields.contains(r#"nonce: "<redacted>""#) && !mac_fields.contains("7, 7"), "{mac_fields}");
         assert_eq!(
             format!("{parsed:?}"),
             r#"ParsedToken { id: PendingCallId(01020304-0506-0708-090a-0b0c0d0e0f10), nonce: "<redacted>", mac: "<redacted>" }"#

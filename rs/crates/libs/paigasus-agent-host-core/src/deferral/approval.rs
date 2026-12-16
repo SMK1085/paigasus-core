@@ -148,7 +148,11 @@ pub struct IssueInput<'a> {
 }
 
 /// Everything that one deferred call needs: the row, the timer, the token and the texts.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The token is a bearer link. So `Debug` does not show the token, the URL, the nonce or the
+/// body (the body holds the URL), and the type has no `PartialEq`: an `assert_eq!` failure would
+/// print both sides.
+#[derive(Clone)]
 pub struct IssuedApproval {
     pub row: PendingToolCall,
     pub token_nonce: [u8; 16],
@@ -157,6 +161,20 @@ pub struct IssuedApproval {
     pub approval_url: String,
     pub subject: String,
     pub body: String,
+}
+
+impl std::fmt::Debug for IssuedApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedApproval")
+            .field("row", &self.row)
+            .field("token_nonce", &"<redacted>")
+            .field("timer", &self.timer)
+            .field("token", &"<redacted>")
+            .field("approval_url", &"<redacted>")
+            .field("subject", &self.subject)
+            .field("body", &"<redacted>")
+            .finish()
+    }
 }
 
 /// The issue failed.
@@ -284,5 +302,61 @@ mod tests {
         let expiry = approval_expiry(now, 259_200);
         assert_eq!(expiry, "2026-12-18T10:00:01Z".parse::<Timestamp>().unwrap());
         assert_eq!(expiry.subsec_nanosecond(), 0);
+    }
+
+    #[test]
+    fn the_debug_output_holds_no_token() {
+        use crate::ids::{PendingCallId, TimerId};
+        use crate::timer::{Note, TimerKind, TimerOrigin, TimerParts, TimerStatus};
+        use uuid::Uuid;
+
+        let org = Uuid::from_u128(1);
+        let inbox = InboxId::new(org, Uuid::from_u128(2));
+        let thread = ThreadId::from_uuid(Uuid::from_u128(3));
+        let deferral_id = DeferralId::parse("def-1").unwrap();
+        let expires_at: Timestamp = "2026-12-18T10:00:01Z".parse().unwrap();
+        let token = "v1.TOKENBODYTOKENBODY.TOKENMACTOKENMAC";
+        let url = format!("https://example.test/approvals/{token}");
+        let issued = IssuedApproval {
+            row: PendingToolCall {
+                id: PendingCallId::from_uuid(Uuid::from_u128(4)),
+                inbox: inbox.clone(),
+                thread,
+                run: RunId::new(org, Uuid::from_u128(5)),
+                deferral_id: deferral_id.clone(),
+                call_id: CallId::parse("call_1").unwrap(),
+                tool: "send_mail".to_owned(),
+                handoff_path: vec![],
+                prompt: "p".to_owned(),
+                display_args: "{}".to_owned(),
+                display_truncated: false,
+                args_hash: ArgsHash::from_bytes([0xab; 32]),
+                expires_at,
+                status: super::super::CallStatus::open(),
+            },
+            token_nonce: [0x5a; 16],
+            timer: Timer::new(TimerParts {
+                id: TimerId::from_uuid(Uuid::from_u128(6)),
+                inbox,
+                kind: TimerKind::FollowUp,
+                thread: Some(thread),
+                note: Note::parse("approval expiry").unwrap(),
+                origin: TimerOrigin::System,
+                status: TimerStatus::Active,
+                scheduled_at: expires_at,
+                next_fire_at: expires_at,
+                deferral_id: Some(deferral_id),
+            }),
+            token: token.to_owned(),
+            approval_url: url.clone(),
+            subject: "Approval needed: a wants to run send_mail".to_owned(),
+            body: format!("open this link:\n{url}\n"),
+        };
+        let text = format!("{issued:?}");
+        assert!(!text.contains("TOKEN"), "{text}");
+        assert!(!text.contains("example.test"), "{text}");
+        // 0x5a is 90; the nonce bytes do not show.
+        assert!(!text.contains("90, 90"), "{text}");
+        assert!(text.contains("Approval needed: a wants to run send_mail"), "{text}");
     }
 }

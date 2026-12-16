@@ -41,7 +41,7 @@ impl NonceSource for SystemNonces {
 /// The settings of the issuer that come from `[approvals]`.
 #[derive(Debug, Clone)]
 pub struct IssuerSettings {
-    /// The base of the confirmation page. The issuer removes a trailing `/`.
+    /// The base of the confirmation page. The issuer removes one trailing `/`.
     pub link_base_url: String,
     /// The time from the defer commit to the expiry.
     pub ttl_secs: u32,
@@ -64,7 +64,7 @@ impl HmacApprovalIssuer {
     pub fn new(keys: Arc<TokenKeys>, settings: IssuerSettings, ids: Arc<dyn IdSource>, nonces: Arc<dyn NonceSource>) -> Self {
         Self {
             keys,
-            link_base_url: settings.link_base_url.trim_end_matches('/').to_owned(),
+            link_base_url: settings.link_base_url.strip_suffix('/').unwrap_or(&settings.link_base_url).to_owned(),
             ttl_secs: settings.ttl_secs,
             display_max: settings.display_args_max_bytes,
             ids,
@@ -293,6 +293,9 @@ mod tests {
                 assert_eq!(a.subject, "Approval needed: Helper wants to run send_mail");
             }
         }
+        // Only one trailing `/` goes.
+        let issued = issue(&issuer("https://x.test/a//"), "2026-12-15T10:00:00Z");
+        assert_eq!(issued[0].approval_url, format!("https://x.test/a//{}", issued[0].token));
     }
 
     #[test]
