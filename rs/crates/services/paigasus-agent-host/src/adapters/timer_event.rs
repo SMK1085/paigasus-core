@@ -40,6 +40,9 @@ pub fn timer_fired_data(timer: &Timer, fire_at: Timestamp) -> Value {
         "fireAt": format_fire_at(fire_at),
         "note": timer.note().as_str(),
     });
+    if let Some(deferral) = timer.deferral_id() {
+        data["deferralId"] = json!(deferral.as_str());
+    }
     match timer.kind() {
         TimerKind::FollowUp => {
             data["kind"] = json!("TIMER_KIND_FOLLOW_UP");
@@ -89,7 +92,7 @@ pub fn build_fire_event(timer: &Timer, fire_at: Timestamp, now: Timestamp, event
 mod tests {
     use super::*;
     use jiff::Timestamp;
-    use paigasus_agent_host_core::ids::{EventId, InboxId, ThreadId, TimerId};
+    use paigasus_agent_host_core::ids::{DeferralId, EventId, InboxId, ThreadId, TimerId};
     use paigasus_agent_host_core::timer::{BundledTzResolver, CronSchedule, Note, Slot, Timer, TimerKind, TimerOrigin, TimerParts, TimerStatus};
     use paigasus_proto::paigasus::agents::v1::FILE_DESCRIPTOR_SET;
     use prost::Message;
@@ -112,6 +115,7 @@ mod tests {
             status: TimerStatus::Active,
             scheduled_at: ts("2026-03-29T01:00:00Z"),
             next_fire_at: ts("2026-03-29T01:00:00Z"),
+            deferral_id: None,
         })
     }
 
@@ -131,6 +135,22 @@ mod tests {
             status: TimerStatus::Active,
             scheduled_at: ts("2026-03-29T07:00:00Z"),
             next_fire_at: ts("2026-03-29T07:00:00Z"),
+            deferral_id: None,
+        })
+    }
+
+    fn expiry(deferral: Option<&str>) -> Timer {
+        Timer::new(TimerParts {
+            id: TimerId::from_uuid(Uuid::from_u128(1)),
+            inbox: InboxId::new(Uuid::from_u128(2), Uuid::from_u128(3)),
+            kind: TimerKind::FollowUp,
+            thread: Some(ThreadId::from_uuid(Uuid::from_u128(4))),
+            note: Note::parse("approval expiry").unwrap(),
+            origin: TimerOrigin::System,
+            status: TimerStatus::Active,
+            scheduled_at: ts("2026-03-29T01:00:00Z"),
+            next_fire_at: ts("2026-03-29T01:00:00Z"),
+            deferral_id: deferral.map(|d| DeferralId::parse(d).unwrap()),
         })
     }
 
@@ -195,12 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_without_a_deferral_has_no_deferral_key() {
+        assert!(timer_fired_data(&expiry(None), ts(FIRE_AT)).get("deferralId").is_none());
+        assert!(timer_fired_data(&follow_up(TimerOrigin::Agent), ts(FIRE_AT)).get("deferralId").is_none());
+        assert_eq!(timer_fired_data(&expiry(Some("d-1")), ts(FIRE_AT))["deferralId"], "d-1");
+    }
+
+    #[test]
     fn the_data_matches_the_timer_fired_descriptor() {
         let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).unwrap();
         let file = set.file.iter().find(|f| f.package() == "paigasus.agents.v1").unwrap();
         let message = file.message_type.iter().find(|m| m.name() == "TimerFired").unwrap();
         let enum_values = |name: &str| -> Vec<String> { file.enum_type.iter().find(|e| e.name() == name).unwrap().value.iter().map(|v| v.name().to_string()).collect() };
-        for timer in [follow_up(TimerOrigin::Agent), follow_up(TimerOrigin::System), schedule()] {
+        for timer in [follow_up(TimerOrigin::Agent), follow_up(TimerOrigin::System), schedule(), expiry(Some("d-1"))] {
             let data = timer_fired_data(&timer, ts(FIRE_AT));
             let object = data.as_object().unwrap();
             for key in object.keys() {

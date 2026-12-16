@@ -12,7 +12,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp, civil};
 use metrics_util::debugging::DebuggingRecorder;
 use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
-use paigasus_agent_host_core::ids::{InboxId, ThreadId, TimerId};
+use paigasus_agent_host_core::ids::{DeferralId, InboxId, ThreadId, TimerId};
 use paigasus_agent_host_core::ports::TimerRepository;
 use paigasus_agent_host_core::timer::{
     ApplyError, ApplyReport, BundledTzResolver, CancelOutcome, CronSchedule, Note, Slot, Timer, TimerCaps, TimerChanges, TimerKind, TimerOrigin, TimerParts, TimerStatus,
@@ -75,6 +75,7 @@ fn timer(ib: &Ib, origin: TimerOrigin, status: TimerStatus, kind: TimerKind, at:
         status,
         scheduled_at: at,
         next_fire_at: at,
+        deferral_id: None,
     })
 }
 
@@ -126,12 +127,42 @@ async fn a_timer_with_a_later_due_time_round_trips_both_times() {
         status: TimerStatus::Active,
         scheduled_at: hours(now, 2),
         next_fire_at: hours(now, 3),
+        deferral_id: None,
     });
     apply(&env, &ib, &TimerCaps::default(), ins(vec![backed_off.clone()])).await.expect("apply");
     let got = env.store.get(&ib.id, backed_off.id()).await.expect("get").expect("the timer");
     assert_eq!(got.timer, backed_off);
     assert_eq!(got.timer.scheduled_at(), hours(now, 2));
     assert_eq!(got.timer.next_fire_at(), hours(now, 3));
+}
+
+#[tokio::test]
+async fn a_system_timer_keeps_its_deferral_id() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let now = Timestamp::from_second(env.store.db_now().await.expect("now").as_second()).expect("whole second");
+    let expiry = Timer::new(TimerParts {
+        id: TimerId::from_uuid(Uuid::new_v4()),
+        inbox: ib.id.clone(),
+        kind: TimerKind::FollowUp,
+        thread: Some(ThreadId::from_uuid(ib.thread)),
+        note: Note::parse("approval expiry").expect("note"),
+        origin: TimerOrigin::System,
+        status: TimerStatus::Active,
+        scheduled_at: hours(now, 1),
+        next_fire_at: hours(now, 1),
+        deferral_id: Some(DeferralId::parse("deferral-1").expect("deferral id")),
+    });
+    apply(&env, &ib, &TimerCaps::default(), ins(vec![expiry.clone()])).await.expect("apply");
+    let got = env.store.get(&ib.id, expiry.id()).await.expect("get").expect("the timer");
+    assert_eq!(got.timer, expiry);
+    assert_eq!(got.timer.deferral_id().map(DeferralId::as_str), Some("deferral-1"));
+    let plain = follow_up(&ib, TimerOrigin::System, hours(now, 1));
+    apply(&env, &ib, &TimerCaps::default(), ins(vec![plain.clone()])).await.expect("apply");
+    assert_eq!(env.store.get(&ib.id, plain.id()).await.expect("get").expect("the timer").timer.deferral_id(), None);
 }
 
 #[tokio::test]
@@ -487,6 +518,7 @@ async fn a_sql_error_in_the_savepoint_is_a_store_error_and_the_transaction_stays
         status: TimerStatus::Active,
         scheduled_at: hours(now, 1),
         next_fire_at: hours(now, 1),
+        deferral_id: None,
     });
 
     let txn = env.db.begin().await.expect("begin");

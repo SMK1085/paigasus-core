@@ -244,7 +244,7 @@ async fn active_agent_count(txn: &DatabaseTransaction, inbox: &InboxId) -> Resul
     u32::try_from(row.try_get::<i64>("", "n").map_err(store_err)?).map_err(store_err)
 }
 
-async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr> {
+pub(crate) async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr> {
     let (cron, tz, slot, second): (Option<String>, Option<String>, Option<String>, Option<bool>) = match t.kind() {
         TimerKind::FollowUp => (None, None, None, None),
         TimerKind::Schedule { schedule, next_slot } => (
@@ -267,10 +267,11 @@ async fn insert_timer(txn: &DatabaseTransaction, t: &Timer) -> Result<(), DbErr>
         t.note().as_str().into(),
         t.scheduled_at().as_second().into(),
         t.next_fire_at().as_second().into(),
+        t.deferral_id().map(|d| d.as_str().to_string()).into(),
     ];
     txn.execute_raw(stmt(
-        "INSERT INTO timer (id, inbox_id, kind, origin, status, thread_id, cron, tz, next_slot, next_slot_second, note, scheduled_at, next_fire_at, created_at) \
-         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8::timestamp, $9, $10, to_timestamp($11::bigint), to_timestamp($12::bigint), statement_timestamp())",
+        "INSERT INTO timer (id, inbox_id, kind, origin, status, thread_id, cron, tz, next_slot, next_slot_second, note, scheduled_at, next_fire_at, deferral_id, created_at) \
+         VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8::timestamp, $9, $10, to_timestamp($11::bigint), to_timestamp($12::bigint), $13, statement_timestamp())",
         values,
     ))
     .await?;

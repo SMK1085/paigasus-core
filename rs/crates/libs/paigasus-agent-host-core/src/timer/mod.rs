@@ -25,7 +25,8 @@ pub use tool::{TimerToolName, TimerToolReply, run_tool};
 pub use tz::BundledTzResolver;
 pub use workspace::{FollowUpDue, FollowUpSet, ListedTimer, ScheduleSet, TimerDeps, TimerRefusal, TimerWorkspace};
 
-use crate::ids::{InboxId, ThreadId, TimerId};
+use crate::error::DomainError;
+use crate::ids::{DeferralId, InboxId, ThreadId, TimerId};
 
 /// The `source` of the event of a timer that the system made.
 pub const TIMER_SOURCE_SYSTEM: &str = "urn:paigasus:agents:timer:system";
@@ -200,6 +201,8 @@ pub struct TimerParts {
     /// The time when the pending firing is due. It is never before `scheduled_at`. A back-off
     /// moves it later.
     pub next_fire_at: Timestamp,
+    /// The deferral that this timer expires. Only a system follow-up timer has one.
+    pub deferral_id: Option<DeferralId>,
 }
 
 /// A timer of an inbox.
@@ -214,6 +217,7 @@ pub struct Timer {
     status: TimerStatus,
     scheduled_at: Timestamp,
     next_fire_at: Timestamp,
+    deferral_id: Option<DeferralId>,
 }
 
 /// Round a time up to a whole second. A time in the last second before `Timestamp::MAX` has no
@@ -239,10 +243,28 @@ pub fn format_fire_at(t: Timestamp) -> String {
 impl Timer {
     /// Build a timer. It rounds `scheduled_at` and `next_fire_at` up to a whole second. It keeps
     /// `next_fire_at` at or after `scheduled_at`.
+    ///
+    /// # Panics
+    /// Panics when `deferral_id` is set on a timer that is not a system follow-up timer. This is
+    /// a programmer error. Use `try_new` for parts that come from a stored row.
     #[must_use]
     pub fn new(parts: TimerParts) -> Timer {
+        Timer::try_new(parts).expect("a deferral id needs a system follow-up timer")
+    }
+
+    /// Build a timer, as `new` does. Return an error when `deferral_id` is set on a timer that
+    /// is not a system follow-up timer.
+    ///
+    /// # Errors
+    /// Returns `DomainError::InvalidTimer` for that case.
+    pub fn try_new(parts: TimerParts) -> Result<Timer, DomainError> {
+        if parts.deferral_id.is_some() && !(parts.origin == TimerOrigin::System && matches!(parts.kind, TimerKind::FollowUp)) {
+            return Err(DomainError::InvalidTimer {
+                reason: "a deferral id needs a system follow-up timer",
+            });
+        }
         let scheduled_at = round_up_to_second(parts.scheduled_at);
-        Timer {
+        Ok(Timer {
             id: parts.id,
             inbox: parts.inbox,
             kind: parts.kind,
@@ -252,7 +274,14 @@ impl Timer {
             status: parts.status,
             scheduled_at,
             next_fire_at: round_up_to_second(parts.next_fire_at).max(scheduled_at),
-        }
+            deferral_id: parts.deferral_id,
+        })
+    }
+
+    /// The deferral that this timer expires. Only a system follow-up timer has one.
+    #[must_use]
+    pub fn deferral_id(&self) -> Option<&DeferralId> {
+        self.deferral_id.as_ref()
     }
 
     /// The ID of the timer.

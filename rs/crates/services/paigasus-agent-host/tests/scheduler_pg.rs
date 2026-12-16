@@ -208,6 +208,30 @@ async fn a_follow_up_fires_once_and_is_done() {
     assert_eq!(sched.fire_due(10).await.expect("pass"), 0);
 }
 
+#[tokio::test]
+async fn a_fired_expiry_timer_names_its_deferral() {
+    let Some(env) = env().await else {
+        eprintln!("skipping scheduler_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let id = due_follow_up(&env, &ib, 30).await;
+    exec(
+        &env,
+        &format!("UPDATE timer SET origin = 'system', deferral_id = 'deferral-1', thread_id = '{}' WHERE id = '{id}'", ib.thread),
+    )
+    .await;
+
+    let sched = scheduler(&env.db, settings());
+    assert_eq!(sched.fire_due(10).await.expect("pass"), 1);
+    let events = support::timer::timer_events(&env.db, ib.uuid).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].source, "urn:paigasus:agents:timer:system");
+    assert_eq!(events[0].envelope["data"]["deferralId"], "deferral-1");
+    let state = support::timer::timer_state(&env.db, id).await;
+    assert_eq!((state.status.as_str(), state.fire_count), ("done", 1));
+}
+
 /// Sends the backend pid of the fire transaction, then waits for ever.
 struct CrashHook(Mutex<Option<tokio::sync::oneshot::Sender<i64>>>);
 
@@ -413,6 +437,7 @@ async fn a_double_fire_is_a_matching_duplicate() {
         status: TimerStatus::Active,
         scheduled_at: at,
         next_fire_at: at,
+        deferral_id: None,
     });
     let second = build_fire_event(&second_timer, at, now, EventId::from_uuid(Uuid::new_v4()), None).expect("second build");
     assert_eq!(stored[0].ce_id, second.ce_id);

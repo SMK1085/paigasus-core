@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::deferral::PendingToolCallState::{self, *};
 use crate::deferral::{ArgsHash, CallStatus, Decision, ResolutionOutcome};
 use crate::error::DomainError;
-use crate::ids::{AgentId, InboxId, PrincipalId, TimerId};
+use crate::ids::{AgentId, DeferralId, InboxId, PrincipalId, TimerId};
 use crate::inbox::Inbox;
 use crate::outbox::OutboxPayload;
 use crate::ports::{IdSource, RunClock, TimerRepository, TzResolver};
@@ -46,6 +46,7 @@ fn follow_up(id: u128, inbox: &InboxId, origin: TimerOrigin, next: Timestamp) ->
         status: TimerStatus::Active,
         scheduled_at: next,
         next_fire_at: next,
+        deferral_id: None,
     })
 }
 
@@ -380,4 +381,25 @@ fn outbox_payload_message_serializes_with_a_kind_tag() {
         body: "hi".to_string(),
     };
     assert_eq!(serde_json::to_string(&payload).unwrap(), r#"{"kind":"message","subject":null,"body":"hi"}"#);
+}
+
+#[test]
+fn a_deferral_id_needs_a_system_follow_up() {
+    let inbox = InboxId::new(u(1), u(2));
+    let parts = |origin, kind| TimerParts {
+        id: TimerId::from_uuid(u(5)),
+        inbox: inbox.clone(),
+        kind,
+        thread: None,
+        note: Note::parse("approval expiry").unwrap(),
+        origin,
+        status: TimerStatus::Active,
+        scheduled_at: ts("2026-03-29T01:00:00Z"),
+        next_fire_at: ts("2026-03-29T01:00:00Z"),
+        deferral_id: Some(DeferralId::parse("d1").unwrap()),
+    };
+    assert!(matches!(Timer::try_new(parts(TimerOrigin::Agent, TimerKind::FollowUp)), Err(DomainError::InvalidTimer { .. })));
+    let timer = Timer::try_new(parts(TimerOrigin::System, TimerKind::FollowUp)).unwrap();
+    assert_eq!(timer.deferral_id().map(DeferralId::as_str), Some("d1"));
+    assert_eq!(follow_up(1, &inbox, TimerOrigin::System, ts("2026-03-29T01:00:00Z")).deferral_id(), None);
 }
