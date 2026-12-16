@@ -446,3 +446,33 @@ async fn no_log_line_holds_the_prompt_or_display_args() {
     assert!(!text.contains(&prompt), "no log line holds the prompt");
     assert!(!text.contains("/v1/approvals"), "no log line holds the approval path");
 }
+
+/// The `error` line of an abandoned row is written after the commit. A cleanup that rolls back
+/// writes none. A commit that has a run names the run.
+#[tokio::test]
+async fn the_abandoned_error_line_follows_the_commit_and_names_the_run() {
+    use sea_orm::TransactionTrait;
+    let Some(mut s) = claimed().await else { return };
+    s.defer().await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let txn = s.db.begin().await.expect("begin");
+    let counts = paigasus_agent_host::adapters::persistence::pending_calls::close_thread_with_cleanup(&txn, INBOX, s.thread, &[])
+        .await
+        .expect("cleanup");
+    assert_eq!(counts.abandoned, 2);
+    txn.rollback().await.expect("rollback");
+    assert!(!logs.text().contains("is abandoned"), "a rolled-back cleanup logs no error line: {}", logs.text());
+
+    let claim = s.resume_claim().await;
+    let mut record = completed_record(&claim, inbox_scope(&s.db, &InboxId::new(ORG, INBOX)).await);
+    record.class = RunClass::Deterministic {
+        error: "the model refused the request: the context window is full".to_owned(),
+        retry: Vec::new(),
+        usage: None,
+    };
+    record.close_thread = true;
+    approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("failure commit");
+    let text = logs.text();
+    assert_eq!(text.matches("is abandoned").count(), 2, "{text}");
+    assert!(text.contains(&format!("run={}", claim.run.uuid())), "the line names the run: {text}");
+}

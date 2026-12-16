@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::commit::STORE_ATTEMPTS;
 use super::{PgRunCommitter, abort, db_err, lock_lease, stmt};
 use crate::adapters::persistence::lease_store::{commit_or_poison, lost};
-use crate::adapters::persistence::pending_calls::close_thread_with_cleanup;
+use crate::adapters::persistence::pending_calls::{CleanupCounts, close_thread_with_cleanup};
 use crate::adapters::persistence::session_store::{append_compacted, prepare_rows};
 
 /// `$1` = thread, `$2` = inbox, `$3` = run, `$4` = token. Locks the thread row. No row means that
@@ -119,8 +119,8 @@ impl PgRunCommitter {
     async fn fenced_once(&self, h: &mut LeaseHandle, run: Uuid, token: LeaseToken, thread: Uuid, write: &Write<'_>) -> Result<u32, CommitError> {
         let operation = write.operation();
         let txn = self.db.begin().await.map_err(db_err)?;
-        let count = match self.write_in(&txn, h.inbox().uuid(), run, token, thread, write).await {
-            Ok(count) => count,
+        let (count, cleanup) = match self.write_in(&txn, h.inbox().uuid(), run, token, thread, write).await {
+            Ok(out) => out,
             Err(e) => {
                 if matches!(e, CommitError::MemoryRejected(MemoryApplyError::Conflict { .. })) {
                     metrics::counter!(names::AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL).increment(1);
@@ -130,11 +130,13 @@ impl PgRunCommitter {
         };
         self.faults.reach(FaultStage::BeforeCommit).await;
         commit_or_poison(h, txn.commit()).await.map_err(|_| CommitError::OutcomeUnknown)?;
+        // The commit succeeded, so the rows that the cleanup resolved count now.
+        cleanup.record(Some(run));
         Ok(count)
     }
 
     /// Steps 2 to 4 in the open transaction.
-    async fn write_in(&self, txn: &DatabaseTransaction, inbox: Uuid, run: Uuid, token: LeaseToken, thread: Uuid, write: &Write<'_>) -> Result<u32, CommitError> {
+    async fn write_in(&self, txn: &DatabaseTransaction, inbox: Uuid, run: Uuid, token: LeaseToken, thread: Uuid, write: &Write<'_>) -> Result<(u32, CleanupCounts), CommitError> {
         if !lock_lease(txn, inbox, token).await? {
             return Err(CommitError::LeaseLost);
         }
@@ -153,7 +155,7 @@ impl PgRunCommitter {
         match write {
             Write::Flush(set) => {
                 self.apply_memory(txn, inbox, set).await?;
-                Ok(0)
+                Ok((0, CleanupCounts::default()))
             }
             Write::Compaction {
                 summary,
@@ -168,17 +170,17 @@ impl PgRunCommitter {
                 append_compacted(txn, inbox, thread, run, *covers_through, &payload).await.map_err(db_err)?;
                 let tokens = i32::try_from(*context_tokens).unwrap_or(i32::MAX);
                 txn.execute_raw(stmt(SET_GUARD_SQL, [thread.into(), inbox.into(), tokens.into()])).await.map_err(db_err)?;
-                Ok(0)
+                Ok((0, CleanupCounts::default()))
             }
             Write::Close => {
                 // A guard only: the fence above refuses a thread with an open deferral, so the
-                // cleanup finds no live row here, so it resolves nothing and its counts are not
-                // recorded. Every close goes through the one helper (C35).
-                close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
-                Ok(0)
+                // cleanup finds no live row here. Every close goes through the one helper (C35),
+                // and its counts are recorded after the commit like those of every other site.
+                let cleanup = close_thread_with_cleanup(txn, inbox, thread, &[]).await.map_err(db_err)?;
+                Ok((0, cleanup))
             }
-            Write::Guard(GuardWrite::Failed) => count_of(txn.query_one_raw(stmt(FAILED_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?),
-            Write::Guard(GuardWrite::ClearMark) => count_of(txn.query_one_raw(stmt(CLEAR_MARK_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?),
+            Write::Guard(GuardWrite::Failed) => count_of(txn.query_one_raw(stmt(FAILED_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?).map(|n| (n, CleanupCounts::default())),
+            Write::Guard(GuardWrite::ClearMark) => count_of(txn.query_one_raw(stmt(CLEAR_MARK_SQL, [thread.into(), inbox.into()])).await.map_err(db_err)?).map(|n| (n, CleanupCounts::default())),
         }
     }
 }

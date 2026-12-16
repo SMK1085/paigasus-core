@@ -122,11 +122,13 @@ const RESOLVE_LIVE_SQL: &str = "UPDATE pending_tool_call SET state = 'resolved',
 const UNPARK_SQL: &str = "UPDATE inbox_event SET not_before = now(), parked_on = NULL WHERE inbox_id = $1 AND parked_on = $2 AND status = 'pending'";
 
 /// What the thread-close cleanup resolved: the rows with the outcome `abandoned` and the rows with
-/// the outcome `refused`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// the outcome `refused`. `abandoned_rows` names the abandoned rows for the log line that
+/// [`CleanupCounts::record`] writes after the commit.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CleanupCounts {
     pub abandoned: u64,
     pub refused: u64,
+    pub abandoned_rows: Vec<RowLog>,
 }
 
 impl CleanupCounts {
@@ -134,13 +136,32 @@ impl CleanupCounts {
     pub fn add(&mut self, other: Self) {
         self.abandoned += other.abandoned;
         self.refused += other.refused;
+        self.abandoned_rows.extend(other.abandoned_rows);
     }
 
-    /// Count the rows in the resolutions counter. Call it only after the transaction of the
-    /// cleanup committed: a rolled-back cleanup resolved nothing.
-    pub fn record(self) {
+    /// Count the rows in the resolutions counter and write one `error` line for each abandoned
+    /// row. Call it only after the transaction of the cleanup committed: a rolled-back cleanup
+    /// resolved nothing. `run` is the run of the commit, when the commit has one.
+    pub fn record(self, run: Option<Uuid>) {
         count_resolutions(ResolutionOutcome::Refused, self.refused);
         count_resolutions(ResolutionOutcome::Abandoned, self.abandoned);
+        for row in &self.abandoned_rows {
+            match run {
+                Some(run) => tracing::error!(
+                    row = %row.id.uuid(),
+                    deferral_id = row.deferral_id.as_str(),
+                    run = %run,
+                    tool = log_tool_name(&row.tool),
+                    "a deferred tool call is abandoned because its thread closed"
+                ),
+                None => tracing::error!(
+                    row = %row.id.uuid(),
+                    deferral_id = row.deferral_id.as_str(),
+                    tool = log_tool_name(&row.tool),
+                    "a deferred tool call is abandoned because its thread closed"
+                ),
+            }
+        }
     }
 }
 
@@ -150,7 +171,8 @@ impl CleanupCounts {
 /// In order: close the thread and clear `open_deferral`; resolve every live row of the thread,
 /// with the outcome `refused` for the ids in `refused` and `abandoned` for all others; cancel the
 /// active expiry timers of those rows through the timer store; unpark the events parked on the
-/// thread. It logs one `error` line for each abandoned row.
+/// thread. It logs nothing and counts nothing: the caller calls [`CleanupCounts::record`] after the
+/// commit.
 ///
 /// Lock order: the thread row, then the rows of the thread, then their timers, then the parked
 /// events. The run commit holds the lease row before it calls this function. The reply endpoint
@@ -171,12 +193,8 @@ pub async fn close_thread_with_cleanup(txn: &DatabaseTransaction, inbox: Uuid, t
         } else {
             counts.abandoned += 1;
             let tool: String = row.try_get("", "tool")?;
-            tracing::error!(
-                pending_call = %id,
-                deferral_id = %deferral_id,
-                tool = log_tool_name(&tool),
-                "a deferred tool call is abandoned because its thread closed"
-            );
+            let parsed = DeferralId::parse(&deferral_id).map_err(|_| DbErr::Type("a pending call row has a deferral id that is not valid".to_owned()))?;
+            counts.abandoned_rows.push(RowLog::new(PendingCallId::from_uuid(id), parsed, &tool));
         }
         deferral_ids.push(deferral_id);
     }

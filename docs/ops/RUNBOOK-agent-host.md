@@ -233,18 +233,18 @@ The sidecar suspends all runs in two cases. The first case: two store checks fai
 suspension ends after the first good check. The second case: the re-check task ended. That
 suspension stays until you restart the pod. The alerts that read these metrics are in section 4.
 
----
-
 ### 2.10 Deferred tool call approvals
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
-| `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply with no credential, a bad body or a store fault is not counted. |
+| `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply that fails with no credential (401), an IAM fault, a bad decision body, a store fault or an internal fault is not counted. |
 | `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts once, after the commit that resolved it. Each `outcome` starts at 0. |
 | `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
-| `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass sets it, so it needs `outbox.enabled`. |
-| `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. |
+| `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
+| `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. Each replica reports the same value: use `max()`, not `sum()`. |
+
+---
 
 ## 3. Run the local stack
 

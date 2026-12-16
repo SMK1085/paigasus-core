@@ -208,7 +208,7 @@ impl PgLeaseStore {
                 commit_or_poison(handle, txn.commit()).await.map_err(store)?;
                 handle.record_claim(token, claim.as_ref().map(|c| c.run.clone()));
                 // The commit succeeded, so the rows that the cleanup resolved count now.
-                cleanup.record();
+                cleanup.record(None);
                 if !dead.is_empty() {
                     InboxDeadReason::MaxAttempts.count(u64::try_from(dead.len()).unwrap_or(u64::MAX));
                 }

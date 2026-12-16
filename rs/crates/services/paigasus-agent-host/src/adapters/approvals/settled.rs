@@ -75,6 +75,6 @@ impl Settled {
                 tracing::info!(row = %row.id.uuid(), deferral_id = row.deferral_id.as_str(), run = %run, tool = log_tool_name(&row.tool), outcome = outcome.as_str(), "a deferred tool call is resolved");
             }
         }
-        self.cleanup.record();
+        self.cleanup.record(Some(run));
     }
 }

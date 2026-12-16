@@ -25,7 +25,7 @@ use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
 use paigasus_agent_host::adapters::persistence::inbox_repository::{PgInboxRepository, insert_event_in};
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
-use paigasus_agent_host::adapters::persistence::pending_calls::{CleanupCounts, close_thread_with_cleanup};
+use paigasus_agent_host::adapters::persistence::pending_calls::close_thread_with_cleanup;
 use paigasus_agent_host::application::approvals::{ApprovalDesk, ApprovalStore, DecideResult};
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
 use paigasus_agent_host_core::deferral::{Decision, PendingToolCallState};
@@ -294,7 +294,7 @@ async fn the_helper_marks_refused_rows() {
     let counts = close_thread_with_cleanup(&txn, INBOX, s.thread, &[d1]).await.expect("cleanup");
     txn.commit().await.expect("commit");
 
-    assert_eq!(counts, CleanupCounts { abandoned: 1, refused: 1 });
+    assert_eq!((counts.abandoned, counts.refused, counts.abandoned_rows.len()), (1, 1, 1));
     s.assert_cleaned_up().await;
     assert_eq!(s.n(&format!("SELECT count(*) AS n FROM pending_tool_call WHERE id = '{}' AND outcome = 'refused'", d1.uuid())).await, 1);
     assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE deferral_id = 'd2' AND outcome = 'abandoned'").await, 1);

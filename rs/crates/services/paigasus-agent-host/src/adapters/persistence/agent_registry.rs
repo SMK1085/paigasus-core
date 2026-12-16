@@ -374,7 +374,7 @@ impl AgentRegistry for PgAgentRegistry {
         tx.execute_raw(stmt(CANCEL_TIMERS_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         tx.commit().await.map_err(store)?;
         // The archive committed, so the rows that the cleanup resolved count now.
-        cleanup.record();
+        cleanup.record(None);
         Ok(record)
     }
 

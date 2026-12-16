@@ -799,13 +799,15 @@ impl DeliveryQueue for PgDeliveryQueue {
             .try_get::<i64>("", "n")
             .map_err(store)?;
         let dead = u64::try_from(dead).map_err(store)?;
+        // The approval stats come before the swap below: an error in this read must keep the
+        // claim-time counts for the next pass.
+        let (approvals_open, approvals_oldest_open_secs) = open_stats(&self.db).await.map_err(store)?;
         // Read the claim-time counts last, so that an error above keeps them for the next pass.
         let expired_by_kind = expired_counts
             .into_iter()
             .map(|(kind, n)| (kind, n + self.claim_expiries.slot(kind).swap(0, Ordering::Relaxed)))
             .filter(|(_, n)| *n > 0)
             .collect();
-        let (approvals_open, approvals_oldest_open_secs) = open_stats(&self.db).await.map_err(store)?;
         Ok(Housekept {
             expired,
             deleted,
