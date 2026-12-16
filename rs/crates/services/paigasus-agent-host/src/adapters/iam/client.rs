@@ -15,13 +15,14 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use paigasus_agent_host_core::permission::PrincipalStanding;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_proto::paigasus::iam::v1::PrincipalKind as pb_kind;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
-    CheckAgentPrincipalRequest, CheckPrincipalBindRequest, GetCompiledAgentPoliciesRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse,
-    IsAuthorizedRequest, WhoAmIRequest,
+    CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, GetCompiledAgentPoliciesRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest,
+    IntrospectResponse, IsAuthorizedRequest, WhoAmIRequest,
 };
 use tonic::Request;
 use tonic::metadata::MetadataValue;
@@ -179,10 +180,7 @@ impl Iam for IamClient {
         )?;
         let mut authz = self.authz.clone();
         let resp = bounded(self.call_timeout, authz.check_agent_principal(req)).await?.into_inner();
-        Ok(PrincipalStanding {
-            in_org: resp.in_org,
-            active: resp.active,
-        })
+        Ok(standing_from(&resp))
     }
 
     async fn check_principal_bind(&self, caller: &CallerCredential, principal_prn: &str, org_prn: &str) -> Result<bool, IamError> {
@@ -345,9 +343,42 @@ fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<Str
     Ok(tls.timeout(handshake_timeout))
 }
 
+/// The standing in a `CheckAgentPrincipal` answer. Only `PRINCIPAL_KIND_USER` gives `User`. Any
+/// value that this host does not know gives `Unspecified`, so it fails closed (C24).
+fn standing_from(resp: &CheckAgentPrincipalResponse) -> PrincipalStanding {
+    PrincipalStanding {
+        in_org: resp.in_org,
+        active: resp.active,
+        kind: match pb_kind::try_from(resp.principal_kind) {
+            Ok(pb_kind::User) => PrincipalKind::User,
+            Ok(pb_kind::ServiceAccount) => PrincipalKind::ServiceAccount,
+            Ok(pb_kind::Unspecified) | Err(_) => PrincipalKind::Unspecified,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kind_maps_from_the_response() {
+        let rows = [
+            (pb_kind::User as i32, PrincipalKind::User),
+            (pb_kind::ServiceAccount as i32, PrincipalKind::ServiceAccount),
+            (pb_kind::Unspecified as i32, PrincipalKind::Unspecified),
+            // A value that this host does not know, for example from a newer IAM.
+            (7, PrincipalKind::Unspecified),
+        ];
+        for (value, kind) in rows {
+            let resp = CheckAgentPrincipalResponse {
+                in_org: true,
+                active: false,
+                principal_kind: value,
+            };
+            assert_eq!(standing_from(&resp), PrincipalStanding { in_org: true, active: false, kind }, "{value}");
+        }
+    }
 
     fn cfg(grpc_addr: &str, tls: IamTlsConfig) -> IamClientConfig {
         IamClientConfig {

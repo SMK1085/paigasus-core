@@ -5,7 +5,9 @@
 //! (`tests/fixtures/agent_policies/`). Each set gives one decision and exactly one record on
 //! `gateway.decision.<org>.agent`:
 //!
-//! - `default`: Defer. The tool does not run, and the model sees the approval reason.
+//! - `default`: Defer. With approvals not configured, the deferral gate denies it, so the record
+//!   says `deny` with the code `approval_needed`. The tool does not run, and the model sees the
+//!   approval reason.
 //! - `unattended`: Allow. The tool runs once.
 //! - `forbidden`: Deny. The tool does not run.
 //!
@@ -204,7 +206,8 @@ async fn one_call_three_sets_three_decisions_three_records() {
         js,
     };
 
-    // 1. The default set: `InvokeTool` permits, `InvokeToolUnattended` does not. Defer.
+    // 1. The default set: `InvokeTool` permits, `InvokeToolUnattended` does not. Defer, and with
+    // no deferral the gate denies it (C41).
     stack.iam.set_agent_set(&fixture("default"));
     let step = host.step().await;
     assert_eq!(step.ran, 0, "default: the tool did not run");
@@ -213,8 +216,9 @@ async fn one_call_three_sets_three_decisions_three_records() {
         "default: the model sees the approval reason: {:?}",
         step.results
     );
-    let record = one_record(&step, AgentRecordDecision::Defer, AgentRecordBasis::Policy, "default");
+    let record = one_record(&step, AgentRecordDecision::Deny, AgentRecordBasis::Policy, "default");
     assert_eq!(record.reason_code, code::APPROVAL_NEEDED);
+    assert_eq!(record.approver_prn, None);
 
     // 2. The default set and a `permit` on `InvokeToolUnattended` for the test tool. Allow.
     stack.iam.set_agent_set(&fixture("unattended"));

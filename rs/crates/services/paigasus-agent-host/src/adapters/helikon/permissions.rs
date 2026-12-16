@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use futures::FutureExt;
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId, RunId, ThreadId};
-use paigasus_agent_host_core::permission::{CHECK_FAILED, Evaluation, FinalDecision, Outcome, RiskTier, ScreenMessages, ToolCall, ToolCallDecider};
+use paigasus_agent_host_core::permission::{APPROVAL_NEEDED, CHECK_FAILED, Evaluation, FinalDecision, NoDeferral, Outcome, RiskTier, ScreenMessages, ToolCall, ToolCallDecider};
 use paigasus_helikon::core::{CancellationToken, HookRegistry, PermissionDecision, PermissionPolicy, RunContext, Session, TracerHandle};
 use paigasus_observability::names;
 
@@ -180,7 +180,7 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
         let tool_field = log_tool_name(&call.tool);
         // A panic in the decider must not end the run or the worker: it is a failure, and the call
         // is denied (M1).
-        let evaluate = AssertUnwindSafe(self.decider.evaluate(&call)).catch_unwind();
+        let evaluate = AssertUnwindSafe(self.decider.evaluate(&call, &NoDeferral)).catch_unwind();
         let evaluation = match tokio::time::timeout(self.timeout, evaluate).await {
             Ok(Ok(evaluation)) => evaluation,
             Ok(Err(_)) => {
@@ -196,26 +196,52 @@ impl PermissionPolicy<RunCtx> for ToolCallPolicy {
             Ok(outcome) => outcome,
             Err(_) => {
                 tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call commit panicked; the call is denied");
-                Outcome {
-                    decision: FinalDecision::Deny,
-                    reason: Some(CHECK_FAILED),
-                    failed: true,
-                }
+                check_failed()
             }
+        };
+        let outcome = if is_defect(&outcome) {
+            tracing::error!(run = %call.run.uuid(), call_index = call.call_index, tool = %tool_field, "the tool-call decision is a Defer with no prompt; the call is denied");
+            check_failed()
+        } else {
+            outcome
         };
         if outcome.failed {
             run.failed.store(true, Ordering::SeqCst);
         }
         metrics::histogram!(names::AGENT_HOST_TOOL_DECISION_SECONDS).record(started.elapsed().as_secs_f64());
         metrics::counter!(names::AGENT_HOST_TOOL_DECISIONS_TOTAL, "decision" => decision_label(outcome.decision), "tier" => tier_label(call.tier)).increment(1);
-        match (outcome.decision, outcome.reason) {
-            (FinalDecision::Allow, _) => PermissionDecision::Allow,
-            // Deny and Defer always carry a reason. A missing one is a defect: deny with the
-            // failure text, never allow.
-            (FinalDecision::Deny | FinalDecision::Defer, reason) => PermissionDecision::Deny {
-                reason: reason.unwrap_or(CHECK_FAILED).to_owned(),
-            },
-        }
+        permission_decision(&outcome)
+    }
+}
+
+/// A failure of the decision path: Deny with "the permission check failed".
+fn check_failed() -> Outcome {
+    Outcome {
+        decision: FinalDecision::Deny,
+        reason: Some(CHECK_FAILED),
+        prompt: None,
+        failed: true,
+    }
+}
+
+/// True for an outcome that the decider must never give: a Defer with no prompt. The caller
+/// turns it into a failure, never into an Allow or a Defer.
+fn is_defect(outcome: &Outcome) -> bool {
+    outcome.decision == FinalDecision::Defer && outcome.prompt.is_none()
+}
+
+/// The Helikon answer for an outcome.
+fn permission_decision(outcome: &Outcome) -> PermissionDecision {
+    match outcome.decision {
+        FinalDecision::Allow => PermissionDecision::Allow,
+        // A Deny always carries a reason. A missing one is a defect: deny with the failure text,
+        // never allow.
+        FinalDecision::Deny => PermissionDecision::Deny {
+            reason: outcome.reason.unwrap_or(CHECK_FAILED).to_owned(),
+        },
+        // Every run context turns deferral off, and Helikon would show a deferred call's prompt
+        // to the model as the deny text. So a Defer is still a Deny with the fixed approval text.
+        FinalDecision::Defer => PermissionDecision::Deny { reason: APPROVAL_NEEDED.to_owned() },
     }
 }
 
@@ -264,7 +290,7 @@ mod tests {
     use paigasus_agent_host_core::permission::testing::{FixedPolicySource, FixedScreen, MemoryRecorder};
     use paigasus_agent_host_core::permission::{
         APPROVAL_NEEDED, AgentPolicySource, Basis, CHECK_FAILED, DecisionRecorder, Detection, PolicyLoadError, RecordError, ScreenCallError, ScreenRecord, ScreenResult, TOOL_NOT_AVAILABLE,
-        ToolCallRecord, ToolCallScreen,
+        ToolCallRecord, ToolCallScreen, code,
     };
     use paigasus_helikon::core::{AgentInput, ContentPart, Item, LlmAgent, MemorySession, PermissionMode, RunConfig, Runner, SessionEvent, Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
     use paigasus_helikon::runtime_tokio::TokioRunner;
@@ -501,8 +527,34 @@ mod tests {
         assert_eq!(results(&events), [format!("permission denied: {APPROVAL_NEEDED}")]);
         assert_eq!(calls.load(Ordering::SeqCst), 0, "the tool did not run");
         assert_eq!(screen.calls(), 1, "a high-risk call is screened");
-        assert_eq!(recorder.records()[0].decision, FinalDecision::Defer);
+        // C41: with no deferral the record says `deny`, with the approval code.
+        assert_eq!(recorder.records()[0].decision, FinalDecision::Deny);
+        assert_eq!(recorder.records()[0].reason_code, code::APPROVAL_NEEDED);
         assert!(!ctx.check_failed(), "a Defer is not a failure");
+    }
+
+    /// F8: a Defer with no prompt is a defect of the host. It becomes a failure and a Deny with
+    /// the failure text, never an Allow or a Defer.
+    #[test]
+    fn a_defer_with_no_prompt_is_a_host_defect() {
+        let bare = Outcome {
+            decision: FinalDecision::Defer,
+            reason: None,
+            prompt: None,
+            failed: false,
+        };
+        assert!(is_defect(&bare));
+        let with_prompt = Outcome {
+            prompt: Some("The agent wants to run the tool `t`. A policy needs your approval for this call.".to_owned()),
+            ..bare.clone()
+        };
+        assert!(!is_defect(&with_prompt), "control: a Defer with its prompt is not a defect");
+        for decision in [FinalDecision::Allow, FinalDecision::Deny] {
+            assert!(!is_defect(&Outcome { decision, ..bare.clone() }), "{decision:?}");
+        }
+        assert_eq!(check_failed().decision, FinalDecision::Deny);
+        assert!(check_failed().failed);
+        assert!(matches!(permission_decision(&check_failed()), PermissionDecision::Deny { reason } if reason == CHECK_FAILED));
     }
 
     /// A screen that waits longer than any deadline.

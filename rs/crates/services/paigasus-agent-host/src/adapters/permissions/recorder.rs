@@ -120,6 +120,15 @@ pub fn build_record(call: &ToolCall, record: &ToolCallRecord, header: RecordHead
         Basis::Policy => pb::AgentDecisionBasis::Policy,
         Basis::ToolUnavailable => pb::AgentDecisionBasis::ToolUnavailable,
         Basis::Failure => pb::AgentDecisionBasis::Failure,
+        Basis::Approval => pb::AgentDecisionBasis::Approval,
+    };
+    // The approver and the basis `Approval` come together. A record with one and not the other
+    // is a defect, and the call is denied.
+    let approver_prn = match (record.basis, &record.approver_prn) {
+        (Basis::Approval, Some(prn)) if !prn.is_empty() => prn.clone(),
+        (Basis::Approval, _) => return Err(RecordError::Publish("an approval record needs the approver".to_owned())),
+        (_, Some(_)) => return Err(RecordError::Publish("only an approval record names an approver".to_owned())),
+        (_, None) => String::new(),
     };
     let (state, findings) = match &record.screen {
         ScreenRecord::NotNeeded => (pb::AgentScreenState::NotNeeded, Vec::new()),
@@ -171,7 +180,7 @@ pub fn build_record(call: &ToolCall, record: &ToolCallRecord, header: RecordHead
             key_id: digest.key_id.clone(),
         }),
         reason_code: record.reason_code.to_owned(),
-        approver_prn: String::new(),
+        approver_prn,
     };
     let built = from_agent_event(event).map_err(|e| RecordError::Publish(format!("the record could not be built: {e}")))?;
     Ok(built.capped())
@@ -398,6 +407,7 @@ mod tests {
             }),
             screen,
             reason_code: code::ALLOW,
+            approver_prn: None,
         }
     }
 
@@ -485,6 +495,7 @@ mod tests {
             verdict: None,
             screen: ScreenRecord::NotNeeded,
             reason_code: code::CHECK_FAILED,
+            approver_prn: None,
         };
         let r = build_record(&call(None), &failed, header(), &key()).unwrap();
         assert_eq!((r.decision, r.basis, r.screen), (AgentRecordDecision::Deny, AgentRecordBasis::Failure, AgentScreenState::NotNeeded));
@@ -497,6 +508,49 @@ mod tests {
         };
         let r = build_record(&call(None), &defer, header(), &key()).unwrap();
         assert_eq!((r.decision, r.basis), (AgentRecordDecision::Defer, AgentRecordBasis::ToolUnavailable));
+    }
+
+    /// C41: the re-check of an approved call writes `allow` with basis `Approval` and the approver.
+    #[test]
+    fn the_approval_basis_and_approver_reach_the_record() {
+        let approver = "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1";
+        let rec = ToolCallRecord {
+            basis: Basis::Approval,
+            reason_code: code::APPROVAL,
+            approver_prn: Some(approver.to_owned()),
+            ..allow(ScreenRecord::On(Vec::new()))
+        };
+        let r = build_record(&call(Some(RiskTier::ExternalWrite)), &rec, header(), &key()).unwrap();
+        assert_eq!((r.decision, r.basis), (AgentRecordDecision::Allow, AgentRecordBasis::Approval));
+        assert_eq!(r.approver_prn.as_deref(), Some(approver));
+        assert_eq!(r.reason_code, "approval");
+        let event = to_agent_event(&r);
+        assert_eq!(event.basis, i32::from(pb::AgentDecisionBasis::Approval));
+        assert_eq!(event.approver_prn, approver);
+    }
+
+    /// The approver and the basis `Approval` come together. A record with one and not the other
+    /// is a defect: the write fails, so the call is denied.
+    #[test]
+    fn an_approver_comes_only_with_the_approval_basis() {
+        let approver = Some("prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1".to_owned());
+        let c = call(Some(RiskTier::ExternalWrite));
+        for (basis, approver_prn) in [
+            (Basis::Approval, None),
+            (Basis::Approval, Some(String::new())),
+            (Basis::Policy, approver.clone()),
+            (Basis::Failure, approver.clone()),
+            (Basis::ToolUnavailable, approver.clone()),
+        ] {
+            let rec = ToolCallRecord {
+                basis,
+                approver_prn: approver_prn.clone(),
+                ..allow(ScreenRecord::NotNeeded)
+            };
+            assert!(matches!(build_record(&c, &rec, header(), &key()), Err(RecordError::Publish(_))), "{basis:?} {approver_prn:?}");
+        }
+        // Control: no approver with a basis that is not `Approval` is a normal record.
+        assert_eq!(build_record(&c, &allow(ScreenRecord::NotNeeded), header(), &key()).unwrap().approver_prn, None);
     }
 
     /// SMA-793 sweep: the failed screen state and the errored forbid ids reach the record, and the

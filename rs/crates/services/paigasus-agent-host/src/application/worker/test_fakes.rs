@@ -17,7 +17,7 @@ use paigasus_agent_host_core::inbox::InboxEvent;
 use paigasus_agent_host_core::lease::{ClaimError, HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::memory::fake::InMemoryMemoryStore;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
-use paigasus_agent_host_core::permission::PrincipalStanding;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
 use paigasus_agent_host_core::ports::{
     AgentResolver, ClaimRepository, LeaseRepository, MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage, RepositoryError, RunCapabilities, RunCommitter,
     SessionReader, SessionTail, StoreError,
@@ -846,7 +846,11 @@ pub(crate) struct FakePrincipalCheck {
 impl FakePrincipalCheck {
     /// An active member of the org.
     pub fn member() -> Self {
-        Self::answering(Ok(PrincipalStanding { in_org: true, active: true }))
+        Self::answering(Ok(PrincipalStanding {
+            in_org: true,
+            active: true,
+            kind: PrincipalKind::User,
+        }))
     }
 
     pub fn answering(answer: Result<PrincipalStanding, paigasus_agent_host_core::ports::PrincipalCheckError>) -> Self {

@@ -772,7 +772,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
 
-    use paigasus_agent_host_core::permission::PrincipalStanding;
+    use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
     use paigasus_agent_host_core::ports::PrincipalCheckError;
 
     use super::{LeaseEnd, PRINCIPAL_NOT_ALLOWED, RunWorker, WorkerPorts, WorkerSettings};
@@ -1216,7 +1216,11 @@ mod tests {
                 flag: HashSet::from([EventId::from_uuid(u(101))]),
                 ..FakeScreen::default()
             },
-            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding { in_org: true, active: false })),
+            principals: FakePrincipalCheck::answering(Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            })),
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -1230,7 +1234,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_principal_outside_the_org_ends_the_run_with_no_model_call() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
         // The check names the INBOX principal and the org of the agent.
         assert_eq!(*r.principals.seen.lock().unwrap(), vec![(principal(), u(1))]);
@@ -1238,13 +1250,29 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_in_org_flag_alone_is_not_enough() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: true,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_inactive_principal_ends_the_run_with_no_model_call() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
@@ -1268,10 +1296,26 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_check_runs_before_the_memory_read() {
-        let r = denied_run(Ok(PrincipalStanding { in_org: true, active: false }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: true,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_eq!(r.memory.gets.load(std::sync::atomic::Ordering::SeqCst), 0);
         // With a failing memory store, a denied principal still ends deterministic, not transient.
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: false }), true).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: false,
+                kind: PrincipalKind::User,
+            }),
+            true,
+        )
+        .await;
         assert_principal_denied(&r);
     }
 
@@ -2201,7 +2245,15 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_denied_run_holds_the_langfuse_ids() {
         let (cap, _guard) = paigasus_telemetry::testing::capture(&trace_cfg());
-        let r = denied_run(Ok(PrincipalStanding { in_org: false, active: true }), false).await;
+        let r = denied_run(
+            Ok(PrincipalStanding {
+                in_org: false,
+                active: true,
+                kind: PrincipalKind::User,
+            }),
+            false,
+        )
+        .await;
         assert_principal_denied(&r);
         let spans = cap.spans("a");
         let run = the_run(&spans);

@@ -51,6 +51,8 @@ pub struct FakeIam {
     agent_policy_loads: AtomicUsize,
     /// The answer of `CheckAgentPrincipal`: `(in_org, active)`.
     standing: std::sync::Mutex<(bool, bool)>,
+    /// The principal kind of `CheckAgentPrincipal` for a member of the org.
+    principal_kind: std::sync::Mutex<pb::PrincipalKind>,
     /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
     principal_checks: std::sync::Mutex<Vec<(String, String)>>,
     /// The action of each `IsAuthorized` request, in arrival order.
@@ -82,6 +84,7 @@ impl FakeIam {
             authorizations: AtomicUsize::new(0),
             agent_policy_loads: AtomicUsize::new(0),
             standing: std::sync::Mutex::new((true, true)),
+            principal_kind: std::sync::Mutex::new(pb::PrincipalKind::User),
             principal_checks: std::sync::Mutex::default(),
             actions: std::sync::Mutex::default(),
             self_query_principals: std::sync::Mutex::default(),
@@ -123,6 +126,12 @@ impl FakeIam {
     /// Set the answer of `CheckAgentPrincipal` to `(in_org, active)`. The default is `(true, true)`.
     pub fn set_standing(&self, in_org: bool, active: bool) {
         *self.standing.lock().expect("the standing lock") = (in_org, active);
+    }
+
+    /// Set the principal kind of `CheckAgentPrincipal`. The default is `User`. Like IAM, the fake
+    /// answers `Unspecified` when the principal is not in the org.
+    pub fn set_principal_kind(&self, kind: pb::PrincipalKind) {
+        *self.principal_kind.lock().expect("the principal kind lock") = kind;
     }
 
     /// The `(principal_prn, org_prn)` of each `CheckAgentPrincipal` request, in arrival order.
@@ -221,8 +230,8 @@ impl AuthnService for Svc {
 
 #[tonic::async_trait]
 impl AuthorizationService for Svc {
-    /// The answer is the standing that the test set (default: an active member of every org). The
-    /// request is recorded.
+    /// The answer is the standing and the kind that the test set (default: an active user that is
+    /// a member of every org). The request is recorded.
     async fn check_agent_principal(
         &self,
         request: Request<paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalRequest>,
@@ -230,10 +239,15 @@ impl AuthorizationService for Svc {
         let request = request.into_inner();
         self.0.principal_checks.lock().expect("the principal check lock").push((request.principal_prn, request.org_prn));
         let (in_org, active) = *self.0.standing.lock().expect("the standing lock");
+        let kind = if in_org {
+            *self.0.principal_kind.lock().expect("the principal kind lock")
+        } else {
+            pb::PrincipalKind::Unspecified
+        };
         Ok(Response::new(paigasus_proto::paigasus::iam::v1::CheckAgentPrincipalResponse {
             in_org,
             active,
-            principal_kind: paigasus_proto::paigasus::iam::v1::PrincipalKind::Unspecified.into(),
+            principal_kind: kind.into(),
         }))
     }
 

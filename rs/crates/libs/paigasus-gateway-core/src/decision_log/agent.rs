@@ -47,7 +47,9 @@ pub enum AgentRecordBasis {
     Policy,
     ToolUnavailable,
     Failure,
-    /// A person approved the call. The record names the approver.
+    /// A person approved the call. The record names the approver: `approver_prn` is `Some`. The
+    /// agent host refuses to write an `Approval` record with no approver, and it refuses an
+    /// approver with any other basis.
     Approval,
 }
 
