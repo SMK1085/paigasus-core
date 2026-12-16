@@ -24,7 +24,11 @@ export type AppEventName =
   | 'gateway.sa.grant_failed'
   // SMA-673 D5: the one kernel call in prn-tenancy.ts threw (a wasm runtime failure or a glue
   // defect). Fields: `error`, the thrown value's name only. Never the PRN, never the message.
-  | 'prn.kernel_call_failed';
+  | 'prn.kernel_call_failed'
+  // SMA-795: an agent host ApprovalService call failed. Fields: `method`, `presentation`, `reason`,
+  // `code`, `correlation_id`, `request_correlation_id`. Never the path (it holds the approval
+  // token), the token, the args or the message.
+  | 'agents.call_failed';
 
 export type AppEventFields = Readonly<Record<string, string | number | boolean | null>>;
 

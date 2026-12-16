@@ -47,6 +47,31 @@ describe('getRuntimeConfig', () => {
     expect(message).not.toContain(value);
   });
 
+  it('parses an unset PAIGASUS_AGENTS_GRPC_URL to undefined', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_AGENTS_GRPC_URL: undefined });
+    expect(getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL).toBeUndefined();
+  });
+
+  it('canonicalizes PAIGASUS_AGENTS_GRPC_URL', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_AGENTS_GRPC_URL: 'http://agent-host:9096/' });
+    expect(getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL).toBe('http://agent-host:9096');
+  });
+
+  it.each([
+    ['a non-http scheme', 'ftp://agent-host:9096'],
+    ['credentials', 'http://u:p@agent-host:9096'],
+  ])('refuses PAIGASUS_AGENTS_GRPC_URL with %s, and never echoes the value', async (_label, value) => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_AGENTS_GRPC_URL: value });
+    let message = '';
+    try {
+      getRuntimeConfig();
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toMatch(/PAIGASUS_AGENTS_GRPC_URL/);
+    expect(message).not.toContain(value);
+  });
+
   it('refuses a missing PAIGASUS_IAM_GRPC_URL', async () => {
     const { getRuntimeConfig } = await load({ PAIGASUS_IAM_GRPC_URL: undefined });
     expect(() => getRuntimeConfig()).toThrow(/PAIGASUS_IAM_GRPC_URL/);
