@@ -72,7 +72,7 @@ RUN printf "// SPDX-License-Identifier: Apache-2.0\nawait import('./apps/%s/serv
 # connection and never answers. assert_console_pins holds the signal below the --timeout.
 RUN printf '// SPDX-License-Identifier: Apache-2.0\nconst r = await fetch(`http://127.0.0.1:${process.env.PORT ?? 3000}%s/healthz`, { signal: AbortSignal.timeout(2500) });\nprocess.exit(r.ok ? 0 : 1);\n' "$BASE_PATH" > /app/healthcheck.mjs
 
-FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:856db4bb580bcae43603aeba041fb63ed778add6d65a48a09dcdf6005a271b2c
+FROM gcr.io/distroless/nodejs26-debian13:nonroot@sha256:98f3e55809fbef854a14bbcfc7a83e70906ff818643b60ff1c997a1c9ff49ac9
 COPY --from=builder /app /app
 ENV PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production
 EXPOSE 3000

@@ -30,7 +30,7 @@ use tonic_types::{ErrorDetails, StatusExt};
 use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::openai::OpenAiClient;
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -86,6 +86,9 @@ struct FakeIam {
 
 #[async_trait::async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         match self.api_key {
             ApiKeyOutcome::Active => Ok(IntrospectApiKeyResponse {

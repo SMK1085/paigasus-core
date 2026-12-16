@@ -291,6 +291,39 @@ async fn a_closed_thread_gets_a_successor() {
     assert_eq!(count(&db, &format!("SELECT count(*) AS n FROM thread WHERE id = '{}' AND successor_id IS NULL", u(70))).await, 1);
 }
 
+/// A thread with an open deferral is live, whatever its `last_run_at` (A6). An approval that comes
+/// after `thread_ttl` must resume the same thread, not start a fresh one.
+#[tokio::test]
+async fn a_deferred_thread_stays_live_after_the_ttl() {
+    let Some((_node, db, store, mut handle)) = setup().await else { return };
+    insert_thread(&db, u(INBOX), u(70)).await;
+    exec(
+        &db,
+        &format!("UPDATE thread SET last_run_at = now() - interval '25 hours', open_deferral = true WHERE id = '{}'", u(70)),
+    )
+    .await;
+    insert_event_on_thread(&db, u(INBOX), u(10), 10, u(70)).await;
+    let claim = store.claim_events(&mut handle, &cfg()).await.expect("claim").expect("some");
+    assert_eq!(claim.thread, ThreadId::from_uuid(u(70)), "the deferred thread got a successor");
+    assert_eq!(ids(&claim), vec![u(10)]);
+    assert!(!claim.fresh_thread);
+    assert_eq!(count(&db, "SELECT count(*) AS n FROM thread").await, 1, "the claim made a new thread");
+}
+
+/// A closed thread is not live, also with an open deferral.
+#[tokio::test]
+async fn a_closed_deferred_thread_is_not_live() {
+    let Some((_node, db, store, mut handle)) = setup().await else { return };
+    insert_thread(&db, u(INBOX), u(70)).await;
+    exec(&db, &format!("UPDATE thread SET closed = true, open_deferral = true WHERE id = '{}'", u(70))).await;
+    insert_event_on_thread(&db, u(INBOX), u(10), 10, u(70)).await;
+    let claim = store.claim_events(&mut handle, &cfg()).await.expect("claim").expect("some");
+    let new = claim.thread.uuid();
+    assert_ne!(new, u(70));
+    assert!(has_predecessor(&db, new, Some(u(70))).await);
+    assert!(claim.fresh_thread);
+}
+
 #[tokio::test]
 async fn a_successor_chain_resolves_to_its_end() {
     let Some((_node, db, store, mut handle)) = setup().await else { return };

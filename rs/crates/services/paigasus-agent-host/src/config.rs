@@ -19,6 +19,8 @@ use paigasus_egress_core::{HostPattern, OperatorLimits, parse_domain_pattern};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::adapters::approvals::issuer::IssuerSettings;
+use crate::adapters::approvals::token::TokenKeys;
 use crate::adapters::helikon::gateway_model::IN_RUN_RETRY_AFTER_MAX;
 use crate::adapters::memory_s3::keys::{KeyPrefix, PrefixError};
 use crate::adapters::nats::channels::filters_overlap;
@@ -96,6 +98,10 @@ pub struct Config {
     pub inbox_sampler: InboxSamplerConfig,
     /// The outbox of `send_message` (SMA-792).
     pub outbox: OutboxConfig,
+    /// The approval requests of deferred tool calls. No `[approvals]` section means that a new
+    /// deferral stays a deny. It needs `[iam]` and the outbox.
+    #[serde(default)]
+    pub approvals: Option<ApprovalsConfig>,
     /// The run limits of the worker (spec §6.12).
     pub run: RunSettings,
     /// The retry delay of a failed run (spec §6.9, §6.12).
@@ -338,6 +344,94 @@ pub struct OutboxWebhookConfig {
     /// `adapters::outbox::webhook::read_extra_roots` reads it.
     #[serde(default)]
     pub extra_ca_bundle_path: Option<std::path::PathBuf>,
+}
+
+/// The `[approvals]` section: the approval requests of deferred tool calls. The section is
+/// optional. Without it, a new deferral stays a deny and the reply routes are not mounted.
+/// Every number has a range that [`Config::validate`] checks. The section holds paths, not keys.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsConfig {
+    /// The file with the HMAC key of the tokens: at least 32 bytes. The whole file is the key.
+    /// Every replica reads the same file.
+    pub token_key_file: PathBuf,
+    /// The file with the old key of a rotation: at least 32 bytes. It only verifies tokens.
+    #[serde(default)]
+    pub previous_token_key_file: Option<PathBuf>,
+    /// The base of the confirmation page. An `https` URL with no query and no fragment.
+    pub link_base_url: String,
+    /// The time from the defer commit to the expiry. Range 300 to 2592000.
+    #[serde(default = "default_approvals_ttl_secs")]
+    pub ttl_secs: u32,
+    /// The cut length of the display copy of the arguments. Range 256 to 16384.
+    #[serde(default = "default_approvals_display_args_max_bytes")]
+    pub display_args_max_bytes: usize,
+    /// The most open calls of one inbox. Range 1 to 500.
+    #[serde(default = "default_approvals_max_open_per_inbox")]
+    pub max_open_per_inbox: u32,
+    /// A development flag: allow an `http` link. Default `false`.
+    #[serde(default)]
+    pub allow_plaintext_link: bool,
+}
+
+fn default_approvals_ttl_secs() -> u32 {
+    259_200
+}
+
+fn default_approvals_display_args_max_bytes() -> usize {
+    4096
+}
+
+fn default_approvals_max_open_per_inbox() -> u32 {
+    20
+}
+
+impl ApprovalsConfig {
+    /// The settings of the approval issuer.
+    #[must_use]
+    pub fn issuer_settings(&self) -> IssuerSettings {
+        IssuerSettings {
+            link_base_url: self.link_base_url.clone(),
+            ttl_secs: self.ttl_secs,
+            display_args_max_bytes: self.display_args_max_bytes,
+        }
+    }
+
+    /// The checks of the section alone. The key files are read last.
+    fn validate(&self) -> Result<(), ConfigError> {
+        for (key, value, min, max) in [
+            ("approvals.ttl_secs", u64::from(self.ttl_secs), 300, 2_592_000),
+            ("approvals.display_args_max_bytes", self.display_args_max_bytes as u64, 256, 16_384),
+            ("approvals.max_open_per_inbox", u64::from(self.max_open_per_inbox), 1, 500),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::ValueOutOfRange { key, value, min, max });
+            }
+        }
+        let url = url::Url::parse(&self.link_base_url).map_err(|_| ConfigError::ApprovalsLinkUnparsable)?;
+        match url.scheme() {
+            "https" => {}
+            "http" if self.allow_plaintext_link => {}
+            "http" => return Err(ConfigError::ApprovalsLinkPlaintext),
+            _ => return Err(ConfigError::ApprovalsLinkScheme),
+        }
+        if url.query().is_some() {
+            return Err(ConfigError::ApprovalsLinkQuery);
+        }
+        if url.fragment().is_some() {
+            return Err(ConfigError::ApprovalsLinkFragment);
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(ConfigError::ApprovalsLinkUserinfo);
+        }
+        // The issuer uses the raw text. So the raw text must be the URL that was checked. The
+        // parser adds a `/` to an empty path, so one trailing `/` may differ.
+        let normal = url.as_str();
+        if normal != self.link_base_url && normal.strip_suffix('/') != Some(self.link_base_url.as_str()) {
+            return Err(ConfigError::ApprovalsLinkNotNormal);
+        }
+        TokenKeys::from_files(&self.token_key_file, self.previous_token_key_file.as_deref()).map(|_| ())
+    }
 }
 
 /// The timers (spec §9.1, §9.2). Every number has a range that [`Config::validate`] checks.
@@ -687,6 +781,11 @@ impl EgressConfig {
         let mut seen = std::collections::HashSet::new();
         if self.allowed_ports.is_empty() || self.allowed_ports.iter().any(|p| *p == 0 || !seen.insert(*p)) {
             return Err(ConfigError::EgressPorts);
+        }
+        // The sidecar uses an egress domain on port 443 only, and it refuses to start when
+        // `allow_domains` is set without 443. Refuse the same setting here.
+        if !self.allow_domains.is_empty() && !self.allowed_ports.contains(&443) {
+            return Err(ConfigError::EgressDomainsNeed443);
         }
         for (i, cidr) in self.allow_private_cidrs.iter().enumerate() {
             if cidr.parse::<IpNet>().is_err() {
@@ -1201,6 +1300,8 @@ pub enum ConfigError {
     EgressDomain(usize),
     #[error("egress.allowed_ports must hold at least one port, each from 1 to 65535, with no repeat")]
     EgressPorts,
+    #[error("egress.allow_domains is not empty, so egress.allowed_ports must hold 443: an egress domain always uses port 443")]
+    EgressDomainsNeed443,
     #[error("egress.allow_private_cidrs entry {0} is not a CIDR range (the index counts from 0)")]
     EgressPrivateCidr(usize),
     #[error("egress.max_credentials_per_principal must be between 1 and 1024")]
@@ -1251,6 +1352,32 @@ pub enum ConfigError {
     ModelIdEmpty(String),
     #[error("agents: the agents \"{first}\" and \"{other}\" use gateway models and belong to different organizations")]
     GatewayAgentsOrgMismatch { first: String, other: String },
+    #[error("[approvals] needs an [iam] section")]
+    ApprovalsNeedIam,
+    #[error("[approvals] needs the outbox: outbox.enabled must be true")]
+    ApprovalsNeedOutbox,
+    #[error("[approvals] with worker.enabled = true needs timers.enabled = true: the expiry timers run on the replica that defers")]
+    ApprovalsNeedTimers,
+    #[error("approvals.link_base_url is not a valid URL")]
+    ApprovalsLinkUnparsable,
+    #[error("approvals.link_base_url must use https")]
+    ApprovalsLinkScheme,
+    #[error("approvals.link_base_url uses http: set approvals.allow_plaintext_link = true to allow it (development only)")]
+    ApprovalsLinkPlaintext,
+    #[error("approvals.link_base_url must not hold a query")]
+    ApprovalsLinkQuery,
+    #[error("approvals.link_base_url must not hold a fragment")]
+    ApprovalsLinkFragment,
+    #[error("{key}: the file {} cannot be read", path.display())]
+    ApprovalsKeyRead { key: &'static str, path: PathBuf },
+    #[error("{key}: the file {} must hold at least {min} bytes", path.display(), min = crate::adapters::approvals::token::MIN_KEY_BYTES)]
+    ApprovalsKeyShort { key: &'static str, path: PathBuf },
+    #[error("{key}: the file {} must hold at most {max} bytes", path.display(), max = crate::adapters::approvals::token::MAX_KEY_BYTES)]
+    ApprovalsKeyLong { key: &'static str, path: PathBuf },
+    #[error("approvals.link_base_url must not hold a user name or a password")]
+    ApprovalsLinkUserinfo,
+    #[error("approvals.link_base_url must be in its normal URL form (no spaces, tabs, line breaks or backslashes, and \"//\" after the scheme)")]
+    ApprovalsLinkNotNormal,
     // Each check error already names its key, so the variant adds no prefix.
     #[error(transparent)]
     Telemetry(paigasus_telemetry::ConfigCheckError),
@@ -1531,6 +1658,9 @@ impl Config {
         if self.outbox.smtp.as_ref().is_some_and(|smtp| smtp.tls == SmtpTls::None) {
             warnings.push("outbox.smtp.tls is none: mail goes to the relay in plain text; use it for local tests only");
         }
+        if self.approvals.as_ref().is_some_and(|a| a.allow_plaintext_link) {
+            warnings.push("approvals.allow_plaintext_link is on: an approval link can use http; use it for local tests only");
+        }
         warnings
     }
 
@@ -1735,10 +1865,30 @@ impl Config {
                 return Err(ConfigError::EgressNeedsIam);
             }
         }
-        self.validate_permissions()
+        self.validate_permissions()?;
+        self.validate_approvals()
     }
 
-    /// The rules of `[permissions]`. `validate` calls it last.
+    /// The rules of `[approvals]`. `validate` calls it last, so it reads the key files only
+    /// when every other rule holds.
+    fn validate_approvals(&self) -> Result<(), ConfigError> {
+        let Some(approvals) = &self.approvals else {
+            return Ok(());
+        };
+        if self.iam.is_none() {
+            return Err(ConfigError::ApprovalsNeedIam);
+        }
+        if !self.outbox.enabled {
+            return Err(ConfigError::ApprovalsNeedOutbox);
+        }
+        // Only a replica whose worker can defer a call needs the scheduler next to it.
+        if self.worker.enabled && !self.timers.enabled {
+            return Err(ConfigError::ApprovalsNeedTimers);
+        }
+        approvals.validate()
+    }
+
+    /// The rules of `[permissions]`. `validate` calls it before `[approvals]`.
     fn validate_permissions(&self) -> Result<(), ConfigError> {
         let Some(perm) = &self.permissions else {
             return if self.worker.enabled { Err(ConfigError::PermissionsMissing) } else { Ok(()) };
@@ -4076,6 +4226,16 @@ mod tests {
     }
 
     #[test]
+    fn egress_domains_without_port_443_are_refused() {
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_domains = [\"api.example.com\"]\nallowed_ports = [8443]\n");
+        assert_eq!(cfg.validate(), Err(ConfigError::EgressDomainsNeed443));
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_domains = [\"api.example.com\"]\nallowed_ports = [8443, 443]\n");
+        assert_eq!(cfg.validate(), Ok(()));
+        let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallowed_ports = [8443]\n");
+        assert_eq!(cfg.validate(), Ok(()));
+    }
+
+    #[test]
     fn egress_bad_private_cidr_is_refused() {
         let cfg = egress_cfg("[egress]\ncontrol_socket = \"/run/c.sock\"\nallow_private_cidrs = [\"10.0.0.0/8\", \"not a cidr\"]\n");
         assert_eq!(cfg.validate(), Err(ConfigError::EgressPrivateCidr(1)));
@@ -4146,6 +4306,251 @@ mod tests {
             assert_eq!(cfg.telemetry.traces.exporter_names(), ["tempo", "langfuse"]);
             assert!(cfg.telemetry.traces.content_capture());
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    /// A key file of `len` bytes in `dir`.
+    fn key_file(dir: &std::path::Path, name: &str, len: usize) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![b'k'; len]).expect("write key");
+        path
+    }
+
+    /// The defaults with the worker off, `[iam]`, and a valid `[approvals]` in `dir`.
+    fn approvals_cfg(dir: &std::path::Path) -> Config {
+        let mut cfg = with_url();
+        cfg.iam = Some(loopback_iam());
+        cfg.approvals = Some(ApprovalsConfig {
+            token_key_file: key_file(dir, "key", 32),
+            previous_token_key_file: Some(key_file(dir, "old", 32)),
+            link_base_url: "https://console.example.test/gateway/approvals".to_owned(),
+            ttl_secs: 259_200,
+            display_args_max_bytes: 4096,
+            max_open_per_inbox: 20,
+            allow_plaintext_link: false,
+        });
+        cfg
+    }
+
+    fn with_approvals(check: impl FnOnce(&std::path::Path, Config)) {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cfg = approvals_cfg(dir.path());
+            assert_eq!(cfg.validate(), Ok(()));
+            check(dir.path(), cfg);
+            Ok(())
+        });
+    }
+
+    fn set(cfg: &Config, change: impl FnOnce(&mut ApprovalsConfig)) -> Config {
+        let mut cfg = cfg.clone();
+        change(cfg.approvals.as_mut().expect("approvals"));
+        cfg
+    }
+
+    #[test]
+    fn approvals_defaults_hold() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            assert_eq!(raw_url().approvals, None);
+            jail.create_file("agent-host.toml", "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\n")?;
+            let a = raw_url().approvals.expect("approvals");
+            assert_eq!(a.ttl_secs, 259_200);
+            assert_eq!(a.display_args_max_bytes, 4096);
+            assert_eq!(a.max_open_per_inbox, 20);
+            assert_eq!(a.previous_token_key_file, None);
+            assert!(!a.allow_plaintext_link);
+            // A key name with a typo is refused, so a key file is never ignored in silence.
+            jail.create_file(
+                "agent-host.toml",
+                "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\nprevious_token_keyfile = \"/o\"\n",
+            )?;
+            assert!(Config::figment().extract::<Config>().is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_short_key() {
+        with_approvals(|dir, cfg| {
+            let short = key_file(dir, "short", 31);
+            let missing = dir.join("missing");
+            let key = "approvals.token_key_file";
+            let old = "approvals.previous_token_key_file";
+            for (bad, want) in [
+                (set(&cfg, |a| a.token_key_file = short.clone()), ConfigError::ApprovalsKeyShort { key, path: short.clone() }),
+                (set(&cfg, |a| a.token_key_file = missing.clone()), ConfigError::ApprovalsKeyRead { key, path: missing.clone() }),
+                (
+                    set(&cfg, |a| a.previous_token_key_file = Some(short.clone())),
+                    ConfigError::ApprovalsKeyShort { key: old, path: short.clone() },
+                ),
+                (
+                    set(&cfg, |a| a.previous_token_key_file = Some(missing.clone())),
+                    ConfigError::ApprovalsKeyRead { key: old, path: missing.clone() },
+                ),
+            ] {
+                assert_eq!(bad.validate(), Err(want));
+            }
+            assert_eq!(set(&cfg, |a| a.previous_token_key_file = None).validate(), Ok(()));
+            // The error text names the key and the path, never the content.
+            let text = set(&cfg, |a| a.token_key_file = short.clone()).validate().unwrap_err().to_string();
+            assert!(text.starts_with("approvals.token_key_file:") && !text.contains("kkkk"), "{text}");
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_an_http_link_without_the_dev_flag() {
+        with_approvals(|_, cfg| {
+            let http = set(&cfg, |a| a.link_base_url = "http://console.local/approvals".to_owned());
+            assert_eq!(http.validate(), Err(ConfigError::ApprovalsLinkPlaintext));
+            assert!(http.startup_warnings().is_empty());
+            let dev = set(&http, |a| a.allow_plaintext_link = true);
+            assert_eq!(dev.validate(), Ok(()));
+            assert!(dev.startup_warnings().iter().any(|w| w.starts_with("approvals.allow_plaintext_link")));
+            for other in ["ftp://console.local/a", "mailto:a@b.test"] {
+                assert_eq!(set(&dev, |a| a.link_base_url = other.to_owned()).validate(), Err(ConfigError::ApprovalsLinkScheme));
+            }
+            assert_eq!(set(&cfg, |a| a.link_base_url = "console/approvals".to_owned()).validate(), Err(ConfigError::ApprovalsLinkUnparsable));
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_link_with_a_query() {
+        with_approvals(|_, cfg| {
+            for (url, want) in [
+                ("https://c.test/a?x=1", ConfigError::ApprovalsLinkQuery),
+                ("https://c.test/a?", ConfigError::ApprovalsLinkQuery),
+                ("https://c.test/a#f", ConfigError::ApprovalsLinkFragment),
+                ("https://c.test/a#", ConfigError::ApprovalsLinkFragment),
+            ] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Err(want), "{url}");
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_needs_iam_and_outbox() {
+        with_approvals(|_, cfg| {
+            let mut no_iam = cfg.clone();
+            no_iam.iam = None;
+            assert_eq!(no_iam.validate(), Err(ConfigError::ApprovalsNeedIam));
+            let mut no_outbox = cfg.clone();
+            no_outbox.outbox.enabled = false;
+            assert_eq!(no_outbox.validate(), Err(ConfigError::ApprovalsNeedOutbox));
+            // Without `[approvals]`, neither is needed.
+            no_outbox.iam = None;
+            no_outbox.approvals = None;
+            assert_eq!(no_outbox.validate(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn approvals_with_a_worker_needs_timers() {
+        with_approvals(|_, cfg| {
+            let mut no_timers = cfg.clone();
+            no_timers.timers.enabled = false;
+            // No worker: a replica with only the reply routes needs no scheduler.
+            assert_eq!(no_timers.validate(), Ok(()));
+            no_timers.worker.enabled = true;
+            assert_eq!(no_timers.validate_approvals(), Err(ConfigError::ApprovalsNeedTimers));
+            let mut with_timers = no_timers.clone();
+            with_timers.timers.enabled = true;
+            assert_eq!(with_timers.validate_approvals(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn approvals_ranges_are_checked() {
+        with_approvals(|_, cfg| {
+            type Setter = fn(&mut ApprovalsConfig, u64);
+            let cases: [(&str, Setter, u64, u64); 3] = [
+                ("approvals.ttl_secs", |a, v| a.ttl_secs = v as u32, 300, 2_592_000),
+                ("approvals.display_args_max_bytes", |a, v| a.display_args_max_bytes = v as usize, 256, 16_384),
+                ("approvals.max_open_per_inbox", |a, v| a.max_open_per_inbox = v as u32, 1, 500),
+            ];
+            for (key, setter, min, max) in cases {
+                for ok in [min, max] {
+                    assert_eq!(set(&cfg, |a| setter(a, ok)).validate(), Ok(()), "{key} {ok}");
+                }
+                for value in [min - 1, max + 1] {
+                    assert_eq!(set(&cfg, |a| setter(a, value)).validate(), Err(ConfigError::ValueOutOfRange { key, value, min, max }), "{key} {value}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_long_key() {
+        with_approvals(|dir, cfg| {
+            let long = key_file(dir, "long", 4097);
+            let max = key_file(dir, "max", 4096);
+            assert_eq!(set(&cfg, |a| a.token_key_file = max.clone()).validate(), Ok(()));
+            assert_eq!(
+                set(&cfg, |a| a.token_key_file = long.clone()).validate(),
+                Err(ConfigError::ApprovalsKeyLong {
+                    key: "approvals.token_key_file",
+                    path: long.clone()
+                })
+            );
+            assert_eq!(
+                set(&cfg, |a| a.previous_token_key_file = Some(long.clone())).validate(),
+                Err(ConfigError::ApprovalsKeyLong {
+                    key: "approvals.previous_token_key_file",
+                    path: long.clone()
+                })
+            );
+        });
+    }
+
+    /// The error texts of the key size take the numbers from the size constants.
+    #[test]
+    fn the_key_size_errors_name_the_size_constants() {
+        use crate::adapters::approvals::token::{MAX_KEY_BYTES, MIN_KEY_BYTES};
+        let path = PathBuf::from("/k");
+        let short = ConfigError::ApprovalsKeyShort { key: "k", path: path.clone() }.to_string();
+        let long = ConfigError::ApprovalsKeyLong { key: "k", path }.to_string();
+        assert!(short.ends_with(&format!("at least {MIN_KEY_BYTES} bytes")), "{short}");
+        assert!(long.ends_with(&format!("at most {MAX_KEY_BYTES} bytes")), "{long}");
+    }
+
+    #[test]
+    fn approvals_refuses_a_link_with_user_info() {
+        with_approvals(|_, cfg| {
+            for url in ["https://u:p@c.test/a", "https://u@c.test/a", "https://:p@c.test/a"] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Err(ConfigError::ApprovalsLinkUserinfo), "{url}");
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_a_link_that_is_not_in_normal_form() {
+        with_approvals(|_, cfg| {
+            for url in [
+                "https://c.test/a\nb",
+                "https://c.test/a\tb",
+                " https://c.test/a",
+                "https:c.test/a",
+                "https://c.test\\a",
+                "https://C.test/a",
+            ] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Err(ConfigError::ApprovalsLinkNotNormal), "{url:?}");
+            }
+            // The parser adds a `/` to an empty path; that one difference is accepted.
+            for url in ["https://c.test", "https://c.test/", "https://c.test/a/"] {
+                assert_eq!(set(&cfg, |a| a.link_base_url = url.to_owned()).validate(), Ok(()), "{url:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_env_form_sets_the_ttl() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\n")?;
+            jail.set_env("AGENT_HOST_APPROVALS__TTL_SECS", "600");
+            assert_eq!(raw_url().approvals.expect("approvals").ttl_secs, 600);
             Ok(())
         });
     }

@@ -47,6 +47,10 @@ pub enum AgentRecordBasis {
     Policy,
     ToolUnavailable,
     Failure,
+    /// A person approved the call. The record names the approver: `approver_prn` is `Some`. The
+    /// agent host refuses to write an `Approval` record with no approver, and it refuses an
+    /// approver with any other basis.
+    Approval,
 }
 
 /// The state of the screen of the call.
@@ -113,6 +117,8 @@ pub struct AgentDecisionRecord {
     pub findings_truncated: bool,
     pub arguments: Option<ArgumentDigest>,
     pub reason_code: String,
+    /// The PRN of the approver. Set only when the basis is `Approval`.
+    pub approver_prn: Option<String>,
 }
 
 /// Cut `s` to at most `max` bytes, on a char boundary. Returns `true` when it cut.
@@ -256,6 +262,7 @@ pub fn to_agent_event(r: &AgentDecisionRecord) -> pb::AgentToolDecisionEvent {
         AgentRecordBasis::Policy => pb::AgentDecisionBasis::Policy,
         AgentRecordBasis::ToolUnavailable => pb::AgentDecisionBasis::ToolUnavailable,
         AgentRecordBasis::Failure => pb::AgentDecisionBasis::Failure,
+        AgentRecordBasis::Approval => pb::AgentDecisionBasis::Approval,
     };
     let state = match r.screen {
         AgentScreenState::NotNeeded => pb::AgentScreenState::NotNeeded,
@@ -301,6 +308,7 @@ pub fn to_agent_event(r: &AgentDecisionRecord) -> pb::AgentToolDecisionEvent {
             key_id: a.key_id.clone(),
         }),
         reason_code: r.reason_code.clone(),
+        approver_prn: r.approver_prn.clone().unwrap_or_default(),
     }
 }
 
@@ -333,6 +341,7 @@ pub fn from_agent_event(e: pb::AgentToolDecisionEvent) -> Result<AgentDecisionRe
         Ok(pb::AgentDecisionBasis::Policy) => AgentRecordBasis::Policy,
         Ok(pb::AgentDecisionBasis::ToolUnavailable) => AgentRecordBasis::ToolUnavailable,
         Ok(pb::AgentDecisionBasis::Failure) => AgentRecordBasis::Failure,
+        Ok(pb::AgentDecisionBasis::Approval) => AgentRecordBasis::Approval,
         _ => return Err(AgentMapError::BadEnum("basis")),
     };
     let screen = e.screen.ok_or(AgentMapError::MissingField("screen"))?;
@@ -382,6 +391,7 @@ pub fn from_agent_event(e: pb::AgentToolDecisionEvent) -> Result<AgentDecisionRe
         findings_truncated: screen.truncated,
         arguments,
         reason_code: e.reason_code,
+        approver_prn: Some(e.approver_prn).filter(|p| !p.is_empty()),
     })
 }
 
@@ -423,6 +433,7 @@ mod tests {
             findings_truncated: false,
             arguments: Some(ArgumentDigest::new([7; 32], "k1")),
             reason_code: "policy_deny".into(),
+            approver_prn: None,
         }
     }
 
@@ -457,6 +468,29 @@ mod tests {
         assert_eq!(round_trip(&failed), failed);
         assert_eq!(to_agent_event(&failed).invoke.unwrap().errored_forbids, ["f1", "f2"]);
         assert_eq!(to_agent_event(&failed).screen.unwrap().state, pb::AgentScreenState::Failed as i32);
+    }
+
+    #[test]
+    fn the_approval_basis_round_trips() {
+        let mut r = record();
+        r.decision = AgentRecordDecision::Allow;
+        r.basis = AgentRecordBasis::Approval;
+        r.approver_prn = Some("prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1".into());
+        assert_eq!(round_trip(&r), r);
+        let event = to_agent_event(&r);
+        assert_eq!(event.basis, pb::AgentDecisionBasis::Approval as i32);
+        assert_eq!(event.approver_prn, "prn:pgs:iam:::principal/0190a100-0000-7000-8000-0000000000b1");
+        // No approver: the proto string is empty, and it maps back to `None`.
+        let none = record();
+        assert_eq!(to_agent_event(&none).approver_prn, "");
+        assert_eq!(round_trip(&none).approver_prn, None);
+    }
+
+    #[test]
+    fn an_unknown_basis_is_still_bad_enum() {
+        let mut e = to_agent_event(&record());
+        e.basis = 99;
+        assert_eq!(from_agent_event(e), Err(AgentMapError::BadEnum("basis")));
     }
 
     #[test]

@@ -87,6 +87,45 @@ message TimerFired {
   optional string cron = 6;
   // The IANA time zone name of the schedule. Only a schedule has it.
   optional string tz = 7;
+  // The deferral ID of an approval expiry timer. Only that timer sets it.
+  optional string deferral_id = 8;
+}
+
+// Direction: out. CloudEvents `type`: `agents.outbox.approval_request`. The envelope `source` is
+// `urn:paigasus:agents:outbox`, and `threadid` is the thread of the call.
+message ApprovalRequest {
+  string deferral_id = 1;
+  string call_id = 2;
+  string tool = 3;
+  // A fixed host text, redacted.
+  string prompt = 4;
+  // The redacted args as JSON text. It is cut, and not valid JSON, when display_args_truncated.
+  string display_args = 5;
+  bool display_args_truncated = 6;
+  // SHA-256 of the RFC 8785 form of the raw args, 64 lowercase hex characters.
+  string args_hash = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  // The confirmation page, with the token.
+  string approval_url = 9;
+  // The approval token. It decides nothing without a signed-in inbox principal.
+  string token = 10;
+  string inbox_prn = 11;
+  string agent_id = 12;
+  string agent_name = 13;
+}
+
+enum ApprovalDecisionKind {
+  APPROVAL_DECISION_KIND_UNSPECIFIED = 0;
+  APPROVAL_DECISION_KIND_APPROVE = 1;
+  APPROVAL_DECISION_KIND_DENY = 2;
+}
+
+// Direction: host to agent (inbox). CloudEvents `type`: `agents.approval.decision`. The envelope
+// `source` is `urn:paigasus:agents:approval`, `actorprn` is the approver, `time` is the decision
+// time and `threadid` is the thread of the call.
+message ApprovalDecision {
+  string deferral_id = 1;
+  ApprovalDecisionKind kind = 2;
 }
 
 // The registry of agent definitions and their inboxes.
@@ -572,3 +611,53 @@ message DeleteCredentialRequest {
 }
 
 message DeleteCredentialResponse {}
+
+enum ApprovalState {
+  APPROVAL_STATE_UNSPECIFIED = 0;
+  APPROVAL_STATE_OPEN = 1;
+  APPROVAL_STATE_DECIDED = 2;
+  APPROVAL_STATE_EXPIRED = 3;
+  APPROVAL_STATE_SUPERSEDED = 4;
+  APPROVAL_STATE_EXECUTING = 5;
+  APPROVAL_STATE_RESOLVED = 6;
+}
+
+// An approval of a deferred tool call. It never holds the token or the raw args.
+message Approval {
+  string deferral_id = 1;
+  string tool = 2;
+  string prompt = 3;
+  string display_args = 4;
+  bool display_args_truncated = 5;
+  string args_hash = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  ApprovalState state = 8;
+  string agent_name = 9;
+  string inbox_prn = 10;
+  // Set when the approval is decided.
+  ApprovalDecisionKind decision = 11;
+  google.protobuf.Timestamp decided_at = 12;
+}
+
+message GetApprovalRequest {
+  string token = 1;
+}
+
+message GetApprovalResponse {
+  Approval approval = 1;
+}
+
+message DecideApprovalRequest {
+  string token = 1;
+  ApprovalDecisionKind decision = 2;
+}
+
+message DecideApprovalResponse {
+  Approval approval = 1;
+}
+
+// The reply endpoint of a deferred tool call. The token names the approval.
+service ApprovalService {
+  rpc GetApproval(GetApprovalRequest) returns (GetApprovalResponse);
+  rpc DecideApproval(DecideApprovalRequest) returns (DecideApprovalResponse);
+}

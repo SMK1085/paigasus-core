@@ -8,10 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_iam::adapters::boot;
+use paigasus_iam::adapters::db_health::{DbHealthMonitor, DbHealthSettings};
 use paigasus_iam::adapters::events::{NatsEventPublisher, OutboxRelay, TracingEventPublisher};
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::{AppState, serve_http};
-use paigasus_iam::adapters::persistence::{OutboxRetentionPolicy, PgOutboxListener, PgOutboxMaintainer, PgPartitionMaintainer, RetentionPolicy, migrate_under_lock};
+use paigasus_iam::adapters::persistence::{OutboxRetentionPolicy, PgDatabasePing, PgOutboxListener, PgOutboxMaintainer, PgPartitionMaintainer, RetentionPolicy, migrate_under_lock};
 use paigasus_iam::application::tool_policies::{RECOMPILE_RESULT_LABELS, RecompileRun, RecompileTasks};
 use paigasus_iam::config::{IamConfig, PublisherBackend};
 use paigasus_iam_core::EventPublisher;
@@ -127,9 +128,10 @@ async fn serve() -> anyhow::Result<()> {
     let (health_reporter, health_server) = grpc::health_service().await;
     // `health_service` hands the reporter back already flipped to SERVING (its M0 static
     // posture). Lower it before anything is bound: for the whole deferred window a
-    // `grpc_health_probe` readiness check is the gRPC-side twin of `/readyz` 503 `migrating`,
-    // and `BootSlot::install` is the ONLY thing that raises it again — see `boot.rs`.
+    // `grpc_health_probe` readiness check is the gRPC-side twin of `/readyz` 503 `migrating`.
+    // `BootSlot::install` raises it the first time. After that, only its handle changes it.
     health_reporter.set_service_status("", tonic_health::ServingStatus::NotServing).await;
+    metrics::gauge!(names::IAM_GRPC_HEALTH_SERVING).set(0.0);
     let slot = boot::BootSlot::new(health_reporter);
 
     let http_listener = tokio::net::TcpListener::bind(config.http_addr).await?;
@@ -726,8 +728,31 @@ async fn boot_deferred(
         });
     }
 
-    slot.install(boot::Serving::new(state, request_timeout).await).await?;
+    // SMA-937: gRPC health follows the database. The ping opens no connection here, so a
+    // database outage cannot fail this step. It is built before `install` reports SERVING, so
+    // that no fallible step follows the install.
+    let db_ping = if config.health.db_monitor_enabled {
+        Some(PgDatabasePing::connect_lazy(config.database_url.as_str())?)
+    } else {
+        None
+    };
+    let health = slot.install(boot::Serving::new(state, request_timeout).await).await?;
     tracing::info!("boot slot installed; serving");
+
+    if let Some(ping) = db_ping {
+        let monitor = DbHealthMonitor::new(Arc::new(ping), Arc::new(health), DbHealthSettings::from(&config.health));
+        let mut rx = rx.clone();
+        servers.spawn(async move {
+            monitor
+                .run(async move {
+                    let _ = rx.changed().await;
+                })
+                .await;
+            Ok(())
+        });
+    } else {
+        tracing::warn!("health.db_monitor_enabled = false: gRPC health does not follow the database");
+    }
 
     // SMA-781: the boot run of the re-compile job. It starts after the last fallible boot step:
     // if an earlier step fails, `main` drops the JoinSet, and that would end the job in the
@@ -783,7 +808,7 @@ async fn drain_bounded(servers: &mut JoinSet<anyhow::Result<()>>, budget: Durati
     servers.len()
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 39 metric families `paigasus-iam` emits
+/// Registers `# HELP`/`# TYPE` exposition text for the 40 metric families `paigasus-iam` emits
 /// directly (spec §4.1; includes the SMA-467 audit partition-maintenance families, the
 /// SMA-469 outbox retention/dead-letter families, the SMA-476 Redis circuit-breaker families,
 /// the SMA-481 system-row-retirement family, the SMA-471 NATS publisher families, the
@@ -811,6 +836,10 @@ fn describe_iam_metrics() {
     describe_counter!(
         names::IAM_AUTHZ_DECISIONS_TOTAL,
         "Every CedarAuthorizer::is_authorized outcome, labeled by decision (allow/deny) and cache (hit/miss/bypass)."
+    );
+    describe_gauge!(
+        names::IAM_GRPC_HEALTH_SERVING,
+        "1 when IAM's gRPC health for the service \"\" is SERVING, 0 when it is NOT_SERVING (before and during the migration, or after health.db_failure_threshold failed database pings). Per-replica: use min or max by (job), never sum."
     );
     describe_gauge!(
         names::IAM_REDIS_BREAKER_STATE,

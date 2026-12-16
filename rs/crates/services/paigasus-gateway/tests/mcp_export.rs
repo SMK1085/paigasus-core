@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::mcp::McpClients;
 use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter};
@@ -60,6 +60,9 @@ struct McpIam {
 
 #[async_trait::async_trait]
 impl Iam for McpIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         Ok(IntrospectApiKeyResponse {
             principal_prn: PRINCIPAL.to_owned(),

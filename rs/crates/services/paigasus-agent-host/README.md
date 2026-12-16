@@ -97,6 +97,13 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `outbox.smtp.password_file` | `AGENT_HOST_OUTBOX__SMTP__PASSWORD_FILE` | not set | A file with the password. A trailing line break is removed. No config key holds the password. |
 | `outbox.smtp.extra_ca_bundle_path` | `AGENT_HOST_OUTBOX__SMTP__EXTRA_CA_BUNDLE_PATH` | not set | A PEM file of extra trust anchors for the relay. It ADDs to the built-in webpki roots of the SMTP client (not the OS store). Roots only. |
 | `outbox.smtp.allow_plaintext` | `AGENT_HOST_OUTBOX__SMTP__ALLOW_PLAINTEXT` | `false` | Allow `tls = "none"`. For local tests and development only. |
+| `approvals.token_key_file` | `AGENT_HOST_APPROVALS__TOKEN_KEY_FILE` | none (required in `[approvals]`) | The file with the HMAC key of the approval tokens. The whole file is the key, a trailing newline included. It holds 32 to 4096 bytes. Every replica needs the same file. |
+| `approvals.previous_token_key_file` | `AGENT_HOST_APPROVALS__PREVIOUS_TOKEN_KEY_FILE` | not set | The old key of a rotation. The host only verifies tokens with it. The same size rule applies. |
+| `approvals.link_base_url` | `AGENT_HOST_APPROVALS__LINK_BASE_URL` | none (required in `[approvals]`) | The base of the confirmation page, for example `https://console.example.com/gateway/approvals`. An `https` URL with no query, no fragment, no user name and no password. Write it in its normal URL form: no spaces, tabs, line breaks or backslashes, and `//` after the scheme. One trailing `/` is the only difference that the host accepts. The host adds `/` and the token. |
+| `approvals.ttl_secs` | `AGENT_HOST_APPROVALS__TTL_SECS` | `259200` | The time from the defer commit to the expiry (72 hours). Range 300 to 2592000. |
+| `approvals.display_args_max_bytes` | `AGENT_HOST_APPROVALS__DISPLAY_ARGS_MAX_BYTES` | `4096` | The cut length of the argument copy that the approver reads. Range 256 to 16384. |
+| `approvals.max_open_per_inbox` | `AGENT_HOST_APPROVALS__MAX_OPEN_PER_INBOX` | `20` | The most open approval requests of one inbox. A new deferral over the limit is a deny. Range 1 to 500. |
+| `approvals.allow_plaintext_link` | `AGENT_HOST_APPROVALS__ALLOW_PLAINTEXT_LINK` | `false` | Allow an `http` link base. For local tests and development only. The host logs a warning when it is on. |
 
 ### Event screen
 
@@ -452,6 +459,8 @@ Three facts apply to the record:
 
 A guard deny of Helikon happens before the policy and gets no record.
 
+**Defer.** With `[approvals]` set, a Defer of `InvokeToolUnattended` pauses the run and asks the principal. See the Approvals section. A failed precondition gives a Deny with one of these reasons: `APPROVAL_NO_APPROVER`, `APPROVAL_UNHASHABLE`, `APPROVAL_NO_CHANNEL` and `APPROVAL_LIMIT`. Without `[approvals]`, a Defer is a Deny with `APPROVAL_NEEDED`.
+
 **The messages of the screen.** The screen reads the instructions of the agent, the first user turn and the latest user turn.
 The first user turn is the first user message that the model reads. After a `summarize` compaction, this is the summary. On a new thread, it is the events of the run.
 The turn number of a record is the user turn since the last compaction. The number can repeat in one thread after a compaction. The run id, the turn number and the call index make each record of a run unique. A flush turn has the run id of the run before it and continues the call index of that run. A second flush of one compaction has the same turn number as the first, because a flush stores no rows.
@@ -527,6 +536,7 @@ request is authenticated through IAM.
 |---|---|
 | `POST /v1/inboxes/{inbox}/events` | Store one CloudEvent in the inbox. `{inbox}` is the inbox UUID. |
 | `GET /v1/service-info` | Return the service descriptor. The slug is `agents`. |
+| `GET /v1/approvals/{token}`, `POST /v1/approvals/{token}` | Read and decide a deferred tool call. They need `[iam]` and `[approvals]`. See the Approvals section. |
 
 The `POST` route accepts only `application/cloudevents+json`. The service checks the request in
 this order:
@@ -552,6 +562,8 @@ needs no self-query, so an outage of the self-query does not stop the owner.
 
 The probe for an unknown inbox makes the same IAM call, and writes the same denial-audit row, as
 a non-owner request to an existing inbox. So it adds no new class of load.
+
+The type `agents.approval.decision` is a host event. The ingress refuses it, as it refuses every type that starts with `agents.`. Only the reply route writes it, with the source `urn:paigasus:agents:approval`.
 
 A duplicate returns the id of the stored row. A retry by the client gets the same body.
 A `Content-Length` larger than the limit gives 413 before the authentication. A chunked body that
@@ -736,6 +748,60 @@ A binary does not start on a database that holds a migration that the binary doe
 boot runs the migrations first. The migrator reads `agent_host_migrations` before it applies
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
+
+#### m0013: pending tool calls
+
+Migration `m0013_create_pending_tool_call` makes the table `pending_tool_call`. It adds the column
+`timer.deferral_id` and the column `inbox_event.parked_on`. It also lets a run with the status
+`deferred` hold a report. An old pod that RESTARTS after m0013 does not start, for the same
+reason as with m0012. An old host also does not know the rows of the table. It would run a
+deferred thread without the resolutions of its open tool calls.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Do not start the old pods until the block below has run. Stop every pod of the new version
+   and the egress-proxy sidecar first.
+2. The block clears the report of each deferred run, because the old `run_report_check` does not
+   allow the status `deferred`.
+3. The block closes each thread with an open deferral. A session with an open deferral cannot
+   run again without resolutions. The block also unparks each parked event. The thread of an open
+   approval is closed, and the open approvals are lost.
+4. The block sets each delivery of an `approval_request` message that is still `pending` or
+   `sending` to `dead`, with the error `rolled back`. The old dispatcher accepts this kind. It
+   would send an approval link for a call that no longer exists.
+5. The block sets each inbox event of the approval feature that is still `pending` to `dead`, with
+   the error `rolled back`. These are the decision events of the reply route (source
+   `urn:paigasus:agents:approval`) and the fired expiry timers (system timer source, with a
+   `deferralId` in the data). The old binary would claim them. It would start an agent run on a
+   new thread and show them to the model as ordinary events. The agent timers stay unchanged.
+6. The block cancels the active system timers that carry a deferral id. Then it drops the table,
+   the two columns with their indexes, and it restores `run_report_check` of m0009.
+7. The block deletes the m0013 row of `agent_host_migrations`.
+
+The old egress-proxy sidecar waits for m0012, so it starts after step 7. If you also roll back
+m0012 or an older migration, do their steps after these.
+
+```sql
+BEGIN;
+UPDATE run SET report = NULL WHERE status = 'deferred';
+UPDATE thread SET closed = true, open_deferral = false WHERE open_deferral;
+UPDATE inbox_event SET not_before = now() WHERE parked_on IS NOT NULL AND status = 'pending';
+UPDATE outbox_delivery SET state = 'dead', last_error = 'rolled back', claim_expires_at = NULL WHERE state IN ('pending', 'sending') AND message_id IN (SELECT id FROM outbox_message WHERE kind = 'approval_request');
+UPDATE inbox_event SET status = 'dead', last_error = 'rolled back' WHERE status = 'pending' AND (source = 'urn:paigasus:agents:approval' OR (source = 'urn:paigasus:agents:timer:system' AND envelope -> 'data' ->> 'deferralId' IS NOT NULL));
+UPDATE timer SET status = 'cancelled' WHERE deferral_id IS NOT NULL AND status = 'active';
+DROP TABLE pending_tool_call;
+DROP INDEX timer_deferral_active;
+ALTER TABLE timer DROP COLUMN deferral_id;
+DROP INDEX inbox_event_parked;
+ALTER TABLE inbox_event DROP COLUMN parked_on;
+ALTER TABLE run DROP CONSTRAINT run_report_check;
+ALTER TABLE run ADD CONSTRAINT run_report_check CHECK (report IS NULL OR (report IN ('message', 'silent') AND status IN ('completed', 'stopped')));
+DELETE FROM agent_host_migrations WHERE version = 'm0013_create_pending_tool_call';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0013_in_the_readme_works` in `tests/schema_pg.rs` runs the SQL
+block above.
 
 #### m0012: the credential vault
 
@@ -1212,6 +1278,13 @@ with the loop runs.
 The metrics `agent_host_scheduler_lag_seconds` and
 `agent_host_scheduler_last_pass_timestamp_seconds` show a late or a hung loop.
 
+### The approval expiry timer
+
+A deferred call has one system timer. Its origin is `system`, its kind is `follow_up`, and its note
+is `approval expiry`. It fires at `expires_at` of the row. The agent limits of `[timers]` do not
+count it: it is not an agent timer. The host cancels it when the row resolves. A replica with
+`[approvals]` and `worker.enabled` needs `timers.enabled = true`.
+
 ### The agent tools
 
 The service has four tools: `schedule_follow_up`, `create_schedule`, `list_timers` and
@@ -1280,6 +1353,18 @@ must remove duplicates by the message id.
 - One run queues at most `outbox.max_messages_per_run` messages. The next call gets a refusal text.
 - Each queued message adds a line to the memory file `/messages/recent.md` (newest first, at most
   20 lines). The run row gets `report = 'message'`, or `report = 'silent'` when the run queued none.
+
+### The approval request
+
+A deferred call adds one outbox message of the kind `approval_request`. The delivery is exempt from
+the quiet hours and from the pacing of the channel. It has its own limit,
+`outbox.exempt_rate_limit_per_hour`. The webhook event has the type
+`agents.outbox.approval_request` and the source `urn:paigasus:agents:outbox`. Its data holds the
+tool, the prompt, the cut argument copy, the argument hash, the expiry, the approval URL and the
+token. The email subject is `Approval needed: <agent name> wants to run <tool>`. Control characters
+become spaces, and the subject has at most 200 characters. The email body holds the link, the hash,
+the expiry and the argument copy. The token is in the payload, so protect the stored message and
+the webhook channel as you protect the link.
 
 ### Channels
 
@@ -1423,7 +1508,7 @@ own email channel. An older IAM returns no email, and that write fails with
 
 ### Metrics
 
-`agent_host_outbox_messages_total`, `agent_host_outbox_undeliverable_total`,
+`agent_host_outbox_messages_total{kind}` (`message`, `approval_request`), `agent_host_outbox_undeliverable_total`,
 `agent_host_outbox_recent_skipped_total`, `agent_host_outbox_deliveries_total{kind, result}`
 (`sent`, `retry`, `dead`; a digest counts once), `agent_host_outbox_channel_faults_total{kind, reason}`,
 `agent_host_outbox_digests_total{kind}` (sent digests),
@@ -1434,6 +1519,195 @@ gauge. So when no replica runs the dispatcher, the gauges have no sample: alert 
 `agent_host_outbox_oldest_pending_age_seconds`, not only on its value. A kind that no dispatcher
 can send (for example `email` when no replica has `[outbox.smtp]`) shows as a growing
 `agent_host_outbox_oldest_pending_age_seconds{kind="email"}`, up to `outbox.max_age_hours`.
+
+## Approvals
+
+A permission policy can answer a tool call with Defer: the call needs a human approval. When
+`[approvals]` is set, the host pauses the run, asks the person, and resumes the run with the
+answer. Without `[approvals]`, a new Defer stays a Deny with the reason `APPROVAL_NEEDED`.
+
+`[approvals]` needs `[iam]` and `outbox.enabled = true`. A replica with the worker pool also needs
+`timers.enabled = true`. The host refuses to start without them.
+
+### The life of a deferred call
+
+1. The policy returns Defer. The run ends with the status `deferred`.
+2. The run commit writes, in one transaction: the session, one row in `pending_tool_call` for
+   each deferred call, one expiry timer for each row, and one outbox message for each row.
+   It also sets `thread.open_deferral`.
+3. The outbox dispatcher sends the request to the channels of the principal. The message holds a
+   link: `approvals.link_base_url`, then `/`, then the token.
+4. The principal opens the link, signs in, and decides. The reply route writes the decision on
+   the row and stores a decision event in the same transaction.
+5. A worker claims the decision event. The resolution step runs under the inbox lease. If a
+   call has no decision yet, the run status is `waiting` and no model runs.
+6. When every call of the turn has a decision, the host marks each approved row `executing`.
+   The run then resumes with the results. The tool runs once.
+7. The run commit stores the results, sets each row to `resolved`, cancels the timers and clears
+   `thread.open_deferral`.
+
+### The states
+
+`decision` is `approve` or `deny`. Only the reply route writes it, and only once. `state` shows
+the progress of the row.
+
+| State | Meaning |
+|---|---|
+| `open` | The row waits for a decision. |
+| `decided` | The principal decided. The `decision` column holds the answer. |
+| `expired` | The expiry time passed with no decision. |
+| `superseded` | A new user event replaced the open call. |
+| `executing` | The host marked an approved call before it ran. |
+| `resolved` | The result is in the session. The column `outcome` says what happened. |
+
+The outcome of a resolved row is one of `executed`, `denied`, `expired`, `superseded`,
+`outcome_unknown`, `refused` and `abandoned`. The result text of the tool call for the four
+non-executed cases is `the approver denied this call`, `approval expired`,
+`superseded by a new user message` and `outcome unknown: the approved call may or may not have run`.
+
+### The at-most-once rule
+
+The host writes the `executing` marker in the same transaction that approves the resume. If the
+worker stops after the marker and before the run commit, the tool may have run. The next resume
+does not run the tool again. It resolves the row as `outcome_unknown`. A shutdown after the marker
+and before the run starts is different: no tool started, so the host puts the rows back to
+`decided`, and the next claim runs the calls. If that write fails, the marker stays `executing`,
+and the next claim resolves the row as `outcome_unknown`. The tool does not run. A later approval request
+for the same tool and arguments then gets a warning line: an earlier approved call with the same
+tool and arguments may have run already, and its outcome is unknown. The approver must read it.
+
+### The token
+
+The token is `v1.<id and nonce>.<mac>`. Both parts are base64url with no padding. The MAC is
+HMAC-SHA256 under the key of `approvals.token_key_file`. It covers the inbox, the thread, the row,
+the deferral, the call, the argument hash, the expiry and a random nonce. The host looks up the
+row by its id and verifies the MAC in constant time. A bad format, an unknown row and a wrong MAC
+all give the same answer, `approval-not-found`. No log line, metric label or error text holds a
+token. The token alone does not approve: the approver must also sign in.
+
+### The routes
+
+The routes exist when `[iam]` and `[approvals]` are set. Without them the routes answer 404.
+
+| Route | Meaning |
+|---|---|
+| `GET /v1/approvals/{token}` | Return the approval. |
+| `POST /v1/approvals/{token}` | Record a decision. The body is `{"decision": "approve"}` or `{"decision": "deny"}`. |
+
+The gRPC listener has the same two calls: `ApprovalService.GetApproval` and
+`ApprovalService.DecideApproval`. The host checks a request in this order:
+
+| Status | Code | Cause |
+|---|---|---|
+| 401 | `invalid-token` | The bearer credential is missing or not active. |
+| 503 | `iam-unavailable` | The host cannot reach IAM. |
+| 403 | `approval-forbidden` | The caller is not an OIDC user. An API key is refused. |
+| 404 | `approval-not-found` | The token does not parse, the row does not exist, or the MAC is wrong. |
+| 403 | `approval-forbidden` | The caller is not the principal of the inbox, or the org of the inbox is not one of the caller's orgs. |
+| 409 | `approval-closed` | The agent of the inbox is archived. |
+| 400 | `invalid-request-body` | The `POST` body is not a valid decision. |
+| 200 | none | The decision is recorded. A retry of the same decision by the same caller also gets 200. |
+| 409 | `approval-closed` | The row has another decision, or it was superseded, or the agent is archived. |
+| 410 | `approval-expired` | The row has no decision, and the expiry time passed. |
+| 503 | `store-unavailable` | A database error occurred. |
+
+A row that has a decision answers by that decision, also after the expiry time. The same
+decision gets 200, and another decision gets `approval-closed`. Only a row with no decision gets
+`approval-expired`. Read the error code, and do not depend on the status. The caller must be the
+principal of the inbox.
+The host does not check the standing of the principal at the reply. The run start checks it.
+
+### The supersede rule
+
+Only an event whose `threadid` names the deferred thread itself supersedes an open call. Its open
+rows become `superseded`. An event whose `threadid` names an earlier thread of the chain is
+parked until the thread resumes. An event with no `threadid` starts a new thread. The deferred
+thread then waits for a decision or for the expiry.
+
+A parked event waits at least 60 seconds before the host tries it again, also when the computed
+time is in the past. An overdue parked event is claimed normally. The resolution step expires its
+overdue rows. So a lost expiry timer delays the end of a call, and does not stop it.
+
+### The thread-close cleanup
+
+Some commits close a thread: a failed resume, an event that goes `dead`, an archive, the compaction
+guard and a hash mismatch. Each of them, in the same transaction, ends the open rows. A row of a
+hash mismatch ends as `refused`. All other rows end as `abandoned`. The host also cancels the
+expiry timers and unparks the events that wait on the thread.
+
+An archived agent does not resume. Its deferred run stops and writes no approval request. The
+reply routes answer `approval-closed` for such an agent.
+
+### The preconditions of a deferral
+
+A new Defer becomes a Deny when a check fails. The host runs the checks in this order.
+
+| Check | Deny reason |
+|---|---|
+| `[approvals]` is set | `APPROVAL_NEEDED` |
+| The inbox principal is a user | `APPROVAL_NO_APPROVER`: no approver available: the inbox principal cannot sign in |
+| Every number in the arguments is exact in `f64` | `APPROVAL_UNHASHABLE`: this call cannot wait for an approval: an argument holds a number that the host cannot check |
+| The principal has an enabled delivery channel | `APPROVAL_NO_CHANNEL`: this call needs a human approval, and the principal has no delivery channel |
+| The inbox has fewer than `approvals.max_open_per_inbox` open calls | `APPROVAL_LIMIT`: this call needs a human approval, and the inbox has too many open approval requests |
+
+A service account cannot sign in. So an inbox of a service account never defers. It gets
+`APPROVAL_NO_APPROVER`. An older IAM sends no principal kind, so every Defer is a Deny until IAM
+is upgraded.
+
+### Only the switch and the routes need `[approvals]`
+
+The resume side runs in every replica. A replica with no `[approvals]` still claims a decision
+event, resolves the rows, and resumes the run. Only two things need `[approvals]`: the switch that
+turns a new Defer into a pause, and the reply routes. If an operator removes the section, the
+open calls still end by a decision or by the expiry.
+
+### Residual risk: self-approval
+
+The reply route accepts only an OIDC user. It refuses an API key. But an inbox principal can store
+an identity-provider refresh token of its own account in the credential vault. An agent with an
+egress tool to the token endpoint could then get an OIDC token of the principal. It could call the
+reply route as that user and approve its own call. The host has no code against this. Do not store
+a refresh token of an approver in the vault.
+
+### Metrics
+
+`agent_host_approval_requests_total`, `agent_host_approval_replies_total{result}`,
+`agent_host_approval_resolutions_total{outcome}`, `agent_host_approval_wait_seconds`,
+`agent_host_approvals_open` and `agent_host_approval_oldest_open_seconds`. The host sets each
+series of the counters to 0 at boot. The two gauges come from the outbox housekeeping pass, so
+each replica reports the same value. A dashboard must use `max()`, not `sum()`. The runbook
+`docs/ops/RUNBOOK-agent-host.md` section 2.10 lists the labels.
+
+### Deploy order
+
+1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record.
+2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
+3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
+   point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves `ApprovalService`
+   only when `[approvals]` is on. Until then, open the page with a well-formed test token:
+   `/gateway/approvals/v1.` followed by 43 `A`, a `.`, and 43 `A` again. The page must show
+   `Approvals are not available in this deployment.` This text shows that the page reaches the
+   host over gRPC. Another error means that the page cannot reach the host. Fix that before step
+   4. Without the page, each approval link opens a missing page, and the deferred call waits for
+   the full `approvals.ttl_secs`.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
+   Roll every replica. From then on a Defer pauses the run.
+
+The key is the whole file, a trailing newline included. Make the file with a command that writes
+no newline:
+
+```sh
+openssl rand -base64 32 | tr -d '\n' > token-key
+kubectl create secret generic agent-host-approvals --from-file=token-key=./token-key
+```
+
+Do not use `echo` to write the key. `echo` adds a newline. Two replicas that read files made in
+different ways get different keys, and each replica then refuses the tokens of the other. A key file
+over 4096 bytes is refused at boot.
+
+To rotate the key, use two phases. First put the new key in `previous_token_key_file` and keep the
+old key in `token_key_file`. Roll every replica. Then swap the two files and roll again. Remove the
+old key after `approvals.ttl_secs`.
 
 ## Migrations
 

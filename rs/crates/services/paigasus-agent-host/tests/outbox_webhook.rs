@@ -14,9 +14,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures::future::BoxFuture;
 use jiff::Timestamp;
+use paigasus_agent_host::adapters::approvals::decision_data::approval_request_data;
 use paigasus_agent_host::adapters::outbox::webhook::{WebhookChannel, WebhookSettings};
-use paigasus_agent_host_core::ids::{AgentId, InboxId, OutboxMessageId, PrincipalId, RunId, ThreadId};
-use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, SendResult, WebhookSecret};
+use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::ids::{AgentId, CallId, DeferralId, InboxId, OutboxMessageId, PendingCallId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::outbox::{ApprovalRequestPayload, Channel, ChannelKind, ChannelSnapshot, ClaimedItem, ClaimedSend, FaultReason, OutboxKind, OutboxPayload, SendResult, WebhookSecret};
 use paigasus_net_guard::Lookup;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::kx_group;
@@ -82,6 +84,7 @@ fn claim(target: &str) -> ClaimedSend {
             run: RunId::new(org, Uuid::from_u128(0x08)),
             subject: Some("hello".into()),
             body: BODY.into(),
+            payload: serde_json::json!({"kind": "message", "subject": "hello", "body": BODY}),
             created_at: Timestamp::from_second(1_800_000_000).unwrap(),
         }],
     }
@@ -119,6 +122,94 @@ async fn the_signature_verifies_with_the_secret() {
     let header = r.header("webhook-signature").expect("webhook-signature");
     let parts: Vec<&str> = header.split(' ').collect();
     assert_eq!(parts, vec![format!("v1,{}", hmac_b64(&current, &signed)), format!("v1,{}", hmac_b64(&previous, &signed))]);
+}
+
+/// The token of the approval request fixture. It is fake.
+const TOKEN: &str = "v1.APPROVALTOKENBODY.APPROVALTOKENMAC";
+
+/// The payload of an approval request, as the defer commit writes it. The raw args held a secret
+/// (`RAW-SECRET-VALUE`); the display copy holds only the redacted form.
+fn approval_payload() -> OutboxPayload {
+    OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
+        pending_call: PendingCallId::from_uuid(Uuid::from_u128(0x31)),
+        deferral_id: DeferralId::parse("def-1").expect("a deferral id"),
+        call_id: CallId::parse("call_1").expect("a call id"),
+        tool: "send_mail".into(),
+        prompt: "The agent wants to run the tool `send_mail`. A policy needs your approval for this call.".into(),
+        display_args: "{\"api_key\":\"[redacted]\",\"to\":\"x\"}".into(),
+        display_truncated: false,
+        args_hash: ArgsHash::from_bytes([0xab; 32]),
+        expires_at: "2026-12-18T10:00:01Z".parse().expect("a time"),
+        approval_url: format!("https://approve.example.test/approvals/{TOKEN}"),
+        token: TOKEN.into(),
+        inbox_prn: InboxId::new(Uuid::from_u128(0x0a), Uuid::from_u128(0x05)).as_prn().canonical(),
+        agent_id: AgentId::new(Uuid::from_u128(0x0a), Uuid::from_u128(0x06)),
+        agent_name: "helper".into(),
+    }))
+}
+
+/// The approval request is one signed CloudEvent: the spec type and source, the outbox message id
+/// as `id`, the thread, the run as `correlationid`, and the proto3 JSON of `ApprovalRequest` as
+/// `data`. The raw args are not in it.
+#[tokio::test]
+async fn an_approval_request_is_a_signed_cloudevent() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let mut c = claim(&receiver.url("/hook"));
+    let payload = approval_payload();
+    c.items[0].kind = OutboxKind::ApprovalRequest;
+    c.items[0].subject = Some("Approval needed: helper wants to run send_mail".into());
+    c.items[0].payload = serde_json::to_value(&payload).expect("the payload as JSON");
+    let current = secret(1);
+    assert_eq!(channel.send(&c, std::slice::from_ref(&current)).await, SendResult::Sent { provider_id: None });
+
+    let got = receiver.received();
+    assert_eq!(got.len(), 1);
+    let r = &got[0];
+    let event = paigasus_cloudevents::parse(&r.body).expect("a CloudEvent body");
+    assert_eq!(event.ty(), "agents.outbox.approval_request");
+    assert_eq!(event.source(), "urn:paigasus:agents:outbox");
+    assert_eq!(event.id(), Uuid::from_u128(0x04).hyphenated().to_string());
+    assert_eq!(event.threadid(), Some(Uuid::from_u128(0x07).hyphenated().to_string().as_str()));
+    assert_eq!(event.correlationid(), Some(c.items[0].run.as_prn().canonical().as_str()));
+
+    let id = r.header("webhook-id").expect("webhook-id");
+    assert_eq!(id, event.id());
+    let ts = r.header("webhook-timestamp").expect("webhook-timestamp");
+    let mut signed = format!("{id}.{ts}.").into_bytes();
+    signed.extend_from_slice(&r.body);
+    assert_eq!(r.header("webhook-signature"), Some(format!("v1,{}", hmac_b64(&current, &signed)).as_str()));
+
+    let data = event.data().expect("data");
+    assert_eq!(data["token"], TOKEN);
+    assert_eq!(data["approvalUrl"], format!("https://approve.example.test/approvals/{TOKEN}"));
+    assert_eq!(data["deferralId"], "def-1");
+    assert_eq!(data["agentName"], "helper");
+    assert_eq!(Some(data), approval_request_data(&payload).as_ref());
+    for key in ["args", "rawArgs", "subject", "body"] {
+        assert!(data.get(key).is_none(), "`{key}` is in the data");
+    }
+    let text = String::from_utf8_lossy(&r.body);
+    assert!(!text.contains("RAW-SECRET-VALUE"), "the raw args are in the body");
+}
+
+/// An approval request whose payload is not an approval request is never sent: the send is a
+/// permanent error, and the error text holds no token.
+#[tokio::test]
+async fn an_approval_request_with_a_bad_payload_is_a_permanent_error() {
+    let receiver = TlsReceiver::start(200).await;
+    let channel = WebhookChannel::new(settings(&receiver, true)).expect("build the channel");
+    let mut c = claim(&receiver.url("/hook"));
+    c.items[0].kind = OutboxKind::ApprovalRequest;
+    let mut bad = serde_json::to_value(approval_payload()).expect("the payload as JSON");
+    bad["args_hash"] = serde_json::json!("not hex");
+    for payload in [bad, serde_json::json!({"kind": "message", "subject": null, "body": "b"})] {
+        c.items[0].payload = payload;
+        let result = channel.send(&c, &[secret(1)]).await;
+        let SendResult::Permanent(text) = &result else { panic!("{result:?}") };
+        assert!(!text.contains("APPROVALTOKEN") && !text.contains("approve.example"), "{text}");
+    }
+    assert_eq!(receiver.requests(), 0);
 }
 
 /// A digest: `webhook-id` is the digest id, the signature covers it, and each item body is cut to

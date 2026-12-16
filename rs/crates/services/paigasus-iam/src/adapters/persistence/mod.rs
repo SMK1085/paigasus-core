@@ -2,6 +2,7 @@
 
 //! Postgres persistence adapter: entities, migrations, and the repository impls.
 
+pub mod db_ping;
 pub mod entities;
 pub mod migration;
 pub mod migration_lock;
@@ -32,6 +33,7 @@ pub mod pg_tool_policies;
 pub mod pg_user_directory;
 pub mod uow;
 
+pub use db_ping::{PgDatabasePing, ping_database};
 pub use migration::Migrator;
 pub use migration_lock::{MigrationLockError, MigrationLockOutcome, migrate_under_lock};
 pub use pg_agent_policies::PgAgentPolicyRepository;

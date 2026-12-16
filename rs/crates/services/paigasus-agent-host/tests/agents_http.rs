@@ -64,6 +64,7 @@ fn router(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, mounted: bool) -
             ingress: None,
             agents: mounted.then_some(admin),
             delivery: None,
+            approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
         },
         None,

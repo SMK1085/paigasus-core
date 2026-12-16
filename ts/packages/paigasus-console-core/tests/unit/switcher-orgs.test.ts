@@ -8,6 +8,7 @@
 // (ts/apps/iam-console/tests/unit/switcher-orgs.test.ts) — this file was split off it (SMA-512 PR
 // 2, task 4) when scopes.ts moved here.
 import { describe, expect, it } from 'vitest';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { sessionExpired } from '../../src/errors';
 import { switcherOrgs, type MyScopes, type ScopeEntry } from '../../src/scopes';
 
@@ -17,17 +18,17 @@ const ORG_C = '0190a100-0000-7000-8000-00000000000c';
 const TEAM = '0190a1b2-0000-7000-8000-0000000000a1';
 const PROJECT = '0190a1c3-0000-7000-8000-0000000000c1';
 
-const TEAM_ENTRY: ScopeEntry = { kind: 'team', prn: `prn:pgs:iam::${ORG_A}:team/${TEAM}`, orgId: ORG_A, teamId: TEAM, label: 'Platform', denied: false };
+const TEAM_ENTRY: ScopeEntry = { kind: 'team', prn: `prn:pgs:iam::${ORG_A}:team/${TEAM}`, orgId: ORG_A, teamId: TEAM, label: 'Platform', lifecycle: null, denied: false };
 
 const SCOPES: MyScopes = {
   grantsListed: true,
   hiddenCount: 0,
   entries: [
-    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_A}`, orgId: ORG_A, label: 'Acme', denied: false },
+    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_A}`, orgId: ORG_A, label: 'Acme', lifecycle: null, denied: false },
     TEAM_ENTRY,
-    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_B}`, orgId: ORG_B, label: null, denied: true },
-    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_C}`, orgId: ORG_C, label: null, denied: false },
-    { kind: 'project', prn: `prn:pgs:iam::${ORG_C}:project/${PROJECT}`, orgId: ORG_C, teamId: null, projectId: PROJECT, label: 'Models', denied: false },
+    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_B}`, orgId: ORG_B, label: null, lifecycle: null, denied: true },
+    { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_C}`, orgId: ORG_C, label: null, lifecycle: null, denied: false },
+    { kind: 'project', prn: `prn:pgs:iam::${ORG_C}:project/${PROJECT}`, orgId: ORG_C, teamId: null, projectId: PROJECT, label: 'Models', lifecycle: null, denied: false },
   ],
 };
 
@@ -36,6 +37,34 @@ describe('switcherOrgs', () => {
     expect(switcherOrgs({ ok: true, value: SCOPES })).toEqual([
       { orgId: ORG_A, label: 'Acme' },
       { orgId: ORG_B, label: ORG_B },
+      { orgId: ORG_C, label: ORG_C },
+    ]);
+  });
+
+  it('leaves out an archived organization, and keeps an active one and one with an unknown lifecycle', () => {
+    const ORG_D = '0190a100-0000-7000-8000-00000000000d';
+    const ORG_E = '0190a100-0000-7000-8000-00000000000e';
+    const active = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
+    const archived = { status: NodeStatus.ARCHIVED, effectiveStatus: NodeStatus.ARCHIVED };
+    const value: MyScopes = {
+      grantsListed: true,
+      hiddenCount: 0,
+      entries: [
+        { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_A}`, orgId: ORG_A, label: 'Acme', lifecycle: active, denied: false },
+        { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_D}`, orgId: ORG_D, label: 'Old', lifecycle: archived, denied: false },
+        {
+          kind: 'organization',
+          prn: `prn:pgs:iam:::organization/${ORG_E}`,
+          orgId: ORG_E,
+          label: 'Half',
+          lifecycle: { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED },
+          denied: false,
+        },
+        { kind: 'organization', prn: `prn:pgs:iam:::organization/${ORG_C}`, orgId: ORG_C, label: null, lifecycle: null, denied: false },
+      ],
+    };
+    expect(switcherOrgs({ ok: true, value })).toEqual([
+      { orgId: ORG_A, label: 'Acme' },
       { orgId: ORG_C, label: ORG_C },
     ]);
   });

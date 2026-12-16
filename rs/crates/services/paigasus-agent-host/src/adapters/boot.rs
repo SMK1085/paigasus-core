@@ -149,6 +149,7 @@ mod tests {
                 ingress: None,
                 agents: None,
                 delivery: None,
+                approvals: None,
                 memory: crate::adapters::memory_commit::MemoryCommit::InTransaction(crate::adapters::persistence::memory::PgMemoryStore::new(DatabaseConnection::default())),
             },
             None,

@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use paigasus_gateway::adapters::http::{AppState, router};
-use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::agent_screen::{SCREEN_ACTION, ScreenResponse};
 use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::config::GatewayConfig;
@@ -48,6 +48,9 @@ struct FakeIam;
 
 #[async_trait]
 impl Iam for FakeIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!("this test never probes readiness")
+    }
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         if token != KEY {
             return Err(IamError::Rpc(Status::unauthenticated("no")));
