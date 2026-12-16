@@ -1208,10 +1208,14 @@ database returns. Then the probe needs `successThreshold` good polls.
 - WARN `health.db_monitor_enabled = false: gRPC health does not follow the database`, at boot,
   when the switch is off.
 
-A refused connection, a DNS failure and a paused or hung database all log `kind="timeout"`. The
-connection pool retries inside, so the real cause does not reach this log. Find the cause in the
-database itself and in the IAM WARN log line `readiness check failed: database ping error`
-(field `error`). IAM HTTP `/readyz` answers `{"status":"unready"}` only.
+A paused or hung database logs `kind="timeout"`. A DNS lookup that does not answer also logs
+`kind="timeout"`. A refused connection or a failed DNS lookup logs `kind="error"`, and the field
+`error` shows the cause. The monitor uses its own single connection, not a pool, and does not
+retry. If a ping fails or times out, IAM closes that connection, and the next ping opens a new
+one. So a stalled connection, for example after a database failover to a new address, does not
+block the next pings. Find more detail in the database itself and in the IAM WARN log line
+`readiness check failed: database ping error` (field `error`). IAM HTTP `/readyz` answers
+`{"status":"unready"}` only.
 
 **Log lines on the gateway:**
 

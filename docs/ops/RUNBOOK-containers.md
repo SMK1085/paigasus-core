@@ -295,8 +295,10 @@ build itself — they bite the first operator who deploys without reading this s
   answers from the monitor state. The monitor uses one extra database connection per replica.
   It logs `database health ping failed` (WARN), and `gRPC health is NOT_SERVING` when the status
   changes.
-  A refused connection, a DNS failure and a hung database all log `kind="timeout"`. See
-  RUNBOOK-observability section 4, `IamGrpcHealthNotServing`.
+  A hung database logs `kind="timeout"`. A refused connection or a failed DNS lookup logs
+  `kind="error"` with the cause. After a failed or timed-out ping, the monitor closes its
+  connection, and the next ping opens a new one. See RUNBOOK-observability section 4,
+  `IamGrpcHealthNotServing`.
 - **Before you deploy the new gateway.** Call `/grpc.health.v1.Health/Check` through the same
   proxy that the gateway uses. Use `grpcurl` or `grpc_health_probe`. Expect `SERVING` from IAM
   itself. A proxy that routes by service or method must route `/grpc.health.v1.Health/`. A proxy
