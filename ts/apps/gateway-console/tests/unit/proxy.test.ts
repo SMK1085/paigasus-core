@@ -118,6 +118,15 @@ describe('proxy', () => {
       expect(res.headers.get('cache-control')).toContain('no-store');
     });
 
+    // MEASURED on the built server (SMA-795 follow-up): an upper-case or percent-encoded form of the
+    // prefix never reaches the approval page. With a session cookie, `/gateway/Approvals/<token>` and
+    // `/gateway/%61pprovals/<token>` answer 404, and Next routes by the literal segment. So the
+    // prefix check stays an exact, case-sensitive match. This row fails if a form starts to match.
+    it.each(['/gateway/Approvals/', '/gateway/%61pprovals/', '/gateway/approvals%2F'])('does not treat %s as the approval route', (prefix) => {
+      const res = proxy(request(`${prefix}${T}`, { cookie: true }));
+      expect(res.headers.get('referrer-policy')).toBeNull();
+    });
+
     it('adds neither header to another path', () => {
       const res = proxy(request('/gateway/overview', { cookie: true }));
       expect(res.headers.get('referrer-policy')).toBeNull();

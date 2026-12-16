@@ -165,6 +165,7 @@ describe('GET /gateway/approvals/<token> on the built server (SMA-795)', () => {
     expect(result.status).toBe(307);
     expect(result.headers.get('location') ?? '').toContain(RETURN_TO);
     expect(result.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(result.headers.get('cache-control')).toContain('no-store');
     expect(result.output).not.toContain(T);
   });
 
@@ -178,6 +179,7 @@ describe('GET /gateway/approvals/<token> on the built server (SMA-795)', () => {
     const location = new URL(result.headers.get('location') ?? '', 'https://console.example.test');
     expect(location.pathname).toBe('/gateway/auth/login');
     expect(location.search).toBe(`?${RETURN_TO}`);
+    expect(result.headers.get('referrer-policy')).toBe('no-referrer');
     expect(result.headers.get('cache-control')).toContain('no-store');
     expect(result.output).not.toContain(T);
   });

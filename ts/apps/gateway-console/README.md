@@ -53,10 +53,10 @@ See `.env.local.example` for a working set of values for `next dev`.
 
 A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The agent host sends the link.
 
-- The route is in the `(approval)` group. The group needs only a session. It does not need an IAM permission (C31). The agent host checks the owner.
+- The route is in the `(approval)` group. The group needs only a session. It does not need an IAM permission. The agent host checks the owner.
 - The page has no navigation entry.
-- The layout reads `optionalSession()` and never redirects. Only the page redirects, with `returnTo` set to the approval path. The user returns to the approval page after sign-in, not to `/gateway/` (D2).
-- A server action cannot redirect inside the base path. It reads the session with `optionalSession()` and returns a `relogin` state with a sign-in link back to the approval path (D1).
+- The layout reads `optionalSession()` and never redirects. Only the page redirects, with `returnTo` set to the approval path. The user returns to the approval page after sign-in, not to `/gateway/`.
+- A server action cannot redirect inside the base path. It reads the session with `optionalSession()` and returns a `relogin` state with a sign-in link back to the approval path.
 - The page checks the token shape first. A token of the wrong shape shows the invalid-link text and makes no call. A deployment with no `PAIGASUS_AGENTS_GRPC_URL` shows the not-available text.
 - The page and the action show fixed texts and never a message from the agent host:
   - `Approvals are not available in this deployment.`
@@ -69,8 +69,8 @@ A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The 
   - `Your session ended. Sign in again to decide.`
   - `The approval service is not available. Try again later.`
   - `Choose Approve or Deny.`
-- `proxy.ts` sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` for every path under `/approvals/`, the sign-in redirect included (D6). Next sets its own `Cache-Control` on a dynamic page, so the proxy sets both headers.
-- No code under `app/(approval)` logs a path or the token. It uses `callAgents`, never `callIam` (D3). A structure test holds this rule.
+- `proxy.ts` sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` for every path under `/approvals/`, the sign-in redirect included. Next sets its own `Cache-Control` on a dynamic page, so the proxy sets both headers.
+- No code under `app/(approval)` logs a path or the token. It uses `callAgents`, never `callIam`. A structure test holds this rule.
 
 ## Commands
 
