@@ -1086,6 +1086,39 @@ async fn the_manual_rollback_of_m0013_in_the_readme_works() {
     db.execute_unprepared(&format!("UPDATE run SET status = 'deferred', report = 'message' WHERE id = '{run}'"))
         .await
         .expect("deferred run");
+    // Four pending events: a decision event and a system expiry timer event end `dead`. An ordinary
+    // event and an agent timer event are controls and stay `pending`.
+    for (n, source, ce_id, envelope) in [
+        (960, "urn:paigasus:agents:approval", "decision", r#"{"data": {"deferralId": "d-1"}}"#),
+        (961, "urn:paigasus:agents:timer:system", "expiry", r#"{"data": {"deferralId": "d-1"}}"#),
+        (962, "urn:other:source", "ordinary", "{}"),
+        (963, "urn:paigasus:agents:timer:agent", "agent-timer", r#"{"data": {"note": "n"}}"#),
+    ] {
+        db.execute_unprepared(&event_sql(id(n), inbox, source, ce_id, None, None, "pending")).await.expect("pending event");
+        db.execute_unprepared(&format!("UPDATE inbox_event SET envelope = '{envelope}'::jsonb WHERE id = '{}'", id(n)))
+            .await
+            .expect("envelope");
+    }
+    // One pending approval request and one pending ordinary message. The old dispatcher would
+    // send the approval link of a call that the rollback deletes.
+    for (n, kind) in [(950, "approval_request"), (951, "message")] {
+        db.execute_unprepared(&format!(
+            "INSERT INTO outbox_message (id, org_id, inbox_id, thread_id, run_id, principal_id, kind, body, payload, pacing_exempt) \
+             VALUES ('{m}', '{org}', '{inbox}', '{thread}', '{run}', '{org}', '{kind}', 'body', '{{}}'::jsonb, {exempt})",
+            m = id(n),
+            org = id(1),
+            exempt = kind == "approval_request",
+        ))
+        .await
+        .expect("outbox message");
+        db.execute_unprepared(&format!(
+            "INSERT INTO outbox_delivery (id, message_id, inbox_id, exempt, seq) SELECT '{d}', id, inbox_id, pacing_exempt, seq FROM outbox_message WHERE id = '{m}'",
+            d = id(n + 100),
+            m = id(n),
+        ))
+        .await
+        .expect("pending delivery");
+    }
 
     let readme = include_str!("../README.md");
     let section = readme.split("#### m0013: pending tool calls").nth(1).expect("the m0013 section");
@@ -1103,6 +1136,21 @@ async fn the_manual_rollback_of_m0013_in_the_readme_works() {
     assert!(support::scalar_bool(&db, "SELECT status = 'cancelled' AS v FROM timer").await, "the timer must be cancelled");
     assert!(support::scalar_bool(&db, &format!("SELECT not_before <= now() AS v FROM inbox_event WHERE id = '{}'", id(900))).await);
     assert!(support::scalar_bool(&db, &format!("SELECT report IS NULL AS v FROM run WHERE id = '{run}'")).await);
+    for n in [960, 961] {
+        let dead = format!("SELECT status = 'dead' AND last_error = 'rolled back' AS v FROM inbox_event WHERE id = '{}'", id(n));
+        assert!(support::scalar_bool(&db, &dead).await, "the approval event {n} must be dead");
+    }
+    for n in [962, 963] {
+        let kept = format!("SELECT status = 'pending' AND last_error IS NULL AS v FROM inbox_event WHERE id = '{}'", id(n));
+        assert!(support::scalar_bool(&db, &kept).await, "the control event {n} must stay pending");
+    }
+    let approval = format!(
+        "SELECT state = 'dead' AND last_error = 'rolled back' AND claim_expires_at IS NULL AS v FROM outbox_delivery WHERE id = '{}'",
+        id(1050)
+    );
+    assert!(support::scalar_bool(&db, &approval).await, "the approval request must be dead");
+    let message = format!("SELECT state = 'pending' AS v FROM outbox_delivery WHERE id = '{}'", id(1051));
+    assert!(support::scalar_bool(&db, &message).await, "an ordinary message must stay pending");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('pending_tool_call') IS NULL AS v").await, "the table must be gone");
     let columns = "SELECT count(*) AS n FROM information_schema.columns WHERE (table_name = 'timer' AND column_name = 'deferral_id') OR (table_name = 'inbox_event' AND column_name = 'parked_on')";
     assert_eq!(support::scalar_i64(&db, columns).await, 0, "both columns must be gone");

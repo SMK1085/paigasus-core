@@ -93,7 +93,7 @@ fn flip_one(token: &str) -> String {
 #[tokio::test]
 async fn the_owner_reads_and_approves() {
     let f = fixture().await;
-    let token = token_of(KEY, &open_row(1));
+    let token = token_of(KEY, &f.store.row(open_row(1).id));
     let (status, body) = send(&f.app, Method::GET, &path(&token), Some(OWNER_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["deferral_id"], "def-1");
@@ -116,7 +116,7 @@ async fn the_owner_reads_and_approves() {
 #[tokio::test]
 async fn every_bad_token_gets_the_same_not_found_body() {
     let f = fixture().await;
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     // A row id that is not in the store, with a valid shape.
     let unknown = token_of(KEY, &open_row(3));
     let other_row = token_of(KEY, &open_row(2));
@@ -126,7 +126,7 @@ async fn every_bad_token_gets_the_same_not_found_body() {
         flip_one(&good),
         mixed,
         unknown,
-        token_of(OTHER_KEY, &open_row(1)),
+        token_of(OTHER_KEY, &f.store.row(open_row(1).id)),
         "v1.short.mac".to_owned(),
         format!("{good}="),
         format!("{good}/"),
@@ -154,7 +154,7 @@ async fn every_bad_token_gets_the_same_not_found_body() {
 #[tokio::test]
 async fn a_token_under_the_previous_key_verifies() {
     let f = fixture_with(TokenKeys::from_bytes(OTHER_KEY, Some(KEY))).await;
-    let old = token_of(KEY, &open_row(1));
+    let old = token_of(KEY, &f.store.row(open_row(1).id));
     let (status, body) = send(&f.app, Method::GET, &path(&old), Some(OWNER_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
@@ -162,7 +162,7 @@ async fn a_token_under_the_previous_key_verifies() {
 #[tokio::test]
 async fn no_bearer_is_401_before_the_token_check() {
     let f = fixture().await;
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     for token in [good.as_str(), "not-a-token"] {
         for method in [Method::GET, Method::POST] {
             let (status, body) = send(&f.app, method.clone(), &path(token), None, Some(APPROVE)).await;
@@ -186,7 +186,7 @@ async fn an_api_key_and_another_user_are_forbidden_before_the_token_is_read() {
     // Another user of the org passes step 2, so a bad token is 404 and a good one 403.
     let (status, _) = send(&f.app, Method::GET, &path("not-a-token"), Some(OTHER_USER_TOKEN), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     let (status, body) = send(&f.app, Method::POST, &path(&good), Some(OTHER_USER_TOKEN), Some(APPROVE)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["error"]["code"], "approval-forbidden");
@@ -196,7 +196,7 @@ async fn an_api_key_and_another_user_are_forbidden_before_the_token_is_read() {
 #[tokio::test]
 async fn a_bad_body_is_400() {
     let f = fixture().await;
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     let big = format!(r#"{{"decision":"approve","pad":"{}"}}"#, "x".repeat(4096));
     for body in [
         "",
@@ -256,7 +256,7 @@ async fn the_routes_are_absent_without_approvals() {
 async fn an_iam_outage_is_503() {
     let f = fixture().await;
     f.fake.fail_introspection();
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     for method in [Method::GET, Method::POST] {
         let (status, body) = send(&f.app, method, &path(&good), Some(OWNER_TOKEN), Some(APPROVE)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -268,7 +268,7 @@ async fn an_iam_outage_is_503() {
 async fn a_store_error_is_503() {
     let f = fixture().await;
     f.store.fail();
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     for method in [Method::GET, Method::POST] {
         let (status, body) = send(&f.app, method, &path(&good), Some(OWNER_TOKEN), Some(APPROVE)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -279,7 +279,7 @@ async fn a_store_error_is_503() {
 #[tokio::test]
 async fn no_log_line_holds_the_token() {
     let f = fixture().await;
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
     let recorder = DebuggingRecorder::new();
     let _metrics = metrics::set_default_local_recorder(&recorder);
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();

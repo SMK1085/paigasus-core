@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host_core::claim::{Claim, ClaimConfig};
+use paigasus_agent_host_core::deferral::ResolutionOutcome;
 use paigasus_agent_host_core::deferral::classify::EventClass;
 use paigasus_agent_host_core::deferral::plan::{ResumeResolution, executed_or_refused};
 use paigasus_agent_host_core::fault::FaultStage;
@@ -432,6 +433,16 @@ impl RunWorker {
             inputs.max_open = *max_open_per_inbox;
             inputs.open_at_start = facts.open;
             inputs.unknown_pairs = facts.unknown_pairs;
+            // C53: a stale `executing` row of this resume is `outcome_unknown` now, but its row
+            // is resolved only at this run's commit. So the store read above does not hold its
+            // pair yet.
+            inputs.unknown_pairs.extend(
+                resume
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.outcome == ResolutionOutcome::OutcomeUnknown)
+                    .map(|c| (c.tool.clone(), c.args_hash)),
+            );
         }
 
         // C55: a resuming run with no rendered event sends no user message, so no memory block.

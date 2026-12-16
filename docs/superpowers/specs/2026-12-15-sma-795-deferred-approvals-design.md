@@ -430,6 +430,9 @@ deferred call did not run, so a repeat of the run is safe.
   U+FFFD). At the resolution step (§6.11), the worker reads the same row back from
   `session_event` and hashes it again. So a change that `jsonb` makes (key order, number text,
   duplicate keys) cannot make the two hashes differ. A Postgres round-trip test proves it (§11).
+  The defer commit hashes an in-memory `f64`, and the resolution step parses the `jsonb` text
+  again. The default serde_json parser can change the low bit of a float (`1.5777777777770001`),
+  so the agent host turns on the serde_json feature `float_roundtrip`.
 - **The display copy.** The `args` of the redacted Helikon call, as canonical JSON text. It is cut
   to `approvals.display_args_max_bytes` at a character boundary. `display_truncated` is then
   `true`. Cut text is not valid JSON. Each reader shows it as plain text.
@@ -476,7 +479,7 @@ CREATE TABLE pending_tool_call (
   CHECK ((decision IS NULL) = (decided_by IS NULL)),
   CHECK ((decision IS NOT NULL) <= (decided_at IS NOT NULL)),
   CHECK ((state = 'decided') <= (decision IS NOT NULL)),
-  CHECK ((state = 'executing') <= (decision = 'approve' AND executing_run_id IS NOT NULL))
+  CHECK (state <> 'executing' OR (coalesce(decision = 'approve', false) AND executing_run_id IS NOT NULL))
 );
 CREATE INDEX pending_tool_call_live ON pending_tool_call (thread_id) WHERE state <> 'resolved';
 CREATE INDEX pending_tool_call_open_inbox ON pending_tool_call (inbox_id) WHERE state = 'open';
@@ -528,14 +531,28 @@ test runs its SQL, as `the_manual_rollback_of_m0012_in_the_readme_works` does
    open deferral cannot run again without resolutions. Then unpark every parked event:
    `UPDATE inbox_event SET not_before = now() WHERE parked_on IS NOT NULL AND status =
    'pending'`.
-4. Cancel the active system timers that carry a deferral id first (`UPDATE timer SET status =
+4. Set each delivery of an `approval_request` message that is still `pending` or `sending` to
+   `dead`, with the error `rolled back`: `UPDATE outbox_delivery SET state = 'dead', last_error =
+   'rolled back', claim_expires_at = NULL WHERE state IN ('pending', 'sending') AND message_id IN
+   (SELECT id FROM outbox_message WHERE kind = 'approval_request')`. The old dispatcher accepts
+   this kind, and it would send an approval link for a call that no longer exists.
+5. Set each inbox event of the approval feature that is still `pending` to `dead`, with the error
+   `rolled back`: `UPDATE inbox_event SET status = 'dead', last_error = 'rolled back' WHERE status
+   = 'pending' AND (source = 'urn:paigasus:agents:approval' OR (source =
+   'urn:paigasus:agents:timer:system' AND envelope -> 'data' ->> 'deferralId' IS NOT NULL))`. The
+   old binary would claim these decision and expiry events. It would start an agent run on a new
+   thread and show them to the model as ordinary events. Agent timers stay unchanged.
+6. Cancel the active system timers that carry a deferral id first (`UPDATE timer SET status =
    'cancelled' WHERE deferral_id IS NOT NULL AND status = 'active'`). Then `DROP TABLE
    pending_tool_call`, drop the `timer.deferral_id` index and column, drop the
    `inbox_event.parked_on` index and column, and restore `run_report_check` of m0009.
-5. `DELETE FROM agent_host_migrations WHERE version = 'm0013_create_pending_tool_call'`.
+7. `DELETE FROM agent_host_migrations WHERE version = 'm0013_create_pending_tool_call'`.
 
-The test checks that `up` applies m0013 again after the block. The egress sidecar of the old
-release waits for m0012, so it starts after step 5.
+The test checks that `up` applies m0013 again after the block. It also checks that a pending
+`approval_request` delivery is `dead` and that a pending `message` delivery stays `pending`. It also
+checks that a pending decision event and a pending expiry event are `dead`, and that an ordinary
+event and an agent timer event stay `pending`. The egress sidecar of the old release waits for
+m0012, so it starts after step 7.
 
 **The egress sidecar.** `the_sidecar_waits_for_the_last_migration`
 (`migration/mod.rs:59-65`) requires that the last migration is

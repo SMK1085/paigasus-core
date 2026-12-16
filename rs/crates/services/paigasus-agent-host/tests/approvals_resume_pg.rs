@@ -579,16 +579,34 @@ async fn a_failed_marker_commit_does_not_run_the_tool() {
 
 /// A guarded update that changes no row rolls the whole step back, and the claim is dropped.
 /// A trigger makes the marker update of the row change nothing.
+///
+/// The planner gives its changes in row id order, and the adapter stops at the first update that
+/// changes no row. So the overdue row (`d2`) is the row with the lower id: its expiry runs before
+/// the suppressed marker of `d1`, and the rollback must undo it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guarded_update_that_changes_no_row_rolls_the_step_back() {
     let r = rig_or_skip!();
     let thread = r.defer(two_calls()).await;
-    let (d1, d2) = (r.deferral_of("call-1").await, r.deferral_of("call-2").await);
+    let (c1, c2) = (r.deferral_of("call-1").await, r.deferral_of("call-2").await);
+    let c1_first = r
+        .b(&format!(
+            "SELECT (SELECT id FROM pending_tool_call WHERE deferral_id = '{c1}') < (SELECT id FROM pending_tool_call WHERE deferral_id = '{c2}') AS v"
+        ))
+        .await;
+    // `d1` is approved, `d2` is overdue.
+    let (d1, d2) = if c1_first { (c2, c1) } else { (c1, c2) };
     r.approve(&d1).await;
     r.exec(&format!(
         "UPDATE pending_tool_call SET expires_at = date_trunc('second', now()) - interval '1 minute' WHERE deferral_id = '{d2}'"
     ))
     .await;
+    assert!(
+        r.b(&format!(
+            "SELECT (SELECT id FROM pending_tool_call WHERE deferral_id = '{d2}') < (SELECT id FROM pending_tool_call WHERE deferral_id = '{d1}') AS v"
+        ))
+        .await,
+        "precondition: the expiry of the overdue row comes before the marker"
+    );
     r.decision_event(Uuid::new_v4(), thread, &d1).await;
     r.exec("CREATE FUNCTION skip_marker() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RETURN NULL; END $f$").await;
     r.exec("CREATE TRIGGER skip_marker BEFORE UPDATE ON pending_tool_call FOR EACH ROW WHEN (NEW.state = 'executing') EXECUTE FUNCTION skip_marker()")
@@ -665,6 +683,37 @@ async fn a_fault_after_the_marker_gives_outcome_unknown() {
     assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run on the next run either");
 }
 
+/// C53: a stale `executing` row becomes `outcome_unknown` in this run, and the row is resolved only
+/// at this run's commit. The resumed model asks for the same tool and arguments again. The new
+/// approval request must still carry the warning line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_this_runs_outcome_unknown_call_carries_the_warning() {
+    let r = rig_or_skip!();
+    let thread = r.defer(one_call()).await;
+    let d1 = r.deferral_of("call-1").await;
+    r.approve(&d1).await;
+    let decision = Uuid::new_v4();
+    r.decision_event(decision, thread, &d1).await;
+    r.serve_until(FaultStage::AfterExecutingMarker).await;
+    assert_eq!(r.state_of(&d1).await, "executing");
+    r.crash().await;
+
+    let again = vec![vec![("call-2".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": "a@example.test"}))]];
+    assert_eq!(r.serve(again).await, LeaseEnd::Released);
+
+    assert_eq!(r.state_of(&d1).await, "resolved/outcome_unknown");
+    let d2 = r.deferral_of("call-2").await;
+    assert_eq!(r.state_of(&d2).await, "open");
+    assert!(
+        r.b(&format!(
+            "SELECT prompt LIKE '%Warning: an earlier approved call%' AS v FROM pending_tool_call WHERE deferral_id = '{d2}'"
+        ))
+        .await,
+        "the new approval request carries the outcome-unknown warning"
+    );
+    assert_eq!(TestExternalTool::invocations(), 0, "the tool did not run");
+}
+
 /// C29: one marker commit covers every approved call of the turn. After the crash, the next run
 /// gives "outcome unknown" for both calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -682,11 +731,11 @@ async fn a_batch_marker_covers_both_calls() {
     assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("executing".to_owned(), "executing".to_owned()));
     assert_eq!(
         r.n(&format!(
-            "SELECT count(DISTINCT p.executing_run_id) AS n FROM pending_tool_call p, inbox_event e \
+            "SELECT count(*) AS n FROM pending_tool_call p, inbox_event e \
              WHERE p.thread_id = '{thread}' AND e.id = '{decision}' AND p.executing_run_id = e.claimed_run_id"
         ))
         .await,
-        1,
+        2,
         "both rows name the one stopped run"
     );
     assert_eq!(TestExternalTool::invocations(), 0);
@@ -767,8 +816,10 @@ async fn an_overdue_row_expires_on_another_trigger() {
 
     assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("expired".to_owned(), "executing".to_owned()));
     assert!(
-        r.b(&format!("SELECT count(DISTINCT claimed_run_id) = 1 AS v FROM inbox_event WHERE id IN ('{decision}', '{parked}')"))
-            .await,
+        r.b(&format!(
+            "SELECT count(claimed_run_id) = 2 AND count(DISTINCT claimed_run_id) = 1 AS v FROM inbox_event WHERE id IN ('{decision}', '{parked}')"
+        ))
+        .await,
         "one run claimed the trigger and the due parked event"
     );
     assert_eq!(TestExternalTool::invocations(), 0);
@@ -851,6 +902,9 @@ async fn a_waiting_run_parks_again_for_at_least_the_minimum_wait() {
         "UPDATE inbox_event SET parked_on = '{thread}', not_before = now() - interval '1 second' WHERE id = '{parked}'"
     ))
     .await;
+    // The database time before the worker step, in microseconds. A pause before the readback
+    // cannot move this lower bound.
+    let before = r.n("SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint AS n").await;
 
     assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
 
@@ -858,7 +912,8 @@ async fn a_waiting_run_parks_again_for_at_least_the_minimum_wait() {
     assert_eq!((r.state_of(&d1).await, r.state_of(&d2).await), ("expired".to_owned(), "open".to_owned()));
     assert!(
         r.b(&format!(
-            "SELECT parked_on = '{thread}' AND not_before >= now() + interval '59 seconds' AS v FROM inbox_event WHERE id = '{parked}'"
+            "SELECT parked_on = '{thread}' AND not_before >= timestamptz 'epoch' + {before} * interval '1 microsecond' + interval '60 seconds' \
+             AS v FROM inbox_event WHERE id = '{parked}'"
         ))
         .await,
         "the event waits at least the minimum wait, not until the expiry of d2"

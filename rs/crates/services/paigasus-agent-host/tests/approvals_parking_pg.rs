@@ -331,7 +331,9 @@ async fn a_failed_claim_commit_writes_no_close_line() {
 
     let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
     let result = s.store.claim_events(&mut s.handle, &claim_config()).await;
-    assert!(result.is_err(), "the COMMIT fails: {result:?}");
+    // The error must come from the trigger at COMMIT, not from an earlier step of the claim.
+    let err = format!("{:?}", result.expect_err("the COMMIT fails"));
+    assert!(err.contains("refused close"), "the deferred trigger refused the COMMIT: {err}");
     let text = logs.text();
     assert!(!text.contains("the thread is closed"), "a rolled-back close writes no close line: {text}");
     assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "the cleanup rolled back");
@@ -352,10 +354,14 @@ async fn a_past_expiry_still_parks_for_the_minimum_wait() {
         .await;
     s.insert_agent_timer_event(WAITING_EVENT, 100, s.thread).await;
 
+    // The database time before the claim, in microseconds. A pause before the readback cannot
+    // move this lower bound.
+    let before = s.n("SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint AS n").await;
     assert!(s.claim().await.is_none(), "the event is parked");
     assert!(
         s.bool(&format!(
-            "SELECT parked_on = '{}' AND not_before >= now() + interval '59 seconds' AND attempts = 0 AS v FROM inbox_event WHERE id = '{WAITING_EVENT}'",
+            "SELECT parked_on = '{}' AND not_before >= timestamptz 'epoch' + {before} * interval '1 microsecond' + interval '60 seconds' \
+             AND attempts = 0 AS v FROM inbox_event WHERE id = '{WAITING_EVENT}'",
             s.thread
         ))
         .await,

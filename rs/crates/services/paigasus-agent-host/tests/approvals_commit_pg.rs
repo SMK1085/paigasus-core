@@ -262,13 +262,16 @@ async fn the_counter_has_a_kind_label() {
 #[tokio::test]
 async fn the_stored_form_hash_matches() {
     let Some(mut s) = setup().await else { return };
-    let raw: Value = serde_json::from_str(r#"{"one":1.0,"hundred":1e2,"nul":"a\u0000b","nested":{"z":[1.5,-0.0,true],"a":null}}"#).expect("json");
+    let mut raw: Value = serde_json::from_str(r#"{"one":1.0,"hundred":1e2,"nul":"a\u0000b","nested":{"z":[1.5,-0.0,true],"a":null}}"#).expect("json");
+    // A float whose low bit the default serde_json parser changes (it needs `float_roundtrip`).
+    raw["low_bit"] = Value::from("1.5777777777770001".parse::<f64>().expect("number"));
     let record = deferred_record(&s, vec![deferred_call("d1", raw.clone(), json!({}))]).await;
     approvals_committer(&s.db, Some(APPROVAL_TTL_SECS)).commit_record(&mut s.handle, record).await.expect("commit");
 
     let stored: Value = serde_json::from_str(&text(&s.db, "SELECT (payload->'args')::text AS s FROM session_event WHERE kind = 'tool_deferred'").await.expect("args")).expect("stored json");
     let row_hash = text(&s.db, "SELECT encode(args_hash, 'hex') AS s FROM pending_tool_call").await.expect("hash");
     assert_eq!(row_hash, args_hash(&stored).to_hex());
+    assert_eq!(stored["low_bit"].as_f64().map(f64::to_bits), raw["low_bit"].as_f64().map(f64::to_bits), "jsonb keeps the float");
     // The stored form is not the in-memory form: the U+0000 is gone.
     assert_ne!(stored, raw);
 

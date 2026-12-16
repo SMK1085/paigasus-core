@@ -766,11 +766,19 @@ deferred thread without the resolutions of its open tool calls.
 3. The block closes each thread with an open deferral. A session with an open deferral cannot
    run again without resolutions. The block also unparks each parked event. The thread of an open
    approval is closed, and the open approvals are lost.
-4. The block cancels the active system timers that carry a deferral id. Then it drops the table,
+4. The block sets each delivery of an `approval_request` message that is still `pending` or
+   `sending` to `dead`, with the error `rolled back`. The old dispatcher accepts this kind. It
+   would send an approval link for a call that no longer exists.
+5. The block sets each inbox event of the approval feature that is still `pending` to `dead`, with
+   the error `rolled back`. These are the decision events of the reply route (source
+   `urn:paigasus:agents:approval`) and the fired expiry timers (system timer source, with a
+   `deferralId` in the data). The old binary would claim them. It would start an agent run on a
+   new thread and show them to the model as ordinary events. The agent timers stay unchanged.
+6. The block cancels the active system timers that carry a deferral id. Then it drops the table,
    the two columns with their indexes, and it restores `run_report_check` of m0009.
-5. The block deletes the m0013 row of `agent_host_migrations`.
+7. The block deletes the m0013 row of `agent_host_migrations`.
 
-The old egress-proxy sidecar waits for m0012, so it starts after step 5. If you also roll back
+The old egress-proxy sidecar waits for m0012, so it starts after step 7. If you also roll back
 m0012 or an older migration, do their steps after these.
 
 ```sql
@@ -778,6 +786,8 @@ BEGIN;
 UPDATE run SET report = NULL WHERE status = 'deferred';
 UPDATE thread SET closed = true, open_deferral = false WHERE open_deferral;
 UPDATE inbox_event SET not_before = now() WHERE parked_on IS NOT NULL AND status = 'pending';
+UPDATE outbox_delivery SET state = 'dead', last_error = 'rolled back', claim_expires_at = NULL WHERE state IN ('pending', 'sending') AND message_id IN (SELECT id FROM outbox_message WHERE kind = 'approval_request');
+UPDATE inbox_event SET status = 'dead', last_error = 'rolled back' WHERE status = 'pending' AND (source = 'urn:paigasus:agents:approval' OR (source = 'urn:paigasus:agents:timer:system' AND envelope -> 'data' ->> 'deferralId' IS NOT NULL));
 UPDATE timer SET status = 'cancelled' WHERE deferral_id IS NOT NULL AND status = 'active';
 DROP TABLE pending_tool_call;
 DROP INDEX timer_deferral_active;

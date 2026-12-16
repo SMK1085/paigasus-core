@@ -266,12 +266,16 @@ async fn a_commit_that_rolls_back_counts_nothing() {
 }
 
 /// A fault point that never returns at `BeforeCommit`: the commit future never reaches COMMIT.
-struct HangBeforeCommit;
+/// It signals `reached` when the commit gets there, after the statements of the transaction.
+struct HangBeforeCommit {
+    reached: Arc<tokio::sync::Notify>,
+}
 
 #[async_trait::async_trait]
 impl FaultPoint for HangBeforeCommit {
     async fn reach(&self, stage: FaultStage) {
         if stage == FaultStage::BeforeCommit {
+            self.reached.notify_one();
             std::future::pending::<()>().await;
         }
     }
@@ -287,9 +291,19 @@ async fn a_commit_that_never_reaches_commit_counts_nothing() {
     let record = s.resume_record(&claim, PendingToolCallState::Open, PendingToolCallState::Open).await;
     let recorder = DebuggingRecorder::new();
     let _metrics = metrics::set_default_local_recorder(&recorder);
-    let committer = committer_with_faults(&s.db, Arc::new(HangBeforeCommit));
-    let result = tokio::time::timeout(Duration::from_secs(3), committer.commit_record(&mut s.handle, record)).await;
-    assert!(result.is_err(), "the commit waits at the fault point");
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let committer = committer_with_faults(&s.db, Arc::new(HangBeforeCommit { reached: Arc::clone(&reached) }));
+    let mut commit = Box::pin(committer.commit_record(&mut s.handle, record));
+    // The commit must reach `BeforeCommit`: a stall before the writes would not test the drop.
+    let at_fault = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            result = &mut commit => panic!("the commit ended before the fault point: {result:?}"),
+            () = reached.notified() => {}
+        }
+    })
+    .await;
+    assert!(at_fault.is_ok(), "the commit reaches the fault point before the deadline");
+    drop(commit);
     assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE state = 'open'").await, 2, "the rows did not change");
     assert_eq!(resolutions(&snapshot(&recorder)), 0, "a commit that did not commit counts nothing");
 }
@@ -412,7 +426,7 @@ async fn the_replies_are_counted_by_result_and_the_wait_is_recorded() {
 async fn no_log_line_holds_the_prompt_or_display_args() {
     let Some(mut s) = claimed().await else { return };
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-    // A defer, a reply, a resume and an archive.
+    // A defer, a reply, a resume that defers again, and an archive that abandons the live row.
     s.defer().await;
     let token = s.token("d1").await;
     let prompt: String =
@@ -429,14 +443,25 @@ async fn no_log_line_holds_the_prompt_or_display_args() {
     let desk = desk(&s.db, iam);
     desk.decide(Some(OWNER_TOKEN), &token, Some(Decision::Approve)).await.expect("recorded");
     let claim = s.resume_claim().await;
-    let record = s.resume_record(&claim, PendingToolCallState::Decided, PendingToolCallState::Open).await;
+    let mut record = s.resume_record(&claim, PendingToolCallState::Decided, PendingToolCallState::Open).await;
+    // The resume defers a new call `d3`, so the archive below has a live row to abandon.
+    let (row, call) = deferred_call("d3", json!({"to": DISPLAY_MARKER}), json!({"to": DISPLAY_MARKER}));
+    record.session = vec![row];
+    record.class = RunClass::Deferred {
+        output: Some("waiting again".to_owned()),
+        usage: RunUsage::default(),
+        calls: vec![call],
+    };
     approvals_committer(&s.db, Some(APPROVAL_TTL_SECS))
         .commit_record(&mut s.handle, record)
         .await
         .expect("resolving commit");
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE deferral_id = 'd3' AND state = 'open'").await, 1, "a live row");
     PgAgentRegistry::new(s.db.clone()).archive(&AgentId::new(ORG, AGENT)).await.expect("archive");
+    assert_eq!(s.n("SELECT count(*) AS n FROM pending_tool_call WHERE deferral_id = 'd3' AND outcome = 'abandoned'").await, 1);
 
     let text = logs.text();
+    assert!(text.contains("a deferred tool call is abandoned because its thread closed"), "the abandonment line: {text}");
     assert!(text.contains("a deferred tool call waits for an approval"), "the defer line: {text}");
     assert!(text.contains("an approver recorded a decision"), "the reply line: {text}");
     assert!(text.contains("a deferred tool call is resolved"), "the resolve line: {text}");

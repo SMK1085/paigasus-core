@@ -81,7 +81,7 @@ fn refusal(status: &tonic::Status) -> (Code, String) {
 #[tokio::test]
 async fn the_grpc_codes_match_the_table() {
     let mut f = serve(true).await;
-    let good = token_of(KEY, &open_row(1));
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
 
     // UNAUTHENTICATED: no bearer.
     let e = f.client.get_approval(req(GetApprovalRequest { token: good.clone() }, None)).await.unwrap_err();
