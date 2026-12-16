@@ -1697,7 +1697,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
    check shows only that the URL is set and that it names the Service. The text shows only that the
    page made a call that did not reach an `ApprovalService`. Neither one shows that the Service has
    a ready pod. Run `kubectl get endpoints <agent host Service name>`. It must list the agent host
-   pods. An empty list means that the Service selects no ready pod. Another error means that the
+   pods. An empty list means that the Service selects no ready pod. Each pod address shows a port.
+   Compare that port with the port in `grpc_addr`. Without the chart, the `targetPort` of the
+   Service must equal the port in `grpc_addr`. Another error means that the
    page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
