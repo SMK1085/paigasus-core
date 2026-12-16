@@ -895,6 +895,7 @@ mod tests {
                 run: RunId::new(org, Uuid::from_u128(5)),
                 subject: None,
                 body: "body".into(),
+                payload: serde_json::json!({"kind": "message", "subject": null, "body": "body"}),
                 created_at: Timestamp::UNIX_EPOCH,
             }],
         }

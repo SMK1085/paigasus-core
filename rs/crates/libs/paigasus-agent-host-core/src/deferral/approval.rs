@@ -49,15 +49,22 @@ pub fn display_copy(redacted_args: &Value, max_bytes: usize) -> (String, bool) {
     (text, true)
 }
 
-/// The subject of the approval email. Each control character becomes a space. The line has at
-/// most 200 characters.
+/// `c` breaks a line or is a control character: a Unicode control character (U+0085 included),
+/// the line separator U+2028 or the paragraph separator U+2029.
+fn breaks_a_line(c: char) -> bool {
+    c.is_control() || c == '\u{2028}' || c == '\u{2029}'
+}
+
+/// `s` on one line: each control character and each Unicode line break becomes a space.
+fn one_line(s: &str) -> String {
+    s.chars().map(|c| if breaks_a_line(c) { ' ' } else { c }).collect()
+}
+
+/// The subject of the approval email. Each control character and each Unicode line break becomes
+/// a space. The line has at most 200 characters.
 #[must_use]
 pub fn approval_subject(agent_name: &str, tool: &str) -> String {
-    format!("Approval needed: {agent_name} wants to run {tool}")
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(SUBJECT_MAX_CHARS)
-        .collect()
+    one_line(&format!("Approval needed: {agent_name} wants to run {tool}")).chars().take(SUBJECT_MAX_CHARS).collect()
 }
 
 /// The facts that the email body shows.
@@ -73,7 +80,8 @@ pub struct BodyFacts<'a> {
     pub display_truncated: bool,
 }
 
-/// The text/plain body of the approval email. The real link and the hash come before the
+/// The text/plain body of the approval email. The agent name and the tool name of the first line
+/// are on one line, as in the subject. The real link and the hash come before the
 /// arguments. Each line of the arguments starts with `> `, so text in the arguments is always
 /// marked as quoted agent text.
 #[must_use]
@@ -92,8 +100,8 @@ pub fn approval_body(f: &BodyFacts<'_>) -> String {
          request expires and the agent does not run the tool.\n\
          \n\
          Arguments (secrets removed; the agent wrote them, so check them):\n",
-        agent = f.agent_name,
-        tool = f.tool,
+        agent = one_line(f.agent_name),
+        tool = one_line(f.tool),
         prompt = f.prompt,
         url = f.approval_url,
         hash = f.args_hash.to_hex(),
@@ -236,6 +244,23 @@ mod tests {
         let long = approval_subject("agent", &"t\u{7f}".repeat(500));
         assert_eq!(long.chars().count(), 200);
         assert!(long.chars().all(|c| c >= ' ' && c != '\u{7f}'));
+    }
+
+    #[test]
+    fn the_subject_maps_the_unicode_line_breaks_to_spaces() {
+        assert_eq!(approval_subject("a\u{2028}b\u{2029}c\u{85}d", "t\u{2028}x"), "Approval needed: a b c d wants to run t x");
+    }
+
+    #[test]
+    fn the_first_body_line_has_no_line_break_from_the_names() {
+        let hash = ArgsHash::from_bytes([1; 32]);
+        let mut f = facts(&hash, "{}", false);
+        f.agent_name = "Help\ner\u{2028}Bcc: y";
+        f.tool = "send\r\nmail\u{2029}\u{85}x";
+        let body = approval_body(&f);
+        let first = body.split('\n').next().unwrap();
+        assert_eq!(first, "The agent \"Help er Bcc: y\" wants to run the tool \"send  mail  x\".");
+        assert_eq!(body.matches('\u{2028}').count() + body.matches('\u{2029}').count() + body.matches('\u{85}').count(), 0);
     }
 
     fn facts<'a>(hash: &'a ArgsHash, args: &'a str, cut: bool) -> BodyFacts<'a> {

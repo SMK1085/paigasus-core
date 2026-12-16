@@ -25,7 +25,7 @@ use reqwest::redirect::Policy;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 
-use super::event::outbox_event;
+use super::event::{BadPayload, outbox_event};
 use crate::application::delivery::{TARGET_NOT_ALLOWED, parse_webhook_target};
 use paigasus_net_guard::{AddressPolicy, FilteringResolver, Lookup, TargetRefused};
 
@@ -149,7 +149,9 @@ impl Channel for WebhookChannel {
             return target_fault();
         };
         // `webhook-id` is the event id: the message id, or the digest id of a digest.
-        let event = outbox_event(claim, self.digest_item_max_chars);
+        let Ok(event) = outbox_event(claim, self.digest_item_max_chars) else {
+            return SendResult::Permanent(BadPayload.to_string());
+        };
         let body = event.to_bytes();
         let timestamp = jiff::Timestamp::now().as_second();
         let signature = sign(secrets, event.id(), timestamp, &body);

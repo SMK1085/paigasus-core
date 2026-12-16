@@ -19,7 +19,11 @@ use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, OutboxLoopSettings};
-use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, FaultReason, SealedSecret, SecretError, SendResult, WebhookSecret, WebhookSecrets};
+use paigasus_agent_host_core::deferral::ArgsHash;
+use paigasus_agent_host_core::ids::{AgentId, CallId, DeferralId, PendingCallId};
+use paigasus_agent_host_core::outbox::{
+    ApprovalRequestPayload, Channel, ChannelKind, ClaimedSend, FaultReason, OutboxKind, OutboxPayload, SealedSecret, SecretError, SendResult, WebhookSecret, WebhookSecrets,
+};
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -48,6 +52,9 @@ struct Call {
     /// The messages of the send: one, or the members of a digest.
     messages: Vec<Uuid>,
     digest_id: Option<Uuid>,
+    /// The kind and the payload of the head item.
+    kind: OutboxKind,
+    payload: serde_json::Value,
 }
 
 type Answer = Box<dyn Fn(&ClaimedSend) -> SendResult + Send + Sync>;
@@ -107,6 +114,8 @@ impl Channel for FakeChannel {
             result: result.clone(),
             messages: claim.items.iter().map(|i| i.message.uuid()).collect(),
             digest_id: claim.digest_id,
+            kind: item.kind,
+            payload: item.payload.clone(),
         });
         if let Some(tx) = hold {
             let _ = tx.send(());
@@ -152,6 +161,10 @@ fn queue_settings() -> QueueSettings {
 }
 
 fn dispatcher(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email: Option<&Arc<FakeChannel>>) -> Dispatcher {
+    dispatcher_with(db, webhook, email, queue_settings())
+}
+
+fn dispatcher_with(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email: Option<&Arc<FakeChannel>>, queue: QueueSettings) -> Dispatcher {
     let channels = ChannelSet {
         webhook: webhook.map(|c| c.clone() as Arc<dyn Channel>),
         email: email.map(|c| c.clone() as Arc<dyn Channel>),
@@ -162,10 +175,10 @@ fn dispatcher(db: &DatabaseConnection, webhook: Option<&Arc<FakeChannel>>, email
         send_timeout: Duration::from_secs(5),
         fault_backoff_base: Duration::from_secs(30),
         housekeeping_batch: 100,
-        claim_ttl: queue_settings().claim_ttl,
+        claim_ttl: queue.claim_ttl,
     };
     Dispatcher::new(
-        Arc::new(PgDeliveryQueue::new(db.clone(), queue_settings(), Arc::new(BundledTzResolver::new()))),
+        Arc::new(PgDeliveryQueue::new(db.clone(), queue, Arc::new(BundledTzResolver::new()))),
         channels,
         Some(Arc::new(OpenAll)),
         settings,
@@ -619,6 +632,102 @@ async fn an_exempt_lane_is_not_blocked_by_a_paced_lane_in_quiet_hours() {
     let p = delivery_of(&db, paced).await;
     assert_eq!(delivery_state(&db, p).await.state, "pending");
     assert!(scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{p}'")).await, "the paced message is held");
+}
+
+/// The payload of an approval request, as the defer commit writes it. The token is fake.
+fn approval_payload(deferral: &str) -> serde_json::Value {
+    serde_json::to_value(OutboxPayload::ApprovalRequest(Box::new(ApprovalRequestPayload {
+        pending_call: PendingCallId::from_uuid(Uuid::new_v4()),
+        deferral_id: DeferralId::parse(deferral).expect("a deferral id"),
+        call_id: CallId::parse("call_1").expect("a call id"),
+        tool: "send_mail".into(),
+        prompt: "p".into(),
+        display_args: "{}".into(),
+        display_truncated: false,
+        args_hash: ArgsHash::from_bytes([1; 32]),
+        expires_at: "2026-12-18T10:00:01Z".parse().expect("a time"),
+        approval_url: "https://approve.example.test/approvals/v1.T.M".into(),
+        token: "v1.T.M".into(),
+        inbox_prn: "prn:pgs:agents::org:inbox/i".into(),
+        agent_id: AgentId::new(u(ORG), u(0x200)),
+        agent_name: "agent".into(),
+    })))
+    .expect("the payload as JSON")
+}
+
+/// An approval request skips quiet hours: a channel in quiet hours still sends it, with its
+/// payload, in the first pass, while a paced message of the same channel is held. It goes through the exempt rate limit: with a limit of one per
+/// hour, the second request waits.
+#[tokio::test]
+async fn an_approval_request_skips_quiet_hours() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_channel(&db, u(ORG), u(PRINCIPAL), "webhook", true).await;
+    exec(
+        &db,
+        "UPDATE delivery_settings SET time_zone = 'UTC', quiet_start = (now() AT TIME ZONE 'UTC' - interval '1 hour')::time, \
+         quiet_end = (now() AT TIME ZONE 'UTC' + interval '1 hour')::time",
+    )
+    .await;
+    let (inbox, run) = add_inbox(&db, u(PRINCIPAL), 0).await;
+    // The control: a paced message of the same channel, which the quiet hours hold. It is the
+    // oldest, so the pass claims its lane first.
+    let paced = queue_message(&db, inbox, run, false).await;
+    let first = queue_message(&db, inbox, run, true).await;
+    let second = queue_message(&db, inbox, run, true).await;
+    for (message, deferral) in [(first, "def-1"), (second, "def-2")] {
+        exec(&db, &format!("UPDATE outbox_message SET payload = '{}'::jsonb WHERE id = '{message}'", approval_payload(deferral))).await;
+    }
+    let channel = FakeChannel::new(ChannelKind::Webhook, sent());
+    let d = dispatcher_with(
+        &db,
+        Some(&channel),
+        None,
+        QueueSettings {
+            exempt_rate_limit_per_hour: 1,
+            ..queue_settings()
+        },
+    );
+    let (_tx, rx) = watch::channel(());
+    assert_eq!(d.run_pass(&rx).await, 1, "the request is sent in quiet hours");
+    let calls = channel.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].message, first);
+    assert_eq!(calls[0].kind, OutboxKind::ApprovalRequest);
+    assert_eq!(calls[0].payload, approval_payload_of(&db, first).await, "the claim holds the payload");
+    let OutboxPayload::ApprovalRequest(p) = serde_json::from_value::<OutboxPayload>(calls[0].payload.clone()).expect("an outbox payload") else {
+        panic!("not an approval request");
+    };
+    assert_eq!(p.deferral_id.as_str(), "def-1");
+    assert_eq!(delivery_state(&db, delivery_of(&db, first).await).await.state, "sent");
+    let p = delivery_of(&db, paced).await;
+    assert_eq!(delivery_state(&db, p).await.state, "pending");
+    assert!(
+        scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{p}'")).await,
+        "the quiet hours are on: the paced message is held"
+    );
+
+    // The exempt rate limit holds the second request.
+    assert_eq!(d.run_pass(&rx).await, 0, "the exempt rate limit holds the second request");
+    assert_eq!(channel.calls().len(), 1);
+    let held = delivery_of(&db, second).await;
+    assert_eq!(delivery_state(&db, held).await.state, "pending");
+    assert!(
+        !scalar_bool(&db, &format!("SELECT held AS v FROM outbox_delivery WHERE id = '{held}'")).await,
+        "an exempt delivery is never held for a digest"
+    );
+}
+
+/// The `payload` column of a message.
+async fn approval_payload_of(db: &DatabaseConnection, message: Uuid) -> serde_json::Value {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            format!("SELECT payload::text AS p FROM outbox_message WHERE id = '{message}'"),
+        ))
+        .await
+        .expect("query")
+        .expect("one message");
+    serde_json::from_str(&row.try_get::<String>("", "p").expect("p")).expect("JSON")
 }
 
 /// Spec 5.6 and F11: the held messages of a lane go out in one send. The send counts once in

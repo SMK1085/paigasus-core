@@ -327,7 +327,11 @@ impl fmt::Debug for ChannelSnapshot {
 }
 
 /// One message in a claim.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The body and the payload of an approval request hold the token and the approval URL, which
+/// are a bearer link. So `Debug` shows neither, and the type has no `PartialEq`: an `assert_eq!`
+/// failure would print both sides.
+#[derive(Clone)]
 pub struct ClaimedItem {
     pub delivery: Uuid,
     pub message: OutboxMessageId,
@@ -340,11 +344,34 @@ pub struct ClaimedItem {
     pub run: RunId,
     pub subject: Option<String>,
     pub body: String,
+    /// The `payload` column of the message: the JSON form of [`OutboxPayload`].
+    pub payload: serde_json::Value,
     pub created_at: Timestamp,
 }
 
-/// One send: a head delivery, with its digest items when it is a digest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for ClaimedItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimedItem")
+            .field("delivery", &self.delivery)
+            .field("message", &self.message)
+            .field("seq", &self.seq)
+            .field("kind", &self.kind)
+            .field("inbox", &self.inbox)
+            .field("agent", &self.agent)
+            .field("agent_name", &self.agent_name)
+            .field("thread", &self.thread)
+            .field("run", &self.run)
+            .field("subject", &self.subject)
+            .field("body", &"<redacted>")
+            .field("payload", &"<redacted>")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// One send: a head delivery, with its digest items when it is a digest. Its items hold bearer
+/// links, so it has no `PartialEq` (see [`ClaimedItem`]).
+#[derive(Debug, Clone)]
 pub struct ClaimedSend {
     pub head: Uuid,
     /// The attempt count after this claim. It sets the back-off. A redrive resets it.
@@ -520,6 +547,39 @@ mod tests {
         assert!(!text.contains("v1.t.m"), "{text}");
         assert!(!text.contains("x.test"), "{text}");
         assert!(text.contains("send_mail") && text.contains("def-1"), "{text}");
+    }
+
+    #[test]
+    fn the_debug_output_of_a_claimed_item_holds_no_payload_and_no_body() {
+        let org = Uuid::from_u128(1);
+        let item = ClaimedItem {
+            delivery: Uuid::from_u128(2),
+            message: OutboxMessageId::from_uuid(Uuid::from_u128(3)),
+            seq: 1,
+            kind: OutboxKind::ApprovalRequest,
+            inbox: InboxId::new(org, Uuid::from_u128(4)),
+            agent: AgentId::new(org, Uuid::from_u128(5)),
+            agent_name: "Helper".into(),
+            thread: ThreadId::from_uuid(Uuid::from_u128(6)),
+            run: RunId::new(org, Uuid::from_u128(7)),
+            subject: Some("Approval needed: Helper wants to run send_mail".into()),
+            body: "open this link:\nhttps://x.test/a/v1.t.m\n".into(),
+            payload: serde_json::to_value(approval_request()).unwrap(),
+            created_at: "2026-12-15T10:00:00Z".parse().unwrap(),
+        };
+        let send = ClaimedSend {
+            head: Uuid::from_u128(2),
+            attempts: 1,
+            claim_seq: 1,
+            digest_id: None,
+            channel: test_snapshot(),
+            items: vec![item],
+        };
+        let text = format!("{send:?}");
+        assert!(!text.contains("v1.t.m"), "{text}");
+        assert!(!text.contains("x.test/a"), "{text}");
+        assert!(!text.contains("to\\\":"), "the display args show: {text}");
+        assert!(text.contains("ApprovalRequest") && text.contains("Approval needed"), "{text}");
     }
 
     #[test]
