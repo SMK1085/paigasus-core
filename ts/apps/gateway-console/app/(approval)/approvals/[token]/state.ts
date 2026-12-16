@@ -64,3 +64,25 @@ export function phaseOf(view: ApprovalView, nowMs: number): Phase {
   if (view.state === 'open') return Date.parse(view.expiresAt) > nowMs ? 'open' : 'expired';
   return 'closed';
 }
+
+/** The fixed text of a failure. `closed` here has no row, so it makes no claim about the tool (F3). */
+export function failureCopy(kind: FailureKind): string {
+  switch (kind) {
+    case 'not-configured':
+      return COPY.notConfigured;
+    case 'invalid-link':
+      return COPY.invalidLink;
+    case 'forbidden':
+      return COPY.forbidden;
+    case 'expired':
+      return COPY.expired;
+    case 'closed':
+      return COPY.closedNoRecord;
+    case 'relogin':
+      return COPY.relogin;
+    case 'unavailable':
+      return COPY.unavailable;
+    case 'invalid-input':
+      return COPY.invalidInput;
+  }
+}

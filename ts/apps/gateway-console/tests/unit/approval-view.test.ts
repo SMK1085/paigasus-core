@@ -8,7 +8,7 @@ import { ApprovalDecisionKind, ApprovalState, type Approval } from '@paigasus/sd
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { COPY, phaseOf, type ApprovalStateName, type ApprovalView } from '../../app/(approval)/approvals/[token]/state';
+import { COPY, failureCopy, phaseOf, type ApprovalStateName, type ApprovalView, type FailureKind } from '../../app/(approval)/approvals/[token]/state';
 import { failureOf, toApprovalView } from '../../app/(approval)/approvals/[token]/view';
 
 const STATE_FILE = fileURLToPath(new URL('../../app/(approval)/approvals/[token]/state.ts', import.meta.url));
@@ -63,6 +63,12 @@ describe('toApprovalView', () => {
     expect(open.decidedAt).toBeNull();
     const decided = toApprovalView(approval({ decidedAt: timestamp('2026-12-17T09:30:15Z') }));
     expect(decided.decidedAt).toBe('2026-12-17T09:30:15Z');
+  });
+
+  it.each([BigInt('1000000000000000000000'), BigInt(-1e15), 253_402_300_800n])('gives null for a timestamp out of range (%s)', (seconds) => {
+    const view = toApprovalView(approval({ expiresAt: { ...timestamp('2026-12-18T10:00:00Z'), seconds }, decidedAt: { ...timestamp('2026-12-18T10:00:00Z'), seconds } }));
+    expect(view.expiresAt).toBe('');
+    expect(view.decidedAt).toBeNull();
   });
 
   it('copies the display fields', () => {
@@ -135,6 +141,25 @@ describe('failureOf', () => {
   });
 });
 
+describe('failureCopy', () => {
+  it.each<[FailureKind, string]>([
+    ['not-configured', COPY.notConfigured],
+    ['invalid-link', COPY.invalidLink],
+    ['forbidden', COPY.forbidden],
+    ['expired', COPY.expired],
+    ['closed', COPY.closedNoRecord],
+    ['relogin', COPY.relogin],
+    ['unavailable', COPY.unavailable],
+    ['invalid-input', COPY.invalidInput],
+  ])('%s', (kind, text) => {
+    expect(failureCopy(kind)).toBe(text);
+  });
+
+  it('never claims the tool did not run for a failure with no row', () => {
+    expect(failureCopy('closed')).not.toBe(COPY.closed);
+  });
+});
+
 describe('COPY', () => {
   it('holds the fixed strings', () => {
     expect(COPY.notConfigured).toBe('Approvals are not available in this deployment.');
@@ -163,6 +188,7 @@ function valueImports(source: string): string[] {
   const file = ts.createSourceFile('x.ts', source, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
   for (const node of file.statements) {
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && !node.isTypeOnly) found.push((node.moduleSpecifier as ts.StringLiteral).text);
     if (!ts.isImportDeclaration(node)) continue;
     const clause = node.importClause;
     const named = clause?.namedBindings;
@@ -182,5 +208,6 @@ describe('state.ts imports no value', () => {
   it('the checker bites: it finds a value import', () => {
     expect(valueImports("import { a } from 'x';\nimport type { B } from 'y';\nimport z from 'w';\nimport 'side';")).toEqual(['x', 'w', 'side']);
     expect(valueImports("import { type A } from 'x';")).toEqual([]);
+    expect(valueImports("export { a } from 'x';\nexport type { B } from 'y';")).toEqual(['x']);
   });
 });

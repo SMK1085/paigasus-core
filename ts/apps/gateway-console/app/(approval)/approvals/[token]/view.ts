@@ -17,9 +17,16 @@ const STATE_NAME: Readonly<Record<number, ApprovalStateName>> = {
   [ApprovalState.RESOLVED]: 'resolved',
 };
 
-/** A protobuf Timestamp as UTC RFC 3339 with whole seconds. */
+// Years 0000 to 9999: the range in which toISOString writes four digits.
+const MIN_MS = -62_135_596_800_000;
+const MAX_MS = 253_402_300_799_000;
+
+/** A protobuf Timestamp as UTC RFC 3339 with whole seconds, or null when it is unset or out of range. */
 function rfc3339(value: { readonly seconds: bigint } | undefined): string | null {
-  return value === undefined ? null : `${new Date(Number(value.seconds) * 1000).toISOString().slice(0, 19)}Z`;
+  if (value === undefined) return null;
+  const ms = Number(value.seconds) * 1000;
+  if (!Number.isFinite(ms) || ms < MIN_MS || ms > MAX_MS) return null;
+  return `${new Date(ms).toISOString().slice(0, 19)}Z`;
 }
 
 export function toApprovalView(approval: Approval): ApprovalView {
