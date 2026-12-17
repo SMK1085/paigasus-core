@@ -3,6 +3,8 @@
 //! The two ports of the upstream connector (spec §8.3): the name resolver and the address policy.
 //! A test injects both; there is no config switch.
 
+#[cfg(feature = "test-harness")]
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
@@ -22,6 +24,14 @@ pub trait Resolver: Send + Sync {
     fn honours_answer_port(&self) -> bool {
         false
     }
+
+    /// True only for a name that a test resolver maps. The connector then skips the address
+    /// policy for the answers of that name. The default `false`: every answer goes through the
+    /// policy. A production resolver must not return `true`.
+    fn skips_address_policy(&self, host: &str) -> bool {
+        let _ = host;
+        false
+    }
 }
 
 /// The system resolver. It asks for the absolute name (`host.`), so the search domains of the pod
@@ -38,6 +48,56 @@ pub fn absolute_name(host: &str) -> String {
 impl Resolver for SystemResolver {
     async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         Ok(tokio::net::lookup_host((absolute_name(host).as_str(), port)).await?.collect())
+    }
+}
+
+/// The test resolver (SMA-925, decision D4). It maps a fixed list of names to one address each.
+/// A name not in the list does not resolve (NXDOMAIN, no fallback to the system resolver). The
+/// connector skips the address policy for a mapped name, so a test can reach a loopback server.
+#[cfg(feature = "test-harness")]
+#[derive(Debug, Clone, Default)]
+pub struct TestResolver {
+    map: HashMap<String, SocketAddr>,
+}
+
+#[cfg(feature = "test-harness")]
+impl TestResolver {
+    /// The environment variable that holds the map.
+    pub const ENV: &'static str = "EGRESS_PROXY_TEST_RESOLVE";
+
+    /// Reads `host=ip:port,host=ip:port`. It fails on a bad entry or a repeated host.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let mut map = HashMap::new();
+        for entry in spec.split(',') {
+            let (host, addr) = entry.split_once('=').ok_or_else(|| format!("the entry {entry:?} is not host=ip:port"))?;
+            if host.is_empty() {
+                return Err(format!("the entry {entry:?} has no host"));
+            }
+            let addr: SocketAddr = addr.parse().map_err(|_| format!("the address of {host:?} is not ip:port"))?;
+            if map.insert(host.to_owned(), addr).is_some() {
+                return Err(format!("the host {host:?} is mapped twice"));
+            }
+        }
+        Ok(TestResolver { map })
+    }
+}
+
+#[cfg(feature = "test-harness")]
+#[async_trait]
+impl Resolver for TestResolver {
+    async fn resolve(&self, host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+        match self.map.get(host.strip_suffix('.').unwrap_or(host)) {
+            Some(addr) => Ok(vec![*addr]),
+            None => Err(io::Error::new(io::ErrorKind::NotFound, "the name is not mapped")),
+        }
+    }
+
+    fn honours_answer_port(&self) -> bool {
+        true
+    }
+
+    fn skips_address_policy(&self, host: &str) -> bool {
+        self.map.contains_key(host.strip_suffix('.').unwrap_or(host))
     }
 }
 
@@ -70,6 +130,53 @@ mod tests {
 
     fn net(s: &str) -> IpNet {
         s.parse().unwrap()
+    }
+
+    #[cfg(feature = "test-harness")]
+    mod harness {
+        use super::*;
+
+        #[test]
+        fn parse_reads_the_map() {
+            let r = TestResolver::parse("api.test=127.0.0.1:8443,b.test=[::1]:9").unwrap();
+            assert_eq!(r.map.len(), 2);
+            assert_eq!(r.map["api.test"], "127.0.0.1:8443".parse().unwrap());
+            assert_eq!(r.map["b.test"], "[::1]:9".parse().unwrap());
+            assert!(r.honours_answer_port());
+        }
+
+        #[test]
+        fn parse_refuses_a_bad_entry_and_a_repeat() {
+            for bad in [
+                "",
+                "api.test",
+                "api.test=",
+                "api.test=127.0.0.1",
+                "=127.0.0.1:1",
+                "api.test=nope:1",
+                "a=127.0.0.1:1,a=127.0.0.1:2",
+                "a=127.0.0.1:1,",
+            ] {
+                assert!(TestResolver::parse(bad).is_err(), "{bad:?} must be refused");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_unmapped_name_is_nxdomain() {
+            let r = TestResolver::parse("api.test=127.0.0.1:8443").unwrap();
+            assert_eq!(r.resolve("api.test", 443).await.unwrap(), vec!["127.0.0.1:8443".parse::<SocketAddr>().unwrap()]);
+            assert_eq!(r.resolve("api.test.", 443).await.unwrap().len(), 1, "the absolute form maps too");
+            let err = r.resolve("example.com", 443).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            assert!(r.resolve("localhost", 443).await.is_err(), "no fallback to the system resolver");
+        }
+
+        #[test]
+        fn a_mapped_name_skips_the_policy_and_another_does_not() {
+            let r = TestResolver::parse("api.test=127.0.0.1:8443").unwrap();
+            assert!(r.skips_address_policy("api.test"));
+            assert!(!r.skips_address_policy("other.test"));
+        }
     }
 
     #[test]
