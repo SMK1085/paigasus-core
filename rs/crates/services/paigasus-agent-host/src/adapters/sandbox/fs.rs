@@ -189,6 +189,9 @@ pub struct WipeReport {
     pub removed: Vec<String>,
     /// The names of every other entry. The wipe did not touch them.
     pub kept: Vec<String>,
+    /// The names of the run directories that the wipe could not remove. Each one has a
+    /// `warn` log line. A stale directory does not stop the boot.
+    pub failed: Vec<String>,
 }
 
 /// The reasons why `prepare_workspace_root` fails.
@@ -232,14 +235,24 @@ pub fn prepare_workspace_root(workspace_dir: &Path) -> Result<(WorkspaceRootLock
         // `DirEntry::file_type` does not follow a symlink.
         let is_run_dir = entry.file_type()?.is_dir() && name.to_str().is_some_and(|n| Uuid::parse_str(n).is_ok());
         if is_run_dir {
-            remove_tree(&entry.path())?;
-            report.removed.push(name_text);
+            match remove_tree(&entry.path()) {
+                Ok(()) => report.removed.push(name_text),
+                Err(error) => {
+                    tracing::warn!(
+                        run_dir = %name_text,
+                        %error,
+                        "the startup wipe could not remove a stale run directory"
+                    );
+                    report.failed.push(name_text);
+                }
+            }
         } else {
             report.kept.push(name_text);
         }
     }
     report.removed.sort();
     report.kept.sort();
+    report.failed.sort();
     Ok((WorkspaceRootLock { _lock: lock }, report))
 }
 
@@ -402,6 +415,33 @@ mod tests {
         let mut kept = vec!["not-a-uuid".to_string(), id2.to_string()];
         kept.sort();
         assert_eq!(report.kept, kept);
+    }
+
+    /// A subtree with the user-immutable flag cannot be unlinked, even by its owner.
+    /// `chflags` needs no privilege on macOS. Linux has no such flag without root.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn prepare_goes_on_when_one_stale_directory_cannot_be_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir(&ws).unwrap();
+        let bad = Uuid::new_v4().to_string();
+        let good = Uuid::new_v4().to_string();
+        std::fs::create_dir_all(ws.join(&bad).join("sub")).unwrap();
+        std::fs::write(ws.join(&bad).join("sub/f"), b"x").unwrap();
+        std::fs::create_dir(ws.join(&good)).unwrap();
+        let flag = |arg: &str| {
+            let status = std::process::Command::new("chflags").arg(arg).arg(ws.join(&bad).join("sub/f")).status().unwrap();
+            assert!(status.success());
+        };
+        flag("uchg");
+        let result = prepare_workspace_root(&ws);
+        flag("nouchg");
+        let (_lock, report) = result.unwrap();
+        assert_eq!(report.failed, vec![bad.clone()]);
+        assert_eq!(report.removed, vec![good.clone()]);
+        assert!(ws.join(&bad).exists());
+        assert!(!ws.join(&good).exists());
     }
 
     #[test]
