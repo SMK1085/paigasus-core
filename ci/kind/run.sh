@@ -695,8 +695,8 @@ specs() {  # $1 = a | b | journeys
   total="$(sed -n 's/^Total: \([0-9][0-9]*\) test.*/\1/p' "$list_out")"
   [ -n "$total" ] && [ "$total" -gt 0 ] \
     || die_infra "playwright --list found zero tests for $project; see $list_out"
-  if [ "$which" = journeys ] && [ "$total" != 2 ]; then
-    die_infra "journeys must hold exactly 2 tests (SMA-514 AC 3); --list found $total; see $list_out"
+  if [ "$which" = journeys ] && [ "$total" != 3 ]; then
+    die_infra "journeys must hold exactly 3 tests (SMA-514 AC 3, SMA-954); --list found $total; see $list_out"
   fi
   # A report from an earlier run must not read as this run's (the settle_gateway_404 rule).
   rm -f "$report" || die_infra "cannot remove $report"

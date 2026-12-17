@@ -1,5 +1,14 @@
 {
-  "config": { "projects": [{ "id": "journeys", "name": "journeys", "testDir": "journeys", "retries": 0 }] },
+  "config": {
+    "projects": [
+      {
+        "id": "journeys",
+        "name": "journeys",
+        "testDir": "journeys",
+        "retries": 0
+      }
+    ]
+  },
   "suites": [
     {
       "title": "journeys/auth-roundtrip.spec.ts",
@@ -18,7 +27,12 @@
           "tests": [
             {
               "timeout": 120000,
-              "annotations": [{ "type": "note", "description": "SMA-514 scenario 1: logout hops across both zones" }],
+              "annotations": [
+                {
+                  "type": "note",
+                  "description": "SMA-514 scenario 1: logout hops across both zones"
+                }
+              ],
               "expectedStatus": "passed",
               "projectId": "journeys",
               "projectName": "journeys",
@@ -36,13 +50,34 @@
                   "annotations": [],
                   "attachments": [],
                   "steps": [
-                    { "title": "cold visit: /iam/orgs goes through /iam/auth/login to the IdP form", "duration": 1000 },
-                    { "title": "login: the callback returns to /iam/orgs with a session", "duration": 1000 },
-                    { "title": "control: the sid replays in both zones", "duration": 1000 },
-                    { "title": "control: the IdP session answers prompt=none with a code", "duration": 1000 },
-                    { "title": "logout: the shell form ends at the IdP and returns to /iam/ with no session cookie", "duration": 1000 },
-                    { "title": "the old sid is refused by both zones", "duration": 1000 },
-                    { "title": "the IdP session is dead: prompt=none returns login_required", "duration": 1000 }
+                    {
+                      "title": "cold visit: /iam/orgs goes through /iam/auth/login to the IdP form",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "login: the callback returns to /iam/orgs with a session",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "control: the sid replays in both zones",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "control: the IdP session answers prompt=none with a code",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "logout: the shell form ends at the IdP and returns to /iam/ with no session cookie",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "the old sid is refused by both zones",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "the IdP session is dead: prompt=none returns login_required",
+                      "duration": 1000
+                    }
                   ]
                 }
               ],
@@ -87,13 +122,98 @@
                   "annotations": [],
                   "attachments": [],
                   "steps": [
-                    { "title": "record every request of the context", "duration": 1 },
-                    { "title": "log in at /iam/orgs", "duration": 1000 },
-                    { "title": "wait until the Gateway nav entry is a link", "duration": 1000 },
-                    { "title": "RSC check after hydration, before any click", "duration": 1000 },
-                    { "title": "IAM to gateway: a hard navigation with the same session", "duration": 1000 },
-                    { "title": "gateway to IAM: a hard navigation with the same session", "duration": 1000 },
-                    { "title": "no RSC request leaves its zone", "duration": 1 }
+                    {
+                      "title": "record every request of the context",
+                      "duration": 1
+                    },
+                    {
+                      "title": "log in at /iam/orgs",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "wait until the Gateway nav entry is a link",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "RSC check after hydration, before any click",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "IAM to gateway: a hard navigation with the same session",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "gateway to IAM: a hard navigation with the same session",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "no RSC request leaves its zone",
+                      "duration": 1
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "journeys/agent-marker.spec.ts",
+      "file": "journeys/agent-marker.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "J3: a request with the agent marker is refused by both consoles through the ingress (SMA-954)",
+          "ok": true,
+          "tags": [],
+          "id": "j3",
+          "file": "journeys/agent-marker.spec.ts",
+          "line": 60,
+          "column": 5,
+          "tests": [
+            {
+              "timeout": 120000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "journeys",
+              "projectName": "journeys",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 30000,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-09-24T12:01:00.000Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "steps": [
+                    {
+                      "title": "log in at /iam/orgs",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked /gateway/auth/login is 403 with an empty body and no-store",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "the same login without the marker is the login redirect",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked approval page with a session is 403",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked IAM console page with a session is 403",
+                      "duration": 1000
+                    }
                   ]
                 }
               ],
@@ -105,5 +225,12 @@
     }
   ],
   "errors": [],
-  "stats": { "startTime": "2026-09-24T12:00:00.000Z", "duration": 60000, "expected": 2, "unexpected": 0, "flaky": 0, "skipped": 0 }
+  "stats": {
+    "startTime": "2026-09-24T12:00:00.000Z",
+    "duration": 60000,
+    "expected": 3,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0
+  }
 }
