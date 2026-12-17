@@ -318,9 +318,20 @@ struct WireClaims {
     events: Option<serde_json::Value>,
     cnf: Option<serde_json::Value>,
     // SMA-954: untyped like `typ`, so a wrong-typed value never makes a token `Malformed`.
+    // A JSON `null` member is PRESENT here (`Some(Value::Null)`), unlike `typ` and `cnf`: a null
+    // `azp` is invalid with no fallback, and a null `act` is still a delegation (spec 6.2).
+    #[serde(default, deserialize_with = "keep_member")]
     azp: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "keep_member")]
     client_id: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "keep_member")]
     act: Option<serde_json::Value>,
+}
+
+/// Reads a member that is present as `Some`, a JSON `null` included. An absent member stays `None`
+/// through `#[serde(default)]`.
+fn keep_member<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// The verified payload for an issuer with configured marker claims (SMA-703 D3): every top-level
@@ -472,14 +483,11 @@ fn authorized_party(claims: &WireClaims, rules: &ClaimRules) -> Option<String> {
     if !typed && !rules.needs_strict_decode() {
         return None;
     }
-    if claims.act.as_ref().is_some_and(|act| !act.is_null()) {
+    if claims.act.is_some() {
         return None;
     }
-    // A JSON `null` member counts as absent, as for `cnf`.
-    fn present(value: &Option<serde_json::Value>) -> Option<&serde_json::Value> {
-        value.as_ref().filter(|v| !v.is_null())
-    }
-    match (present(&claims.azp), present(&claims.client_id)) {
+    // A member that is present counts, a JSON `null` included: `valid_client` refuses it.
+    match (claims.azp.as_ref(), claims.client_id.as_ref()) {
         (Some(azp), None) => valid_client(azp).map(str::to_owned),
         (None, Some(client)) => valid_client(client).map(str::to_owned),
         (Some(azp), Some(client)) => match (valid_client(azp), valid_client(client)) {
@@ -2314,6 +2322,35 @@ mod tests {
     #[tokio::test]
     async fn a_delegated_token_gives_none() {
         assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "act": { "sub": "x" } })).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_null_azp_gives_none_with_no_fallback() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": null, "client_id": "paigasus-console" })).await, None);
+        // The strict decode path gives the same answer.
+        let strict = authenticate_raw(&["at_hash"], r#""typ":"Bearer","azp":null,"client_id":"paigasus-console""#).await.unwrap();
+        assert_eq!(strict.authorized_party, None);
+    }
+
+    #[tokio::test]
+    async fn a_null_act_gives_none() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "act": null })).await, None);
+        let strict = authenticate_raw(&["at_hash"], r#""typ":"Bearer","azp":"paigasus-console","act":null"#).await.unwrap();
+        assert_eq!(strict.authorized_party, None);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_client_id_alone_gives_none() {
+        for client_id in [serde_json::json!(7), serde_json::json!(""), serde_json::json!(null)] {
+            assert_eq!(party(serde_json::json!({ "typ": "Bearer", "client_id": client_id })).await, None, "client_id {client_id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lower_case_dpop_typ_counts_as_proof() {
+        let claims = claims_with(serde_json::json!({ "typ": "dpop", "cnf": { "jkt": JKT }, "azp": "paigasus-console" }));
+        let validated = authenticate_json_as(&claims, TokenScheme::Dpop).await.unwrap();
+        assert_eq!(validated.authorized_party.as_deref(), Some("paigasus-console"));
     }
 
     #[tokio::test]
