@@ -350,6 +350,7 @@ mod tests {
             locale: None,
             zoneinfo: None,
             key_binding: Some(Jkt::new(jkt)),
+            authorized_party: None,
         }
     }
 

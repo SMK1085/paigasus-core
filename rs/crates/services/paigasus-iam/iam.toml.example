@@ -83,6 +83,12 @@
 # with the value null. This check fails closed: if the IdP stops putting the claim into its access
 # token, IAM refuses every token of the issuer. A name must not be in both lists.
 #
+# The authorized party (SMA-954): IAM returns the OAuth client of a proved access token in
+# IntrospectResponse.authorized_party. A token is proved when its `typ` is Bearer or DPoP, or when
+# the issuer has a marker or required claim list. A token with an `act` claim gives an empty value.
+# IAM reads `azp`, then `client_id`. It never reads `aud`. Supported: Keycloak, and Zitadel with a
+# defence list. Any other IdP gives an empty field, and the agent host then refuses every approval.
+#
 # jit_provisioning = false closes the user set of this issuer. IAM creates an identity only by
 # just-in-time provisioning. No API links an issuer and a subject to a user. With false, only
 # the identities that IAM created while the flag was true can sign in. You cannot add a new user

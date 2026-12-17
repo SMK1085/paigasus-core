@@ -276,6 +276,12 @@ list into the one issuer entry of `IAM_AUTHN__ISSUERS` in `templates/backend-dep
 `M8 reuse-values-nil-guard`. A sixth row counter checks them. `tests/refusals.sh` holds one row for each refusal and one valid render. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
+**The authorized party (SMA-954).** IAM returns the OAuth client of a proved access token in
+`IntrospectResponse.authorized_party`. A token is proved when its `typ` is `Bearer` or `DPoP`, or
+when the issuer has a marker or required claim list. A token with an `act` claim gives an empty
+value. IAM reads `azp`, then `client_id`, and never `aud`. Keycloak works. Zitadel works with a
+defence list. Any other IdP gives an empty field, and the agent host then refuses every approval.
+
 ## The required access-token claims (`oidc.accessTokenRequiredClaims`)
 
 IAM can refuse a token that does not carry a claim which the IdP puts into every access token

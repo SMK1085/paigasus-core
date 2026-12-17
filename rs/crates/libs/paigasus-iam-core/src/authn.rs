@@ -99,6 +99,9 @@ pub struct ValidatedClaims {
     /// The `cnf.jkt` of the token. `Some` only on the `Dpop` scheme (SMA-700 § 4.3); always
     /// `None` on the `Bearer` scheme, which refuses a bound token.
     pub key_binding: Option<Jkt>,
+    /// The OAuth client (authorized party) of a proved access token (SMA-954), or `None` when the
+    /// token does not prove one. The validator computes it; the value is not a secret.
+    pub authorized_party: Option<String>,
 }
 
 /// The credential that authenticated a request: either a validated OIDC token (M2) or an
@@ -113,6 +116,8 @@ pub enum Credential {
         issuer: Issuer,
         subject: String,
         expires_at: DateTime<Utc>,
+        /// The OAuth client of the token (SMA-954). `None` when the token does not prove one.
+        authorized_party: Option<String>,
     },
     ApiKey {
         key_id: ApiKeyId,
@@ -361,6 +366,7 @@ mod tests {
                 issuer: issuer.clone(),
                 subject: "sub-1".to_string(),
                 expires_at,
+                authorized_party: None,
             },
         };
         assert_eq!(p.issuer(), Some(&issuer));

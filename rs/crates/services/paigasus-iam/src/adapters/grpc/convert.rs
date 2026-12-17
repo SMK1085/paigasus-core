@@ -454,11 +454,16 @@ pub fn to_introspect_response(ctx: &PrincipalContext) -> IntrospectResponse {
     // Token introspection only ever validates a JWT (`AuthenticateToken::introspect` always
     // resolves via the OIDC authenticator), so `ApiKey` is unreachable here — Task 19 adds a
     // dedicated api-key introspection path rather than extending this one.
-    let (issuer, subject, expires_at) = match &ctx.principal.credential {
-        Credential::Oidc { issuer, subject, expires_at } => (issuer.as_str().to_string(), subject.clone(), *expires_at),
+    let (issuer, subject, expires_at, authorized_party) = match &ctx.principal.credential {
+        Credential::Oidc {
+            issuer,
+            subject,
+            expires_at,
+            authorized_party,
+        } => (issuer.as_str().to_string(), subject.clone(), *expires_at, authorized_party.clone().unwrap_or_default()),
         Credential::ApiKey { .. } => {
             debug_assert!(false, "token introspection resolved an ApiKey credential; only Oidc is reachable here");
-            (String::new(), String::new(), Utc::now())
+            (String::new(), String::new(), Utc::now(), String::new())
         }
     };
     IntrospectResponse {
@@ -468,7 +473,7 @@ pub fn to_introspect_response(ctx: &PrincipalContext) -> IntrospectResponse {
         subject,
         expires_at: Some(ts(expires_at)),
         memberships: ctx.memberships.iter().map(to_proto_membership).collect(),
-        authorized_party: String::new(),
+        authorized_party,
         role_grants: ctx.role_grants.iter().map(to_proto_role_grant_ref).collect(),
     }
 }
@@ -1734,11 +1739,23 @@ mod tests {
                     issuer: Issuer::parse("https://idp.example.com").unwrap(),
                     subject: "subject-51".to_string(),
                     expires_at,
+                    authorized_party: None,
                 },
             },
             memberships: Vec::new(),
             role_grants: Vec::new(),
         }
+    }
+
+    #[test]
+    fn to_introspect_response_carries_the_authorized_party() {
+        let mut ctx = oidc_context(Utc::now());
+        if let Credential::Oidc { authorized_party, .. } = &mut ctx.principal.credential {
+            *authorized_party = Some("paigasus-console".to_string());
+        }
+        assert_eq!(to_introspect_response(&ctx).authorized_party, "paigasus-console");
+        let none = oidc_context(Utc::now());
+        assert_eq!(to_introspect_response(&none).authorized_party, "");
     }
 
     #[test]
