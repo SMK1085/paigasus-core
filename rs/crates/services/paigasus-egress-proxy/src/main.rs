@@ -25,7 +25,7 @@ use paigasus_egress_proxy::http::router;
 use paigasus_egress_proxy::keys::load_keyring;
 use paigasus_egress_proxy::metrics::prime_all;
 use paigasus_egress_proxy::migrations::wait_for_migrations;
-use paigasus_egress_proxy::net::{IanaAddressPolicy, SystemResolver};
+use paigasus_egress_proxy::net::{IanaAddressPolicy, Resolver, SystemResolver};
 use paigasus_egress_proxy::oauth::refresh::RefreshService;
 use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::recheck::{RECHECK_INTERVAL, supervise_recheck};
@@ -77,6 +77,33 @@ fn healthcheck(path: &str) -> std::process::ExitCode {
     }
 }
 
+/// The name resolver. With the `test-harness` feature (SMA-925, D4) a set `EGRESS_PROXY_TEST_RESOLVE`
+/// selects the test resolver. Without the feature this code path does not exist.
+#[cfg(feature = "test-harness")]
+fn build_resolver() -> anyhow::Result<Arc<dyn Resolver>> {
+    let spec = std::env::var(paigasus_egress_proxy::net::TestResolver::ENV).ok();
+    resolver_from(spec.as_deref())
+}
+
+#[cfg(feature = "test-harness")]
+fn resolver_from(spec: Option<&str>) -> anyhow::Result<Arc<dyn Resolver>> {
+    use paigasus_egress_proxy::net::TestResolver;
+    match spec {
+        Some(spec) => {
+            let resolver = TestResolver::parse(spec).map_err(|e| anyhow::anyhow!("{}: {e}", TestResolver::ENV))?;
+            tracing::warn!("the test resolver is active: the address policy is skipped for its names");
+            Ok(Arc::new(resolver))
+        }
+        None => Ok(Arc::new(SystemResolver)),
+    }
+}
+
+#[cfg(not(feature = "test-harness"))]
+#[allow(clippy::unnecessary_wraps)]
+fn build_resolver() -> anyhow::Result<Arc<dyn Resolver>> {
+    Ok(Arc::new(SystemResolver))
+}
+
 #[tokio::main]
 async fn serve() -> anyhow::Result<()> {
     let config = Config::load()?;
@@ -124,7 +151,7 @@ async fn serve() -> anyhow::Result<()> {
     let limits = Arc::new(config.limits());
     // One flag for the registry and the proxy (ruling F11).
     let suspended = Arc::new(AtomicBool::new(false));
-    let resolver = Arc::new(SystemResolver);
+    let resolver = build_resolver()?;
     let addresses = Arc::new(IanaAddressPolicy { deny: limits.deny_cidrs.clone() });
     let refresh = RefreshService::new(db.clone(), Arc::clone(&ring), Arc::clone(&limits), resolver.clone(), addresses.clone());
     let proxy = Arc::new(ProxyDeps {
@@ -201,5 +228,27 @@ async fn wait_for_signal() {
     tokio::select! {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+#[cfg(all(test, feature = "test-harness"))]
+mod harness_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_set_map_selects_the_test_resolver() {
+        let r = resolver_from(Some("api.test=127.0.0.1:8443")).unwrap();
+        assert!(r.skips_address_policy("api.test"));
+        assert!(r.honours_answer_port());
+        assert_eq!(r.resolve("api.test", 443).await.unwrap().len(), 1);
+        assert!(r.resolve("localhost", 443).await.is_err(), "an unmapped name is NXDOMAIN");
+    }
+
+    #[test]
+    fn a_bad_map_is_an_error_and_no_map_selects_the_system_resolver() {
+        assert!(resolver_from(Some("api.test")).is_err());
+        let r = resolver_from(None).unwrap();
+        assert!(!r.skips_address_policy("api.test"));
+        assert!(!r.honours_answer_port());
     }
 }

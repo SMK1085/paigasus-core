@@ -23,9 +23,16 @@ fn the_image_build_files_never_enable_the_test_harness() {
 #[test]
 fn the_release_image_builds_the_binary_without_features() {
     let dockerfile = repo_file("rs/Dockerfile");
-    let build = dockerfile.lines().find(|l| l.contains("cargo auditable build --release --locked -p")).expect("the image build line");
-    assert!(!build.contains("--features") && !build.contains("--all-features"), "the image build line must pass no feature: {build}");
+    // Join the `\` continuation lines, so a flag on a later line is seen.
+    let joined = dockerfile.replace("\\\n", " ");
+    let build = joined.lines().find(|l| l.contains("cargo auditable build --release --locked -p")).expect("the image build command");
+    for flag in ["--features", "--all-features", "-F "] {
+        assert!(!build.contains(flag), "the image build command must pass no {flag}: {build}");
+    }
     assert!(!dockerfile.contains("--all-features"), "the Dockerfile must not build with all features");
+    for file in ["ci/images/run.sh", ".github/workflows/images.yml"] {
+        assert!(!repo_file(file).contains("--all-features"), "{file} must not build with all features");
+    }
 }
 
 #[test]

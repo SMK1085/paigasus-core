@@ -405,7 +405,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_system_resolver_still_meets_the_policy_for_loopback() {
-        // `localhost` resolves to loopback; with no skip the policy refuses every answer.
-        assert_eq!(dial(connector(Arc::new(SystemResolver)), "localhost").await, ConnectError::AddressDenied);
+        // A resolver that never skips and answers with loopback: the policy refuses the answer.
+        struct Loopback;
+        #[async_trait]
+        impl Resolver for Loopback {
+            async fn resolve(&self, _host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+                Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+            }
+        }
+        assert_eq!(dial(connector(Arc::new(Loopback)), "api.test").await, ConnectError::AddressDenied);
     }
 }
