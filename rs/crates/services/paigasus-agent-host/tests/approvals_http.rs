@@ -405,3 +405,46 @@ async fn a_client_refusal_is_counted() {
     });
     assert_eq!(value, Some(&DebugValue::Counter(2)));
 }
+
+/// One request with extra headers, as a request through the egress sidecar has.
+async fn send_with(app: &Router, method: Method, path: &str, bearer: &str, headers: &[(&str, &str)]) -> StatusCode {
+    let mut req = Request::builder().method(method).uri(path).header(AUTHORIZATION, format!("Bearer {bearer}"));
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    app.clone().oneshot(req.body(Body::from(APPROVE)).unwrap()).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn a_marked_request_is_refused_before_iam() {
+    let f = fixture().await;
+    let token = token_of(KEY, &f.store.row(open_row(1).id));
+    let calls = f.fake.introspections();
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+    let recorder = DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let name = paigasus_egress_core::AGENT_EGRESS_HEADER;
+    let variants: [Vec<(&str, &str)>; 4] = [vec![(name, "1")], vec![(name, "")], vec![(name, "0")], vec![(name, "1"), (name, "1")]];
+    let mut refused = 0_u64;
+    for headers in &variants {
+        for method in [Method::GET, Method::POST] {
+            let status = send_with(&f.app, method, &path(&token), OWNER_TOKEN, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+            refused += 1;
+        }
+    }
+    assert_eq!(f.fake.introspections(), calls, "a marked request makes no IAM call");
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
+    let text = logs.text();
+    assert!(text.contains("agent_marker"), "{text}");
+    let series = recorder.snapshotter().snapshot().into_vec();
+    let value = series.iter().find_map(|(key, _, _, value)| {
+        let labels: Vec<(&str, &str)> = key.key().labels().map(|l| (l.key(), l.value())).collect();
+        (key.key().name() == "agent_host_approval_refusals_total" && labels == [("reason", "agent_marker")]).then_some(value)
+    });
+    assert_eq!(value, Some(&DebugValue::Counter(refused)));
+    // The same request without the header is not refused for the marker.
+    let status = send_with(&f.app, Method::GET, &path(&token), OWNER_TOKEN, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+}

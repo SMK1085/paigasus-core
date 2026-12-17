@@ -50,17 +50,20 @@ impl ReplyResult {
 pub enum RefusalReason {
     /// The token was not issued to an approver client.
     Client,
+    /// The request carried the agent marker: it came through the egress sidecar.
+    AgentMarker,
 }
 
 impl RefusalReason {
     /// Every reason. The boot priming sets each one to 0.
-    pub const ALL: [Self; 1] = [Self::Client];
+    pub const ALL: [Self; 2] = [Self::Client, Self::AgentMarker];
 
     /// The value of the `reason` label.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Client => "client",
+            Self::AgentMarker => "agent_marker",
         }
     }
 }
@@ -163,6 +166,7 @@ mod tests {
             series.push((names::AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL, vec![("outcome", outcome)]));
         }
         series.push((names::AGENT_HOST_APPROVAL_REFUSALS_TOTAL, vec![("reason", "client")]));
+        series.push((names::AGENT_HOST_APPROVAL_REFUSALS_TOTAL, vec![("reason", "agent_marker")]));
         for kind in ["message", "approval_request"] {
             series.push((names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, vec![("kind", kind)]));
         }

@@ -397,19 +397,19 @@ async fn the_replies_are_counted_by_result_and_the_wait_is_recorded() {
     let _metrics = metrics::set_default_local_recorder(&recorder);
 
     // not_found: a token that names no row. forbidden: another user.
-    assert_eq!(desk.decide(Some(OWNER_TOKEN), "v1.garbage", Some(Decision::Approve)).await.unwrap_err(), ReplyError::NotFound);
-    assert_eq!(desk.decide(Some(OTHER_USER_TOKEN), &t1, Some(Decision::Approve)).await.unwrap_err(), ReplyError::Forbidden);
+    assert_eq!(desk.decide(Some(OWNER_TOKEN), "v1.garbage", Some(Decision::Approve), false).await.unwrap_err(), ReplyError::NotFound);
+    assert_eq!(desk.decide(Some(OTHER_USER_TOKEN), &t1, Some(Decision::Approve), false).await.unwrap_err(), ReplyError::Forbidden);
     // recorded, then repeated (the same decision), then closed (another decision).
-    desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Approve)).await.expect("recorded");
-    desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Approve)).await.expect("repeated");
-    assert_eq!(desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Deny)).await.unwrap_err(), ReplyError::Closed);
+    desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Approve), false).await.expect("recorded");
+    desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Approve), false).await.expect("repeated");
+    assert_eq!(desk.decide(Some(OWNER_TOKEN), &t1, Some(Decision::Deny), false).await.unwrap_err(), ReplyError::Closed);
     // expired: the row is in the state `expired`.
     s.db.execute_unprepared("UPDATE pending_tool_call SET state = 'expired' WHERE deferral_id = 'd2'")
         .await
         .expect("expire");
-    assert_eq!(desk.decide(Some(OWNER_TOKEN), &t2, Some(Decision::Approve)).await.unwrap_err(), ReplyError::Expired);
+    assert_eq!(desk.decide(Some(OWNER_TOKEN), &t2, Some(Decision::Approve), false).await.unwrap_err(), ReplyError::Expired);
     // A refusal that no result names is not counted: no credential.
-    assert_eq!(desk.decide(None, &t2, Some(Decision::Approve)).await.unwrap_err(), ReplyError::Unauthenticated);
+    assert_eq!(desk.decide(None, &t2, Some(Decision::Approve), false).await.unwrap_err(), ReplyError::Unauthenticated);
 
     let samples = snapshot(&recorder);
     for result in ReplyResult::ALL {
@@ -446,7 +446,7 @@ async fn no_log_line_holds_the_prompt_or_display_args() {
         .expect("prompt");
     let (_fake, iam, _task) = fake_iam().await;
     let desk = desk(&s.db, iam);
-    desk.decide(Some(OWNER_TOKEN), &token, Some(Decision::Approve)).await.expect("recorded");
+    desk.decide(Some(OWNER_TOKEN), &token, Some(Decision::Approve), false).await.expect("recorded");
     let claim = s.resume_claim().await;
     let mut record = s.resume_record(&claim, PendingToolCallState::Decided, PendingToolCallState::Open).await;
     // The resume defers a new call `d3`, so the archive below has a live row to abandon.

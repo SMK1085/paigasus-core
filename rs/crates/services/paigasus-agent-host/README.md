@@ -1675,6 +1675,14 @@ A refusal writes one `warn` line (at most one each minute), `approval refused: t
 from an approver client`, with the principal, the issuer and the client id (or `none`). The
 counter `agent_host_approval_refusals_total{reason="client"}` counts each refusal.
 
+Step 0 runs before all of this. A request that carries the header `paigasus-agent-egress` came
+through the egress sidecar, so an agent drove it. The host refuses it with the same 403 (gRPC
+`PERMISSION_DENIED`) before any IAM call. Any value counts, the empty value too, and a repeated
+header counts. A refusal increments `agent_host_approval_refusals_total{reason="agent_marker"}` and
+writes the `warn` line `approval refused: the request came through the egress sidecar` (at most
+one each minute). After a deploy, check the public approval route: `curl -H 'paigasus-agent-egress: 1'`
+must answer 403, and the same request without the header must not answer 403 for the marker.
+
 The check is only as strong as these identity-provider settings:
 
 | # | Precondition | Checked by the product? |

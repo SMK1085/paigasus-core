@@ -140,9 +140,10 @@ impl ApprovalGrpcSlot {
 impl ApprovalService for ApprovalGrpcSlot {
     async fn get_approval(&self, request: Request<pb::GetApprovalRequest>) -> Result<Response<pb::GetApprovalResponse>, Status> {
         let bearer = bearer_of(&request);
+        let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
         let m = request.into_inner();
         self.serve("GetApproval", |desk| async move {
-            let view = desk.get(bearer.as_deref(), &m.token).await?;
+            let view = desk.get(bearer.as_deref(), &m.token, marked).await?;
             Ok(pb::GetApprovalResponse {
                 approval: Some(approval_message(&view)),
             })
@@ -152,9 +153,10 @@ impl ApprovalService for ApprovalGrpcSlot {
 
     async fn decide_approval(&self, request: Request<pb::DecideApprovalRequest>) -> Result<Response<pb::DecideApprovalResponse>, Status> {
         let bearer = bearer_of(&request);
+        let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
         let m = request.into_inner();
         self.serve("DecideApproval", |desk| async move {
-            let view = desk.decide(bearer.as_deref(), &m.token, decision_of(m.decision)).await?;
+            let view = desk.decide(bearer.as_deref(), &m.token, decision_of(m.decision), marked).await?;
             Ok(pb::DecideApprovalResponse {
                 approval: Some(approval_message(&view)),
             })

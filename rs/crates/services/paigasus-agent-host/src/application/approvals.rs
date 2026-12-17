@@ -275,12 +275,12 @@ impl ApprovalDesk {
         &self.iam
     }
 
-    /// Steps 1 to 4a, then the approval.
+    /// Steps 0 to 4a, then the approval. `marked` is true when the request carries the agent marker.
     ///
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
-    pub async fn get(&self, bearer: Option<&str>, token: &str) -> Result<ApprovalView, ReplyError> {
-        let auth = self.authorize(bearer, token).await?;
+    pub async fn get(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<ApprovalView, ReplyError> {
+        let auth = self.authorize(bearer, token, marked).await?;
         Ok(ApprovalView::of(&auth.stored.row, &auth.stored.agent_name))
     }
 
@@ -290,10 +290,10 @@ impl ApprovalDesk {
     ///
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
-    pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<ApprovalView, ReplyError> {
+    pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<ApprovalView, ReplyError> {
         // The replies counter holds the six answers of spec 6.15. A refusal that no result names
         // (no credential, IAM down, a bad body, a store fault) is not counted.
-        match self.decide_inner(bearer, token, decision).await {
+        match self.decide_inner(bearer, token, decision, marked).await {
             Ok((view, result)) => {
                 count_reply(result);
                 Ok(view)
@@ -315,8 +315,8 @@ impl ApprovalDesk {
     }
 
     /// Steps 1 to 6, with the result label of a reply that the store answered.
-    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<(ApprovalView, ReplyResult), ReplyError> {
-        let auth = self.authorize(bearer, token).await?;
+    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<(ApprovalView, ReplyResult), ReplyError> {
+        let auth = self.authorize(bearer, token, marked).await?;
         let decision = decision.ok_or(ReplyError::BadRequest)?;
         let id = auth.stored.row.id;
         let result = self.store.decide(id, decision, &auth.approver_prn).await.map_err(|e| {
@@ -360,8 +360,16 @@ impl ApprovalDesk {
         }
     }
 
-    /// Steps 1 to 4a.
-    async fn authorize(&self, bearer: Option<&str>, token: &str) -> Result<Authorized, ReplyError> {
+    /// Steps 0 to 4a.
+    async fn authorize(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<Authorized, ReplyError> {
+        // 0. A request through the egress sidecar is never an approval (SMA-954, §6.7).
+        if marked {
+            count_refusal(RefusalReason::AgentMarker);
+            if self.warnings.should_warn(RefusalReason::AgentMarker, Instant::now()) {
+                tracing::warn!(reason = "agent_marker", "approval refused: the request came through the egress sidecar");
+            }
+            return Err(ReplyError::Forbidden);
+        }
         // 1. The bearer credential, and IAM (1a).
         let bearer = bearer.ok_or(ReplyError::Unauthenticated)?;
         let caller = authenticate(self.iam.as_ref(), bearer).await.map_err(|e| match e {

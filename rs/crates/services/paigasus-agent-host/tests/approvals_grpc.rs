@@ -177,3 +177,23 @@ async fn before_the_install_the_service_is_unavailable() {
 fn without_approvals_the_service_is_not_mounted() {
     assert!(mount_approval_service(false, &ApprovalGrpcSlot::default()).is_none());
 }
+
+#[tokio::test]
+async fn a_marked_grpc_request_is_permission_denied() {
+    let mut f = serve(true).await;
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    let calls = f.fake.introspections();
+    for value in ["1", ""] {
+        let mut get = req(GetApprovalRequest { token: good.clone() }, Some(OWNER_TOKEN));
+        get.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from(value).unwrap());
+        let e = f.client.get_approval(get).await.unwrap_err();
+        assert_eq!(refusal(&e), (Code::PermissionDenied, "approval-forbidden".to_owned()), "{value:?}");
+        let mut decide = req(decide(&good, ApprovalDecisionKind::Approve), Some(OWNER_TOKEN));
+        decide.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from(value).unwrap());
+        let e = f.client.decide_approval(decide).await.unwrap_err();
+        assert_eq!(refusal(&e), (Code::PermissionDenied, "approval-forbidden".to_owned()), "{value:?}");
+    }
+    assert_eq!(f.fake.introspections(), calls, "a marked request makes no IAM call");
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
+}
