@@ -20,7 +20,8 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 - A request with the header `paigasus-agent-egress` is refused (403 / `PERMISSION_DENIED`) for
   `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies`,
-  `ManageToolPolicyFloor`, `ManageToolPolicySettings` and `ManageCredentials`. The deny audit
+  `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog` and
+  `ManageCredentials`. The deny audit
   names `agent_egress` (SMA-954).
 
 ## [0.6.0] - 2026-12-12

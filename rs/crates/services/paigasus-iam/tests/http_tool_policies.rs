@@ -13,13 +13,14 @@ use axum::http::StatusCode;
 use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::{AppState, router};
 use paigasus_iam::adapters::id::KernelIdGenerator;
+use paigasus_iam::adapters::persistence::entities::audit_log;
 use paigasus_iam::config::ToolPoliciesConfig;
 use paigasus_iam_core::tool_policy::{STARTER_TOOL_POLICY_SOURCE, base_schema_json, tenant_schema_json};
 use paigasus_iam_core::{IdGenerator, PrincipalId};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{GetCompiledToolPoliciesRequest, GetToolPolicySetRequest};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement};
 use serde_json::{Value, json};
 use support::{MockIdp, accepted_result, fake_compiler_script, rejected_result, send, send_bytes, send_marked, set_compiler_result};
 use tempfile::TempDir;
@@ -919,6 +920,44 @@ async fn marked_tool_policy_writes_are_forbidden() {
     forbidden(status, &body);
     let (status, put) = send(&env.app, "PUT", "/v1/tool-policy-floor", Some(floor_body), Some(&env.admin)).await;
     assert_eq!((status, put["set"]["version"].as_u64()), (StatusCode::OK, Some(1)), "{put}");
+}
+
+/// SMA-954 §6.9: a catalog write can change whether a tool call defers, so `PutTool` with the
+/// agent marker gets 403 and writes nothing, even for a `platform_admin`. The refusal lands in
+/// `audit_log` as a deny with the reason `agent_egress`. The unmarked write then succeeds.
+#[tokio::test]
+async fn a_marked_tool_catalog_write_is_forbidden() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    // The denial buffer drain, as `main.rs` runs it. Without it a buffered denial never lands.
+    let drain = env.state.take_denial_drain().expect("the drain is available once");
+    let sink = env.state.audit_sink();
+    tokio::spawn(async move { drain.run(sink, std::future::pending::<()>()).await });
+    let body = json!({"name": "search", "kind": "function", "expected_catalog_revision": 0});
+
+    let (status, out) = send_marked(&env.app, "POST", &env.tools(), Some(body.clone()), Some(&env.admin), "1").await;
+    assert_eq!((status, out["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{out}");
+    let (status, listed) = send(&env.app, "GET", &env.tools(), None, Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["catalog_revision"].as_u64(), Some(0), "a marked PutTool wrote the catalog: {listed}");
+
+    let mut denied = Vec::new();
+    for _ in 0..50 {
+        denied = audit_log::Entity::find()
+            .filter(audit_log::Column::Action.eq("ManageToolCatalog"))
+            .filter(audit_log::Column::Outcome.eq("denied"))
+            .all(&env.state.db)
+            .await
+            .unwrap();
+        if !denied.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(denied.len(), 1, "one persisted deny for the marked PutTool: {denied:?}");
+    assert!(denied[0].determining_policies.as_deref().unwrap_or_default().contains("agent_egress"), "{:?}", denied[0]);
+
+    let (status, put) = send(&env.app, "POST", &env.tools(), Some(body), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
 }
 
 /// A marked read stays open: `ReadToolPolicies` is not in the list.

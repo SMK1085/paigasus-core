@@ -358,8 +358,10 @@ a sandbox, `curl` to a console path and to `/v1/approvals/<x>` gives 403; an unm
 request from outside does not.
 
 Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
-starts (`deny_unknown_fields`). A rollback of the sidecar or of a console opens P3 again, with no
-signal. The README has a troubleshooting row: "every approval is 403 after
+starts (`deny_unknown_fields`). A rollback of a console removes the marker refusal at that console. A rollback of the
+sidecar stops the marking, so it reopens both the console path and the agent host path. A rollback
+of IAM removes the policy write refusal of section 6.9 and `authorized_party`; approvals then fail
+closed. No rollback gives a signal. The README has a troubleshooting row: "every approval is 403 after
 the upgrade" → check the IAM version, then the warn line's issuer and client id against
 `approver_clients`.
 
@@ -376,8 +378,10 @@ gets 401, with or without the marker. A marked request for an unknown organizati
 
 **IAM.** One shared site refuses a marked caller for these actions, on REST and gRPC:
 `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies` (tool policy sets and the
-agent policy sets, `PutAgentPolicySet`), `ManageToolPolicyFloor`, `ManageToolPolicySettings` and
-`ManageCredentials`. The list is a constant next to `Action` (for example
+agent policy sets, `PutAgentPolicySet`), `ManageToolPolicyFloor`, `ManageToolPolicySettings`,
+`ManageCredentials` and `ManageToolCatalog`. The last one was added in the final review. A catalog
+write (`PutTool`, `DeleteTool`, `ImportTools`) recompiles the live tenant set and can store a new
+live version, so it can change whether a tool call defers. The list is a constant next to `Action` (for example
 `Action::REFUSED_FOR_AGENT_EGRESS`) with a doc comment that says why. The bearer enforcement layer
 (`auth_middleware.rs` for REST, the gRPC interceptor for gRPC) reads the header and puts a
 `marked` flag in the request context; the authorization step refuses an action in the list when
@@ -484,6 +488,8 @@ required check. I6 is proved for Traefik 3.7 and the consoles only.
   and `RedriveDelivery`. None of them changes the approval policy or decides an approval, so
   none of them opens self-approval. A marked agent can still archive an agent or change a
   delivery. That is a disruption, not an approval. A follow-up sweep can add them to the list.
+  `ManageMcpServers` is also outside the list. It is not shown to change whether a tool call
+  defers. A marked agent can still change an MCP server registration.
 
 ## 10. Order of work
 

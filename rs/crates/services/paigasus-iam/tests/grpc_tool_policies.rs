@@ -1175,3 +1175,19 @@ async fn marked_tool_policy_writes_are_permission_denied() {
     };
     assert_eq!(version.version, 1, "a marked floor put must store no version");
 }
+
+/// SMA-954 §6.9: `PutTool` with the agent marker is `PERMISSION_DENIED` (reason `forbidden`) for a
+/// `platform_admin`, and writes nothing. The unmarked write with revision 0 then succeeds, which
+/// proves that the marked write did not move the catalog revision.
+#[tokio::test]
+async fn a_marked_put_tool_is_permission_denied() {
+    let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
+    let mut c = env.client();
+    let status = c.put_tool(marked(authed(put_tool(&env.org_prn, "search", 0), &env.admin), "")).await.unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let saved = c.put_tool(authed(put_tool(&env.org_prn, "search", 0), &env.admin)).await.expect("the unmarked PutTool").into_inner();
+    let Some(put_tool_response::Result::Accepted(accepted)) = saved.result else {
+        panic!("expected accepted, got {saved:?}")
+    };
+    assert_eq!(accepted.catalog_revision, 1, "a marked PutTool must write nothing");
+}

@@ -211,6 +211,7 @@ impl Action {
         Action::ManageToolPolicyFloor,
         Action::ManageToolPolicySettings,
         Action::ManageCredentials,
+        Action::ManageToolCatalog,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -391,6 +392,7 @@ impl Action {
             | Action::ManageToolPolicies
             | Action::ManageToolPolicyFloor
             | Action::ManageToolPolicySettings
+            | Action::ManageToolCatalog
             | Action::ManageCredentials => true,
             Action::GetOrganization
             | Action::ListOrganizations
@@ -441,7 +443,6 @@ impl Action {
             | Action::UnlinkExternalIdentity
             | Action::ChangeUserEmail
             | Action::SearchUsers
-            | Action::ManageToolCatalog
             | Action::ReadToolCatalog
             | Action::ReadToolPolicies
             | Action::ReadToolPolicyFloor
@@ -493,6 +494,7 @@ mod tests {
                 Action::ManageToolPolicyFloor,
                 Action::ManageToolPolicySettings,
                 Action::ManageCredentials,
+                Action::ManageToolCatalog,
             ]
         );
         for a in Action::ALL {
