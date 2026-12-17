@@ -63,7 +63,8 @@ pub struct BackendSpec {
 
 /// Builds the backend of one run.
 pub trait BackendFactory: Send + Sync {
-    /// Build the backend. The error text goes into the `HostFault` line of the run.
+    /// Build the backend. The error text is the detail of `SandboxOpenError::Build`. It can hold
+    /// host paths, so only a `debug` line holds it.
     fn build(&self, spec: BackendSpec, connector: RunSocketConnector) -> Result<Arc<dyn ExecutionBackend>, String>;
 }
 

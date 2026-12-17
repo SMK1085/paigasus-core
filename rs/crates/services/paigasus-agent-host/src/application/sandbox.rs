@@ -49,8 +49,24 @@ pub enum SandboxOpenError {
     LocalIo(String),
     /// The store read of the description data failed.
     DescriptionRead(String),
-    /// The backend build failed, or the platform has no namespace sandbox.
+    /// The backend build failed, or the platform has no namespace sandbox. The text is the
+    /// Helikon detail. Log it at `debug` only, through `detail()`.
     Build(String),
+}
+
+/// The fixed cause text of a failed backend build.
+pub const BACKEND_BUILD_CAUSE: &str = "the sandbox backend build failed";
+
+impl SandboxOpenError {
+    /// The Helikon detail of a failed backend build, for a `debug` line only. The text can hold
+    /// host paths, so it never goes into the cause text of `open_outcome` or an `error` line.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Build(detail) => Some(detail),
+            _ => None,
+        }
+    }
 }
 
 /// The cause of a `HostFault` of the sandbox. Each cause has its own runbook entry.
@@ -134,7 +150,8 @@ pub fn open_outcome(e: &SandboxOpenError, lease_lost: bool) -> OpenOutcome {
         SandboxOpenError::Sidecar(code) => fault(SandboxFault::SidecarError, format!("the egress sidecar answered {} to RegisterRun", code.as_str())),
         SandboxOpenError::Protocol => fault(SandboxFault::Protocol, "the egress sidecar sent a reply with the wrong id or the wrong variant".to_owned()),
         SandboxOpenError::LocalIo(e) => fault(SandboxFault::LocalIo, format!("a local I/O step of the sandbox open failed: {e}")),
-        SandboxOpenError::Build(e) => fault(SandboxFault::BackendBuild, format!("the sandbox backend build failed: {e}")),
+        // The Helikon text can hold host paths. It stays out of the cause text: see `detail`.
+        SandboxOpenError::Build(_) => fault(SandboxFault::BackendBuild, BACKEND_BUILD_CAUSE.to_owned()),
         SandboxOpenError::DescriptionRead(e) => OpenOutcome::Transient(e.clone()),
     }
 }
@@ -205,6 +222,16 @@ mod tests {
             panic!("not a host fault");
         };
         assert!(text.contains("disk full"), "{text}");
+    }
+
+    #[test]
+    fn a_build_detail_stays_out_of_the_cause_text() {
+        let detail = "OS sandbox configuration: rootfs_dir must be a directory: /opt/paigasus/rootfs";
+        let error = SandboxOpenError::Build(detail.to_owned());
+        assert_eq!(open_outcome(&error, false), OpenOutcome::HostFault(SandboxFault::BackendBuild, BACKEND_BUILD_CAUSE.to_owned()));
+        assert_eq!(error.detail(), Some(detail));
+        assert_eq!(SandboxOpenError::LocalIo("disk full".into()).detail(), None);
+        assert_eq!(SandboxOpenError::Unreachable.detail(), None);
     }
 
     #[test]
