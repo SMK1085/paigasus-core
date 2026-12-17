@@ -33,7 +33,6 @@ const authMiddleware = createAuthMiddleware({
 
 export function proxy(req: NextRequest): NextResponse {
   const decision = authMiddleware(req);
-  // A redirect to login is final. Anything else continues, with the two request headers set.
   // A decision is final unless it continues (SMA-954). A login redirect and the 403 for a marked
   // request both lack x-middleware-next.
   if (!decision.headers.has('x-middleware-next')) return decision;
