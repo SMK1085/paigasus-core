@@ -1192,7 +1192,8 @@ the sandbox.
 
 `[sandbox]` needs `[egress]`. The control calls use `[egress].seal_timeout_secs`. The listener port
 in the sandbox is 3128; it is not a key. Use one `workspace_dir` for each agent-host process, with
-a size limit (see the runbook, section 7).
+a size limit (see the runbook, section 7). A host whose `run.timeout_secs` is below 30 must set
+`sandbox.timeout_secs` explicitly, because the default 30 must not be above the run timeout.
 
 ### The rule for every future HTTP tool
 

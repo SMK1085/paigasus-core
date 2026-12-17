@@ -870,7 +870,7 @@ pub struct SandboxConfig {
 }
 
 /// Resolve `.` and `..` and drop a trailing `/`, with no file system access. The paths may not
-/// exist on the build host. A `..` at the root stays at the root.
+/// exist on the build host. A `..` at the root is dropped.
 fn normalize_lexically(path: &std::path::Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -878,8 +878,9 @@ fn normalize_lexically(path: &std::path::Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
-                    out.push(component);
+                // A `..` at the root stays at the root: drop it. Any other path pops one part.
+                if out.parent().is_some() {
+                    out.pop();
                 }
             }
             other => out.push(other),
@@ -4440,6 +4441,12 @@ mod tests {
         assert_eq!(with("/opt/rootfs", "/opt/rootfs/./ws"), Err(ConfigError::SandboxPathsNested));
         assert_eq!(with("/opt/rootfs", "/opt/x/../rootfs/ws"), Err(ConfigError::SandboxPathsNested));
         assert_eq!(with("/opt/rootfs", "/opt/x/.."), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/.."), Err(ConfigError::SandboxWorkspaceIsRoot));
+        assert_eq!(with("/opt/rootfs", "/opt/../.."), Err(ConfigError::SandboxWorkspaceIsRoot));
+        assert_eq!(with("/opt/rootfs", "/../.."), Err(ConfigError::SandboxWorkspaceIsRoot));
+        // A rootfs of `/..` is `/`, so it nests with any workspace.
+        assert_eq!(with("/..", "/var/ws"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/", "/var/ws"), Err(ConfigError::SandboxPathsNested));
         // A sibling with a shared name prefix is not nested.
         assert_eq!(with("/opt/rootfs", "/opt/rootfs-work"), Ok(()));
         assert_eq!(with("/opt/rootfs", "/var/lib/agent-sandbox"), Ok(()));
