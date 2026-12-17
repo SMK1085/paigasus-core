@@ -4,3 +4,6 @@
 
 #[cfg(unix)]
 pub mod fs;
+
+pub mod description;
+pub mod env;

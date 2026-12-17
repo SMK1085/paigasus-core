@@ -7,6 +7,8 @@
 mod support;
 
 use paigasus_agent_host::adapters::persistence::credential_store::PgCredentialStore;
+use paigasus_agent_host::adapters::sandbox::description::{DescriptionSource, PgDescriptionSource};
+use paigasus_agent_host_core::ids::AgentId;
 use paigasus_egress_core::{CredentialRecord, CredentialState, CredentialVault, DisplayColumns, HostPattern, NewCredentialRow, ReplaceCredentialRow, SealedBlob, StateChange, VaultError};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::inbox::{insert_inbox, migrated_postgres};
@@ -405,4 +407,36 @@ async fn has_inbox_cases() {
     assert!(vault.has_inbox(u(ORG), u(PRINCIPAL)).await.expect("an inbox"));
     assert!(!vault.has_inbox(u(9), u(PRINCIPAL)).await.expect("another org"));
     assert!(!vault.has_inbox(u(ORG), u(3)).await.expect("another principal"));
+}
+
+#[tokio::test]
+async fn the_pg_source_reads_active_credentials_and_covered_domains() {
+    let Some((_node, db, vault)) = store().await else { return };
+    let mut github = new_row(10, "github", &["api.github.com:443"]);
+    github.display.placeholder_env = Some("GITHUB_TOKEN".to_owned());
+    vault.create(github, LIMIT).await.expect("active");
+    vault.create(new_row(11, "stale", &["api.example.com:443"]), LIMIT).await.expect("stale");
+    set_state(&db, u(11), "needs_reauthorization").await;
+    vault
+        .create(
+            NewCredentialRow {
+                principal: u(3),
+                ..new_row(12, "other", &["api.other.org:443"])
+            },
+            LIMIT,
+        )
+        .await
+        .expect("another principal");
+    let agent = u(50);
+    support::inbox::insert_agent(&db, u(ORG), agent, "scripted", "test", &[]).await;
+    db.execute_unprepared(&format!("UPDATE agent SET egress_domains = ARRAY['api.example.com', 'other.org'] WHERE id = '{agent}'"))
+        .await
+        .expect("set the domains");
+    let source = PgDescriptionSource::new(db.clone(), vec![host("api.example.com:443")], LIMIT);
+    let data = source.read(u(ORG), u(PRINCIPAL), &AgentId::new(u(ORG), agent)).await.expect("read");
+    assert_eq!(data.credentials.len(), 1, "{data:?}");
+    assert_eq!(data.credentials[0].name, "github");
+    assert_eq!(data.credentials[0].hosts, vec!["api.github.com:443".to_owned()]);
+    assert_eq!(data.credentials[0].placeholder_env.as_deref(), Some("GITHUB_TOKEN"));
+    assert_eq!(data.egress_domains, vec!["api.example.com".to_owned()]);
 }
