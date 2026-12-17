@@ -510,4 +510,8 @@ enum ErrorReason {
   // "approval-closed" — the approval has a decision, or it ended. HTTP 409, gRPC
   // FAILED_PRECONDITION.
   ERROR_REASON_APPROVAL_CLOSED = 929;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "sandbox-not-configured" — the agent lists Bash, and the host has no [sandbox] section. HTTP
+  // 409, gRPC FAILED_PRECONDITION.
+  ERROR_REASON_SANDBOX_NOT_CONFIGURED = 930;
 }
