@@ -95,6 +95,7 @@ async fn another_client_is_permission_denied() {
     let e = f.client.decide_approval(req(decide(&good, ApprovalDecisionKind::Approve), Some("owner-cli"))).await.unwrap_err();
     assert_eq!(refusal(&e), (Code::PermissionDenied, "approval-forbidden".to_owned()));
     assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
 }
 
 #[tokio::test]

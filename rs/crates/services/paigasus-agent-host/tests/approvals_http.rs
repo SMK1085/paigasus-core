@@ -353,6 +353,7 @@ async fn an_empty_or_differently_cased_client_is_forbidden() {
         for method in [Method::GET, Method::POST] {
             let (status, body) = send(&f.app, method, &path(&good), Some(bearer), Some(APPROVE)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{bearer}: {body}");
+            assert_eq!(body["error"]["code"], "approval-forbidden");
         }
     }
     assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
@@ -363,8 +364,9 @@ async fn a_wrong_client_with_a_bad_token_is_403_not_404() {
     let f = fixture().await;
     add_owner_from(&f, "owner-cli", FAKE_ISSUER, "paigasus-cli");
     for method in [Method::GET, Method::POST] {
-        let (status, _) = send(&f.app, method, &path("v1.garbage.garbage"), Some("owner-cli"), Some(APPROVE)).await;
+        let (status, body) = send(&f.app, method, &path("v1.garbage.garbage"), Some("owner-cli"), Some(APPROVE)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "approval-forbidden");
     }
 }
 

@@ -1733,7 +1733,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
    page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
-   Roll every replica. From then on a Defer pauses the run.
+   `[approvals]` must hold `approver_clients`: 1 to 16 entries, each `{ issuer, client_id }`. The
+   issuer must equal the issuer that IAM reports, byte for byte. A host without `approver_clients`
+   does not boot. Roll every replica. From then on a Defer pauses the run.
 
 The key is the whole file, a trailing newline included. Make the file with a command that writes
 no newline:
