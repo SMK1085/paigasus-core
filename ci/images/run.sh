@@ -15,6 +15,10 @@
 #        ci/images/run.sh build-oci <key> <outdir>  # SMA-658/SMA-688: OCI archive, no --load
 #        ci/images/run.sh load-oci <archive> <image-name>     # load + identity check (prints M3)
 #        ci/images/run.sh rehearse <archive.oci.tar>...      # SMA-658: publish steps vs two local registries
+#        ci/images/run.sh smoke agent-host-sandbox        # SMA-925: two agent-host rows with the Bash tool sandbox (needs both images)
+#        ci/images/run.sh build-sandbox-rootfs [--target test]   # SMA-925: paigasus-agent-sandbox:dev, or :test with the hostile helper
+#        ci/images/run.sh export-sandbox-rootfs <tag> <dir>      # SMA-925: write the root file system of an image into <dir>, check it
+#        ci/images/run.sh smoke-sandbox-rootfs                   # SMA-925: curl and git run in the image; the export checks pass
 #        ci/images/run.sh chisel-self-test              # SMA-875: build the chisel-dpkg-status-test stage, with the rootfs retry
 #        ci/images/run.sh build-console [iam|gateway]   # SMA-513: console image; [iam|gateway] scopes the build
 #        ci/images/run.sh all-consoles                    # SMA-513: build both consoles + smoke; takes no service arg
@@ -97,7 +101,7 @@ kind_for_key() {
 # kind_for_key does not know it (and build-oci refuses it). Only the `smoke` dispatch calls this.
 smoke_kind_for_key() {
   case "$1" in
-    egress-proxy) echo cargo ;;
+    egress-proxy | agent-host-sandbox) echo cargo ;;
     *) kind_for_key "$1" ;;
   esac
 }
@@ -965,7 +969,9 @@ PG_NAME="smoke-pg-${RUN_ID}"
 CERTPROBE_NAME="certprobe-${RUN_ID}"
 cleanup() {
   docker rm -fv "$IAM_NAME" "$GW_NAME" "$PG_NAME" "$AH_NAME" "$AH_PG_NAME" "$CERTPROBE_NAME" \
-    "$EP_NAME" "$EP_PG_NAME" "$EP_MIG_NAME" "$EP_REFUSE_NAME" >/dev/null 2>&1 || true
+    "$EP_NAME" "$EP_PG_NAME" "$EP_MIG_NAME" "$EP_REFUSE_NAME" "$SB_AH_NAME" "$SB_AH_PG_NAME" >/dev/null 2>&1 || true
+  # SMA-925: the exported root file system of the Bash tool sandbox rows.
+  if [ -n "${SB_ROOTFS_DIR:-}" ]; then rm -rf "$SB_ROOTFS_DIR"; fi
   docker volume rm "$EP_KEYS" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
@@ -1388,6 +1394,192 @@ smoke_egress_proxy() {
   assert_base_intact paigasus-egress-proxy:dev
 }
 
+# --- SMA-925: the agent-sandbox root file system and the Bash tool sandbox rows ---------------------
+# images/agent-sandbox/Dockerfile makes the root file system of the Bash tool sandbox. The agent host
+# reads it from `[sandbox] rootfs_dir`. It is not a service image: it has no release chain and no SBOM.
+SB_IMAGE_REPO="paigasus-agent-sandbox"
+SB_AH_NAME="smoke-ah-sandbox-${RUN_ID}"
+SB_AH_PG_NAME="smoke-ah-sb-pg-${RUN_ID}"
+SB_ROOTFS_DIR=""
+
+# build_sandbox_rootfs [--target test] — builds paigasus-agent-sandbox:dev, or :test with the
+# hostile helper. It has the retry loop of build_rs_with_retry, but the image has no `rootfs` stage,
+# so every failed attempt is retried (the apt fetch from snapshot.debian.org is the network call).
+build_sandbox_rootfs() {
+  local tag="dev" target_args=() attempt=1 rc pause
+  if [ "${1:-}" = "--target" ]; then
+    [ "${2:-}" = "test" ] || { echo "usage: ci/images/run.sh build-sandbox-rootfs [--target test]" >&2; return 1; }
+    tag="test"
+    target_args=(--target test)
+  elif [ -n "${1:-}" ]; then
+    echo "usage: ci/images/run.sh build-sandbox-rootfs [--target test]" >&2
+    return 1
+  fi
+  echo "== build ${SB_IMAGE_REPO}:${tag} =="
+  while :; do
+    # The capture form keeps the docker status under `set -e`, as in build_rs_with_retry.
+    rc=0
+    docker buildx build --load --progress=plain \
+      --build-context "helper=${ROOT}/ci/sandbox-e2e" \
+      -f "${ROOT}/images/agent-sandbox/Dockerfile" \
+      ${target_args[@]+"${target_args[@]}"} \
+      --label "org.opencontainers.image.revision=${REVISION}" \
+      -t "${SB_IMAGE_REPO}:${tag}" \
+      "${ROOT}/images/agent-sandbox" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$attempt" -lt "$RS_BUILD_ATTEMPTS" ]; then
+      pause="${RS_BUILD_PAUSES[attempt-1]}"
+      echo "::warning::agent-sandbox image build attempt ${attempt} of ${RS_BUILD_ATTEMPTS} failed; retrying in ${pause} s" >&2
+      sleep "$pause"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    return "$rc"
+  done
+}
+
+# export_sandbox_rootfs <tag> <dir> — writes the root file system of an image into <dir>, and checks
+# the mount points and the bind destinations that Helikon needs. The `dev/` entries that docker
+# adds (`dev/console` and others) are left out: a user that is not root cannot make a device node.
+# `dev/?*` keeps the `dev/` directory itself.
+export_sandbox_rootfs() {
+  local tag="$1" dir="$2" cid d f
+  [ -n "$tag" ] && [ -d "$dir" ] || { echo "usage: ci/images/run.sh export-sandbox-rootfs <tag> <dir>" >&2; return 1; }
+  cid="$(docker create "$tag" /bin/true)"
+  # Under `set -e` and `pipefail` a failed export fails the function. The container goes in all cases.
+  local rc=0
+  docker export "$cid" | tar -x --no-same-owner --exclude='dev/?*' -C "$dir" || rc=$?
+  docker rm "$cid" >/dev/null
+  [ "$rc" -eq 0 ] || { echo "::error::could not export ${tag} to ${dir} (rc ${rc})" >&2; return "$rc"; }
+  for d in workspace tmp dev proc; do
+    if [ ! -d "$dir/$d" ] || [ -L "$dir/$d" ]; then
+      echo "::error::the root file system of ${tag} has no real directory /${d}" >&2
+      return 1
+    fi
+  done
+  for f in etc/paigasus/ca-bundle.pem etc/ssl/certs/ca-certificates.crt; do
+    if [ ! -f "$dir/$f" ] || [ -L "$dir/$f" ]; then
+      echo "::error::the root file system of ${tag} has no regular file /${f} (a bind destination)" >&2
+      return 1
+    fi
+  done
+  echo "  ${tag}: /workspace /tmp /dev /proc are directories; the two bind destinations are regular files"
+}
+
+# smoke_sandbox_rootfs — curl and git run in the image, and the export checks pass.
+smoke_sandbox_rootfs() {
+  local dir
+  echo "== agent-sandbox root file system =="
+  docker run --rm "${SB_IMAGE_REPO}:dev" curl --version | sed -n 1p
+  docker run --rm "${SB_IMAGE_REPO}:dev" git --version
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-sb-rootfs.XXXXXX")"
+  local rc=0
+  export_sandbox_rootfs "${SB_IMAGE_REPO}:dev" "$dir" || rc=$?
+  rm -rf "$dir"
+  return "$rc"
+}
+
+# One text row of the Bash tool sandbox smoke. <row> is the label. It starts the agent-host image
+# with the settings of spec 5.12, waits for /readyz, and leaves the container name in SB_AH_NAME.
+# The remaining arguments are extra `docker run` options (the seccomp option of row 1).
+sandbox_row_start() {
+  local row="$1"
+  shift
+  docker rm -f "$SB_AH_NAME" >/dev/null 2>&1 || true
+  # The uid 65532 owns the work root. The root file system is read-only. No capability is added,
+  # and the AppArmor profile is off, as the runbook says for the node (section 7).
+  docker run -d --name "$SB_AH_NAME" --network "$NET" --user 65532 \
+    --security-opt apparmor=unconfined \
+    --tmpfs /tmp:rw,mode=1777 \
+    --tmpfs /var/lib/agent-sandbox:uid=65532,gid=65532,mode=0700 \
+    -v "${SB_ROOTFS_DIR}:/opt/agent-sandbox:ro" \
+    -e AGENT_HOST_DATABASE_URL="postgres://postgres:smoke@${SB_AH_PG_NAME}:5432/agent_host" \
+    -e AGENT_HOST_WORKER__ENABLED=false \
+    -e AGENT_HOST_IAM__GRPC_ADDR=http://127.0.0.1:50051 \
+    -e AGENT_HOST_IAM__TLS__MODE=loopback_insecure \
+    -e AGENT_HOST_EGRESS__CONTROL_SOCKET=/run/egress/control.sock \
+    -e AGENT_HOST_SANDBOX__ROOTFS_DIR=/opt/agent-sandbox \
+    -e AGENT_HOST_SANDBOX__WORKSPACE_DIR=/var/lib/agent-sandbox \
+    "$@" \
+    paigasus-agent-host:dev >/dev/null
+  wait_ready "$SB_AH_NAME" "http://${SB_AH_NAME}:8086/readyz"
+  echo "  ${row}: agent host is ready"
+}
+
+# The last sandbox lines of a log file. The log holds many sqlx lines, so a plain tail shows none of them.
+sandbox_log_tail() {
+  grep -F -e "sandbox" -e "boot probe" "$1" | tail -n 20 || true
+}
+
+# The text of /metrics, in a file (never a `$( )` capture of a watchdog, as in ah_query).
+sandbox_metrics() {
+  local out="$1"
+  with_deadline 15 docker run --rm --network "$NET" "$CURL_8_11_1_DIGEST" -s --max-time 10 "http://${SB_AH_NAME}:8086/metrics" >"$out" 2>/dev/null
+}
+
+# smoke_agent_host_sandbox — the two container rows of spec 5.12. They run the boot probe of the
+# release agent-host image. Row 3 (the sidecar refuses uid 65532) is smoke_egress_proxy, row 2 of that
+# function. These rows are not a required check (spec 4.1).
+smoke_agent_host_sandbox() {
+  local metrics log
+  echo "== agent-host with the Bash tool sandbox: shipped seccomp profile, then Docker default =="
+  docker run -d --name "$SB_AH_PG_NAME" --network "$NET" \
+    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
+  wait_healthy "$SB_AH_PG_NAME"
+  SB_ROOTFS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-sb-rootfs.XXXXXX")"
+  chmod 0755 "$SB_ROOTFS_DIR"
+  export_sandbox_rootfs "${SB_IMAGE_REPO}:dev" "$SB_ROOTFS_DIR"
+  metrics="$(mktemp "${TMPDIR:-/tmp}/paigasus-sb-metrics.XXXXXX")"
+  log="$(mktemp "${TMPDIR:-/tmp}/paigasus-sb-log.XXXXXX")"
+
+  # Row 1: the shipped profile. The probe passes. The container keeps the default masked /proc, so
+  # the info line says that /proc is not available.
+  sandbox_row_start "row 1 (shipped profile)" --security-opt "seccomp=${ROOT}/ops/seccomp/agent-host-sandbox.json"
+  sandbox_metrics "$metrics" || true
+  docker logs "$SB_AH_NAME" >"$log" 2>&1 || true
+  if ! grep -E -q '^agent_host_sandbox_available(\{[^}]*\})? 1$' "$metrics"; then
+    echo "::error::row 1: /metrics has no 'agent_host_sandbox_available 1'; the log follows" >&2
+    grep '^agent_host_sandbox_available' "$metrics" >&2 || true
+    sandbox_log_tail "$log" >&2
+    rm -f "$metrics" "$log"
+    return 1
+  fi
+  # The log is JSON. The field is `"proc_available":"Some(false)"`: the probe logs the Option with `?`.
+  if ! grep -E -q 'passed the boot probe.*"proc_available":"Some\(false\)"' "$log"; then
+    echo "::error::row 1: the log has no probe 'info' line with proc_available=false; the log follows" >&2
+    sandbox_log_tail "$log" >&2
+    rm -f "$metrics" "$log"
+    return 1
+  fi
+  echo "  row 1: the gauge is 1 and the probe line has proc_available=false"
+  docker rm -f "$SB_AH_NAME" >/dev/null
+
+  # Row 2: the Docker default seccomp profile refuses the namespace calls. The gauge is 0. The
+  # `error` line names a step of the sandbox and the runbook section.
+  sandbox_row_start "row 2 (Docker default seccomp)"
+  sandbox_metrics "$metrics" || true
+  docker logs "$SB_AH_NAME" >"$log" 2>&1 || true
+  if ! grep -E -q '^agent_host_sandbox_available(\{[^}]*\})? 0$' "$metrics"; then
+    echo "::error::row 2: /metrics has no 'agent_host_sandbox_available 0'; the log follows" >&2
+    grep '^agent_host_sandbox_available' "$metrics" >&2 || true
+    sandbox_log_tail "$log" >&2
+    rm -f "$metrics" "$log"
+    return 1
+  fi
+  # One line holds the message, the step and the runbook link, in this order.
+  if ! grep -E -q 'failed the boot probe.*"step":"(user_namespace|id_map|hostname|mount_propagation)".*#7-the-bash-tool-sandbox' "$log"; then
+    echo "::error::row 2: the log has no probe 'error' line with a step and the runbook link; the log follows" >&2
+    sandbox_log_tail "$log" >&2
+    rm -f "$metrics" "$log"
+    return 1
+  fi
+  echo "  row 2: the gauge is 0 and the error line names a step and the runbook section"
+  rm -f "$metrics" "$log"
+  docker rm -f "$SB_AH_NAME" "$SB_AH_PG_NAME" >/dev/null
+  assert_base_intact paigasus-agent-host:dev
+}
+
 # The in-image `healthcheck --path /readyz` must exit exactly $1 (0 healthy, 1 unhealthy). Exit 2
 # is a usage error: `--path` was rejected, so a bare non-zero check would stop proving that
 # `--path` works.
@@ -1430,6 +1622,9 @@ smoke() {
       agent-host) assert_fresh paigasus-agent-host:dev; smoke_agent_host; assert_uid "$AH_NAME" 65532 ;;
       # SMA-921: the sidecar image, and the agent-host image that migrates its database.
       egress-proxy) assert_fresh paigasus-egress-proxy:dev; assert_fresh paigasus-agent-host:dev; smoke_egress_proxy; assert_uid "$EP_NAME" 65533 ;;
+      # SMA-925: the two Bash tool sandbox rows. The rows need the root file system image and the
+      # agent-host image. Row 3 of spec 5.12 is the egress-proxy smoke above.
+      agent-host-sandbox) assert_fresh paigasus-agent-host:dev; assert_fresh "${SB_IMAGE_REPO}:dev"; smoke_agent_host_sandbox ;;
       *) echo "unknown service: $s" >&2; return 1 ;;
     esac
   done
@@ -2884,7 +3079,7 @@ rehearse() {
 
 # One usage string for both the missing-command case and the unknown-command case below, so the
 # two never drift apart. Lists every command the case block accepts, in the order it accepts them.
-USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
+USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh smoke agent-host-sandbox | ci/images/run.sh build-sandbox-rootfs [--target test] | ci/images/run.sh export-sandbox-rootfs <tag> <dir> | ci/images/run.sh smoke-sandbox-rootfs | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
 cmd="${1:?$USAGE}"
 target="${2:-}"
 services=("iam" "gateway")
@@ -2955,6 +3150,16 @@ case "$cmd" in
     ;;
   rehearse) shift; rehearse "$@" ;;
   chisel-self-test) chisel_self_test ;;
+  # SMA-925: the root file system of the Bash tool sandbox (images/agent-sandbox/Dockerfile).
+  build-sandbox-rootfs) shift; build_sandbox_rootfs "$@" ;;
+  export-sandbox-rootfs)
+    if [ -z "$target" ] || [ -z "${3:-}" ]; then
+      echo "usage: ci/images/run.sh export-sandbox-rootfs <tag> <dir>" >&2
+      exit 1
+    fi
+    export_sandbox_rootfs "$target" "$3"
+    ;;
+  smoke-sandbox-rootfs) smoke_sandbox_rootfs ;;
   build-console)
     assert_console_pins
     for s in "${console_services[@]}"; do build_console_one "$s"; done
