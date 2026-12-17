@@ -441,15 +441,17 @@ Upgrade order for SMA-954:
 4. The consoles, in any order.
 
 Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
-starts, because the section refuses an unknown key. A rollback of the sidecar or of a console
-opens the cookie path again, with no signal.
+starts, because the section refuses an unknown key. A rollback of a console removes the marker refusal at that
+console. A rollback of the sidecar stops the marking, so it reopens both the console path and the
+agent host path. A rollback of IAM removes the policy write refusal and `authorized_party`;
+approvals then fail closed. No rollback gives a signal.
 
 Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to `<console-origin>/<base-path>/auth/login`
 of each console, and to `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect no 403.
 
 IAM needs no chart value for this. IAM returns `authorized_party` for a proved access token, as
-the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy and
-credential write routes. The `CHANGELOG.md` of `paigasus-iam` lists both changes.
+the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy, tool
+catalog and credential write routes. The `CHANGELOG.md` of `paigasus-iam` lists both changes.
 
 `agentHost.grpcPort` (SMA-795) is optional and off by default. It opens the gRPC listener of the
 agent host, for `ApprovalService` and the approval page of gateway-console. The chart then adds the

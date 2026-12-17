@@ -306,7 +306,8 @@ pub const AGENT_HOST_APPROVAL_REQUESTS_TOTAL: &str = "agent_host_approval_reques
 /// Replies to approval requests. Label: `result` (`recorded`, `repeated`, `closed`, `expired`,
 /// `forbidden` or `not_found`). Primed at 0 for each result.
 pub const AGENT_HOST_APPROVAL_REPLIES_TOTAL: &str = "agent_host_approval_replies_total";
-/// Approval reads and decisions refused before the token check. Label: `reason` (`client`).
+/// Approval reads and decisions refused before the token check. Label: `reason` (`client` or
+/// `agent_marker`).
 /// Primed at 0 for each reason.
 pub const AGENT_HOST_APPROVAL_REFUSALS_TOTAL: &str = "agent_host_approval_refusals_total";
 /// Approval rows that reached `resolved`, counted once each after the commit that resolved them.

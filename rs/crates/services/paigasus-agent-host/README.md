@@ -1709,8 +1709,8 @@ Troubleshooting: "every approval is 403 after the upgrade". Check the IAM versio
 compare the issuer and the client id in the `warn` line with `approver_clients`.
 
 Residual risks. R3: a principal with identity-provider admin or impersonation rights can still
-get a token of an approver client (I5). R9: a refresh token of an approver in the credential vault
-is still a way around the check, so do not store one. R11: a login that one header or one link can
+get a token of an approver client (I5). A refresh token of an approver client in the credential vault
+is a way around the check only if the marker refusal or the client check fails. Do not store one. R11: a login that one header or one link can
 finish is a way around the check (I5).
 
 ### Metrics

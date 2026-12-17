@@ -1026,7 +1026,10 @@ Post-deploy check (SMA-954). Send `curl -H 'paigasus-agent-egress: 1'` to
 no 403. This proves that every hop forwards the marker.
 
 Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
-starts. A rollback of the sidecar or of a console opens the cookie path again, with no signal.
+starts. A rollback of a console removes the marker refusal at that
+console. A rollback of the sidecar stops the marking, so it reopens both the console path and the
+agent host path. A rollback of IAM removes the policy write refusal and `authorized_party`;
+approvals then fail closed. No rollback gives a signal.
 
 Troubleshooting: "every approval is 403 after the upgrade". Check the IAM version first. Then
 compare the issuer and the client id in the `warn` line
