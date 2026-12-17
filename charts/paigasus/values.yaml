@@ -292,7 +292,8 @@ agentHost:
                            # It holds [approvals] (the key file paths and link_base_url) and
                            # [timers] enabled = true. The chart does not parse it.
                            # [approvals] needs approver_clients, for example
-                           # [{ issuer = "https://idp.example.com/realms/paigasus", client_id = "paigasus-console" }].
+                           # [{ issuer = "https://idp.example.com/realms/paigasus",
+                           #    client_id = "paigasus-console" }].
   grpcPort: null           # Optional. The port of the gRPC listener (ApprovalService, for the
                            # gateway-console approval page). Set grpc_addr in configToml to the
                            # same port, for example "0.0.0.0:9096". The chart then adds the port

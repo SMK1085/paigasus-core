@@ -479,7 +479,7 @@ required check. I6 is proved for Traefik 3.7 and the consoles only.
   No kind journey decides an approval through the real console (D6), so CI does not see it first.
   `keycloak_e2e.rs` covers the Keycloak token format. A full journey needs IAM and the agent host
   in kind; it goes into the next follow-up sweep, if Sven wants it.
-- R9. Residuals. These agent host writes are outside the §6.9 list, and they do not refuse the
+- R13. Residuals. These agent host writes are outside the §6.9 list, and they do not refuse the
   marker: `ArchiveAgent`, `CreateInbox`, the delivery settings and channels, `RotateWebhookSecret`
   and `RedriveDelivery`. None of them changes the approval policy or decides an approval, so
   none of them opens self-approval. A marked agent can still archive an agent or change a

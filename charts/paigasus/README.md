@@ -444,8 +444,8 @@ Rollback of the agent host: remove `approver_clients` from `configToml` before t
 starts, because the section refuses an unknown key. A rollback of the sidecar or of a console
 opens the cookie path again, with no signal.
 
-Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to each public console login URL and
-to the public approval route. Expect 403. Send the same request without the header. Expect no 403.
+Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to `<console-origin>/<base-path>/auth/login`
+of each console, and to `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect no 403.
 
 IAM needs no chart value for this. IAM returns `authorized_party` for a proved access token, as
 the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy and
