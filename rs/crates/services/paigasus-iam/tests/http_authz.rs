@@ -27,7 +27,7 @@ use paigasus_iam_core::{OrganizationId, PrincipalId};
 use paigasus_kernel::Prn;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::json;
-use support::{app_with_state, provision_platform_admin, seed_platform_admin, send};
+use support::{app_with_state, provision_platform_admin, seed_platform_admin, send, send_marked};
 use uuid::Uuid;
 
 /// Resolves `token`'s principal directly through `state.authn` (SMA-444 Task 20's
@@ -133,6 +133,64 @@ async fn put_policy_is_forbidden_for_a_non_admin_then_succeeds_once_platform_adm
     assert!(listed.as_array().unwrap().iter().any(|p| p["policy_id"] == "http-authz-test-policy"));
 
     let (status, _) = send(&app, "DELETE", "/v1/authz/policies/http-authz-test-policy", None, Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+/// SMA-954 §6.9: a `PutPolicy` or `DeletePolicy` that carries the agent marker gets 403 and
+/// writes nothing, even for a `platform_admin`; the same request without the marker succeeds.
+/// The refusal lands in `audit_log` as a deny with the reason `agent_egress`, which proves the
+/// composition root wires `Authorize::with_egress_audit`.
+#[tokio::test]
+async fn a_marked_put_policy_and_delete_policy_are_forbidden() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db.clone()).await;
+    // The denial buffer drain, as `main.rs` runs it. Without it a buffered denial never lands.
+    let drain = state.take_denial_drain().expect("the drain is available once");
+    let sink = state.audit_sink();
+    tokio::spawn(async move { drain.run(sink, std::future::pending::<()>()).await });
+    let token = idp.bearer("erin", Some("erin@example.com"), "paigasus", 3600);
+    let actor = provision_platform_admin(&state, &token).await;
+    let policy_body = json!({
+        "policy_id": "marked-policy",
+        "kind": "static",
+        "source": r#"permit(principal, action == Pgs::Iam::Action::"GetOrganization", resource);"#,
+        "description": "marked test policy",
+    });
+    let listed = |listed: &serde_json::Value| listed.as_array().unwrap().iter().any(|p| p["policy_id"] == "marked-policy");
+
+    let (status, body) = send_marked(&app, "POST", "/v1/authz/policies", Some(policy_body.clone()), Some(token.as_str()), "1").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, all) = send(&app, "GET", "/v1/authz/policies", None, Some(token.as_str())).await;
+    assert!(!listed(&all), "a marked PutPolicy wrote the policy");
+
+    let (status, body) = send(&app, "POST", "/v1/authz/policies", Some(policy_body), Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let mut denied = Vec::new();
+    for _ in 0..50 {
+        denied = audit_log::Entity::find()
+            .filter(audit_log::Column::ActorPrn.eq(actor.as_str()))
+            .filter(audit_log::Column::Action.eq("PutPolicy"))
+            .filter(audit_log::Column::Outcome.eq("denied"))
+            .all(&db)
+            .await
+            .unwrap();
+        if !denied.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(denied.len(), 1, "one persisted deny for the marked PutPolicy: {denied:?}");
+    assert!(denied[0].determining_policies.as_deref().unwrap_or_default().contains("agent_egress"), "{:?}", denied[0]);
+
+    let (status, body) = send_marked(&app, "DELETE", "/v1/authz/policies/marked-policy", None, Some(token.as_str()), "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, all) = send(&app, "GET", "/v1/authz/policies", None, Some(token.as_str())).await;
+    assert!(listed(&all), "a marked DeletePolicy deleted the policy");
+
+    let (status, _) = send(&app, "DELETE", "/v1/authz/policies/marked-policy", None, Some(token.as_str())).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 

@@ -21,7 +21,7 @@ use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicySer
 use paigasus_proto::paigasus::iam::v1::{GetCompiledToolPoliciesRequest, GetToolPolicySetRequest};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::{Value, json};
-use support::{MockIdp, accepted_result, fake_compiler_script, rejected_result, send, send_bytes, set_compiler_result};
+use support::{MockIdp, accepted_result, fake_compiler_script, rejected_result, send, send_bytes, send_marked, set_compiler_result};
 use tempfile::TempDir;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ContainerAsync;
@@ -884,4 +884,56 @@ async fn an_mcp_server_put_over_the_limit_is_409() {
     assert_eq!((status, out["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("mcp-server-limit-exceeded")), "{out}");
     let (status, out) = send(&env.app, "PUT", &format!("{base}/one"), Some(body), Some(&env.admin)).await;
     assert_eq!(status, StatusCode::OK, "an update at the limit: {out}");
+}
+
+// ---- the agent marker (SMA-954 §6.9) ---------------------------------------------------------
+
+/// A tool policy write that carries the agent marker gets 403 and writes nothing, even for a
+/// `platform_admin`. The unmarked write with the same `expected_version` then succeeds, which
+/// proves that the marked write stored no version.
+#[tokio::test]
+async fn marked_tool_policy_writes_are_forbidden() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    let forbidden = |status: StatusCode, body: &Value| assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{body}");
+
+    // ManageToolPolicies: the tenant set.
+    let set_body = json!({"source": STARTER_TOOL_POLICY_SOURCE, "expected_version": 0});
+    let (status, body) = send_marked(&env.app, "PUT", &env.set(), Some(set_body.clone()), Some(&env.admin), "1").await;
+    forbidden(status, &body);
+    let (status, put) = send(&env.app, "PUT", &env.set(), Some(set_body), Some(&env.admin)).await;
+    assert_eq!((status, put["set"]["version"].as_u64()), (StatusCode::OK, Some(1)), "{put}");
+
+    // ManageToolPolicySettings.
+    let settings_body = json!({"mode": "log_only", "fail_mode": "open"});
+    let (status, body) = send_marked(&env.app, "PUT", &env.settings(), Some(settings_body.clone()), Some(&env.admin), "").await;
+    forbidden(status, &body);
+    let (_, read) = send(&env.app, "GET", &env.settings(), None, Some(&env.admin)).await;
+    assert_eq!(read["mode"].as_str(), Some("off"), "a marked settings write changed the mode: {read}");
+    let (status, put) = send(&env.app, "PUT", &env.settings(), Some(settings_body), Some(&env.admin)).await;
+    assert_eq!((status, put["settings"]["mode"].as_str()), (StatusCode::OK, Some("log_only")), "{put}");
+
+    // ManageToolPolicyFloor.
+    set_compiler_result(env.dir.path(), &accepted_result(FLOOR_SOURCE, &base_schema_json()));
+    let floor_body = json!({"source": FLOOR_SOURCE, "expected_version": 0});
+    let (status, body) = send_marked(&env.app, "PUT", "/v1/tool-policy-floor", Some(floor_body.clone()), Some(&env.admin), "1").await;
+    forbidden(status, &body);
+    let (status, put) = send(&env.app, "PUT", "/v1/tool-policy-floor", Some(floor_body), Some(&env.admin)).await;
+    assert_eq!((status, put["set"]["version"].as_u64()), (StatusCode::OK, Some(1)), "{put}");
+}
+
+/// A marked read stays open: `ReadToolPolicies` is not in the list.
+#[tokio::test]
+async fn a_marked_tool_policy_read_succeeds() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    let (status, put) = send(
+        &env.app,
+        "PUT",
+        &env.set(),
+        Some(json!({"source": STARTER_TOOL_POLICY_SOURCE, "expected_version": 0})),
+        Some(&env.admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (status, got) = send_marked(&env.app, "GET", &env.set(), None, Some(&env.admin), "1").await;
+    assert_eq!((status, got["version"].as_u64()), (StatusCode::OK, Some(1)), "{got}");
 }

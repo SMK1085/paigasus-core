@@ -797,6 +797,25 @@ pub async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>, to
     (status, value)
 }
 
+/// Like [`send`], but the request also carries the agent marker `paigasus-agent-egress` with
+/// the value `marker` (SMA-954 §6.9). IAM reads only the presence of the header.
+#[allow(dead_code)]
+pub async fn send_marked(app: &Router, method: &str, uri: &str, body: Option<Value>, token: Option<&str>, marker: &str) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri).header("paigasus-agent-egress", marker);
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let request = match body {
+        Some(b) => builder.header("content-type", "application/json").body(Body::from(serde_json::to_vec(&b).unwrap())).unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+    (status, value)
+}
+
 /// Drives one request with a RAW body through the router and returns `(status, json body)` —
 /// for tests that must send bytes `serde_json::Value` cannot represent (malformed JSON), or a
 /// deliberate wrong `Content-Type`. `send` cannot: it serializes a `Value`, which is always

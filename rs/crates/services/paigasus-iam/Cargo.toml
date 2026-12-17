@@ -153,6 +153,8 @@ tempfile = "3"
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as
 # a dev-dependency — it's unified into test builds only, never the shipped binary.
 [dev-dependencies]
+# `application::agent_egress` pins its header name to the egress sidecar's name (SMA-954).
+paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }
 # `tests/nats_permissions.rs` builds the agent record subject with `agent_subject`, the call of the agent
 # host recorder, so the test pins the `.agent` suffix against the broker grant (SMA-793 Task 18).
 paigasus-gateway-core = { workspace = true }

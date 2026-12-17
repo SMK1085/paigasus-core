@@ -198,6 +198,21 @@ impl Action {
         Action::ReadCredentials,
     ];
 
+    /// The actions that a request through the agent egress sidecar must not perform (SMA-954
+    /// §6.9). These actions change what an agent may do or whether a tool call defers, so an
+    /// agent could otherwise widen its own power or stop its own tool call from waiting for an
+    /// approval. Role grants are not here: a grant changes who may act, not whether a tool call
+    /// defers. `Authorize::check` in `paigasus-iam` refuses these actions for a marked request.
+    pub const REFUSED_FOR_AGENT_EGRESS: &[Action] = &[
+        Action::PutPolicy,
+        Action::DeletePolicy,
+        Action::RetireSystemPolicy,
+        Action::ManageToolPolicies,
+        Action::ManageToolPolicyFloor,
+        Action::ManageToolPolicySettings,
+        Action::ManageCredentials,
+    ];
+
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
     /// the wire `action` field over HTTP/gRPC, so it must never be reformatted
     /// (e.g. no case conversion) independently of the schema.
@@ -366,6 +381,79 @@ impl Action {
         }
     }
 
+    /// `true` for the actions in [`Action::REFUSED_FOR_AGENT_EGRESS`]. Exhaustive over every
+    /// variant, with no wildcard, so a new action must be classified to compile.
+    pub fn refused_for_agent_egress(&self) -> bool {
+        match self {
+            Action::PutPolicy
+            | Action::DeletePolicy
+            | Action::RetireSystemPolicy
+            | Action::ManageToolPolicies
+            | Action::ManageToolPolicyFloor
+            | Action::ManageToolPolicySettings
+            | Action::ManageCredentials => true,
+            Action::GetOrganization
+            | Action::ListOrganizations
+            | Action::GetTeam
+            | Action::ListTeams
+            | Action::GetProject
+            | Action::ListProjects
+            | Action::ListMemberships
+            | Action::CreateOrganization
+            | Action::RenameOrganization
+            | Action::ArchiveOrganization
+            | Action::RestoreOrganization
+            | Action::CreateTeam
+            | Action::RenameTeam
+            | Action::ArchiveTeam
+            | Action::RestoreTeam
+            | Action::CreateProject
+            | Action::RenameProject
+            | Action::ArchiveProject
+            | Action::RestoreProject
+            | Action::AttachMembership
+            | Action::DetachMembership
+            | Action::ListPolicies
+            | Action::GrantRole
+            | Action::RevokeRole
+            | Action::ListRoleGrants
+            | Action::CreateServiceAccount
+            | Action::GetServiceAccount
+            | Action::ListServiceAccounts
+            | Action::ArchiveServiceAccount
+            | Action::IssueApiKey
+            | Action::RevokeApiKey
+            | Action::ListApiKeys
+            | Action::ListAuditLog
+            | Action::ListOutboxDeadLetters
+            | Action::ReplayOutboxDeadLetter
+            | Action::DiscardOutboxDeadLetter
+            | Action::InvokeModel
+            | Action::WriteInboxEvent
+            | Action::ManageAgents
+            | Action::ReadAgents
+            | Action::InvokeMcpTool
+            | Action::ManageMcpServers
+            | Action::ReadMcpServers
+            | Action::CreateUser
+            | Action::GetUser
+            | Action::LinkExternalIdentity
+            | Action::UnlinkExternalIdentity
+            | Action::ChangeUserEmail
+            | Action::SearchUsers
+            | Action::ManageToolCatalog
+            | Action::ReadToolCatalog
+            | Action::ReadToolPolicies
+            | Action::ReadToolPolicyFloor
+            | Action::ReadCompiledToolPolicies
+            | Action::ManageToolPolicyRecompile
+            | Action::ExportToolDecisions
+            | Action::ScreenToolCalls
+            | Action::CheckAgentPrincipals
+            | Action::ReadCredentials => false,
+        }
+    }
+
     /// The `Pgs::Iam::Action::"<wire>"` entity UID for this action, built from typed
     /// components (not string concatenation + parsing, which the `cedar-policy` API
     /// docs warn against).
@@ -389,6 +477,26 @@ mod tests {
         for a in Action::ALL {
             assert_eq!(Action::parse(a.as_wire()), Some(*a), "{}", a.as_wire());
             assert_eq!(a.cedar_uid().type_name().to_string(), "Pgs::Iam::Action");
+        }
+    }
+    /// SMA-954 §6.9: the list is pinned, so a change to it is a visible decision, and the
+    /// method agrees with the list for every action.
+    #[test]
+    fn the_agent_egress_list_is_pinned() {
+        assert_eq!(
+            Action::REFUSED_FOR_AGENT_EGRESS,
+            &[
+                Action::PutPolicy,
+                Action::DeletePolicy,
+                Action::RetireSystemPolicy,
+                Action::ManageToolPolicies,
+                Action::ManageToolPolicyFloor,
+                Action::ManageToolPolicySettings,
+                Action::ManageCredentials,
+            ]
+        );
+        for a in Action::ALL {
+            assert_eq!(a.refused_for_agent_egress(), Action::REFUSED_FOR_AGENT_EGRESS.contains(a), "{a:?}");
         }
     }
     #[test]

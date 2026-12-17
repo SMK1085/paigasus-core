@@ -311,3 +311,23 @@ async fn an_agent_host_reads_compiled_policies_of_its_own_org_only() {
     let status = c.put_agent_policy_set(authed(put(&env.org_prn, ALLOW_ALL, 0), &host)).await.unwrap_err();
     assert_status(&status, Code::PermissionDenied, "forbidden");
 }
+
+/// SMA-954 §6.9: a `PutAgentPolicySet` that carries the agent marker (an empty value counts) is
+/// `PERMISSION_DENIED` for a `platform_admin` and stores nothing. A marked read stays open, and the
+/// unmarked put then creates version 1.
+#[tokio::test]
+async fn a_marked_put_agent_policy_set_is_permission_denied() {
+    let Some(env) = setup(true).await else { return };
+    let mut marked = authed(put(&env.org_prn, ALLOW_ALL, 0), &env.admin);
+    marked.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(""));
+    let status = env.client().put_agent_policy_set(marked).await.unwrap_err();
+    assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
+    assert!(set_published_rows(&env).await.is_empty(), "a marked put must enqueue nothing");
+
+    let mut marked_read = authed(get(&env.org_prn), &env.admin);
+    marked_read.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static("1"));
+    let set = env.client().get_agent_policy_set(marked_read).await.unwrap().into_inner().set.unwrap();
+    assert_eq!(set.version, 0, "a marked put must store nothing");
+
+    assert_eq!(accepted(&env, ALLOW_ALL, 0).await, 1);
+}
