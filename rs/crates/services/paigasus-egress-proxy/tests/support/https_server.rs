@@ -11,6 +11,8 @@
 //! - `/gzip-echo`: as `/echo`, with `content-encoding: gzip` (the body is not compressed).
 //! - `/redirect`: 302 to `https://elsewhere.test/`.
 //! - `/token`: an OAuth token endpoint. Its answer follows `TokenMode` and `set_token_expires_in`.
+//! - `/repo.git/info/refs?service=git-upload-pack`: the ref advertisement of a git smart-HTTP
+//!   server (SMA-925). It uses the `require_header` rule of `/whoami`. The refs are fixed.
 //! - `/ws`: an HTTP/1.1 `Upgrade: websocket` gets 101, then every byte is echoed back.
 //!
 //! A new route or token mode goes into `route` and `TokenMode`; nothing else changes.
@@ -299,9 +301,35 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
             response
         }
         "/token" => token(state).await,
+        "/repo.git/info/refs" if parts.uri.query() == Some("service=git-upload-pack") => git_advertisement(parts, state),
         "/ws" => websocket(parts, on_upgrade),
         _ => answer(StatusCode::NOT_FOUND, "not found"),
     }
+}
+
+/// The ref advertisement of `git-upload-pack`: a service line, a flush, the refs, a flush. The
+/// answer is 401 when the `require_header` rule fails. The server records the request before.
+fn git_advertisement(parts: &http::request::Parts, state: &State) -> Response<Full<Bytes>> {
+    let required = state.required_header.lock().expect("required header").clone();
+    if let Some((name, value)) = required
+        && parts.headers.get(&name) != Some(&value)
+    {
+        return answer(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let object_id = "0123456789abcdef0123456789abcdef01234567";
+    let mut body = pkt_line("# service=git-upload-pack\n");
+    body.push_str("0000");
+    body.push_str(&pkt_line(&format!("{object_id} HEAD\0side-band-64k\n")));
+    body.push_str(&pkt_line(&format!("{object_id} refs/heads/main\n")));
+    body.push_str("0000");
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/x-git-upload-pack-advertisement"));
+    response
+}
+
+/// One pkt-line: four hex digits of the length (the digits included), then the text.
+fn pkt_line(text: &str) -> String {
+    format!("{:04x}{text}", text.len() + 4)
 }
 
 async fn token(state: &State) -> Response<Full<Bytes>> {

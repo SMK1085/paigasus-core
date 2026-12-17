@@ -105,6 +105,38 @@ fn connect_error_of(err: &hyper_util::client::legacy::Error) -> ConnectError {
 }
 
 #[tokio::test]
+async fn git_ls_remote_route_advertises_refs() {
+    let server = HttpsServer::start(&["api.test"]).await;
+    server.require_header("authorization", "Bearer git-secret");
+    let client = UpstreamPool::default().client(PoolKey::Egress, || loopback_connector(&server, H1));
+    let uri = format!("https://api.test:{}/repo.git/info/refs?service=git-upload-pack", server.port());
+
+    let with_credential = Request::get(&uri).header("authorization", "Bearer git-secret").body(empty()).unwrap();
+    let ok = client.request(with_credential).await.expect("the advertisement");
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(ok.headers()["content-type"], "application/x-git-upload-pack-advertisement");
+    let body = ok.into_body().collect().await.expect("the body").to_bytes();
+    let text = std::str::from_utf8(&body).expect("pkt-lines are text here");
+    assert!(text.starts_with("001e# service=git-upload-pack\n0000"), "the service line and a flush: {text:?}");
+    let rest = text["001e# service=git-upload-pack\n0000".len()..].strip_suffix("0000").expect("the closing flush");
+    let refs: Vec<&str> = rest.split_inclusive('\n').collect();
+    assert_eq!(refs.len(), 2, "one HEAD line and one branch line: {refs:?}");
+    // Each line is a 4-digit hex length, 40 hex of object id, a name. The length counts itself.
+    for line in &refs {
+        let len = usize::from_str_radix(&line[..4], 16).expect("a hex length");
+        assert_eq!(len, line.len(), "the length prefix of {line:?}");
+    }
+    assert!(refs[0][4..44].bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(refs[0][44..].starts_with(" HEAD\0side-band-64k\n"), "{:?}", refs[0]);
+    assert!(refs[1][4..44].bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(refs[1][44..].starts_with(" refs/heads/main\n"), "{:?}", refs[1]);
+
+    let refused = get(&client, &uri).await.expect("an answer without the credential");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(server.requests().len(), 2, "both requests are recorded");
+}
+
+#[tokio::test]
 async fn the_extra_ca_is_trusted_and_the_name_is_verified() {
     let server = HttpsServer::start(&["api.test"]).await;
     let client = UpstreamPool::default().client(PoolKey::Egress, || loopback_connector(&server, H1));
