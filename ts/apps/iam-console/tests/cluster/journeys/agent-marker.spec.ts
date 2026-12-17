@@ -73,10 +73,14 @@ test('J3: a request with the agent marker is refused by both consoles through th
   await test.step('a marked approval page with a session is 403', async () => {
     const answer = await get(page, APPROVAL_PATH, { marked: true, session: true });
     expect(answer.status).toBe(403);
+    expect(answer.body).toBe('');
+    expect(answer.cacheControl ?? '').toContain('no-store');
   });
 
   await test.step('a marked IAM console page with a session is 403', async () => {
     const answer = await get(page, '/iam/orgs', { marked: true, session: true });
     expect(answer.status).toBe(403);
+    expect(answer.body).toBe('');
+    expect(answer.cacheControl ?? '').toContain('no-store');
   });
 });
