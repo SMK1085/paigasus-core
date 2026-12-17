@@ -71,7 +71,15 @@ impl HelikonSummarizer {
         let sealed = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(self.db.clone())), scope, MemoryCaps::default())));
         let context_window = self.models.limits(&spec.agent.model_id).map(|l| l.context_window_tokens);
         // The call runs no tool, so it needs no permission policy. The tier map is not used.
-        let agent = match build_agent(&spec.agent, model.clone(), Some(spec.max_tokens), history_len, sealed, Arc::new(Mutex::new(OutboxWorkspace::closed()))) {
+        let agent = match build_agent(
+            &spec.agent,
+            model.clone(),
+            Some(spec.max_tokens),
+            history_len,
+            sealed,
+            Arc::new(Mutex::new(OutboxWorkspace::closed())),
+            None,
+        ) {
             Ok((agent, _tiers)) => agent,
             Err(e) => return SummaryEnd::Failed { error: e.to_string() },
         };

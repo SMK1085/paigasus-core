@@ -9,10 +9,10 @@ use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::ports::RunCapabilities;
 
 use super::model_registry::ModelRegistry;
-use super::{MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME};
+use super::{BASH_TOOL_NAME, MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME};
 
 /// The tool names that an agent can list. `build_agent` maps each one to a tool.
-pub const KNOWN_TOOLS: &[&str] = &[MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME];
+pub const KNOWN_TOOLS: &[&str] = &[MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME, BASH_TOOL_NAME];
 
 /// The `RunCapabilities` adapter over the model registry and [`KNOWN_TOOLS`].
 pub struct HelikonCapabilities {
@@ -68,11 +68,13 @@ mod tests {
     }
 
     #[test]
-    fn has_tool_knows_memory_only() {
+    fn has_tool_knows_the_mapped_tools() {
         let caps = capabilities(&[]);
         assert!(caps.has_tool("memory"));
         assert!(!caps.has_tool("shell"));
         assert!(!caps.has_tool("Memory"));
+        assert!(caps.has_tool("Bash"));
+        assert!(!caps.has_tool("bash"));
     }
 
     #[test]

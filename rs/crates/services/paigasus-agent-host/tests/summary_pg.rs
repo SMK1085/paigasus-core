@@ -154,6 +154,7 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
     let spec = RunSpec {
         defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
         resume: None,
+        sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: definition(policy),
         run: support::permissions::any_run(),

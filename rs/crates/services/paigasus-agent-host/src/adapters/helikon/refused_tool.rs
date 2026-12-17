@@ -7,11 +7,11 @@
 //! what a call does: it only answers with the refusal text.
 
 use async_trait::async_trait;
-use paigasus_agent_host_core::compaction::FLUSH_REFUSAL;
 use paigasus_helikon::core::{ProviderToolType, Tool, ToolContext, ToolEffect, ToolError, ToolOutput};
 use serde_json::Value;
 
-/// A tool with the definition of another tool. Every call returns `Ok(FLUSH_REFUSAL)`.
+/// A tool with the definition of another tool. Every call returns `Ok` with the message of the
+/// tool: `FLUSH_REFUSAL` for the flush turn, `SANDBOX_UNAVAILABLE` for a `Bash` tool with no sandbox.
 ///
 /// The answer is `Ok`, not an `Err`. `ToolError::Denied` is not recoverable, so a denial could end
 /// the flush turn, and the model would get no chance to call `memory` after it.
@@ -22,13 +22,15 @@ pub struct RefusedTool {
     output_schema: Option<Value>,
     effect: ToolEffect,
     provider_types: Vec<ProviderToolType>,
+    message: &'static str,
 }
 
 impl RefusedTool {
     /// Copy the name, the description, the schemas, the effect and the provider types of `inner`.
-    /// A wrapper must forward `provider_types`: the request serializes it.
+    /// Every call answers `message`. A wrapper must forward `provider_types`: the request
+    /// serializes it.
     #[must_use]
-    pub fn like<Ctx: Send + Sync + 'static>(inner: &dyn Tool<Ctx>) -> Self {
+    pub fn like<Ctx: Send + Sync + 'static>(inner: &dyn Tool<Ctx>, message: &'static str) -> Self {
         Self {
             name: inner.name().to_owned(),
             description: inner.description().to_owned(),
@@ -36,6 +38,7 @@ impl RefusedTool {
             output_schema: inner.output_schema().cloned(),
             effect: inner.effect(),
             provider_types: inner.provider_types().to_vec(),
+            message,
         }
     }
 }
@@ -67,7 +70,7 @@ impl<Ctx: Send + Sync + 'static> Tool<Ctx> for RefusedTool {
     }
 
     async fn invoke(&self, _ctx: &ToolContext<Ctx>, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::new(Value::String(FLUSH_REFUSAL.to_owned())))
+        Ok(ToolOutput::new(Value::String(self.message.to_owned())))
     }
 }
 
@@ -141,7 +144,7 @@ mod tests {
     #[test]
     fn a_refused_tool_keeps_the_name_and_schema() {
         let inner = Probe::new();
-        let refused = RefusedTool::like::<()>(&inner);
+        let refused = RefusedTool::like::<()>(&inner, FLUSH_REFUSAL);
         let refused: &dyn Tool<()> = &refused;
         assert_eq!(refused.name(), "probe");
         assert_eq!(refused.description(), "A probe tool.");
@@ -152,9 +155,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_tool_answers_its_own_message() {
+        let inner = Probe::new();
+        let refused = RefusedTool::like::<()>(&inner, "a message that is not the flush text");
+        let out = Tool::<()>::invoke(&refused, &context(), json!({"a": "x"})).await.expect("the refusal is an Ok answer");
+        assert_eq!(out.content, Value::String("a message that is not the flush text".to_owned()));
+        assert_ne!(out.content, Value::String(FLUSH_REFUSAL.to_owned()));
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 0, "the inner tool did not run");
+    }
+
+    #[tokio::test]
     async fn a_refused_tool_answers_the_refusal_text() {
         let inner = Probe::new();
-        let refused = RefusedTool::like::<()>(&inner);
+        let refused = RefusedTool::like::<()>(&inner, FLUSH_REFUSAL);
         let out = Tool::<()>::invoke(&refused, &context(), json!({"a": "x"})).await.expect("the refusal is an Ok answer");
         assert_eq!(out.content, Value::String(FLUSH_REFUSAL.to_owned()));
         assert_eq!(inner.calls.load(Ordering::SeqCst), 0, "the inner tool did not run");
@@ -167,7 +180,12 @@ mod tests {
         let inner = Probe::new();
         let calls = inner.calls.clone();
         let model = SharedModel::new(ScriptedModel::new(vec![vec![("call-1".to_owned(), "probe".to_owned(), json!({"a": "x"}))]]));
-        let agent = LlmAgent::builder::<()>().name("flush").model(model).instructions("i").tool(RefusedTool::like::<()>(&inner)).build();
+        let agent = LlmAgent::builder::<()>()
+            .name("flush")
+            .model(model)
+            .instructions("i")
+            .tool(RefusedTool::like::<()>(&inner, FLUSH_REFUSAL))
+            .build();
         let session = Arc::new(MemorySession::new());
         let ctx = RunContext::new(
             Arc::new(()),

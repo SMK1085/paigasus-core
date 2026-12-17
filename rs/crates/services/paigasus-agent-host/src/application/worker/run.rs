@@ -503,6 +503,7 @@ impl RunWorker {
                 resolutions: calls.iter().map(|c| (c.deferral_id.clone(), c.resolution)).collect(),
                 log: Arc::clone(&invokes),
             }),
+            sandbox: None,
         };
         // The run token is a child of the keeper token, and a shutdown cancels it too. A select
         // keeps the same run future, so the run ends in its own way after the cancel.
