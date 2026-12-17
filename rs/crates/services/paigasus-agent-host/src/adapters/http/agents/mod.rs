@@ -12,13 +12,14 @@ pub mod error;
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
+use axum::http::{Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_egress_core::is_marked;
 use serde_json::Value;
 
 use self::dto::{BindBody, CreateBody, JsonBody, ListQuery, PageQuery, UpdateBody, agent_json, inbox_json, include_archived, page_json, page_size, parse_org_prn};
@@ -48,9 +49,20 @@ pub fn agent_routes(admin: Arc<AgentAdmin>) -> Router {
         .route_layer(from_fn_with_state(admin, authenticate_middleware))
 }
 
+/// The agent writes that a request with the agent marker cannot make (SMA-954 spec §6.9).
+/// `UpdateAgent` can change `egress_domains`. The routes are matched by method and matched path.
+const AGENT_EGRESS_REFUSED_ROUTES: [(Method, &str); 2] = [(Method::POST, "/v1/agents"), (Method::PATCH, "/v1/agents/{agent}")];
+
 /// Authenticate through IAM and put the [`Caller`] in the request extensions. It runs before any
-/// extractor of the handler, so an unauthenticated call reads nothing.
+/// extractor of the handler, so an unauthenticated call reads nothing. A marked request for an
+/// agent write is refused first, as it needs no token check.
 async fn authenticate_middleware(State(admin): Admin, req: Request, next: Next) -> Response {
+    if is_marked(req.headers()) {
+        let path = req.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+        if AGENT_EGRESS_REFUSED_ROUTES.iter().any(|(m, p)| m == req.method() && Some(*p) == path) {
+            return AgentApiError(AdminError::Forbidden).into_response();
+        }
+    }
     authenticate_request(admin.iam().as_ref(), req, next).await
 }
 

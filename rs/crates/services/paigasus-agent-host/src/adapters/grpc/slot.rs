@@ -9,6 +9,7 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use paigasus_egress_core::is_marked;
 use tonic::{Request, Response, Status};
 
 use super::status::{from_api_error, migrating, to_status};
@@ -16,6 +17,10 @@ use crate::adapters::http::auth::{authenticate, bearer_token};
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::auth::Caller;
+
+/// The RPCs that a request with the agent marker cannot make (SMA-954 spec §6.9). `UpdateAgent`
+/// can change `egress_domains`, and the credential writes change what the sidecar injects.
+const AGENT_EGRESS_REFUSED_METHODS: [&str; 6] = ["CreateAgent", "UpdateAgent", "CreateCredential", "UpdateCredential", "ReplaceCredentialSecret", "DeleteCredential"];
 
 /// An application service that a gRPC service serves. It names the metric label of the service
 /// and the IAM link that authenticates the caller.
@@ -63,18 +68,22 @@ impl<A: GrpcAdmin> GrpcSlot<A> {
         Fut: Future<Output = Result<R, AdminError>>,
     {
         let started = Instant::now();
-        let result = self.guarded(request, f).await;
+        let result = self.guarded(method, request, f).await;
         paigasus_observability::record_grpc(A::SERVICE, method, started, &result);
         result
     }
 
-    async fn guarded<T, R, F, Fut>(&self, request: Request<T>, f: F) -> Result<Response<R>, Status>
+    async fn guarded<T, R, F, Fut>(&self, method: &'static str, request: Request<T>, f: F) -> Result<Response<R>, Status>
     where
         F: FnOnce(Arc<A>, Caller, T) -> Fut,
         Fut: Future<Output = Result<R, AdminError>>,
     {
         let admin = self.admin()?;
-        let token = bearer_token(&request.metadata().clone().into_headers()).map_err(|e| to_status(&from_api_error(e)))?;
+        let headers = request.metadata().clone().into_headers();
+        if AGENT_EGRESS_REFUSED_METHODS.contains(&method) && is_marked(&headers) {
+            return Err(to_status(&AdminError::Forbidden));
+        }
+        let token = bearer_token(&headers).map_err(|e| to_status(&from_api_error(e)))?;
         let caller = authenticate(admin.iam().as_ref(), &token).await.map_err(|e| to_status(&from_api_error(e)))?;
         f(admin, caller, request.into_inner()).await.map(Response::new).map_err(|e| to_status(&e))
     }

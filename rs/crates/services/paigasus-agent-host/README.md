@@ -686,6 +686,9 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
+A request with the header `paigasus-agent-egress` cannot create or update an agent, or write a
+credential (SMA-954). It gets 403 on REST and `PERMISSION_DENIED` on gRPC. Reads stay open.
+
 A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
 can bind itself when it is an active member of the org of the agent. The caller can bind a service
 account only when the account belongs to the org of the agent and the caller passes every D15 check
@@ -1113,6 +1116,9 @@ audit fields. No answer holds the secret, a sealed blob or a key. The binding is
 API cannot open a seal. `UpdateCredential` never moves a credential out of `needs_reauthorization`
 or `unreadable`. Only `ReplaceCredentialSecret` does. An unknown credential id and a credential
 that the caller may not use give the same answer, `PermissionDenied`.
+
+A request with the header `paigasus-agent-egress` cannot write a credential (SMA-954). The four
+writes get `PERMISSION_DENIED` before any IAM call. Get and list stay open.
 
 A request that holds a secret must reach the agent host over TLS. The service does not terminate
 TLS. Put a mesh or an ingress with TLS in front of `CredentialService` before you expose it outside

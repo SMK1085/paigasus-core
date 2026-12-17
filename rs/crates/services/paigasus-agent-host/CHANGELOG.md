@@ -30,6 +30,8 @@ manifest sets `publish = false`.
 
 ### Changed
 
+- A request with the header `paigasus-agent-egress` cannot create or update an agent, or write a
+  credential (SMA-954). REST gives 403 and gRPC gives `PERMISSION_DENIED`.
 - A reply from a token of another client is 403 `approval-forbidden`. IAM must be upgraded first.
 
 ## [0.5.0] - 2026-12-11

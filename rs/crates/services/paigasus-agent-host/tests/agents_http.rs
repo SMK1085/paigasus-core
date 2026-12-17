@@ -774,3 +774,56 @@ async fn update_body_egress_domains_presence_semantics() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"]["metadata"], json!({ "field": "egress_domains" }));
 }
+
+/// A request that carries the agent marker. The value may be empty.
+async fn send_marked(app: &Router, method: Method, path: &str, body: Option<&Value>, marker: &str) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header("paigasus-agent-egress", marker);
+    let body = match body {
+        Some(v) => {
+            req = req.header(CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn marked_create_and_update_are_forbidden() {
+    for marker in ["1", ""] {
+        let registry = seeded(org());
+        let iam = Arc::new(key_iam().granting(org(), BOTH));
+        let app = router(registry, &iam, true);
+        let create = json!({ "org": org_prn(org()), "name": "evil", "model": "m1", "instructions": "i", "tools": [] });
+        let (status, body) = send_marked(&app, Method::POST, "/v1/agents", Some(&create), marker).await;
+        assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"), "create, marker {marker:?}");
+        let update = json!({ "name": "evil", "model": "m1", "instructions": "i", "tools": [], "version": 1 });
+        let (status, body) = send_marked(&app, Method::PATCH, &format!("/v1/agents/{}", agent_uuid()), Some(&update), marker).await;
+        assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"), "update, marker {marker:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {marker:?}: {:?}", iam.calls());
+        // Nothing was written: the list holds the seeded agent only, unchanged.
+        let (status, list) = send(&app, Method::GET, &format!("/v1/agents?org={}", org_prn(org())), None, Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        let items = list["agents"].as_array().or_else(|| list["items"].as_array()).expect("a page");
+        assert_eq!(items.len(), 1, "{list}");
+        assert_eq!(items[0]["name"], "seeded");
+        assert_eq!(items[0]["version"], 1);
+    }
+}
+
+#[tokio::test]
+async fn marked_reads_succeed() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(seeded(org()), &iam, true);
+    let (status, _) = send_marked(&app, Method::GET, &format!("/v1/agents?org={}", org_prn(org())), None, "1").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_marked(&app, Method::GET, &format!("/v1/agents/{}", agent_uuid()), None, "1").await;
+    assert_eq!(status, StatusCode::OK);
+}
