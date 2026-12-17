@@ -321,7 +321,7 @@ async fn a_marked_put_agent_policy_set_is_permission_denied() {
     let mut marked = authed(put(&env.org_prn, ALLOW_ALL, 0), &env.admin);
     marked.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(""));
     let status = env.client().put_agent_policy_set(marked).await.unwrap_err();
-    assert_eq!(status.code(), Code::PermissionDenied, "{status:?}");
+    assert_status(&status, Code::PermissionDenied, "forbidden");
     assert!(set_published_rows(&env).await.is_empty(), "a marked put must enqueue nothing");
 
     let mut marked_read = authed(get(&env.org_prn), &env.admin);

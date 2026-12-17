@@ -136,6 +136,27 @@ async fn put_policy_is_forbidden_for_a_non_admin_then_succeeds_once_platform_adm
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+/// Waits until the denial drain persists a deny of `actor` for `action`, then asserts exactly one
+/// such row, with the reason `agent_egress` (SMA-954 §6.9).
+async fn assert_one_egress_deny(db: &sea_orm::DatabaseConnection, actor: &str, action: &str) {
+    let mut denied = Vec::new();
+    for _ in 0..50 {
+        denied = audit_log::Entity::find()
+            .filter(audit_log::Column::ActorPrn.eq(actor))
+            .filter(audit_log::Column::Action.eq(action))
+            .filter(audit_log::Column::Outcome.eq("denied"))
+            .all(db)
+            .await
+            .unwrap();
+        if !denied.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(denied.len(), 1, "one persisted deny for the marked {action}: {denied:?}");
+    assert!(denied[0].determining_policies.as_deref().unwrap_or_default().contains("agent_egress"), "{:?}", denied[0]);
+}
+
 /// SMA-954 §6.9: a `PutPolicy` or `DeletePolicy` that carries the agent marker gets 403 and
 /// writes nothing, even for a `platform_admin`; the same request without the marker succeeds.
 /// The refusal lands in `audit_log` as a deny with the reason `agent_egress`, which proves the
@@ -161,34 +182,20 @@ async fn a_marked_put_policy_and_delete_policy_are_forbidden() {
     let listed = |listed: &serde_json::Value| listed.as_array().unwrap().iter().any(|p| p["policy_id"] == "marked-policy");
 
     let (status, body) = send_marked(&app, "POST", "/v1/authz/policies", Some(policy_body.clone()), Some(token.as_str()), "1").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{body}");
     let (_, all) = send(&app, "GET", "/v1/authz/policies", None, Some(token.as_str())).await;
     assert!(!listed(&all), "a marked PutPolicy wrote the policy");
 
     let (status, body) = send(&app, "POST", "/v1/authz/policies", Some(policy_body), Some(token.as_str())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let mut denied = Vec::new();
-    for _ in 0..50 {
-        denied = audit_log::Entity::find()
-            .filter(audit_log::Column::ActorPrn.eq(actor.as_str()))
-            .filter(audit_log::Column::Action.eq("PutPolicy"))
-            .filter(audit_log::Column::Outcome.eq("denied"))
-            .all(&db)
-            .await
-            .unwrap();
-        if !denied.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert_eq!(denied.len(), 1, "one persisted deny for the marked PutPolicy: {denied:?}");
-    assert!(denied[0].determining_policies.as_deref().unwrap_or_default().contains("agent_egress"), "{:?}", denied[0]);
+    assert_one_egress_deny(&db, &actor, "PutPolicy").await;
 
     let (status, body) = send_marked(&app, "DELETE", "/v1/authz/policies/marked-policy", None, Some(token.as_str()), "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{body}");
     let (_, all) = send(&app, "GET", "/v1/authz/policies", None, Some(token.as_str())).await;
     assert!(listed(&all), "a marked DeletePolicy deleted the policy");
+    assert_one_egress_deny(&db, &actor, "DeletePolicy").await;
 
     let (status, _) = send(&app, "DELETE", "/v1/authz/policies/marked-policy", None, Some(token.as_str())).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

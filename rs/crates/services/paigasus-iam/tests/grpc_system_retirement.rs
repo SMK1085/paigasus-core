@@ -398,7 +398,7 @@ async fn a_marked_retirement_is_permission_denied() {
     let mut marked = authed(retire_req("legacy_auditor", false), &token);
     marked.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(""));
     let err = client.retire_system_policy(marked).await.unwrap_err();
-    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    assert_eq!((err.code(), support::reason_of(&err).as_str()), (Code::PermissionDenied, "forbidden"), "{err:?}");
     assert!(policy_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
     assert!(role_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
 
@@ -426,7 +426,7 @@ async fn a_marked_retirement_is_forbidden() {
     let uri = "/v1/authz/system-policies/legacy_auditor/retire";
 
     let (status, body) = support::send_marked(&app, "POST", uri, None, Some(token.as_str()), "1").await;
-    assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
+    assert_eq!((status, body["error"]["code"].as_str()), (axum::http::StatusCode::FORBIDDEN, Some("forbidden")), "{body}");
     assert!(policy_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
     assert!(role_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
 
