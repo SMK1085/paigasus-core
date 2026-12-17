@@ -201,6 +201,13 @@ impl MemRegistry {
         agent
     }
 
+    /// Set the tool list of a stored agent directly, with no rule.
+    fn set_tools(&self, agent: &AgentId, tools: &[&str]) {
+        let mut agents = self.agents.lock().unwrap();
+        let row = agents.iter_mut().find(|r| &r.definition.id == agent).expect("the seeded agent");
+        row.definition.tool_names = tools.iter().map(|t| (*t).to_owned()).collect();
+    }
+
     /// Store an inbox directly, with no rule.
     fn seed_inbox(&self, agent: &AgentId, id: Uuid, principal: Uuid) -> InboxId {
         let inbox = InboxId::new(agent.org(), id);
@@ -380,7 +387,7 @@ impl RunCapabilities for FakeCapabilities {
     }
 
     fn has_tool(&self, tool: &str) -> bool {
-        tool == "memory"
+        matches!(tool, "memory" | "Bash")
     }
 
     fn model_ids(&self) -> Vec<String> {
@@ -811,6 +818,52 @@ async fn an_unknown_tool_is_unknown_tool_with_the_name() {
     let f = AgentWrite { model_id: "gpt-x".to_owned(), ..f };
     assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::UnknownModel("gpt-x".to_owned())));
     assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn a_bash_agent_is_refused_when_the_host_has_no_sandbox() {
+    let h = harness(Answer::Grants(BOTH));
+    let f = AgentWrite {
+        tool_names: vec!["Bash".to_owned()],
+        ..fields()
+    };
+    assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::SandboxNotConfigured));
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn an_update_that_keeps_bash_is_refused_when_the_host_has_no_sandbox() {
+    let h = harness(Answer::Grants(BOTH));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a0");
+    h.registry.set_tools(&agent, &["Bash"]);
+    // The update changes the name only. The full tool list still holds `Bash`.
+    let f = AgentWrite {
+        name: "renamed".to_owned(),
+        tool_names: vec!["memory".to_owned(), "Bash".to_owned()],
+        ..fields()
+    };
+    assert_eq!(h.admin.update(&user(), key(agent.uuid()), 1, f).await, Err(AdminError::SandboxNotConfigured));
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn a_bash_agent_is_accepted_with_a_sandbox_config() {
+    let mut h = harness(Answer::Grants(BOTH));
+    h.admin = h.admin.with_sandbox(true);
+    let f = AgentWrite {
+        tool_names: vec!["memory".to_owned(), "Bash".to_owned()],
+        ..fields()
+    };
+    let created = h.admin.create(&user(), org(), f).await.expect("created");
+    assert_eq!(created.definition.tool_names, vec!["memory".to_owned(), "Bash".to_owned()]);
+}
+
+#[tokio::test]
+async fn an_agent_without_bash_is_not_affected() {
+    let h = harness(Answer::Grants(BOTH));
+    let created = h.admin.create(&user(), org(), fields()).await.expect("created");
+    let id = key(created.definition.id.uuid());
+    h.admin.update(&user(), id, 1, named("renamed")).await.expect("updated");
 }
 
 // ---- pages ----------------------------------------------------------------------------------

@@ -729,6 +729,7 @@ works at once, with no restart.
 | 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
 | 409 | `agent-archived` | The agent is archived. |
 | 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
+| 409 | `sandbox-not-configured` | The agent lists the `Bash` tool, and the host has no `[sandbox]` section. The gRPC code is `FAILED_PRECONDITION`. There is no metadata. |
 | 409 | `gateway-org-taken` | The model is a gateway model, and an active agent of another organization is on a gateway model. The gateway serves one organization. There is no metadata. |
 
 **`egress_domains`.** An agent has the list `egress_domains`. It holds the host patterns that the

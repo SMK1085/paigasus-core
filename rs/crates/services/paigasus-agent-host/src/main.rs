@@ -896,6 +896,8 @@ async fn boot(
                 Some(egress) => admin.with_egress_limit(egress.domain_limit()),
                 None => admin,
             };
+            // SMA-925: a write that lists `Bash` needs the `[sandbox]` section. The config counts, not the probe.
+            let admin = admin.with_sandbox(config.sandbox.is_some());
             let credentials = config.egress.as_ref().map(|egress| {
                 Arc::new(CredentialAdmin::new(
                     Arc::clone(&iam),
