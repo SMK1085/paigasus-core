@@ -127,6 +127,10 @@ pub struct Config {
     /// credential API.
     #[serde(default)]
     pub egress: Option<EgressConfig>,
+    /// The OS sandbox of the Bash tool (SMA-925). No `[sandbox]` section means no Bash tool. It
+    /// needs `[egress]`.
+    #[serde(default)]
+    pub sandbox: Option<SandboxConfig>,
     /// The trace export (SMA-798 phase 2). No exporter means no trace layer.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
@@ -802,6 +806,129 @@ impl EgressConfig {
     }
 }
 
+fn default_sandbox_timeout_secs() -> u64 {
+    30
+}
+
+fn default_sandbox_max_output_bytes() -> u64 {
+    1 << 20
+}
+
+fn default_sandbox_tmp_size_bytes() -> u64 {
+    256 << 20
+}
+
+fn default_sandbox_max_processes() -> u64 {
+    512
+}
+
+fn default_sandbox_max_open_files() -> u64 {
+    1024
+}
+
+fn default_sandbox_max_relay_connections() -> u64 {
+    64
+}
+
+/// The `[sandbox]` section (SMA-925). No key holds a secret. The section is valid on every OS.
+/// Only Linux builds the sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// The root file system of the sandbox. An absolute path. It is not inside `workspace_dir`.
+    pub rootfs_dir: PathBuf,
+    /// The parent of the work directories. An absolute path. It is not `/`, and it is not inside
+    /// `rootfs_dir`. Use one directory for each agent-host process.
+    pub workspace_dir: PathBuf,
+    /// The time limit of one command, setup included. Range 1 to `run.timeout_secs`.
+    #[serde(default = "default_sandbox_timeout_secs")]
+    pub timeout_secs: u64,
+    /// The most output bytes of one command. Range 1 KiB to 16 MiB.
+    #[serde(default = "default_sandbox_max_output_bytes")]
+    pub max_output_bytes: u64,
+    /// The CPU time limit of one command. 1 or more, if set.
+    #[serde(default)]
+    pub cpu_seconds: Option<u64>,
+    /// The largest file that a command may write. 1 MiB or more, if set.
+    #[serde(default)]
+    pub file_size_bytes: Option<u64>,
+    /// The address space limit of one command. 64 MiB or more, if set.
+    #[serde(default)]
+    pub address_space_bytes: Option<u64>,
+    /// The size of the `/tmp` file system. Range 1 MiB to 4 GiB.
+    #[serde(default = "default_sandbox_tmp_size_bytes")]
+    pub tmp_size_bytes: u64,
+    /// The most processes of one command. Range 16 to 4096.
+    #[serde(default = "default_sandbox_max_processes")]
+    pub max_processes: u64,
+    /// The most open files of one command. Range 16 to 65536.
+    #[serde(default = "default_sandbox_max_open_files")]
+    pub max_open_files: u64,
+    /// The most connections that the relay in the sandbox accepts. Range 1 to 1024.
+    #[serde(default = "default_sandbox_max_relay_connections")]
+    pub max_relay_connections: u64,
+}
+
+/// Resolve `.` and `..` and drop a trailing `/`, with no file system access. The paths may not
+/// exist on the build host. A `..` at the root stays at the root.
+fn normalize_lexically(path: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+impl SandboxConfig {
+    fn validate(&self, run_timeout_secs: u64) -> Result<(), ConfigError> {
+        if !self.rootfs_dir.is_absolute() {
+            return Err(ConfigError::SandboxPathRelative("sandbox.rootfs_dir"));
+        }
+        if !self.workspace_dir.is_absolute() {
+            return Err(ConfigError::SandboxPathRelative("sandbox.workspace_dir"));
+        }
+        let rootfs = normalize_lexically(&self.rootfs_dir);
+        let workspace = normalize_lexically(&self.workspace_dir);
+        if workspace == std::path::Path::new("/") {
+            return Err(ConfigError::SandboxWorkspaceIsRoot);
+        }
+        if workspace.starts_with(&rootfs) || rootfs.starts_with(&workspace) {
+            return Err(ConfigError::SandboxPathsNested);
+        }
+        let check = |key: &'static str, value: u64, min: u64, max: u64| {
+            if (min..=max).contains(&value) {
+                Ok(())
+            } else {
+                Err(ConfigError::ValueOutOfRange { key, value, min, max })
+            }
+        };
+        check("sandbox.timeout_secs", self.timeout_secs, 1, run_timeout_secs)?;
+        check("sandbox.max_output_bytes", self.max_output_bytes, 1024, 16 << 20)?;
+        if let Some(v) = self.cpu_seconds {
+            check("sandbox.cpu_seconds", v, 1, u64::MAX)?;
+        }
+        if let Some(v) = self.file_size_bytes {
+            check("sandbox.file_size_bytes", v, 1 << 20, u64::MAX)?;
+        }
+        if let Some(v) = self.address_space_bytes {
+            check("sandbox.address_space_bytes", v, 64 << 20, u64::MAX)?;
+        }
+        check("sandbox.tmp_size_bytes", self.tmp_size_bytes, 1 << 20, 4 << 30)?;
+        check("sandbox.max_processes", self.max_processes, 16, 4096)?;
+        check("sandbox.max_open_files", self.max_open_files, 16, 65536)?;
+        check("sandbox.max_relay_connections", self.max_relay_connections, 1, 1024)
+    }
+}
+
 /// The `[permissions]` section (SMA-793 spec §5.7, §5.8). No key holds a secret: each `*_file`
 /// key names a file that the boot reads once.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1316,6 +1443,14 @@ pub enum ConfigError {
     AgentsRemoved,
     #[error("[egress] needs an [iam] section")]
     EgressNeedsIam,
+    #[error("[sandbox] needs an [egress] section")]
+    SandboxNeedsEgress,
+    #[error("{0} must be an absolute path")]
+    SandboxPathRelative(&'static str),
+    #[error("sandbox.workspace_dir and sandbox.rootfs_dir must not be inside each other")]
+    SandboxPathsNested,
+    #[error("sandbox.workspace_dir must not be /")]
+    SandboxWorkspaceIsRoot,
     #[error("grpc_addr needs an [iam] section")]
     GrpcNeedsIam,
     #[error("grpc_addr must use a different port than http_addr and metrics.addr")]
@@ -1864,6 +1999,12 @@ impl Config {
             if self.iam.is_none() {
                 return Err(ConfigError::EgressNeedsIam);
             }
+        }
+        if let Some(sandbox) = &self.sandbox {
+            if self.egress.is_none() {
+                return Err(ConfigError::SandboxNeedsEgress);
+            }
+            sandbox.validate(self.run.timeout_secs)?;
         }
         self.validate_permissions()?;
         self.validate_approvals()
@@ -4253,6 +4394,91 @@ mod tests {
         ] {
             let cfg = egress_cfg(&format!("[egress]\ncontrol_socket = \"/run/c.sock\"\n{line}\n"));
             assert_eq!(cfg.validate(), Err(want), "{line}");
+        }
+    }
+
+    const SANDBOX_EGRESS: &str = "[egress]\ncontrol_socket = \"/run/c.sock\"\n";
+    const SANDBOX_SECTION: &str = "[sandbox]\nrootfs_dir = \"/opt/rootfs\"\nworkspace_dir = \"/var/lib/agent-sandbox\"\n";
+
+    #[test]
+    fn sandbox_section_loads_with_defaults() {
+        let cfg = egress_cfg(&format!("{SANDBOX_EGRESS}{SANDBOX_SECTION}"));
+        assert_eq!(cfg.validate(), Ok(()));
+        let s = cfg.sandbox.expect("set");
+        assert_eq!((s.timeout_secs, s.max_output_bytes, s.tmp_size_bytes), (30, 1 << 20, 256 << 20));
+        assert_eq!((s.max_processes, s.max_open_files, s.max_relay_connections), (512, 1024, 64));
+        assert_eq!((s.cpu_seconds, s.file_size_bytes, s.address_space_bytes), (None, None, None));
+        assert!(egress_cfg(SANDBOX_EGRESS).sandbox.is_none());
+    }
+
+    #[test]
+    fn sandbox_without_egress_is_refused() {
+        assert_eq!(egress_cfg(SANDBOX_SECTION).validate(), Err(ConfigError::SandboxNeedsEgress));
+    }
+
+    #[test]
+    fn sandbox_unknown_key_is_refused() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", &format!("{SANDBOX_EGRESS}{SANDBOX_SECTION}listen_port = 3129\n"))?;
+            let err = Config::figment().extract::<Config>().expect_err("an unknown key is refused");
+            assert!(err.to_string().contains("listen_port"), "{err}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn sandbox_paths_are_checked() {
+        let with = |rootfs: &str, workspace: &str| egress_cfg(&format!("{SANDBOX_EGRESS}[sandbox]\nrootfs_dir = \"{rootfs}\"\nworkspace_dir = \"{workspace}\"\n")).validate();
+        assert_eq!(with("opt/rootfs", "/var/ws"), Err(ConfigError::SandboxPathRelative("sandbox.rootfs_dir")));
+        assert_eq!(with("/opt/rootfs", "var/ws"), Err(ConfigError::SandboxPathRelative("sandbox.workspace_dir")));
+        assert_eq!(with("/opt/rootfs", "/"), Err(ConfigError::SandboxWorkspaceIsRoot));
+        assert_eq!(with("/opt/rootfs", "/opt/rootfs/ws"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs/ws", "/opt/rootfs"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/opt/rootfs"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/opt/rootfs/"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/opt/rootfs/./ws"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/opt/x/../rootfs/ws"), Err(ConfigError::SandboxPathsNested));
+        assert_eq!(with("/opt/rootfs", "/opt/x/.."), Err(ConfigError::SandboxPathsNested));
+        // A sibling with a shared name prefix is not nested.
+        assert_eq!(with("/opt/rootfs", "/opt/rootfs-work"), Ok(()));
+        assert_eq!(with("/opt/rootfs", "/var/lib/agent-sandbox"), Ok(()));
+    }
+
+    #[test]
+    fn sandbox_ranges_are_checked() {
+        let run_max = egress_cfg(SANDBOX_EGRESS).run.timeout_secs;
+        let cases: [(String, &str, u64, u64, u64); 15] = [
+            ("timeout_secs = 0".into(), "sandbox.timeout_secs", 0, 1, run_max),
+            (format!("timeout_secs = {}", run_max + 1), "sandbox.timeout_secs", run_max + 1, 1, run_max),
+            ("max_output_bytes = 1023".into(), "sandbox.max_output_bytes", 1023, 1024, 16 << 20),
+            ("max_output_bytes = 16777217".into(), "sandbox.max_output_bytes", 16_777_217, 1024, 16 << 20),
+            ("cpu_seconds = 0".into(), "sandbox.cpu_seconds", 0, 1, u64::MAX),
+            ("file_size_bytes = 1048575".into(), "sandbox.file_size_bytes", 1_048_575, 1 << 20, u64::MAX),
+            ("address_space_bytes = 67108863".into(), "sandbox.address_space_bytes", 67_108_863, 64 << 20, u64::MAX),
+            ("tmp_size_bytes = 1048575".into(), "sandbox.tmp_size_bytes", 1_048_575, 1 << 20, 4 << 30),
+            ("tmp_size_bytes = 4294967297".into(), "sandbox.tmp_size_bytes", 4_294_967_297, 1 << 20, 4 << 30),
+            ("max_processes = 15".into(), "sandbox.max_processes", 15, 16, 4096),
+            ("max_processes = 4097".into(), "sandbox.max_processes", 4097, 16, 4096),
+            ("max_open_files = 15".into(), "sandbox.max_open_files", 15, 16, 65536),
+            ("max_open_files = 65537".into(), "sandbox.max_open_files", 65537, 16, 65536),
+            ("max_relay_connections = 0".into(), "sandbox.max_relay_connections", 0, 1, 1024),
+            ("max_relay_connections = 1025".into(), "sandbox.max_relay_connections", 1025, 1, 1024),
+        ];
+        for (line, key, value, min, max) in cases {
+            let cfg = egress_cfg(&format!("{SANDBOX_EGRESS}{SANDBOX_SECTION}{line}\n"));
+            assert_eq!(cfg.validate(), Err(ConfigError::ValueOutOfRange { key, value, min, max }), "{line}");
+        }
+        // The edges are valid.
+        for line in [
+            "timeout_secs = 1",
+            "max_output_bytes = 1024",
+            "tmp_size_bytes = 4294967296",
+            "max_processes = 16",
+            "max_relay_connections = 1024",
+        ] {
+            let cfg = egress_cfg(&format!("{SANDBOX_EGRESS}{SANDBOX_SECTION}{line}\n"));
+            assert_eq!(cfg.validate(), Ok(()), "{line}");
         }
     }
 

@@ -1171,6 +1171,29 @@ fails the boot.
 
 Keep `allow_domains`, `allowed_ports` and `allow_private_cidrs` equal to the sidecar values. The sidecar reads the same three keys, and it uses them as the real limit.
 
+### The `[sandbox]` keys
+
+No `[sandbox]` section means no Bash tool. `[sandbox]` is valid on every OS, but only Linux builds
+the sandbox.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rootfs_dir` | none, required | The absolute path of the root file system. It is not inside `workspace_dir`. |
+| `workspace_dir` | none, required | The absolute path of the parent of the work directories. It is not `/`, and it is not inside `rootfs_dir`. |
+| `timeout_secs` | 30 | The time limit of one command, setup included (1 to `run.timeout_secs`). |
+| `max_output_bytes` | 1048576 | The most output bytes of one command (1 KiB to 16 MiB). |
+| `cpu_seconds` | none | The CPU time limit of one command. 1 or more, if set. |
+| `file_size_bytes` | none | The largest file that a command may write. 1 MiB or more, if set. |
+| `address_space_bytes` | none | The address space limit of one command. 64 MiB or more, if set. |
+| `tmp_size_bytes` | 268435456 | The size of the `/tmp` file system (1 MiB to 4 GiB). |
+| `max_processes` | 512 | The most processes of one command (16 to 4096). |
+| `max_open_files` | 1024 | The most open files of one command (16 to 65536). |
+| `max_relay_connections` | 64 | The most connections that the relay in the sandbox accepts (1 to 1024). Keep it at or below the sidecar `max_connections_per_run`. |
+
+`[sandbox]` needs `[egress]`. The control calls use `[egress].seal_timeout_secs`. The listener port
+in the sandbox is 3128; it is not a key. Use one `workspace_dir` for each agent-host process, with
+a size limit (see the runbook, section 7).
+
 ### The rule for every future HTTP tool
 
 Every future HTTP tool and every MCP client uses the sidecar. It never reads a credential. The

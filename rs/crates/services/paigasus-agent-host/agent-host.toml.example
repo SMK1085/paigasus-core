@@ -214,6 +214,21 @@
 # max_credentials_per_principal = 32      # the most credentials of one principal. Range 1 to 1024
 # seal_timeout_secs = 10                  # the time limit of one seal call to the sidecar. Range 1 to 60
 
+# The OS sandbox of the Bash tool (SMA-925). No [sandbox] section means no Bash tool. It needs
+# [egress]. Only Linux builds the sandbox; the section is valid on every OS.
+# [sandbox]
+# rootfs_dir = "/opt/paigasus/rootfs"     # required. An absolute path. Not inside workspace_dir
+# workspace_dir = "/var/lib/agent-sandbox" # required. An absolute path. Not "/" and not inside rootfs_dir. One directory for each agent-host process
+# timeout_secs = 30                       # the time limit of one command. Range 1 to run.timeout_secs
+# max_output_bytes = 1048576              # the most output bytes of one command. Range 1 KiB to 16 MiB
+# cpu_seconds = 60                        # optional. The CPU time limit of one command. 1 or more
+# file_size_bytes = 104857600             # optional. The largest file that a command may write. 1 MiB or more
+# address_space_bytes = 1073741824        # optional. The address space limit of one command. 64 MiB or more
+# tmp_size_bytes = 268435456              # the size of /tmp. Range 1 MiB to 4 GiB
+# max_processes = 512                     # the most processes of one command. Range 16 to 4096
+# max_open_files = 1024                   # the most open files of one command. Range 16 to 65536
+# max_relay_connections = 64              # the most relay connections. Range 1 to 1024
+
 # The trace export (SMA-798 phase 2). No exporter: no trace layer and no cost. The host reads no
 # OTEL_* variable; this file and AGENT_HOST_TELEMETRY__* are the only source.
 # [telemetry.traces]
