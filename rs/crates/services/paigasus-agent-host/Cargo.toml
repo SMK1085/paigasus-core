@@ -59,7 +59,8 @@ base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
 # Exact pin (SMA-786 §6.9): the facade re-exports the core, and one facade release
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.
-paigasus-helikon = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
+# tools-os-sandbox: the Bash tool of SMA-925.
+paigasus-helikon = { version = "=0.14.0", default-features = false, features = ["runtime-tokio", "tools-os-sandbox"] }
 # `adapters::helikon::gateway_model` — the Anthropic Messages provider (SMA-851). No default
 # features: its `rustls-aws-lc` feature selects the aws-lc-rs rustls provider, the one provider
 # of the workspace (SMA-912, ADR-0029). The client constructor installs no provider.

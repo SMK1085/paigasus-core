@@ -186,7 +186,9 @@ fn agent_error(e: AgentError, text: String) -> RunEnd {
         // The model ended its turn with `Length`, `ContentFilter` or `MalformedOutput`. The loop did
         // not run the tool calls of that turn, or it failed the run.
         | AgentError::ToolCallsNotRun { finish_reason: Some(_), .. }
-        | AgentError::MalformedModelTurn { .. } => deterministic(text, false),
+        | AgentError::MalformedModelTurn { .. }
+        // The model called only unknown tools on repeated turns. A retry would call them again.
+        | AgentError::UnknownToolCallsRepeated { .. } => deterministic(text, false),
         // The stream ended with tool calls and no `Finish` event: the model did not end the turn, so
         // the link cut it. A transient end commits no memory. A deterministic end would commit the
         // memory changes of the earlier turns and drop the session that explains them.
@@ -267,7 +269,8 @@ mod tests {
     use paigasus_agent_host_core::run::RunUsage;
     use paigasus_helikon::core::{
         AgentError, AgentInput, CancellationToken, ContentPart, FinishReason, GuardrailKind, HookRegistry, InvalidResume, Item, LlmAgent, MemorySession, Model, ModelCapabilities, ModelError,
-        ModelEvent, ModelRequest, RunConfig, RunContext, RunError, RunResult, Runner, Session, SessionError, StopReason, TokenUsage, ToolError, TracerHandle,
+        ModelEvent, ModelRequest, RunConfig, RunContext, RunError, RunResult, Runner, Session, SessionError, StopReason, TokenUsage, Tool, ToolContext, ToolEffect, ToolError, ToolOutput,
+        TracerHandle,
     };
     use paigasus_helikon::runtime_tokio::TokioRunner;
 
@@ -833,6 +836,69 @@ mod tests {
         }];
         let result = TokioRunner.run(&agent, ctx, input_items, RunConfig::new()).await;
         (result, recorder.last_call())
+    }
+
+    /// A tool that the model never calls.
+    struct KnownTool(serde_json::Value);
+
+    #[async_trait::async_trait]
+    impl Tool<()> for KnownTool {
+        fn name(&self) -> &str {
+            "known"
+        }
+        fn description(&self) -> &str {
+            "A tool that the model never calls."
+        }
+        fn schema(&self) -> &serde_json::Value {
+            &self.0
+        }
+        fn effect(&self) -> ToolEffect {
+            ToolEffect::ReadOnly
+        }
+        async fn invoke(&self, _ctx: &ToolContext<()>, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::new(serde_json::Value::Null))
+        }
+    }
+
+    /// `UnknownToolCallsRepeated` is `#[non_exhaustive]`, so only the loop can make it. The model
+    /// calls a tool that the agent does not have on every turn, until the loop stops the run.
+    #[tokio::test]
+    async fn repeated_unknown_tool_calls_end_deterministic() {
+        let events = vec![
+            ModelEvent::ToolCallDelta {
+                call_id: "call-1".into(),
+                name: Some("nope".into()),
+                args_delta: "{}".into(),
+            },
+            ModelEvent::Finish { reason: FinishReason::ToolCalls },
+        ];
+        // The agent needs one tool: with no tool at all, the loop ends the run with another error.
+        let agent = LlmAgent::builder::<()>()
+            .name("unknown")
+            .model(SharedModel::new(OneTurn(events)))
+            .instructions("i")
+            .tool(KnownTool(serde_json::json!({"type": "object"})))
+            .build();
+        let ctx = RunContext::new(
+            Arc::new(()),
+            Arc::new(MemorySession::new()) as Arc<dyn Session>,
+            HookRegistry::new(),
+            TracerHandle::default(),
+            CancellationToken::new(),
+        )
+        .with_deferred_tool_calls(false);
+        let mut input_items = AgentInput::new();
+        input_items.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "go".to_owned() }],
+        }];
+        let result = TokioRunner.run(&agent, ctx, input_items, RunConfig::new()).await;
+        assert!(matches!(&result, Err(RunError::Agent(AgentError::UnknownToolCallsRepeated { .. }))), "{result:?}");
+        match super::classify(result, None, &LastCall::default()) {
+            RunEnd::Deterministic { error, close_thread: false } => {
+                assert!(error.contains("nope"), "the text names the unknown tool: {error}");
+            }
+            other => panic!("expected a deterministic end that keeps the thread open, got {other:?}"),
+        }
     }
 
     #[tokio::test]

@@ -13,6 +13,8 @@ use std::path::Path;
 
 /// The test files that do not need Docker. Each one was checked by reading the file.
 const NON_DOCKER: &[&str] = &[
+    // It reads `src/main.rs` as text.
+    "main_init_first",
     // The gRPC routes run on a loopback port with an in-memory registry and a stub IAM.
     "agents_grpc",
     // The REST routes run in process with an in-memory registry and a stub IAM.

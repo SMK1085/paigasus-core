@@ -129,6 +129,9 @@ const NO_DISPATCHER_WARNING: &str =
 ///
 /// Exit codes: 0 healthy, 1 unhealthy, 2 usage error.
 fn main() -> std::process::ExitCode {
+    // This must run before any thread starts. It returns at once when the process is not a
+    // sandbox init.
+    paigasus_helikon::tools::run_sandbox_init_if_requested();
     match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
         Ok(paigasus_observability::health::Mode::Serve) => match serve() {
             Ok(()) => std::process::ExitCode::SUCCESS,
