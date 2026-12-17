@@ -138,6 +138,7 @@ impl Iam for FakeIam {
                     node_prn: USER_ORG_PRN.to_owned(),
                     ..Default::default()
                 }],
+                authorized_party: String::new(),
                 role_grants: Vec::new(),
             }),
             Introspect::Active | Introspect::Unauthenticated | Introspect::Unavailable => Err(IamError::Rpc(Status::unauthenticated("invalid bearer token"))),
@@ -703,6 +704,7 @@ impl Iam for DpopIam {
                 node_prn: USER_ORG_PRN.to_owned(),
                 ..Default::default()
             }],
+            authorized_party: String::new(),
             role_grants: Vec::new(),
         })
     }

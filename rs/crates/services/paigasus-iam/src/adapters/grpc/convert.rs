@@ -468,6 +468,7 @@ pub fn to_introspect_response(ctx: &PrincipalContext) -> IntrospectResponse {
         subject,
         expires_at: Some(ts(expires_at)),
         memberships: ctx.memberships.iter().map(to_proto_membership).collect(),
+        authorized_party: String::new(),
         role_grants: ctx.role_grants.iter().map(to_proto_role_grant_ref).collect(),
     }
 }
