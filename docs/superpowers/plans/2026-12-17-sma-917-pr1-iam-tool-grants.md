@@ -113,7 +113,7 @@
 
 ## Task 2: Contracts — RPCs, messages and reason codes
 
-**Files:** Modify `contracts/proto/paigasus/iam/v1/iam.proto` (service block at lines 1549-1574; the comment of `GetCompiledToolPoliciesResponse` at lines 1414-1417; new messages after `GetCompiledAgentPoliciesResponse`, end of file). Modify `contracts/proto/paigasus/common/v1/error.proto` (after line 296). Modify `rs/crates/libs/paigasus-proto/src/error.rs` (IAM list near line 237; count at line 318; a new resolve test after line 496). Add stubs: `rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs` (in `impl ToolPolicyService for ToolPolicyGrpc`), `rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs` (in `impl ToolPolicyService for Fake`), `rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs`.
+**Files:** Modify `contracts/proto/paigasus/iam/v1/iam.proto` (service block at lines 1549-1574; the comment of `GetCompiledToolPoliciesResponse` at lines 1414-1417; new messages after `GetCompiledAgentPoliciesResponse`, end of file). Modify `contracts/proto/paigasus/common/v1/error.proto` (after line 296). Modify `rs/crates/libs/paigasus-proto/src/error.rs` (IAM list near line 237; count at line 318; a new resolve test after line 496). Modify `ts/packages/paigasus-sdk/src/errors/presentation.ts` (five rows after `ErrorReason.LAST_ADMIN`; the table is total over `ErrorReason`). Add stubs: `rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs` (in `impl ToolPolicyService for ToolPolicyGrpc`), `rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs` (in `impl ToolPolicyService for Fake`), `rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs`.
 
 **Interfaces:**
 - Produces (proto, verbatim — PR 2 depends on it):
@@ -166,6 +166,20 @@ message ToolGrantParentName {
   bool new_not_selected = 2;
 }
 
+// SMA-917: what the gateway does with grants now. Team and project admins cannot call
+// GetToolPolicySettings, so the grant answer carries this state.
+enum ToolGrantEnforcement {
+  TOOL_GRANT_ENFORCEMENT_UNSPECIFIED = 0;
+  // The org mode is enforce. A grant blocks a tool call.
+  TOOL_GRANT_ENFORCEMENT_ENFORCED = 1;
+  // The org mode is log_only. The gateway logs a blocked call but does not stop it.
+  TOOL_GRANT_ENFORCEMENT_LOG_ONLY = 2;
+  // The org mode is off. The gateway does not apply grants.
+  TOOL_GRANT_ENFORCEMENT_OFF = 3;
+  // The org has no live tenant set. Grants are not served then (spec 5.6).
+  TOOL_GRANT_ENFORCEMENT_NO_TENANT_SET = 4;
+}
+
 message GetToolGrantRequest {
   ToolGrantSubject subject = 1;
 }
@@ -180,6 +194,9 @@ message GetToolGrantResponse {
   ToolGrantLevel set_at_level = 5;
   google.protobuf.Timestamp updated_at = 6;
   repeated ToolGrantParentName parent_effective = 7;
+  // The enforcement state of the org of the subject. Any caller who passes ReadToolGrants on the
+  // subject gets it.
+  ToolGrantEnforcement enforcement = 8;
 }
 
 message PutToolGrantRequest {
@@ -217,6 +234,7 @@ message DeleteToolGrantResponse {
 }
 ```
 
+- Plan decision (enforcement field): `GetToolGrantResponse.enforcement` is `NO_TENANT_SET` when the org has no live tenant set. Otherwise it follows the org mode: `enforce` gives `ENFORCED`, `log_only` gives `LOG_ONLY`, `off` gives `OFF`. `UNSPECIFIED` is never sent by this IAM. The field reveals only the mode, to any caller who passes `ReadToolGrants` on the subject. That is acceptable: team and project admins need it to show the notice, and the mode is not a secret inside the org. Spec 5.9 needs the state; the field was missing from spec 5.8, so this plan adds it.
 - The new comment of `GetCompiledToolPoliciesResponse` (replace the first comment line, keep the rest):
 
 ```proto
@@ -263,10 +281,22 @@ fn the_tool_grant_reasons_resolve_both_ways() {
 }
 ```
 
+- [ ] **Step 1b: Presentation rows.** `PRESENTATION` in `ts/packages/paigasus-sdk/src/errors/presentation.ts` is total over `ErrorReason`. Without five new rows, `paigasus-sdk-ts:typecheck` fails in this PR. After `[ErrorReason.LAST_ADMIN]: 'from-transport',` add a comment line and five rows, in the shape of the `TOOL_POLICY_*` rows:
+
+```ts
+  // SMA-917. The tool grant rejections. The transport status table already presents each status.
+  [ErrorReason.TOOL_GRANT_UNKNOWN_TOOL]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_EXCEEDS_PARENT]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SUBJECT_INVALID]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'from-transport',
+```
+
+  The rows can only compile after Step 3 regenerates the TS enum. Add them in Step 3.
 - [ ] **Step 2: Run.** `cd rs && cargo nextest run -p paigasus-proto error`. Expected: compile error (no `ErrorReason::ToolGrantUnknownTool`).
-- [ ] **Step 3: Edit the protos** as above. `cd contracts && buf format -w`. Then `moon run contracts:fmt contracts:lint contracts:generate`. Add the three stub methods (each `Err(Status::unimplemented("not part of this test"))` in the two fakes; `Err(Status::unimplemented("SMA-917: Task 19"))` in `ToolPolicyGrpc`).
-- [ ] **Step 4: Run.** `cd rs && cargo nextest run -p paigasus-proto error && cargo build --workspace --all-targets`. Expected: pass. `cd contracts && buf breaking --against "$(git rev-parse --git-common-dir)#branch=main,subdir=contracts"`. Expected: no output, exit 0 (additions only). `python3 ci/error-registry/check.py --self-test && python3 ci/error-registry/check.py --single-site`. Expected: pass.
-- [ ] **Step 5: Commit.** `git add contracts/proto rs/crates/libs/paigasus-proto ts/packages/paigasus-proto/src/generated py/packages/paigasus-proto/src/paigasus_proto/generated rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs` — `feat(contracts): add the tool grant RPCs and reason codes (SMA-917)`.
+- [ ] **Step 3: Edit the protos** as above. `cd contracts && buf format -w`. Then `moon run contracts:fmt contracts:lint contracts:generate`. Add the five rows of Step 1b. Add the three stub methods (each `Err(Status::unimplemented("not part of this test"))` in the two fakes; `Err(Status::unimplemented("SMA-917: Task 19"))` in `ToolPolicyGrpc`).
+- [ ] **Step 4: Run.** `cd rs && cargo nextest run -p paigasus-proto error && cargo build --workspace --all-targets`. Expected: pass. `moon run paigasus-sdk-ts:typecheck`. Expected: pass (it fails without the Step 1b rows). `cd contracts && buf breaking --against "$(git rev-parse --git-common-dir)#branch=main,subdir=contracts"`. Expected: no output, exit 0 (additions only). `python3 ci/error-registry/check.py --self-test && python3 ci/error-registry/check.py --single-site`. Expected: pass.
+- [ ] **Step 5: Commit.** `git add contracts/proto rs/crates/libs/paigasus-proto ts/packages/paigasus-proto/src/generated py/packages/paigasus-proto/src/paigasus_proto/generated rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs ts/packages/paigasus-sdk/src/errors/presentation.ts` — `feat(contracts): add the tool grant RPCs and reason codes (SMA-917)`.
 
 ## Task 3: iam-core model, served version and ports
 
@@ -631,7 +661,8 @@ pub struct GrantAccepted { pub revision: u64, pub grants_version: u64 }
 pub enum GrantNameState { Effective, BlockedAbove, NotInCatalog }
 pub struct GrantNameView { pub name: String, pub state: GrantNameState, pub blocked_at: Option<SubjectKind> }
 pub struct ParentNameView { pub name: String, pub new_not_selected: bool }
-pub struct ToolGrantView { pub grant: Option<StoredGrant>, pub names: Vec<GrantNameView>, pub parent_effective: Vec<ParentNameView> }
+pub enum GrantEnforcement { Enforced, LogOnly, Off, NoTenantSet }
+pub struct ToolGrantView { pub grant: Option<StoredGrant>, pub names: Vec<GrantNameView>, pub parent_effective: Vec<ParentNameView>, pub enforcement: GrantEnforcement }
 impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     pub async fn get_tool_grant(&self, actor: &Prn, subject: &SubjectRef) -> Result<ToolGrantView, TenancyError>;
     pub async fn put_tool_grant(&self, actor: &Prn, subject: &SubjectRef, names: &[String], expected_revision: u64) -> Result<WriteResult<GrantAccepted>, TenancyError>;
@@ -639,7 +670,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
 }
 ```
 
-Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `ManageToolGrants` at the org PRN inside the node PRN, then reject `GrantSubjectInvalid`; a key id → reject `GrantSubjectInvalid`. (2) Authorize `ManageToolGrants` at `parent_prn`. (3) `revoked` → `GrantSubjectInvalid`; `archived` → `GrantSubjectArchived`. (4) Canonicalise names with `name_key`, dedupe into a `BTreeSet`. (5) Begin tx; `self.grants.lock_in`; `grant_in` of the subject; `expected_revision` differs → `ToolPolicyVersionConflict` (no row and `expected_revision == 0` is a match). (6) Read the ancestors' grants with `grant_in` and `catalog_in`; `parent_effective = effective_tools(ancestors)`; `validate_grant(.., self.grants.limits().max_names)`; violations → `Rejected` (`UnknownTools` → `GrantUnknownTool`, `ExceedsParent` → `GrantExceedsParent` with the names in the message, `TooManyNames` → `GrantSetTooLarge`). (7) `take_revision_in`, `put_grant_in` (`set_by = actor.canonical()`, `set_at_level = resolved.set_at_level`, `catalog_revision = state.catalog_revision`), `regenerate_in(.., GrantOrigin::GrantChange, ..)`; `TooLarge` → `Rejected(GrantSetTooLarge)`. (8) One audit entry `PutToolGrant` at `own_prn` with detail `{"subject_kind","subject_id","level","added":[…],"removed":[…],"revision","grants_version"}`, same `corr` as the event. Commit. Delete follows the same steps (no name checks; a missing row with `expected_revision == 0` is `Accepted { revision: 0, grants_version: 0 }` and writes nothing; audit action `DeleteToolGrant`). `get_tool_grant`: unresolved → `NotFound` after the org authorization above; else authorize `ReadToolGrants` at `own_prn`; names: `NotInCatalog` when out of the catalog, else `BlockedAbove` with `blocked_by(ancestors)`, else `Effective`; `parent_effective` sorted, `new_not_selected = grant.is_some() && !grant.names.contains(n) && first_seen[n] > grant.catalog_revision`.
+Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `ManageToolGrants` at the org PRN inside the node PRN, then reject `GrantSubjectInvalid`; a key id → reject `GrantSubjectInvalid`. (2) Authorize `ManageToolGrants` at `parent_prn`. (3) `revoked` → `GrantSubjectInvalid`; `archived` → `GrantSubjectArchived`. (4) Canonicalise names with `name_key`, dedupe into a `BTreeSet`. (5) Begin tx; `self.grants.lock_in`; `grant_in` of the subject; `expected_revision` differs → `ToolPolicyVersionConflict` (no row and `expected_revision == 0` is a match). (6) Read the ancestors' grants with `grant_in` and `catalog_in`; `parent_effective = effective_tools(ancestors)`; `validate_grant(.., self.grants.limits().max_names)`; violations → `Rejected` (`UnknownTools` → `GrantUnknownTool`, `ExceedsParent` → `GrantExceedsParent` with the names in the message, `TooManyNames` → `GrantSetTooLarge`). (7) `take_revision_in`, `put_grant_in` (`set_by = actor.canonical()`, `set_at_level = resolved.set_at_level`, `catalog_revision = state.catalog_revision`), `regenerate_in(.., GrantOrigin::GrantChange, ..)`; `TooLarge` → `Rejected(GrantSetTooLarge)`. (8) One audit entry `PutToolGrant` at `own_prn` with detail `{"subject_kind","subject_id","level","added":[…],"removed":[…],"revision","grants_version"}`, same `corr` as the event. Commit. Delete follows the same steps (no name checks; a missing row with `expected_revision == 0` is `Accepted { revision: 0, grants_version: 0 }` and writes nothing; audit action `DeleteToolGrant`). `get_tool_grant`: unresolved → `NotFound` after the org authorization above; else authorize `ReadToolGrants` at `own_prn`; names: `NotInCatalog` when out of the catalog, else `BlockedAbove` with `blocked_by(ancestors)`, else `Effective`; `parent_effective` sorted, `new_not_selected = grant.is_some() && !grant.names.contains(n) && first_seen[n] > grant.catalog_revision`. `enforcement`: read the live tenant set and the mode of the subject's org with the same repository reads that `get_compiled` and `get_tool_policy_settings` use, with no `ReadToolPolicies` check (the caller passed `ReadToolGrants`). No live tenant set → `NoTenantSet`. Else the mode: `Enforce` → `Enforced`, `LogOnly` → `LogOnly`, `Off` → `Off`.
 
 - [ ] **Step 1: Failing unit tests** (harness with `FakeToolGrants`, `FakeAuthorizer`):
   - `put_creates_a_grant_and_one_audit_entry` (audit action `PutToolGrant`, detail `level == "org"` for a team subject).
@@ -652,6 +683,9 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
   - `manage_is_checked_at_the_parent_and_read_at_the_subject` (`FakeAuthorizer::checks()` holds `(ManageToolGrants, <org PRN>)` for a team put, `(ReadToolGrants, <team PRN>)` for a team get).
   - `a_put_takes_the_grants_lock` (`FakeToolGrants::lock_calls() == 1`).
   - `get_marks_blocked_above_not_in_catalog_and_new_not_selected`.
+  - `get_enforcement_is_no_tenant_set_without_a_live_tenant_set` (mode `enforce` stored, no live set → `NoTenantSet`).
+  - `get_enforcement_follows_the_org_mode` (`it`-style table over a live set: `Enforce` → `Enforced`, `LogOnly` → `LogOnly`, `Off` → `Off`).
+  - `get_enforcement_needs_no_read_tool_policies` (`FakeAuthorizer::checks()` holds no `ReadToolPolicies`).
   - `a_save_over_the_budget_is_rejected_and_writes_nothing`.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::grant_rpcs`. Expected: compile error.
 - [ ] **Step 3: Implement.**
@@ -700,7 +734,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 
 **Interfaces:**
 - Consumes: Task 16 methods; `rejections_to_pb`; `convert::status_to_grpc`; `record_grpc`.
-- Produces: `fn subject_from_pb(s: Option<pb::ToolGrantSubject>) -> Result<SubjectRef, Status>` — a missing oneof, an unparsable PRN, a PRN that is not a team or a project (`TenancyNodeRef::from_prn`), or an unparsable key id (`ApiKeyId::from_str`) is `InvalidArgument` through `convert::node_uuid`'s error path; `fn level_to_pb(GrantLevel) -> i32`; `fn kind_level_to_pb(SubjectKind) -> i32` (`Team` → `TEAM`, `Project` → `PROJECT`); `fn grant_view_to_pb(&ToolGrantView) -> pb::GetToolGrantResponse`. RPC names in `record_grpc`: `GetToolGrant`, `PutToolGrant`, `DeleteToolGrant`.
+- Produces: `fn subject_from_pb(s: Option<pb::ToolGrantSubject>) -> Result<SubjectRef, Status>` — a missing oneof, an unparsable PRN, a PRN that is not a team or a project (`TenancyNodeRef::from_prn`), or an unparsable key id (`ApiKeyId::from_str`) is `InvalidArgument` through `convert::node_uuid`'s error path; `fn level_to_pb(GrantLevel) -> i32`; `fn kind_level_to_pb(SubjectKind) -> i32` (`Team` → `TEAM`, `Project` → `PROJECT`); `fn grant_view_to_pb(&ToolGrantView) -> pb::GetToolGrantResponse` (sets `enforcement`; `fn enforcement_to_pb(GrantEnforcement) -> i32`). RPC names in `record_grpc`: `GetToolGrant`, `PutToolGrant`, `DeleteToolGrant`.
 
 - [ ] **Step 1: Failing tests** in `tests/grpc_tool_grants.rs` (copy `Env` and `setup(true, true, ..)` from `tests/grpc_tool_policies.rs`; create teams and projects with the tenancy gRPC service; issue keys with the service-account gRPC service; put the catalog `["a","b","c"]` and an accepting tenant set):
   - `the_authorization_table_holds`: team subject — `org_admin` put accepted, `team_admin` of that team → `PermissionDenied`; project subject — `team_admin` accepted, `project_admin` of it → `PermissionDenied`; project-scoped key — `project_admin` accepted, `org_member` → `PermissionDenied`; `team_admin` get of its own team → OK; `org_member` get → `PermissionDenied`.
@@ -714,6 +748,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
   - `an_archived_subject_and_a_revoked_key_are_rejected`.
   - `a_tenant_save_with_a_grant_id_is_rejected_over_grpc`.
   - `get_reports_the_parent_effective_names`.
+  - `get_reports_the_enforcement_state` (a `team_admin`, who lacks `ReadToolPolicies`, gets `NO_TENANT_SET` before the first tenant save, then `ENFORCED` after a save with mode enforce, then `LOG_ONLY` and `OFF` after mode changes).
 - [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test grpc_tool_grants`. Expected: `Unimplemented` failures.
 - [ ] **Step 3: Implement** the three RPCs.
 - [ ] **Step 4: Run.** Expected: pass.
@@ -793,8 +828,8 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 | §5.5 generator, revision constant, escaping, `grant/` prefix, migration check, probe | 1, 6, 10, 17 |
 | §5.6 merge, served version, `Some(v)`, proto comment, event, size budget, perf, mode | 2, 12, 13, 18, 21, 22, 23 |
 | §5.7 locking rule, lock order, triggers, byte-identical, failure semantics, hook wiring | 11, 13, 14, 15, 20 |
-| §5.8 RPCs, parent effective names, first-seen revision | 2, 11, 15, 16, 19 |
-| §5.9 console | PR 2 |
+| §5.8 RPCs, parent effective names, first-seen revision, enforcement state | 2, 11, 15, 16, 19 |
+| §5.9 console (the enforcement notice reads `GetToolGrantResponse.enforcement`: 2, 16, 19) | PR 2 |
 | §5.10 audit, tenant guide, runbook | 16, 23 |
 | §5.11 rollout, rollback, down migration | 10, 23 |
 | §6 probe | 1 |
@@ -816,3 +851,4 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 - `tool_grant` also stores `catalog_revision` (needed for "new, not selected", §5.8).
 - A grant with more names than `limits.max_tools` is rejected with `tool-grant-set-too-large`; the spec names no code for it.
 - The tenant `iam.policy.tool_set.published` event of a tenant write keeps its raw tenant version. Only the grants event carries the served version (§5.6 states only that).
+- Added after the PR 2 plan found two gaps: the five SDK `PRESENTATION` rows (Task 2, Step 1b), because the TS table is total over `ErrorReason` and `paigasus-sdk-ts:typecheck` fails in this PR without them; and `GetToolGrantResponse.enforcement` (Tasks 2, 16, 19), because team and project admins lack `ReadToolPolicies` and the console cannot read the mode.
