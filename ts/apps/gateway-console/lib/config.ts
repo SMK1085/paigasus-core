@@ -13,7 +13,7 @@ import { authEnvShape } from '@paigasus/auth/server';
 import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 
-/** Why `value` is not an acceptable IAM gRPC address, or null when it is. */
+/** Why `value` is not an acceptable gRPC address, or null when it is. */
 function grpcUrlProblem(value: string): string | null {
   if (!URL.canParse(value)) return 'must be an absolute URL';
   const url = new URL(value);
@@ -24,7 +24,8 @@ function grpcUrlProblem(value: string): string | null {
 }
 
 /**
- * IAM's gRPC address. A separate key from PAIGASUS_SERVICES.iam because IAM listens on two
+ * A gRPC address: the value of PAIGASUS_IAM_GRPC_URL and of PAIGASUS_AGENTS_GRPC_URL. IAM's is a
+ * separate key from PAIGASUS_SERVICES.iam because IAM listens on two
  * addresses: HTTP on 8080, which discovery probes, and gRPC on 9090, which the SDK calls
  * (rs/crates/services/paigasus-iam/src/config.rs:811-812).
  *
@@ -33,7 +34,7 @@ function grpcUrlProblem(value: string): string | null {
  * to `<origin><path>` with no trailing slash, the form @paigasus/discovery gives its addresses.
  * The message never contains the value (next-config renders only the issue code for this key).
  */
-const iamGrpcUrl = z.string().transform((value, ctx) => {
+const grpcUrl = z.string().transform((value, ctx) => {
   const problem = grpcUrlProblem(value);
   if (problem !== null) {
     ctx.addIssue({ code: 'custom', message: problem });
@@ -66,7 +67,10 @@ export const { getRuntimeConfig, getPublicConfig } = defineRuntimeConfig({
   ...authEnvShape,
   ...discoveryEnvShape,
   PAIGASUS_SERVICES: servicesWithIamAndGateway,
-  PAIGASUS_IAM_GRPC_URL: iamGrpcUrl,
+  PAIGASUS_IAM_GRPC_URL: grpcUrl,
+  // The agent host's gRPC address (SMA-795). Optional: a deployment with no agent host leaves it
+  // unset, and the approval page then says approvals are not available.
+  PAIGASUS_AGENTS_GRPC_URL: grpcUrl.optional(),
 });
 
 export type ConsoleConfig = ReturnType<typeof getRuntimeConfig>;

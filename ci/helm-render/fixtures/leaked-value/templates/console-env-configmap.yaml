@@ -27,3 +27,10 @@ data:
   # parameter of the authorization request. It equals oidc.audience.
   PAIGASUS_OIDC_AUTHORIZATION_AUDIENCE: {{ . | quote }}
 {{- end }}
+{{- with include "paigasus.agentHostGrpcPort" . }}
+{{- if include "paigasus.agentHostEnabled" $ }}
+  # agentHost.grpcPort is set (SMA-795). Gateway-console calls ApprovalService here. The value
+  # holds no secret, and the console reads it on the server only.
+  PAIGASUS_AGENTS_GRPC_URL: {{ printf "http://%s:%s" (include "paigasus.agentHostName" $) . | quote }}
+{{- end }}
+{{- end }}

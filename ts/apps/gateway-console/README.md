@@ -32,6 +32,7 @@ new each run. On shutdown the command restores `next-env.d.ts` and removes the
 - Every file in `lib/` starts with `import 'server-only'`. A client component that imports one fails the build.
 - Relative imports in `app/`, `lib/` and `proxy.ts` have no file extension (Turbopack, see `CLAUDE.md`).
 - No page skips its IAM call because `mayI()` said no. `mayI()` (`@paigasus/console-core`'s `authorize.ts`) only hides a button, a section or a nav entry. IAM decides.
+- No code under `app/(approval)` calls `callIam` or reads `requestPath`. They log the request path, and on the approval route the path holds the token. Use `callAgents` (`lib/agents.ts`). It logs the event `agents.call_failed` with no path and no token.
 - No `NEXT_PUBLIC_` anywhere (`repo:next-public-free`). Every deployment value is read at request time.
 
 ## Environment
@@ -44,8 +45,35 @@ The image reads these variables at the first request. A parse failure stops ever
 | Auth      | the `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is **mandatory** in a multi-zone deployment: `@paigasus/auth`'s `createAuthRuntime` throws on `memory` when `PAIGASUS_ZONES` names more than one zone. |
 | Discovery | `PAIGASUS_SERVICES` (JSON; must carry **both** an `iam` and a `gateway` entry — `lib/config.ts` refuses a map missing either one), optional `PAIGASUS_DISCOVERY_*_MS`                                                                                  |
 | IAM       | `PAIGASUS_IAM_GRPC_URL` (IAM's gRPC address: absolute `http:` or `https:`, no credentials, no query, no fragment)                                                                                                                                      |
+| Agents    | `PAIGASUS_AGENTS_GRPC_URL` (optional; the agent host gRPC address of ApprovalService: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: the approval page says that approvals are not available)                             |
 
 See `.env.local.example` for a working set of values for `next dev`.
+
+## The approval page
+
+A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The agent host sends the link.
+
+- The route is in the `(approval)` group. The group needs only a session. It does not need an IAM permission. The agent host checks the owner.
+- The page has no navigation entry.
+- The layout reads `optionalSession()` and never redirects. Only the page redirects, with `returnTo` set to the approval path. The user returns to the approval page after sign-in, not to `/gateway/`.
+- A server action cannot redirect inside the base path. It reads the session with `optionalSession()` and returns a `relogin` state with a sign-in link back to the approval path.
+- The page checks the token shape first. A token of the wrong shape shows the invalid-link text and makes no call. A deployment with no `PAIGASUS_AGENTS_GRPC_URL` shows the not-available text.
+- The page and the action show fixed texts and never a message from the agent host:
+  - `Approvals are not available in this deployment.`
+  - `This approval link is not valid.`
+  - `Only the owner of this agent inbox can decide.`
+  - `This request expired. The agent did not run the tool.`
+  - `This request is closed. The agent did not run the tool.`
+  - `This request was approved at <decidedAt>.` and `This request was denied at <decidedAt>.` They also show when a repeated decision finds a row whose state is no longer `decided` or `executing`.
+  - `This request is closed. It cannot be decided now.` It shows when a decision is refused as closed and the page cannot read the stored row.
+  - `This request was approved.` and `This request was denied.` They show instead of the timed texts when the decision time cannot be read.
+  - `Unknown` shows as the expiry value when the expiry time cannot be read.
+  - `You approved this request. The agent continues the run.` and `You denied this request. The agent does not run the tool.`
+  - `Your session ended. Sign in again to decide.`
+  - `The approval service is not available. Try again later.`
+  - `Choose Approve or Deny.`
+- `proxy.ts` sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` for every path under `/approvals/`, the sign-in redirect included. Next sets its own `Cache-Control` on a dynamic page, so the proxy sets both headers.
+- No code under `app/(approval)` logs a path or the token. It uses `callAgents`, never `callIam`. A structure test holds this rule.
 
 ## Commands
 
@@ -72,7 +100,7 @@ instead of reporting green having proved nothing.
 
 ## Test tiers
 
-- **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM and a fake gateway (`@paigasus/console-core`'s `testing/fake-iam.ts` and `testing/fake-gateway.ts`).
+- **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM and a fake gateway and a fake `ApprovalService` (`@paigasus/console-core`'s `testing/fake-iam.ts`, `testing/fake-gateway.ts` and `startFakeAgents` from `@paigasus/console-core/testing`).
 - **Browser** (`tests/e2e`, Playwright). `gateway-console-ts:test-e2e` runs three Playwright projects, selected by file name:
   - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the settings pages of SMA-636.
   - **`two-zone`** (SMA-512 pull request 4) — a worker fixture starts a `redis:8-alpine` container (the first container this repository starts this way), both apps' standalone servers (`iam-console` and `gateway-console`), and one TLS terminator that path-routes to both. The session store is `redis`, so a session set on one zone is visible on the other. It covers rows R8 through R12, and row R21 for the settings pages of SMA-636. Together they prove the cross-zone session, the gateway zone's isolation from an IAM-only session, and that the two apps' static chunks do not collide under one origin.

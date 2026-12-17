@@ -99,6 +99,41 @@ describe('proxy', () => {
     expect(forwarded(res, 'x-paigasus-request-path')).toBe('/gateway/overview');
   });
 
+  // SMA-795 D6: the approval path holds a bearer token, so the page must not leak it in a Referer
+  // header or sit in a cache. Next sets its own Cache-Control on a dynamic page, so the proxy sets both.
+  describe('the approval route (SMA-795)', () => {
+    const T = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
+
+    it('redirects a cookieless approval link to login with the full path in returnTo', () => {
+      const res = proxy(request(`/gateway/approvals/${T}`));
+      expect(res.headers.get('location')).toBe(`${ORIGIN}/gateway/auth/login?returnTo=%2Fgateway%2Fapprovals%2F${T}`);
+      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('cache-control')).toContain('no-store');
+    });
+
+    it('marks an approval page response no-referrer and no-store', () => {
+      const res = proxy(request(`/gateway/approvals/${T}`, { cookie: true }));
+      expect(res.headers.get('location')).toBeNull();
+      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('cache-control')).toContain('no-store');
+    });
+
+    // MEASURED on the built server (SMA-795 follow-up): an upper-case or percent-encoded form of the
+    // prefix never reaches the approval page. With a session cookie, `/gateway/Approvals/<token>` and
+    // `/gateway/%61pprovals/<token>` answer 404, and Next routes by the literal segment. So the
+    // prefix check stays an exact, case-sensitive match. This row fails if a form starts to match.
+    it.each(['/gateway/Approvals/', '/gateway/%61pprovals/', '/gateway/approvals%2F'])('does not treat %s as the approval route', (prefix) => {
+      const res = proxy(request(`${prefix}${T}`, { cookie: true }));
+      expect(res.headers.get('referrer-policy')).toBeNull();
+    });
+
+    it('adds neither header to another path', () => {
+      const res = proxy(request('/gateway/overview', { cookie: true }));
+      expect(res.headers.get('referrer-policy')).toBeNull();
+      expect(res.headers.get('cache-control')).toBeNull();
+    });
+  });
+
   // The proxy's allowed imports, as a strict-equality list. `server-only` is a no-op in the proxy
   // layer, and paigasus/boundaries/app-middleware is a DENY list of direct specifiers. So one new
   // import (for example @paigasus/console-core, which reaches @paigasus/auth/server through its

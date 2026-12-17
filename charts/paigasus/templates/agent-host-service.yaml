@@ -17,4 +17,10 @@ spec:
     - name: http
       port: 8086
       targetPort: http
+{{- with include "paigasus.agentHostGrpcPort" . }}
+    # agentHost.grpcPort is set (SMA-795). The consoles reach ApprovalService here.
+    - name: grpc
+      port: {{ . }}
+      targetPort: grpc
+{{- end }}
 {{- end }}

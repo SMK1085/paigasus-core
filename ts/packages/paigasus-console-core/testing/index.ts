@@ -27,6 +27,7 @@ export {
   type FakeIamMethod,
   type ServiceDescriptorBody,
 } from './fake-iam';
+export { agentsError, startFakeAgents, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers } from './fake-agents';
 export { startFakeIdp, type FakeIdp } from './fake-idp';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';

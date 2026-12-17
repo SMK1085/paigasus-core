@@ -22,7 +22,8 @@ const SRC_DIR = 'src';
 const CHAT_FILE = 'src/chat.ts';
 
 // Rule 1. Bare specifiers any src/ file may import. Strict: a new dependency is a deliberate edit.
-const ALLOWED_SPECIFIERS = new Set(['server-only', '@connectrpc/connect', '@bufbuild/protobuf', '@paigasus/proto', '@paigasus/proto/iam']);
+// '@paigasus/proto/agents' is SMA-795: the gRPC ApprovalService, not an HTTP surface.
+const ALLOWED_SPECIFIERS = new Set(['server-only', '@connectrpc/connect', '@bufbuild/protobuf', '@paigasus/proto', '@paigasus/proto/iam', '@paigasus/proto/agents']);
 
 // Rule 1, narrowed. @connectrpc/connect-node also exports a generic HTTP client
 // (`createNodeHttpClient`) and the Connect and gRPC-web transports, so it is allowed in ONE file

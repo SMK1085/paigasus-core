@@ -409,11 +409,11 @@ of the chart `paigasus` gives `paigasus-paigasus-agent-host` and `paigasus-paiga
 - A Deployment with the `Recreate` strategy. The pod reads `agent-host.toml` from its working
   directory, `/etc/paigasus/agent-host`. The ConfigMap checksum is in the pod annotations, so a
   change to `configToml` restarts the pod.
-- A Service on port 8086.
+- A Service on port 8086, and on the port `grpc` when `agentHost.grpcPort` is set.
 - A ServiceMonitor, when `agentHost.metrics.serviceMonitor.enabled` is true.
 - A PrometheusRule, when `agentHost.metrics.prometheusRule.enabled` is true.
 
-Deferred tool call approvals need no new chart value. Put `[approvals]`, its `link_base_url` and
+Deferred tool call approvals need no chart value for the keys. Put `[approvals]`, its `link_base_url` and
 `[timers] enabled = true` in `agentHost.configToml`. The agent host refuses a bad combination at
 boot, and the chart does not parse the text. Put the token keys in a Secret. Mount each key with
 one `agentHost.secretFiles` entry, for example `approvals-key` and `approvals-previous-key`, and
@@ -421,6 +421,16 @@ write the mounted paths in `configToml`. Every replica mounts the same Secret, s
 has the same keys. The key is the whole file, so make it with no trailing newline. Rotate it in two
 phases: put the new key in the previous-key entry, bump `agentHost.secretsVersion`, then swap the two
 keys and bump again. The steps and the rollout order are in `docs/ops/RUNBOOK-agent-host.md`.
+
+`agentHost.grpcPort` (SMA-795) is optional and off by default. It opens the gRPC listener of the
+agent host, for `ApprovalService` and the approval page of gateway-console. The chart then adds the
+container port `grpc` and the Service port `grpc` (`targetPort: grpc`). It also adds
+`PAIGASUS_AGENTS_GRPC_URL: http://<agent-host Service>:<port>` to the console env ConfigMap, but only
+when `agentHost.enabled` is true. The value is server-only: the console reads it on the server and
+never sends it to the browser. The chart does not set the listener address. Put `grpc_addr` in
+`agentHost.configToml` with the same port, for example `grpc_addr = "0.0.0.0:9096"`. Write it above
+the first table header, and add the `[iam]` section that the listener needs. R10 refuses a
+different port. Without `grpcPort` the render does not change.
 
 Rules for the templates:
 
@@ -455,8 +465,10 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   default send timeout is 30 s.
 - R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label
   (at most 56 characters); or two entries have one `name`. The `name` `gateway` is reserved.
+- R9. `grpcPort` is set, and it is not an integer from 1 to 65535, or it is 8086 (the http port), or it equals the port of `metrics.addr` in `configToml`.
+- R10. `grpcPort` is set, and `configToml` has no string `grpc_addr` that ends in `:<grpcPort>`, or the `grpc_addr` host is a loopback address (`127.x.x.x`, `localhost` or `[::1]`). Or the `grpc_addr` host is not an IPv4 literal or a bracketed IPv6 literal, because the agent host parses it as a socket address and refuses a host name. `0.0.0.0` and `[::]` are valid.
 
-R1 to R8 apply only when `agentHost.enabled` is true.
+R1 to R10 apply only when `agentHost.enabled` is true.
 
 ## The default image tags
 
@@ -488,6 +500,9 @@ a silent regeneration.
 `tests/golden/agent-host.yaml` pins the agent host (SMA-911). It renders the values file
 `tests/agent-host/values.yaml` and the config `tests/agent-host/agent-host.toml`. The crate test of
 `paigasus-agent-host` parses the same config file.
+`tests/golden/agent-host-grpc.yaml` pins the gRPC port and `PAIGASUS_AGENTS_GRPC_URL` (SMA-795). It
+adds `agentHost.grpcPort=9096` and the config `tests/agent-host/agent-host-grpc.toml`. Only the render
+reads that config.
 
 `tests/render.sh --update` re-baselines all six files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A

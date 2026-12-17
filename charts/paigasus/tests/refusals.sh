@@ -475,6 +475,36 @@ expect_fail "serviceMonitor a bool" "agentHost.metrics.serviceMonitor must be a 
 expect_fail "prometheusRule a bool" "agentHost.metrics.prometheusRule must be a map, got bool \"true\"; to switch it on, set agentHost.metrics.prometheusRule.enabled" --set agentHost.metrics.prometheusRule=true
 expect_fail "serviceMonitor.additionalLabels a string" "agentHost.metrics.serviceMonitor.additionalLabels must be a map, got string" --set-string agentHost.metrics.serviceMonitor.additionalLabels=x
 expect_fail "prometheusRule.additionalLabels a string" "agentHost.metrics.prometheusRule.additionalLabels must be a map, got string" --set-string agentHost.metrics.prometheusRule.additionalLabels=x
+# SMA-795. agentHost.grpcPort. "agentHost R9" and "agentHost R10" use the agent-host numbering, not
+# the HTTPRoute rows above. AHG holds a configToml with grpc_addr on port 9096 and [iam]. A second
+# --set-json after "${AH[@]}" wins.
+AHG=(--set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"')
+R9='agentHost.grpcPort must be an integer from 1 to 65535 and not 8086'
+R10='agentHost.configToml has no grpc_addr with that port'
+R10L='is a loopback address, so the console cannot reach it'
+R10S='must be an IPv4 literal or a bracketed IPv6 literal with a port'
+expect_fail "agentHost R9 a string" "$R9" "${AH[@]}" "${AHG[@]}" --set-string agentHost.grpcPort=abc
+expect_fail "agentHost R9 not integral" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096.5
+expect_fail "agentHost R9 zero" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=0
+expect_fail "agentHost R9 above 65535" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=65536
+expect_fail "agentHost R9 the http port" "$R9" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=8086
+expect_fail "agentHost R9 the metrics port" "$R9" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\nmetrics.addr = \"0.0.0.0:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort next to another metrics port" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\nmetrics.addr = \"0.0.0.0:9097\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 no grpc_addr" "$R10" "${AH[@]}" --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 another port" "$R10" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9097
+expect_fail "agentHost R10 grpc_addr only inside a table" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="[iam]\ngrpc_addr = \"0.0.0.0:9096\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr an integer" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = 9096\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr a longer port" "$R10" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:19096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 loopback 127.0.0.1" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"127.0.0.1:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 loopback localhost" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"localhost:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 loopback [::1]" "$R10L" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::1]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr a named host" "$R10S" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"agent-host.example.test:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_fail "agentHost R10 grpc_addr an IPv4 octet above 255" "$R10S" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"999.999.999.999:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort with a bracketed IPv6 any address" "${AH[@]}" --set-json 'agentHost.configToml="grpc_addr = \"[::]:9096\"\n[iam]\ngrpc_addr = \"https://iam.example.test:9090\"\n"' --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort with a matching grpc_addr" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096
+expect_render "agentHost grpcPort null (reuse-values)" "${AH[@]}" --set agentHost.grpcPort=null
+expect_render "agentHost R9 and R10 do not run when disabled" --set agentHost.enabled=false --set agentHost.grpcPort=8086
+
 # A numeric secretFiles name passes R8 (it uses toString) and must render as the text 12.
 if out="$(render "${AH[@]}" --set 'agentHost.secretFiles[0].name=12' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k')" \
     && case "$out" in *'name: secret-12'*) true ;; *) false ;; esac \

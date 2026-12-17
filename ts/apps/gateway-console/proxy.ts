@@ -32,10 +32,24 @@ const authMiddleware = createAuthMiddleware({
   loginPath: '/auth/login',
 });
 
+// The approval page's URL path holds a bearer token (SMA-795 D6). basePath-relative, as the
+// public paths are. The page must not leak the path in a Referer header or sit in a cache. Next
+// sets its own Cache-Control on a dynamic page, so the proxy sets both headers here, on the login
+// redirect and on the pass-through response.
+const APPROVAL_PREFIX = '/approvals/';
+
+function guardApprovalHeaders(req: NextRequest, res: NextResponse): NextResponse {
+  if (req.nextUrl.pathname.startsWith(APPROVAL_PREFIX)) {
+    res.headers.set('Referrer-Policy', 'no-referrer');
+    res.headers.set('Cache-Control', 'no-store');
+  }
+  return res;
+}
+
 export function proxy(req: NextRequest): NextResponse {
   const decision = authMiddleware(req);
   // A redirect to login is final. Anything else continues, with the two request headers set.
-  if (decision.headers.has('location')) return decision;
+  if (decision.headers.has('location')) return guardApprovalHeaders(req, decision);
   const headers = new Headers(req.headers);
   // ALWAYS a fresh id: a value the browser sent is overwritten, so the id in IAM's logs is one this
   // server chose.
@@ -53,7 +67,7 @@ export function proxy(req: NextRequest): NextResponse {
   // the last of several. The middleware sets none today (it has no store and no session), so this
   // is here for the same reason as the loop — to carry, not to discard.
   for (const cookie of decision.cookies.getAll()) proceed.cookies.set(cookie);
-  return proceed;
+  return guardApprovalHeaders(req, proceed);
 }
 
 /*
