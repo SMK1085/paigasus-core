@@ -147,6 +147,7 @@ const DENIED_HEADERS: &[&str] = &[
     "expect",
     "forwarded",
     "cookie",
+    "paigasus-agent-egress",
 ];
 
 /// The one rule for the header name of a `StaticHeader` credential. The write path (`validate_draft`)
@@ -345,6 +346,21 @@ mod tests {
                 format: HeaderFormat::Raw,
             };
             assert_eq!(field(&d, &limits()), "header", "{h}");
+        }
+    }
+
+    /// SMA-954: the sidecar overwrites the agent marker, so a credential with that header is
+    /// refused at write time, in any case, instead of losing its secret in silence.
+    #[test]
+    fn the_agent_marker_header_is_refused_in_any_case() {
+        let mut d = draft();
+        for h in ["paigasus-agent-egress", "Paigasus-Agent-Egress"] {
+            d.kind = CredentialKind::StaticHeader {
+                header: h.into(),
+                format: HeaderFormat::Raw,
+            };
+            assert_eq!(field(&d, &limits()), "header", "{h}");
+            assert_eq!(check_credential_header(h), Err(FieldError("header")), "{h}");
         }
     }
 

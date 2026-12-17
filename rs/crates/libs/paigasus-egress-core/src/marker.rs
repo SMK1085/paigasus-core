@@ -5,8 +5,8 @@
 
 use http::HeaderMap;
 
-/// The header name of the agent marker. Task 8 pins the TypeScript constant with a regex over
-/// this line, so keep the declaration on one line.
+/// The header name of the agent marker. `tests/core/agent-egress.test.ts` in `paigasus-auth` pins the TypeScript
+/// constant with a regex over this line, so keep the declaration on one line.
 pub const AGENT_EGRESS_HEADER: &str = "paigasus-agent-egress";
 
 /// A request is marked when the header is present, with any value, the empty value included.

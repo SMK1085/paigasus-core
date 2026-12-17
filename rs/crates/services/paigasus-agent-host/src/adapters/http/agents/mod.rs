@@ -53,13 +53,22 @@ pub fn agent_routes(admin: Arc<AgentAdmin>) -> Router {
 /// `UpdateAgent` can change `egress_domains`. The routes are matched by method and matched path.
 const AGENT_EGRESS_REFUSED_ROUTES: [(Method, &str); 2] = [(Method::POST, "/v1/agents"), (Method::PATCH, "/v1/agents/{agent}")];
 
+/// `true` when a marked request for `method` and the matched `path` must be refused. A request with
+/// no matched path is refused too: the layer then cannot tell the route, so it fails closed.
+fn refuses_marked(method: &Method, path: Option<&str>) -> bool {
+    match path {
+        None => true,
+        Some(path) => AGENT_EGRESS_REFUSED_ROUTES.iter().any(|(m, p)| m == method && *p == path),
+    }
+}
+
 /// Authenticate through IAM and put the [`Caller`] in the request extensions. It runs before any
 /// extractor of the handler, so an unauthenticated call reads nothing. A marked request for an
 /// agent write is refused first, as it needs no token check.
 async fn authenticate_middleware(State(admin): Admin, req: Request, next: Next) -> Response {
     if is_marked(req.headers()) {
         let path = req.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
-        if AGENT_EGRESS_REFUSED_ROUTES.iter().any(|(m, p)| m == req.method() && Some(*p) == path) {
+        if refuses_marked(req.method(), path) {
             return AgentApiError(AdminError::Forbidden).into_response();
         }
     }
@@ -115,4 +124,24 @@ async fn list_inboxes(State(admin): Admin, Extension(caller): Extension<Caller>,
 async fn get_inbox(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<InboxIdField>) -> Answer {
     let record = admin.get_inbox(&caller, key(id)).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(inbox_json(&record))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marked_request_with_no_matched_path_is_refused() {
+        for method in [Method::GET, Method::POST, Method::PATCH, Method::DELETE] {
+            assert!(refuses_marked(&method, None), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_marked_request_is_refused_only_for_the_two_agent_writes() {
+        assert!(refuses_marked(&Method::POST, Some("/v1/agents")));
+        assert!(refuses_marked(&Method::PATCH, Some("/v1/agents/{agent}")));
+        assert!(!refuses_marked(&Method::GET, Some("/v1/agents")));
+        assert!(!refuses_marked(&Method::DELETE, Some("/v1/agents/{agent}")));
+    }
 }
