@@ -26,6 +26,9 @@ use paigasus_agent_host_core::run::{BackOff, CloseThread, CommitError, Committed
 use paigasus_agent_host_core::screen::{EventScreen, ScreenError, ScreenVerdict};
 use tokio::sync::{Notify, Semaphore};
 
+use crate::adapters::sandbox::SandboxTooling;
+use crate::application::sandbox::{SandboxOpen, SandboxOpenError, SandboxProvider, SandboxRun};
+
 use super::ports::{AgentRunner, FlushEnd, FlushSpec, RunEnd, RunLimits, RunOutput, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
 
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -40,6 +43,9 @@ pub(crate) struct FakeLeases {
     next: StdMutex<VecDeque<LeaseHandle>>,
     holders: StdMutex<Vec<String>>,
 }
+
+/// A shared log of the order of the calls of several fakes.
+pub(crate) type CallLog = Arc<StdMutex<Vec<&'static str>>>;
 
 impl FakeLeases {
     pub fn new(heartbeat: Result<(), HeartbeatError>) -> Self {
@@ -141,6 +147,9 @@ pub(crate) struct FakeCommitter {
     /// When set, `commit` applies the memory changes of the record to this store, as the real
     /// commit does.
     pub memory_sink: Option<Arc<TestMemoryStore>>,
+    /// When set, `commit`, `back_off` and `host_fault` push `"commit"`, `"back_off"` and
+    /// `"host_fault"` into it, so that a test can read the order with other fakes.
+    pub log: Option<CallLog>,
 }
 
 impl FakeCommitter {
@@ -159,6 +168,11 @@ impl FakeCommitter {
             memory_sink,
             ..Self::default()
         }
+    }
+
+    /// A committer that pushes its run writes into `log`.
+    pub fn with_log(log: CallLog) -> Self {
+        Self { log: Some(log), ..Self::default() }
     }
 
     /// A committer whose `commit` waits for `open_gate`.
@@ -222,6 +236,17 @@ impl FakeCommitter {
     }
 
     fn record(&self, call: CommitterCall) {
+        if let Some(log) = &self.log {
+            let name = match &call {
+                CommitterCall::Commit(_) => Some("commit"),
+                CommitterCall::BackOff(_) => Some("back_off"),
+                CommitterCall::HostFault(_) => Some("host_fault"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                lock(log).push(name);
+            }
+        }
         lock(&self.calls).push(call);
     }
 }
@@ -364,6 +389,8 @@ pub(crate) struct FakeRunner {
     turns: StdMutex<Vec<UserTurn>>,
     /// The deferral gate of each run, in order.
     gates: StdMutex<Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>>>,
+    /// For each run, in order: true when the run got sandbox tooling.
+    sandboxes: StdMutex<Vec<bool>>,
     panic_next: AtomicBool,
     /// The outputs of the next calls, in order. The last one repeats. Empty: `output` repeats.
     sequence: StdMutex<VecDeque<RunOutput>>,
@@ -405,6 +432,7 @@ impl FakeRunner {
             calls: AtomicUsize::new(0),
             turns: StdMutex::new(Vec::new()),
             gates: StdMutex::new(Vec::new()),
+            sandboxes: StdMutex::new(Vec::new()),
             panic_next: AtomicBool::new(false),
             sequence: StdMutex::new(VecDeque::new()),
             first_call_delay: StdMutex::new(None),
@@ -483,6 +511,11 @@ impl FakeRunner {
     pub fn gates(&self) -> Vec<Arc<crate::adapters::approvals::gate::RunDeferGate>> {
         lock(&self.gates).clone()
     }
+
+    /// For each run so far, in order: true when the run got sandbox tooling.
+    pub fn sandboxes(&self) -> Vec<bool> {
+        lock(&self.sandboxes).clone()
+    }
 }
 
 #[async_trait]
@@ -495,6 +528,7 @@ impl AgentRunner for FakeRunner {
         assert!(!self.panic_next.swap(false, Ordering::SeqCst), "the fake runner panics once");
         lock(&self.turns).push(spec.turn.clone());
         lock(&self.gates).push(Arc::clone(&spec.defer));
+        lock(&self.sandboxes).push(spec.sandbox.is_some());
         if let Some((path, content)) = self.write {
             let path = MemoryPath::parse(path).expect("a test path");
             spec.workspace.lock().await.write(&path, content.to_owned()).await.expect("the workspace write");
@@ -614,6 +648,140 @@ impl MemoryStore for TestMemoryStore {
 
     async fn delete_scope(&self, scope: &MemoryScope) -> Result<(), MemoryStoreError> {
         self.inner.delete_scope(scope).await
+    }
+}
+
+/// The sandbox port. It keeps each open request and counts the closes of its runs. With a gate,
+/// `open` waits for the gate first. With a hook, `open` calls it, with no await, just before it
+/// returns. With a log, each close pushes `"close"` into it.
+pub(crate) struct FakeSandbox {
+    opens: StdMutex<Vec<SandboxOpen>>,
+    closes: Arc<AtomicUsize>,
+    result: Result<(), SandboxOpenError>,
+    gate: Option<Arc<Notify>>,
+    log: Option<CallLog>,
+    on_open: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl FakeSandbox {
+    fn with_result(result: Result<(), SandboxOpenError>) -> Self {
+        Self {
+            opens: StdMutex::new(Vec::new()),
+            closes: Arc::new(AtomicUsize::new(0)),
+            result,
+            gate: None,
+            log: None,
+            on_open: None,
+        }
+    }
+
+    /// A port whose `open` succeeds.
+    pub fn ok() -> Self {
+        Self::with_result(Ok(()))
+    }
+
+    /// A port whose `open` fails with `e`.
+    pub fn failing(e: SandboxOpenError) -> Self {
+        Self::with_result(Err(e))
+    }
+
+    /// A port whose `open` waits for the returned gate, then succeeds.
+    pub fn gated() -> (Self, Arc<Notify>) {
+        let gate = Arc::new(Notify::new());
+        (
+            Self {
+                gate: Some(gate.clone()),
+                ..Self::ok()
+            },
+            gate,
+        )
+    }
+
+    /// The same port, but each close pushes `"close"` into `log`.
+    pub fn with_log(mut self, log: CallLog) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// The same port, but `open` calls `hook` just before it returns, with no await between.
+    pub fn on_open(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_open = Some(Box::new(hook));
+        self
+    }
+
+    /// The number of `open` calls.
+    pub fn opens(&self) -> usize {
+        lock(&self.opens).len()
+    }
+
+    /// The request of each `open` call, in order.
+    pub fn requests(&self) -> Vec<SandboxOpen> {
+        lock(&self.opens).clone()
+    }
+
+    /// The number of closes of the runs that this port opened.
+    pub fn closes(&self) -> usize {
+        self.closes.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl SandboxProvider for FakeSandbox {
+    async fn open(&self, req: &SandboxOpen) -> Result<Box<dyn SandboxRun>, SandboxOpenError> {
+        lock(&self.opens).push(req.clone());
+        if let Some(gate) = &self.gate {
+            gate.notified().await;
+        }
+        if let Some(hook) = &self.on_open {
+            hook();
+        }
+        self.result.clone()?;
+        Ok(Box::new(FakeSandboxRun {
+            closes: self.closes.clone(),
+            log: self.log.clone(),
+        }))
+    }
+}
+
+/// One open run of [`FakeSandbox`].
+struct FakeSandboxRun {
+    closes: Arc<AtomicUsize>,
+    log: Option<CallLog>,
+}
+
+#[async_trait]
+impl SandboxRun for FakeSandboxRun {
+    fn tooling(&self) -> SandboxTooling {
+        SandboxTooling {
+            backend: Arc::new(FakeBackend),
+            description: Arc::from("the fake sandbox"),
+        }
+    }
+
+    async fn close(self: Box<Self>) {
+        if let Some(log) = &self.log {
+            lock(log).push("close");
+        }
+        self.closes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A backend that the fake runner never calls.
+struct FakeBackend;
+
+#[async_trait]
+impl paigasus_helikon::tools::ExecutionBackend for FakeBackend {
+    async fn run(&self, _req: paigasus_helikon::tools::ExecRequest) -> Result<paigasus_helikon::tools::ExecOutput, paigasus_helikon::core::ToolError> {
+        Ok(paigasus_helikon::tools::ExecOutput::new(String::new(), String::new(), Some(0), false, false))
+    }
+
+    fn guarantees(&self) -> paigasus_helikon::tools::SandboxGuarantees {
+        paigasus_helikon::tools::SandboxGuarantees::new(
+            paigasus_helikon::tools::Isolation::OsKernel,
+            paigasus_helikon::tools::Isolation::Proxied,
+            paigasus_helikon::tools::Isolation::OsKernel,
+            "fake",
+        )
     }
 }
 

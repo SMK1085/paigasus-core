@@ -248,6 +248,7 @@ fn rig(parts: Parts) -> Rig {
         compacted_row,
         principals: Arc::new(crate::application::worker::test_fakes::FakePrincipalCheck::member()),
         resolutions: Arc::new(crate::application::worker::test_fakes::FakeResolutions::default()),
+        sandbox: None,
     };
     Rig {
         leases,

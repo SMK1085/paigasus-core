@@ -576,6 +576,7 @@ fn worker_pool_task(
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: committer.clone(),
         resolutions: committer,
+        sandbox: None,
         resolver: Arc::new(resolver),
         screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
