@@ -40,6 +40,7 @@ const DENY: &str = r#"{"decision":"deny"}"#;
 struct Setup {
     _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
     _iam: tokio::task::JoinHandle<()>,
+    fake: Arc<support::fake_iam::FakeIam>,
     db: DatabaseConnection,
     app: Router,
     row: ApprovalRow,
@@ -99,8 +100,13 @@ async fn setup_with(row: ApprovalRow) -> Option<Setup> {
     let (node, _url, db) = migrated_postgres().await?;
     insert_inbox(&db, ORG, row.inbox.uuid(), AGENT, OWNER).await;
     insert_row(&db, &row).await;
-    let (_fake, iam, task) = fake_iam().await;
-    let desk = Arc::new(ApprovalDesk::new(Arc::new(PgApprovalStore::new(db.clone())), Arc::new(TokenKeys::from_bytes(KEY, None)), iam));
+    let (fake, iam, task) = fake_iam().await;
+    let desk = Arc::new(ApprovalDesk::new(
+        Arc::new(PgApprovalStore::new(db.clone())),
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        iam,
+        support::approvals::approver_clients(),
+    ));
     let app = app_router(
         AppState {
             db: db.clone(),
@@ -117,6 +123,7 @@ async fn setup_with(row: ApprovalRow) -> Option<Setup> {
     Some(Setup {
         _node: node,
         _iam: task,
+        fake,
         db,
         app,
         row,
@@ -324,6 +331,17 @@ async fn the_wrong_user_is_forbidden_and_the_row_stays_open() {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"]["code"], "approval-forbidden");
     }
+    assert_eq!(s.state().await, "open/-");
+    assert_eq!(s.events().await, 0);
+}
+
+#[tokio::test]
+async fn another_client_is_forbidden_and_the_row_stays_open() {
+    let Some(s) = setup().await else { return };
+    s.fake.add_oidc_user_from("owner-cli", OWNER, &[ORG], support::fake_iam::FAKE_ISSUER, "paigasus-cli");
+    let (status, body) = s.post("owner-cli", APPROVE).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "approval-forbidden");
     assert_eq!(s.state().await, "open/-");
     assert_eq!(s.events().await, 0);
 }

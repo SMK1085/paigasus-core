@@ -44,6 +44,27 @@ impl ReplyResult {
     }
 }
 
+/// The reason label of the refusals counter: why a read or decision was refused before the token
+/// check (SMA-954).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefusalReason {
+    /// The token was not issued to an approver client.
+    Client,
+}
+
+impl RefusalReason {
+    /// Every reason. The boot priming sets each one to 0.
+    pub const ALL: [Self; 1] = [Self::Client];
+
+    /// The value of the `reason` label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+        }
+    }
+}
+
 /// Every resolution outcome (the seven words of spec 6.2). The boot priming sets each one to 0.
 pub const OUTCOMES: [ResolutionOutcome; 7] = [
     ResolutionOutcome::Executed,
@@ -68,6 +89,9 @@ pub fn prime_approval_metrics() {
     for outcome in OUTCOMES {
         metrics::counter!(names::AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL, "outcome" => outcome.as_str()).increment(0);
     }
+    for reason in RefusalReason::ALL {
+        metrics::counter!(names::AGENT_HOST_APPROVAL_REFUSALS_TOTAL, "reason" => reason.as_str()).increment(0);
+    }
     for kind in OUTBOX_KINDS {
         metrics::counter!(names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, "kind" => kind).increment(0);
     }
@@ -81,6 +105,11 @@ pub(crate) fn count_requests(n: u64) {
 /// Count one reply of the reply endpoint.
 pub(crate) fn count_reply(result: ReplyResult) {
     metrics::counter!(names::AGENT_HOST_APPROVAL_REPLIES_TOTAL, "result" => result.as_str()).increment(1);
+}
+
+/// Count one refusal before the token check.
+pub(crate) fn count_refusal(reason: RefusalReason) {
+    metrics::counter!(names::AGENT_HOST_APPROVAL_REFUSALS_TOTAL, "reason" => reason.as_str()).increment(1);
 }
 
 /// Count `n` rows that reached `resolved` with `outcome`. Call it after the commit that resolved
@@ -133,6 +162,7 @@ mod tests {
         for outcome in ["executed", "denied", "expired", "superseded", "outcome_unknown", "refused", "abandoned"] {
             series.push((names::AGENT_HOST_APPROVAL_RESOLUTIONS_TOTAL, vec![("outcome", outcome)]));
         }
+        series.push((names::AGENT_HOST_APPROVAL_REFUSALS_TOTAL, vec![("reason", "client")]));
         for kind in ["message", "approval_request"] {
             series.push((names::AGENT_HOST_OUTBOX_MESSAGES_TOTAL, vec![("kind", kind)]));
         }

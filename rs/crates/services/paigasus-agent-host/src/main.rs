@@ -789,8 +789,13 @@ async fn boot(
         None => None,
     };
     // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10).
-    let approvals = match (&iam, &approval_keys) {
-        (Some(iam), Some(keys)) => Some(Arc::new(ApprovalDesk::new(Arc::new(PgApprovalStore::new(db.clone())), Arc::clone(keys), Arc::clone(iam)))),
+    let approvals = match (&iam, &approval_keys, &config.approvals) {
+        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(ApprovalDesk::new(
+            Arc::new(PgApprovalStore::new(db.clone())),
+            Arc::clone(keys),
+            Arc::clone(iam),
+            a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
+        ))),
         _ => None,
     };
     let (ingress, agents, delivery, credentials) = match &iam {

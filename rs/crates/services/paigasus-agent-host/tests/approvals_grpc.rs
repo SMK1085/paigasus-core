@@ -36,7 +36,13 @@ async fn serve(install: bool) -> Fixture {
     store.insert(open_row(1));
     let slot = ApprovalGrpcSlot::default();
     if install {
-        slot.install(Arc::new(ApprovalDesk::new(store.clone(), Arc::new(TokenKeys::from_bytes(KEY, None)), iam))).unwrap();
+        slot.install(Arc::new(ApprovalDesk::new(
+            store.clone(),
+            Arc::new(TokenKeys::from_bytes(KEY, None)),
+            iam,
+            support::approvals::approver_clients(),
+        )))
+        .unwrap();
     }
     let service = mount_approval_service(true, &slot).expect("mounted");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -76,6 +82,19 @@ fn decide(token: &str, kind: ApprovalDecisionKind) -> DecideApprovalRequest {
 fn refusal(status: &tonic::Status) -> (Code, String) {
     let details = status.get_error_details();
     (status.code(), details.error_info().map(|i| i.reason.clone()).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn another_client_is_permission_denied() {
+    let mut f = serve(true).await;
+    f.fake
+        .add_oidc_user_from("owner-cli", support::approvals::OWNER, &[support::approvals::ORG], support::fake_iam::FAKE_ISSUER, "paigasus-cli");
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    let e = f.client.get_approval(req(GetApprovalRequest { token: good.clone() }, Some("owner-cli"))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::PermissionDenied, "approval-forbidden".to_owned()));
+    let e = f.client.decide_approval(req(decide(&good, ApprovalDecisionKind::Approve), Some("owner-cli"))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::PermissionDenied, "approval-forbidden".to_owned()));
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
 }
 
 #[tokio::test]

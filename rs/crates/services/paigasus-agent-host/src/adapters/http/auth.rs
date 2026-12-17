@@ -134,7 +134,7 @@ pub async fn authorize_write(iam: &dyn Iam, caller: &Caller, inbox: &Inbox) -> R
     if caller.principal.uuid() == inbox.principal().uuid() {
         return match &caller.kind {
             CallerKind::ApiKey { .. } => Ok(()),
-            CallerKind::Oidc { member_orgs } if member_orgs.contains(&org) => Ok(()),
+            CallerKind::Oidc { member_orgs, .. } if member_orgs.contains(&org) => Ok(()),
             CallerKind::Oidc { .. } => Err(ApiError::Forbidden),
         };
     }
@@ -178,7 +178,11 @@ fn oidc_caller(token: &str, resp: IntrospectResponse) -> Result<Caller, ApiError
     Ok(Caller {
         principal: parse_principal(&resp.principal_prn)?,
         credential: CallerCredential::Bearer(token.to_owned()),
-        kind: CallerKind::Oidc { member_orgs },
+        kind: CallerKind::Oidc {
+            member_orgs,
+            issuer: resp.issuer.clone(),
+            authorized_party: Some(resp.authorized_party.clone()).filter(|p| !p.is_empty()),
+        },
     })
 }
 

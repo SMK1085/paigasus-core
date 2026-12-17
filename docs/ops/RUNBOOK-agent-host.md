@@ -239,6 +239,7 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
 | `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply that fails with no credential (401), an IAM fault, a bad decision body, a store fault or an internal fault is not counted. |
+| `agent_host_approval_refusals_total` | counter | `reason` (`client`) | Approval reads and decisions refused before the token check. Each reason starts at 0. |
 | `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts at most once, after the commit that resolved it. A commit with an unknown outcome counts no row, also when it landed. Each `outcome` starts at 0. |
 | `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
 | `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |

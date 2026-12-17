@@ -75,10 +75,20 @@ pub struct FakeIam {
     /// The `authorization` metadata of each `WhoAmI` request, in arrival order.
     who_am_i_credentials: std::sync::Mutex<Vec<String>>,
     /// The OIDC users that `Introspect` knows: token to `(principal, member orgs)`.
-    oidc_users: std::sync::Mutex<std::collections::HashMap<String, (Uuid, Vec<Uuid>)>>,
+    oidc_users: std::sync::Mutex<std::collections::HashMap<String, OidcUser>>,
     /// Whether both introspect RPCs fail with `unavailable`.
     introspection_fails: std::sync::atomic::AtomicBool,
 }
+
+/// An OIDC user of the fake: principal, member orgs, issuer and authorized party.
+type OidcUser = (Uuid, Vec<Uuid>, String, String);
+
+/// The issuer that the fake reports for an OIDC user.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const FAKE_ISSUER: &str = "https://idp.test/realms/paigasus";
+/// The approver client that `add_oidc_user` reports.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const APPROVER_CLIENT: &str = "paigasus-console";
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 impl FakeIam {
@@ -109,8 +119,18 @@ impl FakeIam {
 
     /// Add an active OIDC user: `Introspect` answers `token` with `principal` and a membership of
     /// each org of `orgs`.
+    /// The issuer is [`FAKE_ISSUER`] and the client is [`APPROVER_CLIENT`].
     pub fn add_oidc_user(&self, token: &str, principal: Uuid, orgs: &[Uuid]) {
-        self.oidc_users.lock().expect("the OIDC user lock").insert(token.to_owned(), (principal, orgs.to_vec()));
+        self.add_oidc_user_from(token, principal, orgs, FAKE_ISSUER, APPROVER_CLIENT);
+    }
+
+    /// Like `add_oidc_user`, with the issuer and the authorized party that `Introspect` reports.
+    /// An empty `authorized_party` gives the empty field.
+    pub fn add_oidc_user_from(&self, token: &str, principal: Uuid, orgs: &[Uuid], issuer: &str, authorized_party: &str) {
+        self.oidc_users
+            .lock()
+            .expect("the OIDC user lock")
+            .insert(token.to_owned(), (principal, orgs.to_vec(), issuer.to_owned(), authorized_party.to_owned()));
     }
 
     /// Make `Introspect` and `IntrospectApiKey` fail with `unavailable`: an IAM outage.
@@ -214,13 +234,15 @@ impl AuthnService for Svc {
             return Err(Status::unavailable("the fake IAM fails the introspection"));
         }
         let token = request.into_inner().token;
-        let Some((principal, orgs)) = self.0.oidc_users.lock().expect("the OIDC user lock").get(&token).cloned() else {
+        let Some((principal, orgs, issuer, authorized_party)) = self.0.oidc_users.lock().expect("the OIDC user lock").get(&token).cloned() else {
             return Err(Status::unauthenticated("unknown token"));
         };
         let principal_prn = format!("prn:pgs:iam:::principal/{principal}");
         Ok(Response::new(IntrospectResponse {
             principal_prn: principal_prn.clone(),
             status: "active".to_owned(),
+            issuer,
+            authorized_party,
             memberships: orgs
                 .iter()
                 .map(|org| pb::Membership {

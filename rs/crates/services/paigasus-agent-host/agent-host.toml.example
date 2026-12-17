@@ -200,6 +200,11 @@
 # display_args_max_bytes = 4096           # the cut length of the argument copy that a person reads. Range 256 to 16384
 # max_open_per_inbox = 20                 # the most open approval requests of one inbox. Range 1 to 500
 # allow_plaintext_link = false            # allow an http link. For local tests and development only
+# The OAuth clients whose access tokens can read and decide an approval (SMA-954). Usually the
+# gateway-console client. The issuer must equal the issuer that IAM reports, byte for byte.
+# approver_clients = [                    # required. 1 to 16 entries
+#   { issuer = "https://idp.example.com/realms/paigasus", client_id = "paigasus-console" },
+# ]
 
 # The egress proxy and the credential vault (SMA-919). No [egress] section means no credential API.
 # The agent host seals a credential secret through the control socket of the sidecar. It never

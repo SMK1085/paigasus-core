@@ -371,7 +371,12 @@ async fn the_gauges_follow_the_open_rows() {
 }
 
 fn desk(db: &DatabaseConnection, iam: Arc<dyn paigasus_agent_host::adapters::iam::Iam>) -> ApprovalDesk {
-    ApprovalDesk::new(Arc::new(PgApprovalStore::new(db.clone())), Arc::new(TokenKeys::from_bytes(KEY, None)), iam)
+    ApprovalDesk::new(
+        Arc::new(PgApprovalStore::new(db.clone())),
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        iam,
+        support::approvals::approver_clients(),
+    )
 }
 
 fn replies(samples: &[Sample], result: ReplyResult) -> u64 {
