@@ -244,6 +244,12 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 | `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
 | `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. Each replica reports the same value: use `max()`, not `sum()`. |
 
+### 2.11 The Bash tool sandbox
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_sandbox_available` | gauge | none | 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. The host exports it only when `[sandbox]` is set. So 0 means: configured and not working. |
+
 ---
 
 ## 3. Run the local stack
@@ -329,6 +335,7 @@ the rule test. The thresholds live only in that file.
 | `AgentHostEgressRefreshFailures` | a failed OAuth refresh in 15m | 0m | warning |
 | `AgentHostEgressCredentialsNeedAttention` | a credential in `needs_reauthorization` or `unreadable` | 15m | warning |
 | `AgentHostEgressSuspended` | the egress proxy answers 503 to every run | 2m | critical |
+| `AgentHostSandboxUnavailable` | `agent_host_sandbox_available == 0` | 5m | warning |
 
 **The host is not scraped.** If Prometheus does not scrape the host at all, the alerts are
 silent, because no series exists. `TargetDown` (`targets.rules.yml`) covers this case once the
@@ -724,6 +731,23 @@ sum by (outcome) (increase(agent_host_egress_requests_total{outcome="suspended"}
    suspension by itself after the next good check. The next check starts within 30 s and can
    take up to 20 s, so the suspension ends at most 50 s after the database answers again.
 3. If the re-check task ended, restart the pod. Report the log line, because the task must not end.
+
+### AgentHostSandboxUnavailable
+
+**Meaning.** The sandbox of the Bash tool failed its boot probe on at least one agent host for 5m.
+The expression is `min by (job) (agent_host_sandbox_available) == 0`. The host exports the gauge
+only when `[sandbox]` is set. Every run on that host gets the refused Bash tool. The host never
+falls back to an open network.
+
+**Confirm:**
+
+```promql
+agent_host_sandbox_available
+```
+
+**First check.** Read the `error` line of the boot log of the failed host. It names the step of the
+probe and the errno. The text of the failure can hold host paths, so it is in a `debug` line only.
+A step `unsupported_platform` means that the host does not run on Linux x86_64 or aarch64.
 
 ---
 

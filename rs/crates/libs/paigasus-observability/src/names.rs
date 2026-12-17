@@ -384,6 +384,9 @@ pub const AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS: &str = 
 /// The Unix time in seconds of the last failed OAuth token refresh (`invalid_grant`, `error` or
 /// `commit_failed`). A gauge. No label. It is 0 until the first failure.
 pub const AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS: &str = "agent_host_egress_last_refresh_failure_timestamp_seconds";
+/// 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. Exported only with
+/// `[sandbox]`. A gauge. No label.
+pub const AGENT_HOST_SANDBOX_AVAILABLE: &str = "agent_host_sandbox_available";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -815,6 +818,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_SUSPENDED,
     AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
+    AGENT_HOST_SANDBOX_AVAILABLE,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -987,6 +991,12 @@ mod tests {
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
+    }
+
+    #[test]
+    fn the_agent_host_sandbox_family_is_registered() {
+        assert_eq!(AGENT_HOST_SANDBOX_AVAILABLE, "agent_host_sandbox_available");
+        assert!(ALL.contains(&AGENT_HOST_SANDBOX_AVAILABLE), "the sandbox gauge is missing from ALL");
     }
 
     #[test]

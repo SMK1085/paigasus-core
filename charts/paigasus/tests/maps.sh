@@ -166,8 +166,8 @@ if not problems:
     else:
         pr = prs[0]
         groups = pr["spec"].get("groups") or []
-        if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 9:
-            problems.append("PrometheusRule group is not agent-host with nine rules")
+        if not groups or groups[0].get("name") != "agent-host" or len(groups[0].get("rules", [])) != 10:
+            problems.append("PrometheusRule group is not agent-host with ten rules")
         else:
             with open(rules_path, encoding="utf-8") as f:
                 want_names = [r["alert"] for r in yaml.safe_load(f)["groups"][0]["rules"]]

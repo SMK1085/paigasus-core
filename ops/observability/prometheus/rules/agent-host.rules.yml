@@ -107,3 +107,13 @@ groups:
           summary: "The egress proxy answers 503 to every run"
           description: "The egress proxy sidecar has been suspended for 2m. Every request of every run gets 503. See RUNBOOK-agent-host.md, section AgentHostEgressSuspended."
           runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostegresssuspended"
+      - alert: AgentHostSandboxUnavailable
+        # Exported only when [sandbox] is set, so 0 means: configured and not working. `min` makes
+        # one failed replica fire the alert.
+        expr: min by (job) (agent_host_sandbox_available) == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The Bash tool sandbox is not available"
+          description: "The sandbox of the Bash tool failed its boot probe on at least one agent host. Every run on that host gets the refused Bash tool. See RUNBOOK-agent-host.md, section AgentHostSandboxUnavailable."
+          runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostsandboxunavailable"

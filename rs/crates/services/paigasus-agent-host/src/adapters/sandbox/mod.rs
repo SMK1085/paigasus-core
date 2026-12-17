@@ -14,6 +14,7 @@ pub mod backend;
 pub mod connector;
 pub mod description;
 pub mod env;
+pub mod probe;
 
 use std::path::PathBuf;
 use std::sync::Arc;
