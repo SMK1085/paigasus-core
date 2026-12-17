@@ -1724,7 +1724,8 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 
 ### Deploy order
 
-1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record.
+1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
+   must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves

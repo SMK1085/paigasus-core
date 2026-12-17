@@ -428,6 +428,29 @@ has the same keys. The key is the whole file, so make it with no trailing newlin
 phases: put the new key in the previous-key entry, bump `agentHost.secretsVersion`, then swap the two
 keys and bump again. The steps and the rollout order are in `docs/ops/RUNBOOK-agent-host.md`.
 
+`[approvals]` also needs `approver_clients` (SMA-954). It lists 1 to 16 entries of `issuer` and
+`client_id`. Write the gateway-console client and its issuer, byte for byte as IAM reports the
+issuer. A token of another client gets 403. For example:
+`approver_clients = [{ issuer = "https://idp.example.com/realms/paigasus", client_id = "paigasus-console" }]`.
+
+Upgrade order for SMA-954:
+
+1. IAM. A new agent host with an older IAM gets an empty `authorized_party`. Every approval is then 403.
+2. The agent host, with `approver_clients` in `configToml` in the same roll.
+3. The egress sidecar. It sends the marker `paigasus-agent-egress: 1` on every agent request.
+4. The consoles, in any order.
+
+Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
+starts, because the section refuses an unknown key. A rollback of the sidecar or of a console
+opens the cookie path again, with no signal.
+
+Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to each public console login URL and
+to the public approval route. Expect 403. Send the same request without the header. Expect no 403.
+
+IAM needs no chart value for this. IAM returns `authorized_party` for a proved access token, as
+the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy and
+credential write routes. The `CHANGELOG.md` of `paigasus-iam` lists both changes.
+
 `agentHost.grpcPort` (SMA-795) is optional and off by default. It opens the gRPC listener of the
 agent host, for `ApprovalService` and the approval page of gateway-console. The chart then adds the
 container port `grpc` and the Service port `grpc` (`targetPort: grpc`). It also adds

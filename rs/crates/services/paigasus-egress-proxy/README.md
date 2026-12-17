@@ -123,7 +123,7 @@ ALPN `h2` and `http/1.1`. For each request in the tunnel the sidecar does these 
   this header.
 - A `StaticHeader` credential with a `cookie` header is refused when it is written. A credential
   that was sealed earlier is `invalid_binding` at run time. The sidecar does not inject it, and the
-  host gets 403 (`credential_unusable`). The row stays `active`. The operator signal is the
+  agent gets 403 for that host (`credential_unusable`). The row stays `active`. The operator signal is the
   `invalid_binding` skip label.
 - It sets `Accept-Encoding: identity` and masks the injected value in the response.
 

@@ -366,8 +366,13 @@ the upgrade" → check the IAM version, then the warn line's issuer and client i
 ### 6.9 The marker on the policy routes (D5)
 
 A marked request gets 403 (HTTP) or `PERMISSION_DENIED` (gRPC) on these routes, before any write.
-The check reads only the presence of the header (§6.7 semantics). It needs no token check, so it
-comes first.
+The check reads only the presence of the header (§6.7 semantics). It needs no token check of its
+own. Every refusal comes before any write.
+
+On the agent host, the check runs in the route layer, before the handler. In IAM, the refusal runs
+inside `Authorize::check`, after token authentication and the organization lookup. So a bad token
+gets 401, with or without the marker. A marked request for an unknown organization gets 404, not
+403. Neither case leaks data, and neither case writes.
 
 **IAM.** One shared site refuses a marked caller for these actions, on REST and gRPC:
 `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies` (tool policy sets and the
@@ -474,6 +479,11 @@ required check. I6 is proved for Traefik 3.7 and the consoles only.
   No kind journey decides an approval through the real console (D6), so CI does not see it first.
   `keycloak_e2e.rs` covers the Keycloak token format. A full journey needs IAM and the agent host
   in kind; it goes into the next follow-up sweep, if Sven wants it.
+- R9. Residuals. These agent host writes are outside the §6.9 list, and they do not refuse the
+  marker: `ArchiveAgent`, `CreateInbox`, the delivery settings and channels, `RotateWebhookSecret`
+  and `RedriveDelivery`. None of them changes the approval policy or decides an approval, so
+  none of them opens self-approval. A marked agent can still archive an agent or change a
+  delivery. That is a disruption, not an approval. A follow-up sweep can add them to the list.
 
 ## 10. Order of work
 

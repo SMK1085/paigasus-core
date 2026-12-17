@@ -949,6 +949,7 @@ README, section "Approvals".
 | `approvals.token_key_file` | none | Required. The whole file is the key, a trailing newline included. 32 to 4096 bytes. |
 | `approvals.previous_token_key_file` | none | The old key of a rotation. It only verifies. |
 | `approvals.link_base_url` | none | Required. An `https` URL. |
+| `approvals.approver_clients` | required | 1 to 16 entries of `issuer` (https, the issuer that IAM reports) and `client_id`. A token of another client gets 403. |
 | `approvals.ttl_secs` | `259200` | 72 hours. Range 300 to 2592000. |
 | `approvals.display_args_max_bytes` | `4096` | Range 256 to 16384. |
 | `approvals.max_open_per_inbox` | `20` | Range 1 to 500. |
@@ -987,7 +988,8 @@ gateway-console to reach the agent-host port `grpc`.
 
 #### Rollout order
 
-1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
+1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
+   IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
    the host together. A new sidecar next to an old host waits with no time limit.
@@ -1013,8 +1015,20 @@ gateway-console to reach the agent-host port `grpc`.
    Service must equal the port in `grpc_addr`. Another error means that the
    page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
-4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
-   replica. From then on a Defer pauses the run.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`.
+   `[approvals]` must hold `approver_clients`. Roll every replica. From then on a Defer pauses the
+   run.
+5. Deploy the egress sidecar, then the consoles (SMA-954). Then run the post-deploy check.
+
+Post-deploy check (SMA-954). Send `curl -H 'paigasus-agent-egress: 1'` to each public console login
+URL and to the public approval route. Expect 403. Send the same request without the header. Expect
+no 403. This proves that every hop forwards the marker.
+
+Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
+starts. A rollback of the sidecar or of a console opens the cookie path again, with no signal.
+
+Troubleshooting: "every approval is 403 after the upgrade". Check the IAM version first. Then
+compare the issuer and the client id in the `warn` line with `approver_clients`.
 
 The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits with no
 time limit.
