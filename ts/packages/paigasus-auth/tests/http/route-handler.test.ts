@@ -88,6 +88,32 @@ afterEach(async () => {
 });
 
 describe('createAuthRouteHandler under basePath /iam (SMA-511 spec § 7.1)', () => {
+  it.each(['1', ''])('refuses a marked login and callback (value %j) with 403, an empty body and no-store, and calls no IdP', async (value) => {
+    const idpCalls: string[] = [];
+    const guarded: AuthRuntime = {
+      ...runtime,
+      oidc: {
+        ...runtime.oidc,
+        ensureDiscovered: () => (idpCalls.push('ensureDiscovered'), Promise.resolve()),
+        buildAuthorizationUrl: (params) => (idpCalls.push('buildAuthorizationUrl'), runtime.oidc.buildAuthorizationUrl(params)),
+        authorizationCodeGrant: (params) => (idpCalls.push('authorizationCodeGrant'), runtime.oidc.authorizationCodeGrant(params)),
+      },
+    };
+    const handle = createAuthRouteHandler(guarded);
+    for (const path of ['/auth/login', '/auth/callback?code=c&state=s']) {
+      const res = await handle(new Request(`${BIND}${path}`, { headers: { 'paigasus-agent-egress': value } }));
+      expect(res.status).toBe(403);
+      expect(await res.text()).toBe('');
+      expect(res.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(idpCalls).toEqual([]);
+  });
+
+  it('an unmarked login still redirects', async () => {
+    const res = await createAuthRouteHandler(runtime)(new Request(`${BIND}/auth/login`));
+    expect(res.status).toBe(302);
+  });
+
   it('completes a login and a callback from basePath-stripped, bind-address URLs', async () => {
     const handle = createAuthRouteHandler(runtime);
 

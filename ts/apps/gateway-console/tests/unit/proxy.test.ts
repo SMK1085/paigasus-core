@@ -174,3 +174,22 @@ describe('config.matcher (spec § 7.5, § 13 #4)', () => {
     expect(unstable_doesMiddlewareMatch({ config, url, nextConfig: NEXT_CONFIG })).toBe(false);
   });
 });
+
+describe('the agent marker (SMA-954)', () => {
+  it.each(['/auth/login', '/auth/callback', `/approvals/v1.${'A'.repeat(43)}.${'A'.repeat(43)}`])('answers a marked request for %s with 403 and no continue header', (path) => {
+    const res = proxy(request(`/gateway${path}`, { cookie: true, headers: { 'paigasus-agent-egress': '1' } }));
+    expect(res.status).toBe(403);
+    expect(res.headers.has('x-middleware-next')).toBe(false);
+  });
+
+  it('answers a marked POST with a next-action header and a cookie with 403', () => {
+    const res = proxy(request(`/gateway/approvals/v1.${'A'.repeat(43)}.${'A'.repeat(43)}`, { cookie: true, headers: { 'paigasus-agent-egress': '', 'next-action': 'x' } }));
+    expect(res.status).toBe(403);
+    expect(res.headers.has('x-middleware-next')).toBe(false);
+  });
+
+  it('an unmarked request with a cookie still continues', () => {
+    const res = proxy(request(`/gateway/approvals/v1.${'A'.repeat(43)}.${'A'.repeat(43)}`, { cookie: true }));
+    expect(res.headers.get('x-middleware-next')).toBe('1');
+  });
+});

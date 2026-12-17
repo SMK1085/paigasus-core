@@ -29,8 +29,9 @@
 // that caller: a page rendering "please sign in" during a Redis blip is a far better outcome than
 // every page in the console 500ing, so the catch below is deliberately broad, not narrowed to
 // `SessionStoreUnavailable` alone.
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { isAgentEgress } from '../core/agent-egress';
 import { isSessionStoreUnavailable } from '../core/errors';
 import { validateReturnTo } from '../core/return-to';
 import { resolveSession, type ResolveDeps, type ResolvedSession } from '../core/single-flight';
@@ -66,6 +67,8 @@ export function resolveDepsFor(runtime: AuthRuntime): ResolveDeps {
  * have a session should use `requireSession` instead.
  */
 export async function getSession(runtime: AuthRuntime): Promise<ResolvedSession | null> {
+  // SMA-954: a request that carries the agent marker never has a session, whatever its cookie says.
+  if (isAgentEgress(await headers())) return null;
   const jar = await cookies();
   const sid = jar.get(SESSION_COOKIE)?.value;
   if (sid === undefined) return null;
