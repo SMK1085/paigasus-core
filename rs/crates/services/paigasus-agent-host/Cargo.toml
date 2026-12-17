@@ -88,6 +88,8 @@ jiff = { workspace = true }
 # `adapters::id` — the kernel mints a UUIDv7 from the host clock and `rand` entropy.
 paigasus-kernel = { workspace = true }
 rand = { workspace = true }
+# `adapters::sandbox::fs` — the symlink-safe removal walk, the root lock and the rootfs read (SMA-925).
+nix = { workspace = true, features = ["fs", "dir"] }
 # `adapters::iam::client` — the outbound IAM gRPC adapter (spec §6.2). `tonic` gives the
 # `Channel` and the `Status`; aws-lc-rs-backed rustls and the platform trust store, as in the gateway.
 tonic = { workspace = true, features = ["tls-aws-lc", "tls-native-roots"] }

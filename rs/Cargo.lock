@@ -3631,6 +3631,7 @@ dependencies = [
  "lettre",
  "metrics",
  "metrics-util",
+ "nix 0.32.0",
  "object_store",
  "paigasus-agent-host-core",
  "paigasus-cloudevents",
