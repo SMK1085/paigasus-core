@@ -1,7 +1,7 @@
 # SMA-917: Tool grants per team, project and key
 
 - **Linear:** SMA-917 (parent SMA-747, umbrella ADR-0027). Follow-up of SMA-756 (option B).
-- **Status:** Draft, revised after the adversarial challenge (§9). Brainstormed on 2026-12-17.
+- **Status:** Approved by Sven on 2026-12-17 (Gate 1), after the adversarial challenge (§9).
 - **Workspaces:** `contracts/`, `rs/` (IAM, iam-core), `ts/` (iam-console, gateway-console,
   console-core, sdk, ui).
 
@@ -198,8 +198,8 @@ org admin set on them. With this rule, only an org admin restricts a team.
 also when an org admin saved it. A project admin can edit the grant of a key in the project,
 also when a team or org admin saved it. The grant of the parent still binds in both cases, so the
 lower admin can never exceed the parent. Each grant stores and shows `set_by` and
-`set_at_level`, so the change is visible. **Open for Gate 1 (§9, Q1):** should a grant saved at
-a higher level be editable only at that level or higher?
+`set_at_level`, so the change is visible. Decided at Gate 1 (§9, Q1): this stays as it is. A
+grant saved at a higher level is not locked to that level.
 
 `ReadToolGrants` is checked at the subject's own PRN (the key's scope PRN for a key), so a team
 admin can see the team's own grant.
@@ -468,7 +468,7 @@ the missing tests.
 
 **Not folded in:** none of the findings was rejected.
 
-**Open for the user:**
+**Decided by the user at Gate 1:**
 
 - **Q1.** Should a grant that a higher-level admin saved be editable only at that level or
-  higher? (Today's design: any admin of the level above the subject can edit it.)
+  higher? **No.** Any admin of the level above the subject can edit it, as §5.4 states.
