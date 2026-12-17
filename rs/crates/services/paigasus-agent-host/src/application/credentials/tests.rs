@@ -697,6 +697,18 @@ async fn validation_errors_name_the_field_only() {
 }
 
 /// Neither the `Debug` of the error nor its API answer holds any of `values`.
+#[tokio::test]
+async fn a_cookie_header_is_an_invalid_credential_field() {
+    let f = fixture(FakeIam::none(), FakeVault::with_inbox(org(), &me()));
+    let mut d = draft();
+    d.kind = CredentialKind::StaticHeader {
+        header: "Cookie".to_owned(),
+        format: HeaderFormat::Raw,
+    };
+    let err = f.admin.create(&oidc(&me()), org(), me(), d).await.unwrap_err();
+    assert_eq!(err, AdminError::InvalidCredentialField("header"));
+}
+
 fn assert_text_free_of(err: &AdminError, values: &[&str]) {
     let (_status, code, message, metadata) = AgentApiError(err.clone()).parts();
     let text = format!("{err:?} {code} {message} {metadata:?}");
