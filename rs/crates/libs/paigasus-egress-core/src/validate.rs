@@ -211,19 +211,23 @@ fn validate_token_url(url: &str) -> Result<(), FieldError> {
     Ok(())
 }
 
-fn validate_placeholder_env(env: &str) -> Result<(), FieldError> {
-    let err = FieldError("placeholder_env");
-    let b = env.as_bytes();
+/// True when `name` is a valid placeholder env name. It has 1 to 64 upper-case letters, digits
+/// or `_`, and it starts with a letter or `_`. It is none of the names that the sandbox sets,
+/// and none of the names that change how a program loads code, uses a proxy or trusts a CA.
+#[must_use]
+pub fn is_valid_placeholder_env(name: &str) -> bool {
+    let b = name.as_bytes();
     let shape = (1..=64).contains(&b.len()) && (b[0].is_ascii_uppercase() || b[0] == b'_') && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_');
     if !shape {
-        return Err(err);
+        return false;
     }
     let exact = ["PATH", "HOME", "ENV", "BASH_ENV", "NO_PROXY"];
     let prefixes = ["SSL_", "LD_", "GIT_", "NODE_", "PYTHON", "CURL_", "REQUESTS_"];
-    if exact.contains(&env) || env.ends_with("_PROXY") || env.contains("_CA_") || prefixes.iter().any(|p| env.starts_with(p)) {
-        return Err(err);
-    }
-    Ok(())
+    !(exact.contains(&name) || name.ends_with("_PROXY") || name.contains("_CA_") || prefixes.iter().any(|p| name.starts_with(p)))
+}
+
+fn validate_placeholder_env(env: &str) -> Result<(), FieldError> {
+    if is_valid_placeholder_env(env) { Ok(()) } else { Err(FieldError("placeholder_env")) }
 }
 
 fn validate_cidrs(draft: &CredentialDraft, limits: &OperatorLimits) -> Result<(), FieldError> {
@@ -659,6 +663,32 @@ mod tests {
             client_auth: ClientAuth::default(),
         };
         assert_eq!(field(&d, &limits()), "audience");
+    }
+
+    #[test]
+    fn the_public_placeholder_check_is_the_write_rule() {
+        assert!(is_valid_placeholder_env("GITHUB_TOKEN"));
+        for e in [
+            "PATH",
+            "HTTPS_PROXY",
+            "SSL_CERT_FILE",
+            "MY_CA_BUNDLE",
+            "LD_PRELOAD",
+            "GIT_ASKPASS",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+            "CURL_HOME",
+            "REQUESTS_CA_BUNDLE",
+            "lower",
+            "HOME",
+            "ENV",
+            "BASH_ENV",
+            "NO_PROXY",
+            "",
+        ] {
+            assert!(!is_valid_placeholder_env(e), "{e}");
+        }
+        assert!(!is_valid_placeholder_env(&"A".repeat(65)));
     }
 
     #[test]

@@ -219,6 +219,7 @@ impl Rig {
             claims: store,
             committer: self.committer(),
             resolutions: self.committer(),
+            sandbox: None,
             resolver: Arc::new(PgAgentResolver::new(self.db.clone())),
             screen: Arc::new(AllowAll),
             runner: Arc::new(HelikonAgentRunner::new(self.db.clone(), Arc::clone(&models), self.policy.lock().expect("policy").clone())),

@@ -160,8 +160,10 @@ impl CheckedConnector {
 
         let mut last = ConnectError::AddressDenied;
         let answer_port = self.resolver.honours_answer_port();
+        // True only for a name that a test resolver maps; the system resolver never skips.
+        let skip_policy = self.resolver.skips_address_policy(host);
         for answer in addrs {
-            if self.policy.check(answer.ip(), &self.private_allow).is_err() {
+            if !skip_policy && self.policy.check(answer.ip(), &self.private_allow).is_err() {
                 continue;
             }
             // The URI port, which the route checked. Only a test resolver that opts in moves it
@@ -329,4 +331,88 @@ pub async fn websocket_handshake(connector: &CheckedConnector, mut req: Request<
     }
     let upgraded = hyper::upgrade::on(&mut response).await.map_err(UpstreamError::Http)?;
     Ok((response, Some(upgraded)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{IanaAddressPolicy, SystemResolver};
+    use async_trait::async_trait;
+
+    /// Maps every name to one address, dials its port, and skips the policy for `api.test` only.
+    struct Double(SocketAddr);
+
+    #[async_trait]
+    impl Resolver for Double {
+        async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+            Ok(vec![self.0])
+        }
+
+        fn honours_answer_port(&self) -> bool {
+            true
+        }
+
+        fn skips_address_policy(&self, host: &str) -> bool {
+            host == "api.test"
+        }
+    }
+
+    fn connector(resolver: Arc<dyn Resolver>) -> CheckedConnector {
+        let tls = client_tls(None, &[]).expect("tls");
+        CheckedConnector::new(resolver, Arc::new(IanaAddressPolicy::default()), Arc::from(Vec::<IpNet>::new()), tls)
+    }
+
+    async fn dial(c: CheckedConnector, host: &str) -> ConnectError {
+        let uri: Uri = format!("https://{host}/").parse().unwrap();
+        let tls = Arc::clone(&c.tls);
+        match c.connect(uri, tls).await {
+            Ok(_) => panic!("a plain TCP listener cannot finish a TLS handshake"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn the_system_resolver_never_skips_the_policy() {
+        assert!(!SystemResolver.skips_address_policy("api.test"));
+        assert!(!SystemResolver.skips_address_policy("localhost"));
+    }
+
+    #[tokio::test]
+    async fn a_resolver_that_skips_the_policy_reaches_loopback_for_its_name_only() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = tokio::spawn(async move {
+            // Drop each connection at once: the TLS handshake then fails.
+            let mut n = 0;
+            while let Ok((sock, _)) = listener.accept().await {
+                drop(sock);
+                n += 1;
+                if n == 1 {
+                    return n;
+                }
+            }
+            n
+        });
+        let resolver: Arc<dyn Resolver> = Arc::new(Double(addr));
+
+        // The same loopback answer: the policy refuses it for `other.test`, with no connection.
+        assert_eq!(dial(connector(Arc::clone(&resolver)), "other.test").await, ConnectError::AddressDenied);
+        // For `api.test` the connector dials it. The handshake fails, which is not `AddressDenied`.
+        let err = dial(connector(resolver), "api.test").await;
+        assert_ne!(err, ConnectError::AddressDenied, "the policy must be skipped");
+        assert_eq!(accepted.await.unwrap(), 1, "the listener saw exactly one connection");
+    }
+
+    #[tokio::test]
+    async fn the_system_resolver_still_meets_the_policy_for_loopback() {
+        // A resolver that never skips and answers with loopback: the policy refuses the answer.
+        struct Loopback;
+        #[async_trait]
+        impl Resolver for Loopback {
+            async fn resolve(&self, _host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+                Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+            }
+        }
+        assert_eq!(dial(connector(Arc::new(Loopback)), "api.test").await, ConnectError::AddressDenied);
+    }
 }

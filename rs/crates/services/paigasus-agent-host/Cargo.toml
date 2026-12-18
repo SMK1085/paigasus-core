@@ -20,6 +20,15 @@ path = "src/lib.rs"
 # of the SIGKILL test. It adds no dependency. The Moon `test` task turns it on. A release build
 # with it does not compile (`src/lib.rs`).
 test-model = []
+# SMA-925 spec §5.11: the "done when" test of the Bash tool (`tests/sandbox_done_when_pg.rs`). Only
+# `ci/sandbox-e2e/run.sh` turns it on, so the ordinary `test` task neither builds nor runs that test.
+sandbox-e2e = ["test-model"]
+
+# The "done when" test of the Bash tool runs only with `sandbox-e2e`, and only on Linux.
+[[test]]
+name = "sandbox_done_when_pg"
+path = "tests/sandbox_done_when_pg.rs"
+required-features = ["sandbox-e2e"]
 
 [dependencies]
 # `adapters::persistence` — the migrator and the advisory-lock runner. `postgres-array` binds
@@ -59,7 +68,8 @@ base64 = { workspace = true }
 # `adapters::helikon` — the agent runtime.
 # Exact pin (SMA-786 §6.9): the facade re-exports the core, and one facade release
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.
-paigasus-helikon = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
+# tools-os-sandbox: the Bash tool of SMA-925.
+paigasus-helikon = { version = "=0.14.0", default-features = false, features = ["runtime-tokio", "tools-os-sandbox"] }
 # `adapters::helikon::gateway_model` — the Anthropic Messages provider (SMA-851). No default
 # features: its `rustls-aws-lc` feature selects the aws-lc-rs rustls provider, the one provider
 # of the workspace (SMA-912, ADR-0029). The client constructor installs no provider.
@@ -87,6 +97,8 @@ jiff = { workspace = true }
 # `adapters::id` — the kernel mints a UUIDv7 from the host clock and `rand` entropy.
 paigasus-kernel = { workspace = true }
 rand = { workspace = true }
+# `adapters::sandbox::fs` — the symlink-safe removal walk, the root lock and the rootfs read (SMA-925).
+nix = { workspace = true, features = ["fs", "dir"] }
 # `adapters::iam::client` — the outbound IAM gRPC adapter (spec §6.2). `tonic` gives the
 # `Channel` and the `Status`; aws-lc-rs-backed rustls and the platform trust store, as in the gateway.
 tonic = { workspace = true, features = ["tls-aws-lc", "tls-native-roots"] }
@@ -170,6 +182,15 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 # `adapters::persistence::tests::sqlx_is_built_with_tls` reads `sqlx_core::net::tls::available()`.
 sqlx-core = { version = "0.9", default-features = false }
+# SMA-925: `tests/sandbox_done_when_pg.rs` includes the HTTPS test server of the egress-proxy
+# tests (`paigasus-egress-proxy/tests/support/https_server.rs`) with `#[path]`. These are the crates
+# that file uses. The same versions and features as in the egress proxy.
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2"] }
+time = "0.3"
 # `tests/alert_signals_pg.rs` reads the alert rules YAML (SMA-910). The same pin as the
 # observability crate.
 serde_norway = "0.9.42"
@@ -178,7 +199,11 @@ serde_norway = "0.9.42"
 # `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider
 # and the webpki-roots trust store for Postgres. Without it, sqlx has no TLS and PgSslMode::Prefer
 # connects in plaintext. Guard: adapters::persistence::tests::sqlx_is_built_with_tls (SMA-912 G6).
-ignored = ["sqlx"]
+#
+# SMA-925: `bytes`, `http`, `http-body-util`, `hyper`, `hyper-util` and `time` are used only by the
+# HTTPS test server that `tests/sandbox_done_when_pg.rs` includes with `#[path]` from the
+# egress-proxy tests. cargo-machete reads only the files of this crate, so it cannot see that use.
+ignored = ["sqlx", "bytes", "http", "http-body-util", "hyper", "hyper-util", "time"]
 
 [lints]
 workspace = true

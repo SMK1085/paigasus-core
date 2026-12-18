@@ -245,6 +245,12 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 | `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
 | `agent_host_approval_oldest_open_seconds` | gauge | none | The age of the oldest `open` row by the database clock. 0 when none is open. A value that grows shows a stuck approval before the expiry ends it. Each replica reports the same value: use `max()`, not `sum()`. |
 
+### 2.11 The Bash tool sandbox
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_sandbox_available` | gauge | none | 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. The host exports it only when `[sandbox]` is set. So 0 means: configured and not working. |
+
 ---
 
 ## 3. Run the local stack
@@ -330,6 +336,7 @@ the rule test. The thresholds live only in that file.
 | `AgentHostEgressRefreshFailures` | a failed OAuth refresh in 15m | 0m | warning |
 | `AgentHostEgressCredentialsNeedAttention` | a credential in `needs_reauthorization` or `unreadable` | 15m | warning |
 | `AgentHostEgressSuspended` | the egress proxy answers 503 to every run | 2m | critical |
+| `AgentHostSandboxUnavailable` | `agent_host_sandbox_available == 0` | 5m | warning |
 
 **The host is not scraped.** If Prometheus does not scrape the host at all, the alerts are
 silent, because no series exists. `TargetDown` (`targets.rules.yml`) covers this case once the
@@ -726,6 +733,28 @@ sum by (outcome) (increase(agent_host_egress_requests_total{outcome="suspended"}
    take up to 20 s, so the suspension ends at most 50 s after the database answers again.
 3. If the re-check task ended, restart the pod. Report the log line, because the task must not end.
 
+### AgentHostSandboxUnavailable
+
+**Meaning.** The sandbox of the Bash tool failed its boot probe on at least one agent host for 5m.
+The expression is `min by (job) (agent_host_sandbox_available) == 0`. The host exports the gauge
+only when `[sandbox]` is set. Every run on that host gets the refused Bash tool. The host never
+falls back to an open network.
+
+**Confirm:**
+
+```promql
+agent_host_sandbox_available
+```
+
+**First check.** Read the `error` line of the boot log of the failed host. It names the step of the
+probe and the errno. The text of the failure can hold host paths, so it is in a `debug` line only.
+A step `unsupported_platform` means that the host does not run on Linux x86_64 or aarch64.
+
+**Remediation.** Find the step in `docs/ops/RUNBOOK-agent-host.md#7-the-bash-tool-sandbox`. Each
+step has an entry named `Probe step: <step>`, with the cause and the fix. Most failures come from
+the seccomp profile, the AppArmor profile or the node settings. Restart the pod after the fix,
+because the host runs the probe once at boot.
+
 ---
 
 ## 5. Traces
@@ -1120,9 +1149,11 @@ refusals is in `charts/paigasus/README.md`.
 The worker is the part of the agent host that runs the agents (`[worker] enabled = true`).
 
 - With the worker off, you get the HTTP API, the migration and the database metrics. The rule
-  group has nine alerts. Three of the first five can fire. The two sampler alerts cannot fire.
+  group has ten alerts. Three of the first five can fire. The two sampler alerts cannot fire.
   The four egress alerts need the egress-proxy sidecar. The chart deploys that sidecar in a later
-  issue (SMA-924). So these four cannot fire today.
+  issue (SMA-924). So these four cannot fire today. The tenth alert,
+  `AgentHostSandboxUnavailable`, needs no worker. It can fire with the worker off, when
+  `[sandbox]` is set and the boot probe fails.
 - With the worker on, you need four things outside the chart.
   - The agent host's own Postgres database.
   - NATS with the agent-host identities.
@@ -1163,3 +1194,459 @@ pod cannot start on a migrated database. Do the steps in this order.
 2. Restore a backup from before the upgrade. Or follow the rollback steps of that migration in the
    crate README (`rs/crates/services/paigasus-agent-host/README.md`, "Rollback").
 3. Run `helm rollback <release> <revision>`.
+
+---
+
+## 7. The Bash tool sandbox
+
+The agent host can give an agent the `Bash` tool (SMA-925). The tool runs each command in a
+sandbox. The sandbox is an unprivileged user namespace with a read-only root filesystem, a
+Landlock rule set and a seccomp filter. The sandbox has no network of its own. Its only way out is
+a relay to the run proxy of the egress sidecar. The sidecar adds the credentials on the wire, so
+the sandbox holds placeholder values only.
+
+The tool is off unless `[sandbox]` is set. `[sandbox]` needs `[egress]`. The keys are in the
+service README (`rs/crates/services/paigasus-agent-host/README.md`, "The `[sandbox]` keys"). This
+section holds what you must set up around the host, and the entries for each fault.
+
+How to read this section:
+
+- A fault of a run has a `#### Sandbox fault: <cause>` entry.
+- A failed boot probe has a `#### Probe step: <step>` entry.
+- Both kinds of error line name this section.
+
+### What the host does with the sandbox
+
+- **At boot.** The host makes `workspace_dir` if it is missing, with mode 0700. It takes an
+  exclusive lock on `<workspace_dir>/.lock` and holds it while the process runs. If another
+  process holds the lock, the boot fails. Any other I/O error of this step also stops the boot.
+  Then the pod restarts in a loop. No gauge 0 and no alert appear, because the probe does not run.
+  To see the cause, read the `error` line in the log of the previous container
+  (`kubectl logs <pod> --previous`). Then the host deletes each directory in `workspace_dir`
+  whose name is a UUID. These are the run directories of a process that ended without cleanup. The
+  host keeps every other entry and logs one `warn` line for each: `the sandbox workspace root holds
+  an entry that is not a run directory; the startup wipe kept it`. Delete such an entry by hand.
+- **The probe.** The host runs the boot probe once, also when `worker.enabled` is `false`. It
+  reads the root certificates of the root filesystem, then starts a real sandbox and checks it from
+  the inside (part 1). Then it does a dry build of the real backend, with no process (part 2). A
+  pass sets `agent_host_sandbox_available` to 1 and logs one `info` line. A failure sets it to 0
+  and logs one `error` line. The line names the step, the errno and this section. The text of the
+  failure can hold host paths, so it is in a `debug` line only.
+- **A failed probe does not stop the host.** Every run then gets a refused `Bash` tool with the
+  text `the sandbox is not available on this host`. The host never falls back to an open network.
+- **The gauge.** The host exports `agent_host_sandbox_available` only when `[sandbox]` is set. So
+  the value 0 means "configured and not working". With no `[sandbox]`, there is no series, and the
+  alert `AgentHostSandboxUnavailable` cannot fire.
+- **The agent API.** The API refuses to create or update an agent that lists `Bash` when
+  `[sandbox]` is not set. The answer is HTTP 409 with the reason `sandbox-not-configured`. The
+  check uses the config, not the probe. So every replica gives the same answer. An update of an
+  agent that already has `Bash` is refused too, on a host with no `[sandbox]`.
+- **Per run.** The worker opens one sandbox run before the first model call of a run that has
+  `Bash`. It registers the run with the sidecar, makes `<workspace_dir>/<run_id>/work`, and binds
+  that directory into the sandbox as `/workspace`. It closes the run at every end of the run: the
+  sidecar unregisters the run, and the host deletes the run directory.
+
+### Close time and shutdown
+
+`close` can take a long time. It waits for a re-register that is in progress (up to 5 s). Then it
+writes the bundle and calls the sidecar, with the limit `[egress].seal_timeout_secs`. On shutdown
+this can be longer than the drain time of 10 s. The guard of the run then does the cleanup.
+The run is not given back, so its attempt counts as used. A slow shutdown can cost one attempt of
+each event of an open run.
+
+If the register call ends by its time limit (5 s), the host sends no unregister. The sidecar
+removes the run by itself when the lease is gone. A failed unregister at `close` logs a `warn`
+line and is not a run error. The same rule applies.
+
+### The pod
+
+The host needs a pod with two containers and some volumes. The Helm chart does not deploy the
+egress sidecar yet (SMA-924). So you write these fields yourself.
+
+**Containers.**
+
+- `agent-host`, user 65532. It runs the agent host.
+- `egress-proxy`, user 65533. It is a native sidecar: an init container with
+  `restartPolicy: Always`, so it starts first. Mount the key files (KEK) in this container only.
+
+**Volumes.**
+
+| Volume | Mounted in | Use |
+|---|---|---|
+| `emptyDir` for the sockets | both containers | The control socket and the run sockets. Give the pod a supplementary group for the socket mode. |
+| `emptyDir` with a `sizeLimit` | `agent-host`, at `workspace_dir` | The run directories. See "The `workspace_dir` rules". |
+| a root filesystem, read-only | `agent-host`, at `rootfs_dir` | See "The root filesystem". |
+| `emptyDir` or `tmpfs` | `agent-host`, at `/tmp` | The probe needs a writable `/tmp`. |
+
+**Pod fields.**
+
+- `setHostnameAsFQDN: false`. The lease holder is `<HOSTNAME>/<pid>`. The sidecar checks that the
+  holder starts with the host name. A fully qualified name breaks the check. See
+  `#### Sandbox fault: registration_refused`.
+- `shareProcessNamespace: false`.
+- `automountServiceAccountToken: false`.
+- A network policy that blocks the cloud metadata service for the pod.
+- Do not use `privileged`. Do not add a capability. The sandbox needs none.
+
+An example for the `agent-host` container:
+
+```yaml
+containers:
+  - name: agent-host
+    securityContext:
+      runAsUser: 65532
+      appArmorProfile:
+        type: Unconfined
+      seccompProfile:
+        type: Localhost
+        localhostProfile: operator/paigasus/agent-host-sandbox.json
+    volumeMounts:
+      - { name: rootfs, mountPath: /opt/agent-sandbox, readOnly: true }
+      - { name: workspace, mountPath: /var/lib/agent-sandbox }
+      - { name: tmp, mountPath: /tmp }
+volumes:
+  - name: workspace
+    emptyDir: { sizeLimit: 2Gi }
+  - name: tmp
+    emptyDir: {}
+```
+
+#### The seccomp profile
+
+The default seccomp profile of the container runtime refuses `unshare`, `mount`, `pivot_root`
+and the other calls of the sandbox setup. With that profile, the probe fails. Use the shipped
+profile `ops/seccomp/agent-host-sandbox.json`. It is the moby default profile plus seven calls. It
+adds no capability. `ops/seccomp/README.md` lists each added call with its call site, and says how
+to update the file and how to install it with the Security Profiles Operator.
+
+The file uses the Docker profile format, with rules that depend on a capability. Do not copy it
+as it is into a `SeccompProfile` object. Resolve it first, as the README says. A copy that loses
+the conditions gives the agent host the rules of `CAP_SYS_ADMIN`.
+
+`Unconfined` seccomp also works. It removes the filter of the container, so use it only if you
+cannot install the profile. The seccomp filter that the sandbox installs inside each sandbox
+still applies.
+
+#### AppArmor
+
+The `runtime/default` AppArmor profile refuses `mount`. On a node with AppArmor, use one of
+these:
+
+- an AppArmor profile that permits `mount` and user namespaces;
+- `appArmorProfile.type: Unconfined` for this container (as in the example). This option removes
+  AppArmor confinement for the whole agent-host container, not for the host. Landlock and the
+  seccomp filter still apply to the sandbox.
+
+#### Node settings
+
+| Setting | Needed value | When |
+|---|---|---|
+| `user.max_user_namespaces` | more than 0 | Bottlerocket sets it to 0. |
+| `kernel.unprivileged_userns_clone` | 1 | Only kernels that have this setting (some Debian kernels). |
+| `kernel.apparmor_restrict_unprivileged_userns` | 0 | Ubuntu 23.10 and later restrict unprivileged user namespaces. |
+| Landlock in the LSM list | `landlock` in `lsm=` | The kernel boot parameter. |
+
+The `info` line of a passed probe shows `landlock_abi`, `tcp_port_rule` and `proc_available`.
+A new `/proc` mount fails in a normal container, so `proc_available` is `false` there. The
+sandbox then has no `/proc`. To get a `/proc`, set `hostUsers: false` and
+`procMount: Unmasked` on the pod. This is optional.
+
+#### Platform table
+
+| Platform | Status |
+|---|---|
+| k3s, EKS and ECS on EC2, AKS, GKE Standard | Works with the settings above. |
+| Fargate, GKE Autopilot | Not available. The pod cannot change these settings. |
+| macOS and Windows | Not available. The step is `unsupported_platform`. Use this only for development. |
+
+The table comes from research, and some cells are not verified. The boot probe is the real test.
+The host runs on Linux x86_64 or aarch64 only.
+
+### The root filesystem
+
+`rootfs_dir` is the root filesystem of the sandbox. The host reads it, read-only. Build it from
+`images/agent-sandbox/Dockerfile`. The image has `bash`, `coreutils`, `curl`, `git` and
+`ca-certificates`. It has no release chain, so build it in your own pipeline and push it to your
+own registry. Two files in it must exist as regular files, with no symlink on their path:
+`/etc/paigasus/ca-bundle.pem` and `/etc/ssl/certs/ca-certificates.crt`. The sandbox binds the run
+bundle over both. The host reads the root certificates from the second file at boot. The files
+must be readable by uid 65532.
+
+Make `rootfs_dir` in one of two ways:
+
+- **An image volume.** Mount the image as a read-only volume at `rootfs_dir`, if your cluster
+  supports image volumes.
+- **An init container.** Run an init container with the image. It copies the directories of the
+  image into an `emptyDir` that it mounts at `/target`. Mount the `emptyDir` read-only in
+  `agent-host` at `rootfs_dir`. Do not copy `/` itself: `/target` is inside `/`, and `/proc`,
+  `/sys` and `/dev` are mounts of the container. This command copies the image directories and
+  makes the empty mount points:
+
+  ```
+  cd / && cp -a bin etc home lib* opt root sbin srv tmp usr var workspace /target/ \
+    && mkdir /target/dev /target/proc
+  ```
+
+`rootfs_dir` must not be inside `workspace_dir`, and `workspace_dir` must not be inside
+`rootfs_dir`.
+
+### The `workspace_dir` rules
+
+- One `workspace_dir` for each agent-host process. The lock on `.lock` refuses a second process.
+  Do not share one volume between replicas.
+- Use an `emptyDir` with a `sizeLimit`, or set an `ephemeral-storage` limit on the container. The
+  host does not limit the size of `work/`. A command can fill the disk.
+- The path is absolute. It is not `/`.
+- The directory belongs to uid 65532, mode 0700. The host makes it if it is missing.
+- The host deletes the run directories at the next start. Do not keep data there.
+
+### The policy permit for `Bash`
+
+`Bash` is in the `destructive` tier. The default agent policy refuses it. An agent needs a
+`permit` in the policy of its org. This example permits `Bash`:
+
+```
+@id("bash-invoke")
+permit(principal, action == Pgs::Agents::Action::"InvokeTool", resource)
+when { context.tool == "Bash" };
+
+@id("bash-unattended")
+permit(principal, action == Pgs::Agents::Action::"InvokeToolUnattended", resource)
+when { context.tool == "Bash" };
+```
+
+The first permit lets the call run when a person is present. Without the second permit, an
+unattended `Bash` call needs an approval (Defer). Add the second permit only if you accept a
+`Bash` call with no person to approve it. See `docs/tool-policies/tenant-guide.md` for the rules
+of the policy language.
+
+### Credential guidance and key rotation
+
+- Use least-privilege tokens. Prefer tokens that cannot make other tokens.
+- Keep the `egress_domains` of each agent short.
+- A command in the sandbox can use a credential through the sidecar. It cannot read the
+  credential. Treat each credential as usable by any command of the agent.
+
+To rotate a key, do these steps in order:
+
+1. Add the new key file to `vault.key_files` of every sidecar. Restart each sidecar.
+2. Change `vault.primary_key_id` to the new key. Restart each sidecar again.
+3. Confirm that each sidecar loaded the new primary key.
+
+The sidecar reads its key ring only at start. The README of the egress proxy has the full steps.
+
+### Incident procedure
+
+Use this after a suspected compromise of a worker:
+
+1. Rebuild the agent-host fleet from known images.
+2. Make a new key (KEK). Add it to every sidecar and restart each sidecar. Make it primary, and
+   restart each sidecar again. Confirm that each sidecar loaded the new primary key.
+3. Create each credential again from its source. Get new tokens at the issuer. Select the old rows
+   by the key id **inside the sealed blob**, not by the `key_id` column. The column is not
+   authenticated. Delete those rows. Then remove the old key from `vault.key_files` and restart
+   each sidecar.
+4. Read the audit log lines for the time of the compromise.
+
+### Sandbox faults
+
+Each fault of the sandbox ends the run with a `HostFault`. No fault is a deterministic error,
+because each one comes from the host, the pod or the sidecar, not from the event. The events of
+the run are delayed and keep their attempt. Many faults in a row can open the host-fault breaker
+of the worker. The host logs one `error` line for each fault. The line has the cause and a link to its entry here. The detail of a failed backend
+build is in a `debug` line only, because it can hold host paths.
+
+#### Sandbox fault: sidecar_unreachable
+
+**Cause.** The sidecar did not answer `RegisterRun`. The connect failed, or the control time limit
+(`[egress].seal_timeout_secs`) ended.
+
+**Fix.**
+
+1. Check that the `egress-proxy` container runs and is ready.
+2. Check that `[egress].control_socket` is the path of the socket in the shared `emptyDir`.
+3. Check the mode and the group of the socket. The `agent-host` user must be able to connect.
+4. If the sidecar is slow, read its log. A database fault in the sidecar can make it slow.
+
+#### Sandbox fault: sidecar_error
+
+**Cause.** The sidecar answered `RegisterRun` with an error code. The line names the code:
+`capacity`, `store_unavailable`, `internal` or `seal_failed`.
+
+**Fix.**
+
+- `capacity`: the sidecar holds the most runs that it allows. Wait, or add sidecar capacity.
+- `store_unavailable`: check the connection from the sidecar to Postgres. See also
+  `AgentHostEgressSuspended`.
+- `internal`: read the sidecar log.
+- `seal_failed`: check that the sidecar has the key that sealed the credential. Check the key ring.
+
+#### Sandbox fault: registration_refused
+
+**Cause.** The sidecar refused `RegisterRun` while the host holds the lease. The sidecar checks the
+lease holder in the database. The holder must start with `<HOSTNAME>/`. If the pod host name is a
+fully qualified name, the check fails.
+
+**Fix.**
+
+1. Set `setHostnameAsFQDN: false` on the pod.
+2. Check that the `HOSTNAME` variable of the `agent-host` container equals the host name of the
+   `egress-proxy` container.
+3. Check the state and the lease of the run in the database.
+
+If the host loses the lease, the run does not fault. It ends as a lease loss does.
+
+#### Sandbox fault: bad_request
+
+**Cause.** The sidecar answered `bad_request` to `RegisterRun`. The usual cause is two binaries of
+different versions: the agent host and the sidecar do not speak the same control protocol.
+
+**Fix.** Deploy the agent host and the sidecar from the same release. Restart the pod.
+
+#### Sandbox fault: protocol
+
+**Cause.** The sidecar sent a reply with the wrong id or the wrong variant. Something other than
+the sidecar can hold the socket, or the versions differ.
+
+**Fix.** Check which process listens on `[egress].control_socket`. Check the versions of both
+containers. Read the sidecar log.
+
+#### Sandbox fault: local_io
+
+**Cause.** A local step of the open failed: making a directory, a full disk, or the write of the CA
+bundle. The `error` line holds the error text, without a path.
+
+**Fix.**
+
+1. Check the free space of `workspace_dir`. A full `sizeLimit` is a common cause.
+2. Check that uid 65532 owns `workspace_dir` and that the volume is writable.
+3. Delete old entries in `workspace_dir` that the startup wipe kept.
+
+#### Sandbox fault: backend_build
+
+**Cause.** `NamespaceBuilder::build()` refused the configuration. The `error` line holds no
+detail. The detail can hold host paths, so it is in a `debug` line only.
+
+**Fix.**
+
+1. Set the log level to `debug` for the agent host. Read the `debug` line of the failed build. It
+   holds the Helikon text.
+2. Check that `rootfs_dir` is a directory and the two bind destinations exist (see "The root
+   filesystem").
+3. Check that the limits in `[sandbox]` are valid for your kernel.
+
+This fault is uncommon after a passed boot probe, because the probe does the same build.
+
+### Probe steps
+
+The `error` line of a failed probe has the field `step` and the field `errno`. Find the step here.
+For more text, set the log level to `debug`. The `debug` line has the detail, and it can hold
+host paths.
+
+#### Probe step: unsupported_platform
+
+**Cause.** The host does not run on Linux x86_64 or aarch64. The sandbox has no code for other
+targets. This is expected on macOS and Windows.
+
+**Fix.** Run the host on a supported Linux platform. For development on another OS, leave
+`[sandbox]` unset.
+
+#### Probe step: rootfs_ca_roots
+
+**Cause.** The host could not read `<rootfs_dir>/etc/ssl/certs/ca-certificates.crt`. The file is
+missing, is a symlink, or the user cannot read it. The read follows no symlink.
+
+**Fix.** Check that `rootfs_dir` is mounted. Check that the file is a regular file that uid 65532
+can read. Build the root filesystem from `images/agent-sandbox`.
+
+#### Probe step: dry_build
+
+**Cause.** The dry build failed. It makes a scratch directory under `workspace_dir`, writes a
+bundle and builds the real backend. It starts no process. The cause is one of these: the scratch
+directory or the bundle cannot be written, or `NamespaceBuilder::build()` refused the settings.
+A bind destination that is missing or is a symlink in the root filesystem gives this too.
+
+**Fix.** Check the same points as in `#### Sandbox fault: local_io` and
+`#### Sandbox fault: backend_build`. Read the `debug` line.
+
+#### Probe step: user_namespace
+
+**Cause.** `unshare` could not make a user namespace. The errno tells why:
+
+- `EPERM`: a seccomp profile, an AppArmor profile, or `kernel.unprivileged_userns_clone=0` refuses it.
+  On Ubuntu 23.10 and later, `kernel.apparmor_restrict_unprivileged_userns=1` refuses it.
+- `ENOSPC`: `user.max_user_namespaces` is 0 or the limit is reached.
+- `EINVAL`: a thread started before `run_sandbox_init_if_requested`. This is a build fault, not a
+  setting. Report it.
+
+**Fix.** Install the shipped seccomp profile `ops/seccomp/agent-host-sandbox.json`. Use an AppArmor
+profile that permits user namespaces, or `Unconfined`. Set the node sysctls as in "Node settings".
+
+#### Probe step: id_map
+
+**Cause.** The host could not write the uid map or the gid map of the new namespace. The write
+goes to `/proc/self`. A security module can refuse it after the `unshare` call succeeded.
+
+**Fix.** Check the same settings as for `user_namespace`. Read the `debug` line: it names the file.
+
+#### Probe step: hostname
+
+**Cause.** `sethostname` failed. The seccomp profile does not allow `sethostname`, or the UTS
+namespace is not allowed.
+
+**Fix.** Use the shipped seccomp profile. It adds `sethostname`.
+
+#### Probe step: mount_propagation
+
+**Cause.** The host could not make `/` private in the new mount namespace. The usual cause is that
+seccomp or AppArmor refuses the `mount` call.
+
+**Fix.** Use the shipped seccomp profile. Set the AppArmor profile to `Unconfined` or to a profile
+that permits `mount`.
+
+#### Probe step: root_bind
+
+**Cause.** The host could not bind `rootfs_dir` as the new root. Often `mount` is refused, or
+`rootfs_dir` is not a directory.
+
+**Fix.** Check the seccomp and AppArmor settings, as for `mount_propagation`. Check `rootfs_dir`.
+
+#### Probe step: proc
+
+**Cause.** The host could not mount `/proc`. The probe reports a refused mount as
+`proc_available: false` and does not fail. A failure at this step means another error.
+
+**Fix.** Read the errno and the `debug` line. For a `/proc` in the sandbox, use `hostUsers: false`
+with `procMount: Unmasked`.
+
+#### Probe step: landlock
+
+**Cause.** The host could not apply the Landlock rules. The kernel has no Landlock, or Landlock is
+not in the LSM list.
+
+**Fix.** Use a kernel with Landlock. Add `landlock` to `lsm=` in the kernel boot parameters.
+
+#### Probe step: seccomp
+
+**Cause.** The host could not install the seccomp filter of the sandbox.
+
+**Fix.** Check that the container seccomp profile allows `seccomp` and `prctl`. Use the shipped
+profile.
+
+#### Probe step: listener
+
+**Cause.** The host could not make the relay listener inside the sandbox. The listener uses the
+port 3128 on the loopback interface of the new network namespace.
+
+**Fix.** Read the errno and the `debug` line. Check the seccomp profile for the socket calls.
+
+#### Probe steps that no operator setting fixes
+
+Other steps can appear: `init_hello`, `root_read_only`, `workspace_bind`, `file_bind`, `tmp`,
+`dev`, `pivot_root`, `detach_old_root`, `loopback`, `close_fds`, `drop_caps`, `no_new_privs`,
+`fd_handoff`, `go`, `init_exited`, `protocol` and the steps that start with `check_`. The
+`check_` steps are the checks that the probe makes from inside the sandbox. A failed check means
+that the sandbox does not give a guarantee. Most of these failures come from a missing seccomp or
+mount permission, or from a kernel without Landlock. First use the shipped seccomp profile, the
+AppArmor setting and the node settings above. Then run the probe again by restarting the pod. If
+the step stays, copy the `error` line and the `debug` line into a bug report.

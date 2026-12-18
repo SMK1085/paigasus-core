@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use super::resolution::{ResolutionRequest, ResolutionStep};
 use crate::adapters::approvals::gate::RunDeferGate;
 use crate::adapters::helikon::resume::InvokeLog;
+use crate::adapters::sandbox::SandboxTooling;
 
 /// The user turn of a run (spec §6.4): one user message with up to two text parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +95,9 @@ pub struct RunSpec {
     pub defer: Arc<RunDeferGate>,
     /// The resolutions of a resuming run (spec §6.11). `None` for a run that does not resume.
     pub resume: Option<RunResume>,
+    /// The sandbox tooling of the run, or `None`. The worker keeps the run handle; the runner must
+    /// not keep this value after `run` returns.
+    pub sandbox: Option<SandboxTooling>,
 }
 
 /// The resume part of a run: the resolution of each row of the deferred turn, and the log of

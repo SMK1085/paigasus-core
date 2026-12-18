@@ -28,7 +28,7 @@ use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, Syste
 use paigasus_agent_host::adapters::approvals::metrics::prime_approval_metrics;
 use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
-use paigasus_agent_host::adapters::egress::SidecarSealer;
+use paigasus_agent_host::adapters::egress::{ControlClient, SidecarRunRegistrar, SidecarSealer};
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
 use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
@@ -70,6 +70,11 @@ use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
+use paigasus_agent_host::adapters::sandbox::backend::{NamespaceBackendFactory, SandboxLimits};
+use paigasus_agent_host::adapters::sandbox::description::PgDescriptionSource;
+use paigasus_agent_host::adapters::sandbox::fs::{WorkspaceRootLock, prepare_workspace_root};
+use paigasus_agent_host::adapters::sandbox::probe::{DryRegistrar, ProbeVerdict, STEP_ROOTFS_CA_ROOTS, probe, record as record_probe};
+use paigasus_agent_host::adapters::sandbox::{SandboxSettings, SidecarSandboxProvider};
 use paigasus_agent_host::adapters::screen::event_screen;
 use paigasus_agent_host::adapters::telemetry::{MetricsTraceObserver, prime_trace_metrics};
 use paigasus_agent_host::application::agents::AgentAdmin;
@@ -78,6 +83,7 @@ use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
+use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
@@ -129,6 +135,9 @@ const NO_DISPATCHER_WARNING: &str =
 ///
 /// Exit codes: 0 healthy, 1 unhealthy, 2 usage error.
 fn main() -> std::process::ExitCode {
+    // This must run before any thread starts. It returns at once when the process is not a
+    // sandbox init.
+    paigasus_helikon::tools::run_sandbox_init_if_requested();
     match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
         Ok(paigasus_observability::health::Mode::Serve) => match serve() {
             Ok(()) => std::process::ExitCode::SUCCESS,
@@ -224,6 +233,10 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_approval_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
+
+    // SMA-925 spec §5.7: the probe of the Bash tool sandbox. It runs whenever `[sandbox]` is set,
+    // after the recorder exists and before the worker pool starts. The lock lives as long as `run`.
+    let sandbox_boot = boot_sandbox(&config).await?;
 
     // Spec §6.1: the main pool has room for two connections per run plus the ingress, and the
     // lease store has its own pool, so a busy main pool cannot delay a heartbeat. The outbox
@@ -340,7 +353,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot), models) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -541,6 +554,7 @@ fn worker_pool_task(
     policy: Arc<ToolCallPolicy>,
     principals: Arc<dyn PrincipalCheck>,
     approval_keys: Option<Arc<TokenKeys>>,
+    sandbox: Option<Arc<dyn SandboxProvider>>,
 ) -> anyhow::Result<WorkerPoolTasks> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
@@ -573,6 +587,7 @@ fn worker_pool_task(
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: committer.clone(),
         resolutions: committer,
+        sandbox,
         resolver: Arc::new(resolver),
         screen,
         runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
@@ -610,6 +625,82 @@ fn worker_pool_task(
         holder_prefix: holder_prefix(),
     };
     Ok((pool, (sampler, sampler_settings)))
+}
+
+/// What the boot keeps of the sandbox: the workspace lock for the life of the process, and the
+/// root certificates when the probe passed.
+struct SandboxBoot {
+    _lock: WorkspaceRootLock,
+    roots: Option<Arc<[u8]>>,
+}
+
+/// SMA-925 spec §5.5 and §5.7. With `[sandbox]` set: lock and wipe the workspace root, read the
+/// roots of the root file system, run the probe and record its result. A taken lock stops the boot.
+/// A failed probe does not: every run then gets the refused Bash tool.
+async fn boot_sandbox(config: &Config) -> anyhow::Result<Option<SandboxBoot>> {
+    let Some(cfg) = &config.sandbox else {
+        return Ok(None);
+    };
+    let (lock, wipe) = prepare_workspace_root(&cfg.workspace_dir)?;
+    for name in &wipe.kept {
+        tracing::warn!(entry = %name, "the sandbox workspace root holds an entry that is not a run directory; the startup wipe kept it");
+    }
+    if !wipe.removed.is_empty() {
+        tracing::info!(removed = wipe.removed.len(), failed = wipe.failed.len(), "the startup wipe removed stale sandbox run directories");
+    }
+    let rootfs = cfg.rootfs_dir.clone();
+    #[cfg(target_os = "linux")]
+    let read = tokio::task::spawn_blocking(move || paigasus_agent_host::adapters::sandbox::fs::read_rootfs_roots(&rootfs)).await?;
+    #[cfg(not(target_os = "linux"))]
+    let read: std::io::Result<Vec<u8>> = {
+        let _ = rootfs;
+        Ok(Vec::new())
+    };
+    let verdict = match read {
+        Ok(roots) => {
+            let verdict = probe(cfg, &roots, Arc::new(DryRegistrar), &NamespaceBackendFactory).await;
+            record_probe(&verdict);
+            return Ok(Some(SandboxBoot {
+                _lock: lock,
+                roots: matches!(verdict, ProbeVerdict::Pass { .. }).then(|| Arc::from(roots)),
+            }));
+        }
+        Err(e) => ProbeVerdict::Fail {
+            step: STEP_ROOTFS_CA_ROOTS.to_owned(),
+            errno: e.raw_os_error(),
+            detail: e.to_string(),
+        },
+    };
+    record_probe(&verdict);
+    Ok(Some(SandboxBoot { _lock: lock, roots: None }))
+}
+
+/// The sandbox provider of the worker. `None` with no `[sandbox]` and after a failed probe.
+fn sandbox_provider(config: &Config, db: &DatabaseConnection, roots: Option<Arc<[u8]>>) -> Option<Arc<dyn SandboxProvider>> {
+    let (cfg, egress, roots) = (config.sandbox.as_ref()?, config.egress.as_ref()?, roots?);
+    let control_limit = Duration::from_secs(egress.seal_timeout_secs);
+    let registrar = Arc::new(SidecarRunRegistrar::new(ControlClient::new(egress.control_socket.clone(), control_limit)));
+    let description = Arc::new(PgDescriptionSource::new(db.clone(), egress.domain_limit(), egress.max_credentials_per_principal));
+    let settings = SandboxSettings {
+        workspace_dir: cfg.workspace_dir.clone(),
+        rootfs_dir: cfg.rootfs_dir.clone(),
+        limits: SandboxLimits::from_config(cfg),
+        control_limit,
+        extra_env: test_leak_env(),
+    };
+    Some(Arc::new(SidecarSandboxProvider::new(registrar, description, Arc::new(NamespaceBackendFactory), roots, settings)))
+}
+
+/// The one extra sandbox variable of the test model (SMA-925 spec §5.11, the positive control). A
+/// build without `test-model` has none.
+#[cfg(feature = "test-model")]
+fn test_leak_env() -> Vec<(String, String)> {
+    paigasus_agent_host::adapters::test_model::sandbox_leak_env().into_iter().collect()
+}
+
+#[cfg(not(feature = "test-model"))]
+fn test_leak_env() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 /// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred
@@ -727,6 +818,7 @@ async fn boot(
     slot: &BootSlot,
     grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot),
     models: Arc<ModelRegistry>,
+    sandbox_roots: Option<Arc<[u8]>>,
 ) -> anyhow::Result<BootTasks> {
     let migration = migrate_under_lock(db, config.migration.lock_wait()).await?;
     tracing::info!(
@@ -821,6 +913,8 @@ async fn boot(
                 Some(egress) => admin.with_egress_limit(egress.domain_limit()),
                 None => admin,
             };
+            // SMA-925: a write that lists `Bash` needs the `[sandbox]` section. The config counts, not the probe.
+            let admin = admin.with_sandbox(config.sandbox.is_some());
             let credentials = config.egress.as_ref().map(|egress| {
                 Arc::new(CredentialAdmin::new(
                     Arc::clone(&iam),
@@ -868,9 +962,10 @@ async fn boot(
     let (workers, sampler, invalidation) = match lease_db {
         Some(lease_db) => {
             let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
+            let sandbox = sandbox_provider(config, db, sandbox_roots);
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals, approval_keys.clone())?;
+            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals, approval_keys.clone(), sandbox)?;
             (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }))
         }
         None => (None, None, None),
@@ -959,6 +1054,10 @@ fn describe_agent_host_metrics() {
         "HTTP requests handled by the agent host HTTP router, labeled by route, method, and status_class."
     );
     describe_histogram!(names::AGENT_HOST_HTTP_REQUEST_DURATION_SECONDS, "Agent host HTTP request latency in seconds.");
+    describe_gauge!(
+        names::AGENT_HOST_SANDBOX_AVAILABLE,
+        "1 when the Bash tool sandbox passed the boot probe, 0 when it failed. Exported only with [sandbox]."
+    );
     describe_gauge!(names::AGENT_HOST_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the agent host HTTP router.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_INSERTED_TOTAL, "Events stored as new inbox rows, labeled by channel.");
     describe_counter!(

@@ -259,6 +259,7 @@ pub mod fake_iam;
 pub mod fake_inbox;
 pub mod fake_sealer;
 pub mod inbox;
+pub mod leak_scan;
 pub mod lease;
 pub mod memory_registry;
 pub mod outbox;

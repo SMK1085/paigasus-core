@@ -92,6 +92,7 @@ impl AgentApiError {
             ),
             AdminError::CredentialChanged => (StatusCode::CONFLICT, "credential-changed", "the credential changed during the call", Vec::new()),
             AdminError::VaultUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "vault-unavailable", "the credential vault is not available", Vec::new()),
+            AdminError::SandboxNotConfigured => (StatusCode::CONFLICT, "sandbox-not-configured", "the host has no sandbox for the Bash tool", Vec::new()),
         }
     }
 }
@@ -152,10 +153,19 @@ mod tests {
             (AdminError::InvalidCredentialField("secret"), ErrorReason::InvalidCredentialField),
             (AdminError::CredentialChanged, ErrorReason::CredentialChanged),
             (AdminError::VaultUnavailable, ErrorReason::VaultUnavailable),
+            (AdminError::SandboxNotConfigured, ErrorReason::SandboxNotConfigured),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
         }
+    }
+
+    #[test]
+    fn a_missing_sandbox_is_409() {
+        let (status, code, _message, metadata) = AgentApiError(AdminError::SandboxNotConfigured).parts();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(code, "sandbox-not-configured");
+        assert!(metadata.is_empty());
     }
 
     #[test]

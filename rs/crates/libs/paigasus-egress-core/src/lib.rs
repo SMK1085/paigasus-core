@@ -27,4 +27,7 @@ pub use outcome::Outcome;
 pub use policy::{ALWAYS_STRIPPED, Authority, AuthorityError, Denial, HeaderPolicy, Injection, InjectionError, UriError, check_request, parse_connect};
 pub use ports::{CredentialRecord, CredentialVault, DisplayColumns, NewCredentialRow, ReplaceCredentialRow, Sealer, SealerError, StateChange, Unsealer, VaultError};
 pub use seal::{AccessTokenAad, CredentialAad, KeyId, KeyRing, KeyRingError, OpenError, SealError, SealedBlob, SealedCredential};
-pub use validate::{DEFAULT_TOKEN_LIFETIME_SECS, FieldError, MAX_HOSTS_PER_CREDENTIAL, MIN_SECRET_LEN, PLACEHOLDER_VALUE, check_credential_header, find_overlap, validate_draft, validate_name};
+pub use validate::{
+    DEFAULT_TOKEN_LIFETIME_SECS, FieldError, MAX_HOSTS_PER_CREDENTIAL, MIN_SECRET_LEN, PLACEHOLDER_VALUE, check_credential_header, find_overlap, is_valid_placeholder_env, validate_draft,
+    validate_name,
+};

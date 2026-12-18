@@ -133,6 +133,7 @@ impl Pool {
             claims: store.clone(),
             committer: committer.clone(),
             resolutions: committer,
+            sandbox: None,
             resolver: Arc::new(PgAgentResolver::new(db.clone())),
             screen: Arc::new(AllowAll),
             runner: Arc::new(HelikonAgentRunner::new(
