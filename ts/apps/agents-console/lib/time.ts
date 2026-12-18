@@ -2,7 +2,7 @@
 //
 // A protobuf Timestamp as text for a page.
 
-// Years 0000 to 9999: the range in which toISOString writes four digits.
+// Years 0001 to 9999: the range in which toISOString writes four digits.
 const MIN_MS = -62_135_596_800_000;
 const MAX_MS = 253_402_300_799_000;
 

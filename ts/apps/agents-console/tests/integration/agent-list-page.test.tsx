@@ -153,6 +153,13 @@ describe('the agent list page', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
   });
 
+  it('lets a long name and a long model id wrap', async () => {
+    env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1, { name: 'n'.repeat(120), model: 'm'.repeat(120) })] }) });
+    const html = await renderPage();
+    expect(html).toContain(`<td class="p-2 align-middle min-w-40 break-words">`);
+    expect(html).toContain(`<td class="p-2 align-middle min-w-32 break-words">${'m'.repeat(120)}</td>`);
+  });
+
   it('calls forbidden() when the host denies ReadAgents', async () => {
     // No handler: the fake answers PermissionDenied with the reason `forbidden`.
     await expect(renderPage()).rejects.toThrow('called forbidden()');
@@ -164,6 +171,8 @@ describe('the agent list page', () => {
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: [] });
     const html = await renderPage();
     expect(html).toContain('Agents are not available');
+    expect(html).toContain('The agent host does not answer, or its version is too old for this page. If this continues, ask your administrator.');
+    expect(html).not.toContain('Try again');
     expect(env.agents.registryCalls).toEqual([]);
   });
 

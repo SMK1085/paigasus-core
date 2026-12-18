@@ -13,6 +13,7 @@ import { Breadcrumbs } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { Link, EmptyState, Pager } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
+import { AgentsUnavailable } from '../../../_components/agents-unavailable';
 import { PageError } from '../../../_components/page-error';
 import { AGENTS_BASE_PATH } from '../../../../lib/nav';
 import { myScopes } from '../../../../lib/console';
@@ -47,7 +48,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
           {includeArchived ? 'Hide archived agents' : 'Show archived agents'}
         </Link>
       </p>
-      {data.kind === 'unavailable' ? <EmptyState title="Agents are not available" description="The agent host does not offer the agent registry now. Try again in a moment." /> : null}
+      {data.kind === 'unavailable' ? <AgentsUnavailable /> : null}
       {data.kind === 'bad-token' ? (
         <div data-testid="bad-token">
           <EmptyState title="This page link is not valid any more." />

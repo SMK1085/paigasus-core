@@ -4,13 +4,15 @@
 //
 // A path segment that is not a UUID is not found. An unknown agent id gets PermissionDenied from the
 // host, and PageError turns it into forbidden(). An agent of another organization is not found, and
-// the page shows no text of it. When ListInboxes fails, the definition still shows and the inbox
-// section shows the error. Runs arrive with a later change.
+// the page shows no text of it. That answer is for a caller who can read both organizations. A caller
+// without rights in the other organization gets PermissionDenied from the host, and sees the 403
+// page. When ListInboxes fails, the definition still shows and the inbox section shows the error. Runs arrive with a later change.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { Breadcrumbs } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
+import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { AgentDefinition } from '../../../../../_components/agent-definition';
 import { InboxTable } from '../../../../../_components/inbox-table';
 import { PageError } from '../../../../../_components/page-error';
@@ -42,7 +44,7 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
     return (
       <div className="flex flex-col gap-4 p-8" data-testid="agent-detail">
         <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: 'Agent' }]} />
-        <EmptyState title="Agents are not available" description="The agent host does not offer the agent registry now. Try again in a moment." />
+        <AgentsUnavailable />
       </div>
     );
   }

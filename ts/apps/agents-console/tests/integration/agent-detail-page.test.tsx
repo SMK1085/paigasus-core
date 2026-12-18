@@ -206,7 +206,10 @@ describe('the agent detail page', () => {
 
   it('says that agents are not available, with no call, when the host has no registry', async () => {
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: [] });
-    expect(await renderPage()).toContain('Agents are not available');
+    const html = await renderPage();
+    expect(html).toContain('Agents are not available');
+    expect(html).toContain('The agent host does not answer, or its version is too old for this page. If this continues, ask your administrator.');
+    expect(html).not.toContain('Try again');
     expect(env.agents.registryCalls).toEqual([]);
   });
 
