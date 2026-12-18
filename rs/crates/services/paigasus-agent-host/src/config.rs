@@ -4430,6 +4430,10 @@ mod tests {
                 vec![ok.clone(), ok.clone()],
                 vec![entry("http://idp.test/r", "c")],
                 vec![entry("HTTPS://idp.test/r", "c")],
+                vec![entry("https://idp.test/r\n", "c")],
+                vec![entry(" https://idp.test/r", "c")],
+                vec![entry("https://idp.test/r\t", "c")],
+                vec![entry("https://idp.test/a b", "c")],
                 vec![entry("https://idp.test/r", " c")],
                 (0..17).map(|i| entry("https://idp.test/r", &format!("c{i}"))).collect(),
             ] {

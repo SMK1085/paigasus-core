@@ -48,6 +48,9 @@ impl ApproverClients {
             if issuer.len() > MAX_ISSUER_BYTES {
                 return Err(ApproverClientsError::IssuerTooLong(i));
             }
+            if issuer.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(ApproverClientsError::IssuerNotHttps(i));
+            }
             match url::Url::parse(issuer) {
                 Ok(url) if url.scheme() == "https" && issuer.starts_with("https://") => {}
                 _ => return Err(ApproverClientsError::IssuerNotHttps(i)),
@@ -97,6 +100,9 @@ mod tests {
         assert_eq!(ApproverClients::new(one("http://idp.test/r", "c")), Err(ApproverClientsError::IssuerNotHttps(0)));
         assert_eq!(ApproverClients::new(one("HTTPS://idp.test/r", "c")), Err(ApproverClientsError::IssuerNotHttps(0)));
         assert_eq!(ApproverClients::new(one("not a url", "c")), Err(ApproverClientsError::IssuerNotHttps(0)));
+        for bad in ["https://idp.test/r\n", " https://idp.test/r", "https://idp.test/r\t", "https://idp.test/a b"] {
+            assert_eq!(ApproverClients::new(one(bad, "c")), Err(ApproverClientsError::IssuerNotHttps(0)), "{bad:?}");
+        }
         let long = format!("https://idp.test/{}", "a".repeat(2049 - 17));
         assert_eq!(long.len(), 2049);
         assert_eq!(ApproverClients::new(one(&long, "c")), Err(ApproverClientsError::IssuerTooLong(0)));
