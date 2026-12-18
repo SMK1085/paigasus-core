@@ -598,7 +598,7 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `invalid-webhook-opt-in` | error | 400 `INVALID_ARGUMENT` | A webhook name is not `[a-z0-9_]{1,64}`, or the list has more than 16 distinct names (reason 64). The field is `webhooks`. |
 | `tool-grant-unknown-tool` | rejection | - | A name that the save adds is not in the tool catalog (reason 71). |
 | `tool-grant-exceeds-parent` | rejection | - | A name that the save adds is not allowed by the grants above the subject (reason 72). |
-| `tool-grant-subject-invalid` | rejection | - | The subject does not exist, is in another organization, or is a revoked API key (reason 73). |
+| `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team or project PRN with another organization also gets this rejection. A key of another organization gets `PermissionDenied`. |
 | `tool-grant-subject-archived` | rejection | - | The subject, or the scope node of the key, is archived (reason 74). |
 | `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
 
@@ -875,7 +875,7 @@ still binds, so the lower admin cannot exceed it. Each grant shows `set_by` and 
 The value `set_at_level` is the level at which the save was authorized, found from the top down.
 An org admin who saves a project grant shows `org`.
 
-A team admin who reads a team grant sees the catalog names that your tenant allows.
+When an admin reads a team grant, the answer lists the tools in the catalog.
 
 A save of a grant for an archived subject gets `tool-grant-subject-archived`. A save for a
 revoked key gets `tool-grant-subject-invalid`. A key id that does not exist gets
@@ -886,7 +886,9 @@ routes.
 
 ### The generated rules
 
-The rule ids are `grant/team/<uuid>`, `grant/project/<uuid>` and `grant/keys/<n>`. The decision
+The rule ids are `grant/team/<uuid>`, `grant/project/<uuid>` and `grant/keys/<hash>`. The
+`<hash>` is 16 hex characters of a blake3 hash of the tool name list. Keys with the same list share
+one rule. A hash collision adds the suffix `-2`. The decision
 trace shows these ids with the origin `tenant`. The id prefix `grant/` is reserved. A tenant
 policy with an `@id` that starts with `grant/` gets `tool-policy-id-invalid`. The compiler
 already refuses a `/` in an `@id`. So the reservation is a second protection.
@@ -899,16 +901,18 @@ The hand-written examples in section 7 stay valid. They do not use the `grant/` 
 
 - Grants follow the mode of your tool policy set. In mode `off` the gateway does not enforce a
   grant. In mode `log_only` the gateway records the grant decision and does not block the call.
-- Without a live tenant set, IAM serves no grant rules. The mode is `off` then, so no
-  enforcement is lost. Turn on your tool policy set first.
+- Without a live tenant set, IAM serves no grant rules, whatever the stored mode is. The grant
+  answer then reports `NO_TENANT_SET`. Turn on your tool policy set first.
 - With fail mode `open`, the gateway uses its last known list for at most `max_stale_secs`. After
   that, the gateway stops the grants and the tenant set together.
 
 ### When a change takes effect
 
-A grant save publishes the event `iam.policy.tool_set.published`. The gateway then drops its
-cached sets. The next request loads the new rules. So a change takes effect at the next load, not
-at the moment of the save.
+A grant save publishes the event `iam.policy.tool_set.published`. The gateway drops its cached
+sets on this event only when it has the `[tool_policy.nats]` subscription. Then the next request
+loads the new rules. Without the subscription, the change arrives at the next refresh. The
+setting is `tool_policy.refresh_secs` and the default is 30 seconds. So a change takes effect at
+the next load, not at the moment of the save.
 
 A grant save does not change the version of your tenant set. A policy editor does not get a
 version conflict after a grant edit.

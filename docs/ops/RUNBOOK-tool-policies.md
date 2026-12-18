@@ -1924,6 +1924,12 @@ With 0 grant rules the baseline is p99 1.242 ms and first load 6.693 ms. The fir
 a small margin: one run measured 46.1 ms. These numbers are from one machine. Measure again on
 your hardware.
 
+### Migration pre-flight
+
+The `up` step of `m0021_tool_grants` refuses to run when a live tenant set already uses the `@id`
+prefix `grant/`. The error names the organization. Ask that organization to rename the policy ids
+that start with `grant/` and to save the set. Then run the migration again.
+
 ### Rollback
 
 An older IAM binary ignores the grant tables, because it never reads them. It serves the tenant
