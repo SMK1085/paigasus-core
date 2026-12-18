@@ -13,9 +13,11 @@ use crate::ApiKeyId;
 
 pub mod effective;
 pub mod ports;
+pub mod validate;
 
 pub use effective::{ChainLink, blocked_by, effective_tools};
 pub use ports::{GrantHookError, ToolGrantRepository, ToolGrantsHook};
+pub use validate::{GrantViolation, validate_grant};
 
 /// Each part of the served version must stay below this limit.
 pub const VERSION_PART_LIMIT: u64 = 1 << 32;
