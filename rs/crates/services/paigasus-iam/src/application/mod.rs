@@ -2,6 +2,7 @@
 
 //! Application layer — use cases orchestrating the domain + ports.
 
+pub mod agent_egress;
 pub mod agent_principals;
 pub mod api_keys;
 pub mod audit;

@@ -87,6 +87,7 @@ fn operator() -> Credential {
         issuer: Issuer::parse(ISSUER).unwrap(),
         subject: "operator-sub".to_string(),
         expires_at: Utc::now() + chrono::Duration::hours(1),
+        authorized_party: None,
     }
 }
 

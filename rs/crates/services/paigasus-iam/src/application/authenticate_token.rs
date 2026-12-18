@@ -244,6 +244,7 @@ where
                 issuer: claims.issuer,
                 subject: claims.subject,
                 expires_at: claims.expires_at,
+                authorized_party: claims.authorized_party,
             },
         })
     }
@@ -475,6 +476,7 @@ mod tests {
             locale: locale.map(str::to_string),
             zoneinfo: zoneinfo.map(str::to_string),
             key_binding: None,
+            authorized_party: None,
         }
     }
 
@@ -1166,6 +1168,7 @@ mod tests {
                 issuer,
                 subject: "sub-1".into(),
                 expires_at: epoch(),
+                authorized_party: None,
             },
         };
 
@@ -2339,6 +2342,21 @@ mod tests {
         let uc = dpop_use_case(bound_claims("sub-ok"), Arc::new(AtomicUsize::new(0)), store, good_proof());
         let ctx = uc.introspect_dpop("token", dpop_request()).await.expect("resolves");
         assert_eq!(ctx.principal.principal_id, pid);
+    }
+
+    #[tokio::test]
+    async fn introspect_dpop_carries_the_authorized_party() {
+        let store = AuthnStore::default();
+        let issuer = Issuer::parse("https://idp.example.com").unwrap();
+        seeded_principal(&store, &issuer, "sub-ok");
+        let mut claims = bound_claims("sub-ok");
+        claims.authorized_party = Some("paigasus-console".into());
+        let uc = dpop_use_case(claims, Arc::new(AtomicUsize::new(0)), store, good_proof());
+        let ctx = uc.introspect_dpop("token", dpop_request()).await.expect("resolves");
+        match ctx.principal.credential {
+            Credential::Oidc { authorized_party, .. } => assert_eq!(authorized_party.as_deref(), Some("paigasus-console")),
+            other => panic!("expected an Oidc credential, got {other:?}"),
+        }
     }
 
     #[tokio::test]

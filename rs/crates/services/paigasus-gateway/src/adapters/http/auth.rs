@@ -1097,6 +1097,7 @@ mod tests {
             subject: "console-user".to_owned(),
             expires_at: None,
             memberships: Vec::new(),
+            authorized_party: String::new(),
             role_grants: Vec::new(),
         }
     }
@@ -1187,6 +1188,7 @@ mod tests {
                     ..Default::default()
                 })
                 .collect(),
+            authorized_party: String::new(),
             role_grants: grants
                 .iter()
                 .map(|prn| RoleGrantRef {

@@ -48,8 +48,10 @@ function guardApprovalHeaders(req: NextRequest, res: NextResponse): NextResponse
 
 export function proxy(req: NextRequest): NextResponse {
   const decision = authMiddleware(req);
-  // A redirect to login is final. Anything else continues, with the two request headers set.
-  if (decision.headers.has('location')) return guardApprovalHeaders(req, decision);
+  // A decision is final unless it continues (SMA-954). A login redirect and the 403 for a marked
+  // request both lack x-middleware-next. A continue decision carries it, and gets the two request
+  // headers set below.
+  if (!decision.headers.has('x-middleware-next')) return guardApprovalHeaders(req, decision);
   const headers = new Headers(req.headers);
   // ALWAYS a fresh id: a value the browser sent is overwritten, so the id in IAM's logs is one this
   // server chose.

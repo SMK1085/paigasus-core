@@ -612,7 +612,7 @@ impl AppState {
             slices,
             decisions,
             Arc::new(gens.clone()) as Arc<dyn GenerationsReader>,
-            audit_sink,
+            audit_sink.clone(),
         ));
 
         // Application-layer authz use cases (SMA-444 Task 18): all three share the ONE
@@ -620,7 +620,9 @@ impl AppState {
         // the exact `policy_store`/`role_grant_store` handles the snapshot itself reads from
         // — so a grant/policy change made through these use cases bumps the same `gens`
         // counter `authz`'s `PolicySnapshot::reload_if_stale` polls (AC1).
-        let authorize = Authorize::new(authz.clone() as Arc<dyn Authorizer>);
+        // SMA-954 §6.9: `check` refuses a policy write that carries the agent marker, and
+        // records the refusal in the same sink as every other authz decision.
+        let authorize = Authorize::new(authz.clone() as Arc<dyn Authorizer>).with_egress_audit(audit_sink);
 
         // Read access to the tenancy repos, independent of `orgs`/`teams`/`projects` above
         // (those are wrapped in `OrganizationService`/etc., not exposed as bare repos) — cheap

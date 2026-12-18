@@ -258,7 +258,12 @@ async fn archive_agent_abandons_the_deferred_rows() {
     assert_eq!(s.rows_with("abandoned").await, 2);
 
     let (_fake, iam, _task) = fake_iam().await;
-    let desk = Arc::new(ApprovalDesk::new(Arc::new(PgApprovalStore::new(s.db.clone())), Arc::new(TokenKeys::from_bytes(KEY, None)), iam));
+    let desk = Arc::new(ApprovalDesk::new(
+        Arc::new(PgApprovalStore::new(s.db.clone())),
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        iam,
+        support::approvals::approver_clients(),
+    ));
     let app = app_router(
         AppState {
             db: s.db.clone(),

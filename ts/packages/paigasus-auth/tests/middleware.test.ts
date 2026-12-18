@@ -30,6 +30,20 @@ function request(path: string, cookie?: string, basePath = '/iam'): NextRequest 
 }
 
 describe('createAuthMiddleware', () => {
+  it.each(['1', ''])('answers a marked request (value %j) with 403 and no-store, on a guarded and on a public path', (value) => {
+    const mark = (path: string, cookie?: string): NextRequest =>
+      new NextRequest(`https://app.example.com${path}`, {
+        headers: { 'paigasus-agent-egress': value, ...(cookie !== undefined ? { cookie } : {}) },
+        nextConfig: { basePath: '/iam' },
+      });
+    for (const req of [mark('/iam/orgs', `${SESSION_COOKIE}=sid`), mark('/iam/auth/login')]) {
+      const res = createAuthMiddleware(OPTIONS)(req);
+      expect(res.status).toBe(403);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.has('x-middleware-next')).toBe(false);
+    }
+  });
+
   it('redirects a guarded path with no session cookie to the login path, with a returnTo that keeps the basePath', () => {
     const res = createAuthMiddleware(OPTIONS)(request('/iam/dashboard?tab=1'));
 

@@ -2755,6 +2755,13 @@ class IntrospectResponse(betterproto2.Message):
         8, betterproto2.TYPE_MESSAGE, repeated=True
     )
 
+    authorized_party: "str" = betterproto2.field(9, betterproto2.TYPE_STRING)
+    """
+    The OAuth client that the access token was issued to, as IAM verified it (SMA-954). Empty
+    when IAM cannot name the client with confidence: see the IAM docs. Compare it together
+    with `issuer`: a client id is unique only inside one issuer.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "IntrospectResponse", IntrospectResponse

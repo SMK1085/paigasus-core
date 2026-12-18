@@ -2663,6 +2663,10 @@ export const CredentialService: GenService<{
  */
 export const ApprovalService: GenService<{
   /**
+   * Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+   * `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+   * `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+   *
    * @generated from rpc paigasus.agents.v1.ApprovalService.GetApproval
    */
   getApproval: {
@@ -2671,6 +2675,10 @@ export const ApprovalService: GenService<{
     output: typeof GetApprovalResponseSchema;
   },
   /**
+   * Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+   * `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+   * `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+   *
    * @generated from rpc paigasus.agents.v1.ApprovalService.DecideApproval
    */
   decideApproval: {

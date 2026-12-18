@@ -39,7 +39,7 @@ pub fn validate_draft(draft: &CredentialDraft, limits: &OperatorLimits) -> Resul
     validate_client_secret(draft)?;
     match &draft.kind {
         CredentialKind::StaticHeader { header, format } => {
-            validate_header(header)?;
+            check_credential_header(header)?;
             if *format == HeaderFormat::Bearer && !header.eq_ignore_ascii_case("authorization") {
                 return Err(FieldError("header"));
             }
@@ -146,9 +146,13 @@ const DENIED_HEADERS: &[&str] = &[
     "upgrade",
     "expect",
     "forwarded",
+    "cookie",
+    "paigasus-agent-egress",
 ];
 
-fn validate_header(header: &str) -> Result<(), FieldError> {
+/// The one rule for the header name of a `StaticHeader` credential. The write path (`validate_draft`)
+/// and the run path (`Injection::for_static`) both call it, so the two cannot drift.
+pub fn check_credential_header(header: &str) -> Result<(), FieldError> {
     let name = header.to_ascii_lowercase();
     if http::HeaderName::from_bytes(name.as_bytes()).is_err() || DENIED_HEADERS.contains(&name.as_str()) || name.starts_with("proxy-") || name.starts_with("x-forwarded-") || name.starts_with(':') {
         return Err(FieldError("header"));
@@ -334,6 +338,52 @@ mod tests {
     }
 
     #[test]
+    fn a_cookie_header_is_refused_in_any_case() {
+        let mut d = draft();
+        for h in ["cookie", "Cookie", "COOKIE"] {
+            d.kind = CredentialKind::StaticHeader {
+                header: h.into(),
+                format: HeaderFormat::Raw,
+            };
+            assert_eq!(field(&d, &limits()), "header", "{h}");
+        }
+    }
+
+    /// SMA-954: the sidecar overwrites the agent marker, so a credential with that header is
+    /// refused at write time, in any case, instead of losing its secret in silence.
+    #[test]
+    fn the_agent_marker_header_is_refused_in_any_case() {
+        let mut d = draft();
+        for h in ["paigasus-agent-egress", "Paigasus-Agent-Egress"] {
+            d.kind = CredentialKind::StaticHeader {
+                header: h.into(),
+                format: HeaderFormat::Raw,
+            };
+            assert_eq!(field(&d, &limits()), "header", "{h}");
+            assert_eq!(check_credential_header(h), Err(FieldError("header")), "{h}");
+        }
+    }
+
+    #[test]
+    fn check_credential_header_matches_the_draft_rule() {
+        assert_eq!(check_credential_header("x-api-key"), Ok(()));
+        for h in [
+            "Host",
+            "TRANSFER-ENCODING",
+            "Proxy-Authorization",
+            "X-Forwarded-For",
+            ":authority",
+            "bad header",
+            "",
+            "Content-Length",
+            "Forwarded",
+            "cookie",
+        ] {
+            assert_eq!(check_credential_header(h), Err(FieldError("header")), "{h}");
+        }
+    }
+
+    #[test]
     fn raw_header_rules() {
         let mut d = draft();
         d.kind = CredentialKind::StaticHeader {
@@ -351,6 +401,7 @@ mod tests {
             "",
             "Content-Length",
             "Forwarded",
+            "Cookie",
         ] {
             d.kind = CredentialKind::StaticHeader {
                 header: h.into(),

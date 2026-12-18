@@ -33,8 +33,9 @@ use tonic::{Request, Response, Status};
 use tower::{Layer, Service};
 
 use super::convert;
-use crate::adapters::auth::{AuthContext, DpopFollowUp, DpopProofHeader, bearer_from_headers, dpop_proof_from_headers, dpop_token_from_headers};
+use crate::adapters::auth::{AuthContext, DpopFollowUp, DpopProofHeader, bearer_from_headers, dpop_proof_from_headers, dpop_token_from_headers, is_agent_egress};
 use crate::adapters::http::AppState;
+use crate::application::agent_egress;
 use crate::application::authenticate_token::{DpopInput, Provisioning};
 
 /// The `AuthnService` gRPC server — a thin adapter over the same `AppState.authn` use case
@@ -227,7 +228,10 @@ where
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let state = self.state.clone();
-        Box::pin(async move {
+        // SMA-954 §6.9: read the agent marker first, and run the whole call inside the scope,
+        // so `Authorize::check` (the one refusal site) sees the flag in every handler.
+        let marked = is_agent_egress(req.headers());
+        Box::pin(agent_egress::scope(marked, async move {
             if is_exempt(req.uri().path()) {
                 return inner.call(req).await;
             }
@@ -292,7 +296,7 @@ where
                 }
                 Err(err) => Ok(reject(&err)),
             }
-        })
+        }))
     }
 }
 

@@ -12,7 +12,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Method, Request, StatusCode};
-use metrics_util::debugging::DebuggingRecorder;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
@@ -22,7 +22,7 @@ use paigasus_agent_host_core::deferral::{Decision, PendingToolCallState};
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 use support::approvals::{KEY, MemoryApprovals, OTHER_KEY, OTHER_USER_TOKEN, OWNER, OWNER_KEY, OWNER_TOKEN, fake_iam, open_row, principal_prn, token_of};
-use support::fake_iam::FakeIam;
+use support::fake_iam::{APPROVER_CLIENT, FAKE_ISSUER, FakeIam};
 use tower::ServiceExt;
 
 struct Fixture {
@@ -50,7 +50,7 @@ async fn fixture_with(keys: TokenKeys) -> Fixture {
     let store = Arc::new(MemoryApprovals::default());
     store.insert(open_row(1));
     store.insert(open_row(2));
-    let desk = Arc::new(ApprovalDesk::new(store.clone(), Arc::new(keys), iam));
+    let desk = Arc::new(ApprovalDesk::new(store.clone(), Arc::new(keys), iam, support::approvals::approver_clients()));
     Fixture {
         app: app_router(state(Some(desk)), None),
         store,
@@ -309,4 +309,142 @@ async fn no_log_line_holds_the_token() {
         assert!(!text.contains(mac) && !text.contains("/v1/approvals/v1."), "a metric holds the token: {text}");
     }
     assert_eq!(f.store.events(), 1);
+}
+
+/// The owner of the rows, with a token from `issuer` and the client `client`.
+fn add_owner_from(f: &Fixture, token: &str, issuer: &str, client: &str) {
+    f.fake.add_oidc_user_from(token, OWNER, &[support::approvals::ORG], issuer, client);
+}
+
+#[tokio::test]
+async fn another_client_of_the_owner_is_forbidden_for_read_and_decide() {
+    let f = fixture().await;
+    add_owner_from(&f, "owner-cli", FAKE_ISSUER, "paigasus-cli");
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    for method in [Method::GET, Method::POST] {
+        let (status, body) = send(&f.app, method, &path(&good), Some("owner-cli"), Some(APPROVE)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "approval-forbidden");
+    }
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
+}
+
+#[tokio::test]
+async fn the_approver_client_on_another_issuer_is_forbidden() {
+    let f = fixture().await;
+    add_owner_from(&f, "owner-other-idp", "https://idp.other/realms/paigasus", APPROVER_CLIENT);
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    for method in [Method::GET, Method::POST] {
+        let (status, body) = send(&f.app, method, &path(&good), Some("owner-other-idp"), Some(APPROVE)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "approval-forbidden");
+    }
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+}
+
+#[tokio::test]
+async fn an_empty_or_differently_cased_client_is_forbidden() {
+    let f = fixture().await;
+    add_owner_from(&f, "owner-empty", FAKE_ISSUER, "");
+    add_owner_from(&f, "owner-cased", FAKE_ISSUER, "Paigasus-Console");
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    for bearer in ["owner-empty", "owner-cased"] {
+        for method in [Method::GET, Method::POST] {
+            let (status, body) = send(&f.app, method, &path(&good), Some(bearer), Some(APPROVE)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{bearer}: {body}");
+            assert_eq!(body["error"]["code"], "approval-forbidden");
+        }
+    }
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+}
+
+#[tokio::test]
+async fn a_wrong_client_with_a_bad_token_is_403_not_404() {
+    let f = fixture().await;
+    add_owner_from(&f, "owner-cli", FAKE_ISSUER, "paigasus-cli");
+    for method in [Method::GET, Method::POST] {
+        let (status, body) = send(&f.app, method, &path("v1.garbage.garbage"), Some("owner-cli"), Some(APPROVE)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "approval-forbidden");
+    }
+}
+
+#[tokio::test]
+async fn an_issuer_with_a_trailing_slash_is_refused_and_logged() {
+    let f = fixture().await;
+    let slash = format!("{FAKE_ISSUER}/");
+    add_owner_from(&f, "owner-slash", &slash, APPROVER_CLIENT);
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+    let (status, _) = send(&f.app, Method::GET, &path(&good), Some("owner-slash"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let text = logs.text();
+    assert!(text.contains("approval refused: the token is not from an approver client"), "{text}");
+    assert!(text.contains(&principal_prn(OWNER)), "{text}");
+    assert!(text.contains(&slash), "{text}");
+    assert!(text.contains(APPROVER_CLIENT), "{text}");
+    assert!(!text.contains(&good), "{text}");
+}
+
+#[tokio::test]
+async fn a_client_refusal_is_counted() {
+    let f = fixture().await;
+    add_owner_from(&f, "owner-cli", FAKE_ISSUER, "paigasus-cli");
+    let good = token_of(KEY, &f.store.row(open_row(1).id));
+    let recorder = DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    for method in [Method::GET, Method::POST] {
+        let (status, _) = send(&f.app, method, &path(&good), Some("owner-cli"), Some(APPROVE)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let series = recorder.snapshotter().snapshot().into_vec();
+    let value = series.iter().find_map(|(key, _, _, value)| {
+        let labels: Vec<(&str, &str)> = key.key().labels().map(|l| (l.key(), l.value())).collect();
+        (key.key().name() == "agent_host_approval_refusals_total" && labels == [("reason", "client")]).then_some(value)
+    });
+    assert_eq!(value, Some(&DebugValue::Counter(2)));
+}
+
+/// One request with extra headers, as a request through the egress sidecar has.
+async fn send_with(app: &Router, method: Method, path: &str, bearer: &str, headers: &[(&str, &str)]) -> StatusCode {
+    let mut req = Request::builder().method(method).uri(path).header(AUTHORIZATION, format!("Bearer {bearer}"));
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    app.clone().oneshot(req.body(Body::from(APPROVE)).unwrap()).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn a_marked_request_is_refused_before_iam() {
+    let f = fixture().await;
+    let token = token_of(KEY, &f.store.row(open_row(1).id));
+    let calls = f.fake.introspections();
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+    let recorder = DebuggingRecorder::new();
+    let _metrics = metrics::set_default_local_recorder(&recorder);
+    let name = paigasus_egress_core::AGENT_EGRESS_HEADER;
+    let variants: [Vec<(&str, &str)>; 4] = [vec![(name, "1")], vec![(name, "")], vec![(name, "0")], vec![(name, "1"), (name, "1")]];
+    let mut refused = 0_u64;
+    for headers in &variants {
+        for method in [Method::GET, Method::POST] {
+            let status = send_with(&f.app, method, &path(&token), OWNER_TOKEN, headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+            refused += 1;
+        }
+    }
+    assert_eq!(f.fake.introspections(), calls, "a marked request makes no IAM call");
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
+    let text = logs.text();
+    assert!(text.contains("agent_marker"), "{text}");
+    let series = recorder.snapshotter().snapshot().into_vec();
+    let value = series.iter().find_map(|(key, _, _, value)| {
+        let labels: Vec<(&str, &str)> = key.key().labels().map(|l| (l.key(), l.value())).collect();
+        (key.key().name() == "agent_host_approval_refusals_total" && labels == [("reason", "agent_marker")]).then_some(value)
+    });
+    assert_eq!(value, Some(&DebugValue::Counter(refused)));
+    // The same request without the header is not refused for the marker.
+    let status = send_with(&f.app, Method::GET, &path(&token), OWNER_TOKEN, &[]).await;
+    assert_eq!(status, StatusCode::OK);
 }

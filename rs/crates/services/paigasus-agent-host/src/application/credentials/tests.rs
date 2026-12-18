@@ -51,7 +51,11 @@ fn oidc(principal: &PrincipalId) -> Caller {
     Caller {
         principal: principal.clone(),
         credential: CallerCredential::Bearer("token".to_owned()),
-        kind: CallerKind::Oidc { member_orgs: vec![org()] },
+        kind: CallerKind::Oidc {
+            member_orgs: vec![org()],
+            issuer: String::new(),
+            authorized_party: None,
+        },
     }
 }
 
@@ -690,6 +694,18 @@ async fn validation_errors_name_the_field_only() {
     assert_eq!(err, AdminError::InvalidCredentialField("name"));
     assert_eq!(f.vault.writes(), 1);
     assert_eq!(f.sealer.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cookie_header_is_an_invalid_credential_field() {
+    let f = fixture(FakeIam::none(), FakeVault::with_inbox(org(), &me()));
+    let mut d = draft();
+    d.kind = CredentialKind::StaticHeader {
+        header: "Cookie".to_owned(),
+        format: HeaderFormat::Raw,
+    };
+    let err = f.admin.create(&oidc(&me()), org(), me(), d).await.unwrap_err();
+    assert_eq!(err, AdminError::InvalidCredentialField("header"));
 }
 
 /// Neither the `Debug` of the error nor its API answer holds any of `values`.

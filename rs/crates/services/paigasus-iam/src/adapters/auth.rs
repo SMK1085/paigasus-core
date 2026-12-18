@@ -6,6 +6,7 @@
 //! layer no longer reaches into a sibling transport adapter for it (SMA-454 C1); M3
 //! (authorization) and M5 (audit) will consume both from here.
 
+use crate::application::agent_egress::AGENT_EGRESS_HEADER;
 use axum::http::{HeaderMap, header};
 use paigasus_iam_core::{Credential, PrincipalId, PrincipalKind, PrincipalStatus};
 
@@ -41,6 +42,12 @@ pub fn bearer_from_headers(headers: &HeaderMap) -> Option<String> {
         return None;
     }
     Some(token.to_string())
+}
+
+/// `true` when the request carries the agent marker `paigasus-agent-egress` (SMA-954 §6.7):
+/// the header is present, with any value, the empty value included. Both bearer layers read it.
+pub fn is_agent_egress(headers: &HeaderMap) -> bool {
+    headers.contains_key(AGENT_EGRESS_HEADER)
 }
 
 /// The `DPoP` scheme's token (SMA-700 § 4.8): `Authorization: DPoP <token>`, scheme
@@ -123,6 +130,16 @@ mod tests {
         assert_eq!(bearer_from_headers(&headers(Some("Basic dXNlcjpwdw=="))), None, "non-Bearer scheme");
         assert_eq!(bearer_from_headers(&headers(Some("Bearer "))), None, "empty credential");
         assert_eq!(bearer_from_headers(&headers(Some("Bearer \t "))), None, "whitespace-only credential");
+    }
+
+    #[test]
+    fn the_agent_marker_counts_any_value() {
+        let mut h = HeaderMap::new();
+        assert!(!is_agent_egress(&h));
+        h.insert(AGENT_EGRESS_HEADER, HeaderValue::from_static("1"));
+        assert!(is_agent_egress(&h));
+        h.insert(AGENT_EGRESS_HEADER, HeaderValue::from_static(""));
+        assert!(is_agent_egress(&h));
     }
 
     fn with_dpop(authorization: Option<&str>, proofs: &[&[u8]]) -> HeaderMap {

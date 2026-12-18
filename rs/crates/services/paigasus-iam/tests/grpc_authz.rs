@@ -945,3 +945,51 @@ async fn a_dpop_follow_up_cannot_call_authorize_audited() {
     assert_eq!(err.code(), Code::Unauthenticated, "{err:?}");
     server.abort();
 }
+
+/// Adds the agent marker `paigasus-agent-egress` with `value` to a gRPC request (SMA-954).
+fn marked<T>(mut req: tonic::Request<T>, value: &'static str) -> tonic::Request<T> {
+    req.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(value));
+    req
+}
+
+/// SMA-954 §6.9: `PutPolicy` and `DeletePolicy` with the agent marker are `PERMISSION_DENIED`
+/// (reason `forbidden`) for a `platform_admin`, and write nothing; the unmarked calls succeed.
+#[tokio::test]
+async fn marked_put_policy_and_delete_policy_are_permission_denied() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let (addr, server) = spawn_server(state.clone()).await;
+    let token = idp.bearer("grpc-authz-marked-admin", Some("grpc-authz-marked-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &token).await;
+    let mut authz = AuthorizationServiceClient::new(channel(addr).await);
+    let put = || PutPolicyRequest {
+        policy: Some(Policy {
+            policy_id: "grpc-marked-policy".to_string(),
+            kind: "static".to_string(),
+            source: r#"permit(principal, action == Pgs::Iam::Action::"GetOrganization", resource);"#.to_string(),
+            description: "marked test policy".to_string(),
+            system: false,
+        }),
+    };
+    let delete = || DeletePolicyRequest {
+        policy_id: "grpc-marked-policy".to_string(),
+    };
+    let listed = |policies: &[Policy]| policies.iter().any(|p| p.policy_id == "grpc-marked-policy");
+
+    let err = authz.put_policy(marked(authed(put(), &token), "")).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::PermissionDenied, "forbidden"), "{err:?}");
+    let all = authz.list_policies(authed(ListPoliciesRequest { limit: 0, offset: 0 }, &token)).await.unwrap().into_inner().policies;
+    assert!(!listed(&all), "a marked PutPolicy must write nothing");
+    authz.put_policy(authed(put(), &token)).await.expect("the unmarked PutPolicy");
+
+    let err = authz.delete_policy(marked(authed(delete(), &token), "1")).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::PermissionDenied, "forbidden"), "{err:?}");
+    let all = authz.list_policies(authed(ListPoliciesRequest { limit: 0, offset: 0 }, &token)).await.unwrap().into_inner().policies;
+    assert!(listed(&all), "a marked DeletePolicy must delete nothing");
+    authz.delete_policy(authed(delete(), &token)).await.expect("the unmarked DeletePolicy");
+
+    server.abort();
+}

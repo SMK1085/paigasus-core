@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod approvals;
+pub mod approver_clients;
 pub mod auth;
 pub mod credentials;
 pub mod delivery;

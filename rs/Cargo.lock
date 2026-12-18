@@ -3860,6 +3860,7 @@ dependencies = [
  "metrics-util",
  "nkeys 0.6.0",
  "p256",
+ "paigasus-egress-core",
  "paigasus-gateway-core",
  "paigasus-iam-core",
  "paigasus-kernel",

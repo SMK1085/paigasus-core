@@ -239,6 +239,7 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_approval_requests_total` | counter | none | Deferred tool calls that a run commit wrote as approval requests. Starts at 0. |
 | `agent_host_approval_replies_total` | counter | `result` (`recorded`, `repeated`, `closed`, `expired`, `forbidden`, `not_found`) | Replies to approval requests. Each `result` starts at 0. A reply that fails with no credential (401), an IAM fault, a bad decision body, a store fault or an internal fault is not counted. |
+| `agent_host_approval_refusals_total` | counter | `reason` (`client`, `agent_marker`) | Approval reads and decisions refused before the token check. Each reason starts at 0. |
 | `agent_host_approval_resolutions_total` | counter | `outcome` (`executed`, `denied`, `expired`, `superseded`, `outcome_unknown`, `refused`, `abandoned`) | Approval rows that reached `resolved`. Each row counts at most once, after the commit that resolved it. A commit with an unknown outcome counts no row, also when it landed. Each `outcome` starts at 0. |
 | `agent_host_approval_wait_seconds` | histogram | none | Seconds from the creation of a request to the decision of a person. |
 | `agent_host_approvals_open` | gauge | none | Rows in the state `open`. The outbox housekeeping pass of each replica sets it, so it needs `outbox.enabled`. Each replica reports the same value: use `max()` in a dashboard, not `sum()`. |
@@ -948,6 +949,7 @@ README, section "Approvals".
 | `approvals.token_key_file` | none | Required. The whole file is the key, a trailing newline included. 32 to 4096 bytes. |
 | `approvals.previous_token_key_file` | none | The old key of a rotation. It only verifies. |
 | `approvals.link_base_url` | none | Required. An `https` URL. |
+| `approvals.approver_clients` | required | 1 to 16 entries of `issuer` (https, the issuer that IAM reports) and `client_id`. A token of another client gets 403. |
 | `approvals.ttl_secs` | `259200` | 72 hours. Range 300 to 2592000. |
 | `approvals.display_args_max_bytes` | `4096` | Range 256 to 16384. |
 | `approvals.max_open_per_inbox` | `20` | Range 1 to 500. |
@@ -986,7 +988,8 @@ gateway-console to reach the agent-host port `grpc`.
 
 #### Rollout order
 
-1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe.
+1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
+   IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
    sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
    the host together. A new sidecar next to an old host waits with no time limit.
@@ -1012,8 +1015,30 @@ gateway-console to reach the agent-host port `grpc`.
    Service must equal the port in `grpc_addr`. Another error means that the
    page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
-4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`. Roll every
-   replica. From then on a Defer pauses the run.
+4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to `configToml`.
+   `[approvals]` must hold `approver_clients`. Roll every replica. From then on a Defer pauses the
+   run.
+5. Deploy the new egress sidecar, then the consoles (SMA-954). Then run the post-deploy check.
+
+Post-deploy check (SMA-954). Send `curl -H 'paigasus-agent-egress: 1'` to
+`<console-origin>/<base-path>/auth/login` of each console, and to
+`GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect
+no 403. This check puts the marker on the request from outside the sandbox. So it covers the
+public endpoint path only. A hop that only sidecar traffic uses can still drop the marker. Before
+you enable sandbox egress, do the acceptance check from a sandbox (spec 6.8, the SMA-924
+acceptance row).
+
+Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
+starts. A rollback of a console removes the marker refusal at that
+console. A rollback of the sidecar stops the marking, so it reopens both the console path and the
+agent host path. A rollback of IAM removes the policy write refusal and `authorized_party`;
+approvals then fail closed. No rollback gives a signal.
+
+Troubleshooting: "every approval is 403 after the upgrade". Check the IAM version first. Then
+compare the issuer and the client id in the `warn` line
+`approval refused: the token is not from an approver client` with `approver_clients`. The counter
+`agent_host_approval_refusals_total{reason="client"}` rises for each such refusal. The value
+`reason="agent_marker"` counts a request that carried the marker.
 
 The resume side runs from step 2. So if you remove `[approvals]` later, no thread waits with no
 time limit.

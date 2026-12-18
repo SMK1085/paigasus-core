@@ -137,13 +137,77 @@
           ]
         }
       ]
+    },
+    {
+      "title": "journeys/agent-marker.spec.ts",
+      "file": "journeys/agent-marker.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "J3: a request with the agent marker is refused by both consoles through the ingress (SMA-954)",
+          "ok": true,
+          "tags": [],
+          "id": "j3",
+          "file": "journeys/agent-marker.spec.ts",
+          "line": 60,
+          "column": 5,
+          "tests": [
+            {
+              "timeout": 120000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "journeys",
+              "projectName": "journeys",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 30000,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-09-24T12:01:00.000Z",
+                  "annotations": [],
+                  "attachments": [],
+                  "steps": [
+                    {
+                      "title": "log in at /iam/orgs",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked /gateway/auth/login is 403 with an empty body and no-store",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "the same login without the marker is the login redirect",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked approval page with a session is 403",
+                      "duration": 1000
+                    },
+                    {
+                      "title": "a marked IAM console page with a session is 403",
+                      "duration": 1000
+                    }
+                  ]
+                }
+              ],
+              "status": "expected"
+            }
+          ]
+        }
+      ]
     }
   ],
   "errors": [],
   "stats": {
     "startTime": "2026-09-24T12:00:00.000Z",
     "duration": 60000,
-    "expected": 2,
+    "expected": 3,
     "unexpected": 0,
     "flaky": 0,
     "skipped": 0

@@ -266,6 +266,10 @@ message IntrospectResponse {
   reserved 7;
   reserved "role_group_prns";
   repeated RoleGrantRef role_grants = 8;
+  // The OAuth client that the access token was issued to, as IAM verified it (SMA-954). Empty
+  // when IAM cannot name the client with confidence: see the IAM docs. Compare it together
+  // with `issuer`: a client id is unique only inside one issuer.
+  string authorized_party = 9;
 }
 
 message WhoAmIRequest {}

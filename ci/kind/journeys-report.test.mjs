@@ -74,7 +74,7 @@ test('pass.json prints its annotation after the pass summary (controller ruling 
 
 test('fail-expected.json: test.fail() counts as expected, the checker refuses it', () => {
   const doc = JSON.parse(readFileSync(join(FIXTURES, 'fail-expected.json'), 'utf8'));
-  assert.equal(doc.stats.expected, 2, 'the fixture must keep the counter clean, as Playwright does');
+  assert.equal(doc.stats.expected, 3, 'the fixture must keep the counter clean, as Playwright does');
   expectFail(join(FIXTURES, 'fail-expected.json'), 'expectedStatus is "failed"');
 });
 
@@ -136,8 +136,8 @@ test('a flaky test (a retry passed) fails on the counter', () => {
   );
 });
 
-test('a third test fails', () => {
-  expectFail(variant((d) => { d.suites[0].specs.push(structuredClone(d.suites[0].specs[0])); }), 'want exactly 2');
+test('a fourth test fails', () => {
+  expectFail(variant((d) => { d.suites[0].specs.push(structuredClone(d.suites[0].specs[0])); }), 'want exactly 3');
 });
 
 test('a test from another project fails', () => {
