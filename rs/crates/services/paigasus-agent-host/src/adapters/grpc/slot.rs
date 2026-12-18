@@ -18,9 +18,18 @@ use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::auth::Caller;
 
-/// The RPCs that a request with the agent marker cannot make (SMA-954 spec §6.9). `UpdateAgent`
-/// can change `egress_domains`, and the credential writes change what the sidecar injects.
-const AGENT_EGRESS_REFUSED_METHODS: [&str; 6] = ["CreateAgent", "UpdateAgent", "CreateCredential", "UpdateCredential", "ReplaceCredentialSecret", "DeleteCredential"];
+/// The RPCs that a request with the agent marker may make (SMA-954 spec §6.9). Every one is a
+/// read. A marked call of any other method is refused, so a future write is refused by default.
+const AGENT_EGRESS_ALLOWED_METHODS: [&str; 8] = [
+    "GetAgent",
+    "ListAgents",
+    "GetInbox",
+    "ListInboxes",
+    "GetCredential",
+    "ListCredentials",
+    "GetDeliverySettings",
+    "ListDeadDeliveries",
+];
 
 /// An application service that a gRPC service serves. It names the metric label of the service
 /// and the IAM link that authenticates the caller.
@@ -80,7 +89,7 @@ impl<A: GrpcAdmin> GrpcSlot<A> {
     {
         let admin = self.admin()?;
         let headers = request.metadata().clone().into_headers();
-        if AGENT_EGRESS_REFUSED_METHODS.contains(&method) && is_marked(&headers) {
+        if is_marked(&headers) && !AGENT_EGRESS_ALLOWED_METHODS.contains(&method) {
             return Err(to_status(&AdminError::Forbidden));
         }
         let token = bearer_token(&headers).map_err(|e| to_status(&from_api_error(e)))?;

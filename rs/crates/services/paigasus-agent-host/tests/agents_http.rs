@@ -827,3 +827,55 @@ async fn marked_reads_succeed() {
     let (status, _) = send_marked(&app, Method::GET, &format!("/v1/agents/{}", agent_uuid()), None, "1").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// A registry with the agent and no inbox, so a bind can succeed.
+fn seeded_without_inbox(org: Uuid) -> Arc<MemoryRegistry> {
+    let registry = Arc::new(MemoryRegistry::default());
+    registry.seed_agent(org, agent_uuid(), "seeded");
+    registry
+}
+
+#[tokio::test]
+async fn marked_archive_and_create_inbox_are_forbidden() {
+    for marker in ["1", ""] {
+        let iam = Arc::new(key_iam().granting(org(), BOTH));
+        let app = router(seeded_without_inbox(org()), &iam, true);
+        let (status, body) = send_marked(&app, Method::DELETE, &format!("/v1/agents/{}", agent_uuid()), None, marker).await;
+        assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"), "archive, marker {marker:?}");
+        let bind = json!({ "principal": principal_prn(u(0x20)) });
+        let (status, body) = send_marked(&app, Method::POST, &format!("/v1/agents/{}/inboxes", agent_uuid()), Some(&bind), marker).await;
+        assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"), "bind, marker {marker:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {marker:?}: {:?}", iam.calls());
+        // Nothing was written: the agent is not archived and it has no inbox.
+        let (status, agent) = send(&app, Method::GET, &format!("/v1/agents/{}", agent_uuid()), None, Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(agent["archived_at"], Value::Null, "{agent}");
+        let (status, inboxes) = send(&app, Method::GET, &format!("/v1/agents/{}/inboxes", agent_uuid()), None, Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(inboxes["items"], json!([]), "{inboxes}");
+    }
+}
+
+#[tokio::test]
+async fn an_unmarked_archive_and_bind_get_past_the_marker_check() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(seeded_without_inbox(org()), &iam, true);
+    let bind = json!({ "principal": principal_prn(u(0x20)) });
+    let (status, body) = send(&app, Method::POST, &format!("/v1/agents/{}/inboxes", agent_uuid()), Some(&bind), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = send(&app, Method::DELETE, &format!("/v1/agents/{}", agent_uuid()), None, Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["archived_at"], Value::Null, "{body}");
+    assert!(!iam.calls().is_empty());
+}
+
+#[tokio::test]
+async fn marked_inbox_reads_succeed() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(seeded(org()), &iam, true);
+    let (status, body) = send_marked(&app, Method::GET, &format!("/v1/agents/{}/inboxes", agent_uuid()), None, "1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().map(Vec::len), Some(1), "{body}");
+    let (status, _) = send_marked(&app, Method::GET, &format!("/v1/inboxes/{}", inbox_uuid()), None, "").await;
+    assert_eq!(status, StatusCode::OK);
+}

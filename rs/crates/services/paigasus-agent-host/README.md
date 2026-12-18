@@ -686,8 +686,12 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
-A request with the header `paigasus-agent-egress` cannot create or update an agent, or write a
-credential (SMA-954). It gets 403 on REST and `PERMISSION_DENIED` on gRPC. Reads stay open.
+A request with the header `paigasus-agent-egress` can only read (SMA-954). It cannot create,
+update or archive an agent, create an inbox, or write a credential or a delivery setting. It gets
+403 on REST and `PERMISSION_DENIED` on gRPC, before authentication. On REST, only `GET` and `HEAD`
+pass. On gRPC, only these methods pass: `GetAgent`, `ListAgents`, `GetInbox`, `ListInboxes`,
+`GetCredential`, `ListCredentials`, `GetDeliverySettings` and `ListDeadDeliveries`. So a new write
+is refused by default. The inbox event route and the approval routes have their own rules.
 
 A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
 can bind itself when it is an active member of the org of the agent. The caller can bind a service
@@ -1119,7 +1123,8 @@ or `unreadable`. Only `ReplaceCredentialSecret` does. An unknown credential id a
 that the caller may not use give the same answer, `PermissionDenied`.
 
 A request with the header `paigasus-agent-egress` cannot write a credential (SMA-954). The four
-writes get `PERMISSION_DENIED` before any IAM call. Get and list stay open.
+writes get `PERMISSION_DENIED` before any IAM call. Get and list stay open. Every other write
+method of the agent host is refused in the same way (see the agent section).
 
 A request that holds a secret must reach the agent host over TLS. The service does not terminate
 TLS. Put a mesh or an ingress with TLS in front of `CredentialService` before you expose it outside
@@ -1500,6 +1505,11 @@ The REST routes are under `/v1/orgs/{org}/principals/{principal}/delivery`. The 
 | `POST .../delivery/channels/webhook/rotate-secret` | `RotateWebhookSecret` | A new secret, returned once. |
 | `GET .../delivery/dead` | `ListDeadDeliveries` | The dead deliveries, one page at a time. |
 | `POST .../delivery/dead/{delivery}/redrive` | `RedriveDelivery` | Send a dead delivery again. Its age starts again. |
+
+A request with the header `paigasus-agent-egress` can only call the two read operations, `GET
+.../delivery` and `GET .../delivery/dead` (SMA-954). The other five operations get 403 on REST and
+`PERMISSION_DENIED` on gRPC, before authentication. This includes `RotateWebhookSecret` and
+`RedriveDelivery`.
 
 Authorization: the principal can change their own settings in an org where they have an inbox. An
 org admin with `ManageAgents` can change the settings of any principal with an inbox in the org.

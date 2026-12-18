@@ -12,19 +12,18 @@ pub mod error;
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::StatusCode;
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use paigasus_agent_host_core::ids::PrincipalId;
-use paigasus_egress_core::is_marked;
 use serde_json::Value;
 
 use self::dto::{BindBody, CreateBody, JsonBody, ListQuery, PageQuery, UpdateBody, agent_json, inbox_json, include_archived, page_json, page_size, parse_org_prn};
 use self::error::AgentApiError;
-use super::auth::authenticate_request;
+use super::auth::{authenticate_request, refuses_marked_write};
 use super::path::{AgentIdField, InboxIdField, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::application::agents::{AdminError, AgentAdmin, ResourceKey};
@@ -49,28 +48,12 @@ pub fn agent_routes(admin: Arc<AgentAdmin>) -> Router {
         .route_layer(from_fn_with_state(admin, authenticate_middleware))
 }
 
-/// The agent writes that a request with the agent marker cannot make (SMA-954 spec §6.9).
-/// `UpdateAgent` can change `egress_domains`. The routes are matched by method and matched path.
-const AGENT_EGRESS_REFUSED_ROUTES: [(Method, &str); 2] = [(Method::POST, "/v1/agents"), (Method::PATCH, "/v1/agents/{agent}")];
-
-/// `true` when a marked request for `method` and the matched `path` must be refused. A request with
-/// no matched path is refused too: the layer then cannot tell the route, so it fails closed.
-fn refuses_marked(method: &Method, path: Option<&str>) -> bool {
-    match path {
-        None => true,
-        Some(path) => AGENT_EGRESS_REFUSED_ROUTES.iter().any(|(m, p)| m == method && *p == path),
-    }
-}
-
 /// Authenticate through IAM and put the [`Caller`] in the request extensions. It runs before any
-/// extractor of the handler, so an unauthenticated call reads nothing. A marked request for an
-/// agent write is refused first, as it needs no token check.
+/// extractor of the handler, so an unauthenticated call reads nothing. A marked request that is
+/// not a read is refused first, as it needs no token check.
 async fn authenticate_middleware(State(admin): Admin, req: Request, next: Next) -> Response {
-    if is_marked(req.headers()) {
-        let path = req.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
-        if refuses_marked(req.method(), path) {
-            return AgentApiError(AdminError::Forbidden).into_response();
-        }
+    if refuses_marked_write(&req) {
+        return AgentApiError(AdminError::Forbidden).into_response();
     }
     authenticate_request(admin.iam().as_ref(), req, next).await
 }
@@ -128,20 +111,35 @@ async fn get_inbox(State(admin): Admin, Extension(caller): Extension<Caller>, Uu
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use axum::http::Method;
+
     use super::*;
 
+    fn request(method: Method, marker: Option<&str>) -> Request {
+        let mut req = Request::builder().method(method).uri("/v1/agents");
+        if let Some(value) = marker {
+            req = req.header("paigasus-agent-egress", value);
+        }
+        req.body(Body::empty()).unwrap()
+    }
+
     #[test]
-    fn a_marked_request_with_no_matched_path_is_refused() {
-        for method in [Method::GET, Method::POST, Method::PATCH, Method::DELETE] {
-            assert!(refuses_marked(&method, None), "{method}");
+    fn a_marked_request_is_refused_unless_it_is_a_read() {
+        for marker in ["1", ""] {
+            for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS] {
+                assert!(refuses_marked_write(&request(method.clone(), Some(marker))), "{method} {marker:?}");
+            }
+            for method in [Method::GET, Method::HEAD] {
+                assert!(!refuses_marked_write(&request(method.clone(), Some(marker))), "{method} {marker:?}");
+            }
         }
     }
 
     #[test]
-    fn a_marked_request_is_refused_only_for_the_two_agent_writes() {
-        assert!(refuses_marked(&Method::POST, Some("/v1/agents")));
-        assert!(refuses_marked(&Method::PATCH, Some("/v1/agents/{agent}")));
-        assert!(!refuses_marked(&Method::GET, Some("/v1/agents")));
-        assert!(!refuses_marked(&Method::DELETE, Some("/v1/agents/{agent}")));
+    fn an_unmarked_request_is_never_refused_by_the_marker_check() {
+        for method in [Method::GET, Method::POST, Method::PATCH, Method::DELETE] {
+            assert!(!refuses_marked_write(&request(method.clone(), None)), "{method}");
+        }
     }
 }
