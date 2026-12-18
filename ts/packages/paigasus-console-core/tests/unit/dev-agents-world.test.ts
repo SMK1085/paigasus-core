@@ -38,7 +38,7 @@ describe('devAgentsWorld', () => {
       thrown = error;
     }
     expect(ConnectError.from(thrown).code).toBe(Code.PermissionDenied);
-    expect(ConnectError.from(thrown).details).toEqual([expect.objectContaining({ value: expect.objectContaining({ reason: 'forbidden', domain: 'agents.paigasus.io' }) })]);
+    expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
   it('reports the registry capability', () => {
