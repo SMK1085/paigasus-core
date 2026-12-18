@@ -861,3 +861,187 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 - A grant with more names than `limits.max_tools` is rejected with `tool-grant-set-too-large`; the spec names no code for it.
 - The tenant `iam.policy.tool_set.published` event of a tenant write keeps its raw tenant version. Only the grants event carries the served version (§5.6 states only that).
 - Added after the PR 2 plan found two gaps: the five SDK `PRESENTATION` rows (Task 2, Step 1b), because the TS table is total over `ErrorReason` and `paigasus-sdk-ts:typecheck` fails in this PR without them; and `GetToolGrantResponse.enforcement` (Tasks 2, 16, 19), because team and project admins lack `ReadToolPolicies` and the console cannot read the mode.
+
+---
+
+## Addendum: kernel performance (user decision 2026-12-18)
+
+**Decision.** Task 22 failed all three limits at 200 rules (p99 14.6-15.5 ms, cold load 121-135 ms, tools/list 67 ms). No rule shape fixes this (`.superpowers/sdd/2026-12-17-sma-917-pr1-iam-tool-grants/perf-investigation.md` §3). The user chose the kernel fix in PR 1. Tasks 22a-22c come after Task 22 and before Task 23.
+
+**Scope change to the Global Constraints.** The gateway code still does not change (`paigasus-gateway`, `paigasus-gateway-core`). `paigasus-kernel` `src/tool_policy/` changes. The kernel public API gains one read-only accessor (`ToolPolicies::grant_prefilter`). The decision result types (`Verdict`, `ToolVerdict`) do not change.
+
+**FFI and wasm.** The `tool-policy` feature is enabled only by `paigasus-gateway-core`, `paigasus-agent-host-core` and `paigasus-iam-core`. No binding crate (`paigasus-wasm`, `paigasus-py-bindings`, `paigasus-node-bindings`) and not `paigasus-kernel-parity` enable it, so no changed type crosses the FFI boundary and no change reaches wasm32. The tasks add no dependency: `regex` is already in the `tool-policy` tree through `detectors`. The cache uses `std::sync::Mutex`. `ToolPolicies` must stay `Send + Sync`, because the gateway shares `Arc<ToolPolicies>` (`policy/snapshot.rs`) across request tasks. A static assertion pins this.
+
+**Rulings.**
+- **Part 4 (action-group entities per grant list) is out of PR 1.** It changes the generator text (a `TOOL_GRANT_GENERATOR_REVISION` bump and a boot sweep of every org), the Task 1 probe (the `grant-set/<id>` action is not in the tenant schema at revision 3) and the kernel entity build (a second parent for each listed name). It is not measured end to end. Parts 1-3 pass all three limits without it. Record it as a follow-up in the PR description, not as a Linear issue.
+- **tools/list limit: 20 ms, plus a relative assertion.** The 15 ms limit is new in this plan, not an existing limit (SMA-752 and SMA-756 have no tools/list limit). The prototype measured 14.4-14.7 ms, a margin under 0.6 ms. The rest is the 60-literal set that Cedar builds again for the one matching rule (about 5 ms), and that cost does not depend on the rule count. 20 ms still catches the defect that this addendum fixes: without the prefilter, the floor of any 200-rule shape is 36.4 ms (findings §3, `when { false }`). The relative assertion catches a partial regression on any machine: tools/list at 200 rules is at most 1.25 × tools/list at 2 rules (the same matching rule) + 1 ms, measured in the same test run. p99 < 15 ms and cold load < 50 ms stay as they are.
+
+**Security rule for all three tasks.** The prefilter is on the decision path. A wrong prefilter drops a `forbid` from the slice, and the grant then does not apply. So: a tenant policy without the `grant/` prefix is never filtered; a `grant/` policy is filtered only when it passes the structural check of Task 22a; every other `grant/` policy stays in every slice.
+
+### Task 22a: The structural check and the cheap compile path for `grant/` rules
+
+**Files:** Create `rs/crates/libs/paigasus-kernel/src/tool_policy/grant_shape.rs`. Modify `rs/crates/libs/paigasus-kernel/src/tool_policy/mod.rs` (`mod grant_shape;`), `rs/crates/libs/paigasus-kernel/src/tool_policy/compile.rs` (`parse_set`, `compile`).
+
+**Interfaces:**
+
+```rust
+// grant_shape.rs
+/// The context attribute that the `when` of a generated grant rule reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GrantField { Scope, Key }
+
+/// Whether `p` (as parsed, before the rekey) is exactly one of the generator's forms
+/// (`paigasus-iam-core` `tool_grant/generate.rs`). `None` keeps the policy on the full path.
+pub(crate) fn grant_shape(id: &str, p: &Policy) -> Option<GrantField>;
+```
+
+`grant_shape` returns `Some` only when all of these hold. The first five use the Cedar API. The last ones use `p.to_cedar()` (the source text; `None` gives `None`):
+
+1. `id` starts with `grant/` (`GRANT_PREFIX`; the kernel does not depend on `paigasus-iam-core`, so define the constant in `grant_shape.rs` with a comment that names `GRANT_ID_PREFIX`).
+2. `p.effect() == Effect::Forbid`.
+3. `p.principal_constraint()`, `p.action_constraint()` and `p.resource_constraint()` are all `Any`.
+4. `p.annotations()` holds exactly one annotation, `id`.
+5. The policy is not a template (already true after `parse_set`).
+6. The whole text matches this anchored pattern (one `regex::Regex`, built once in a `std::sync::OnceLock`):
+
+```text
+STR  = "(?:[^"\\\n]|\\[nrt0\\'"]|\\u\{[0-9a-fA-F]{1,6}\})*"
+LIST = \[STR(?:, STR)*\]
+ACT  = Pgs::Gateway::Action::STR
+WHEN = LIST\.contains\(context\.request\.(scope|key)\)      -> Scope or Key
+     | context\.request\.scope == STR                        -> Scope
+RULE = ^(?:@id\(STR\)\s*)?forbid \(principal, action, resource\) when \{ WHEN \}(?: unless \{ action in \[ACT(?:, ACT)*\] \})?;?\s*$
+```
+
+7. Each `ACT` literal decodes (only `\"`, `\\` and `\u{…}`; any other escape gives `None`) to a name that equals `normalise(name)`. This replaces `check_actions` for a shaped rule. A rule that fails here goes on the full path, and `check_actions` then reports `ActionNotNormal` as before.
+
+The check makes no use of the literal values for the decision. Task 22b evaluates the `when` with Cedar itself. The check only proves that the `when` reads nothing but `context.request.scope` or `context.request.key`, and that the `unless` reads nothing but `action` against `Pgs::Gateway::Action` literals.
+
+Changes in `compile.rs`:
+- `parse_set` returns `Vec<(String, Policy, Option<GrantField>)>`. It calls `grant_shape` first, and calls `check_actions` only when the result is `None`. The floor never has shaped rules: `compile_floor` ignores the field.
+- `compile` keeps two sets: `base` (floor, non-`grant/` tenant policies and unshaped `grant/` policies) and `grant_rules` (the shaped rules, rekeyed as `tenant/<id>`). `set` stays the full merged set, built as before.
+- `optimistic` runs over `base` only, and then adds every shaped rule unchanged. A shaped rule reads only `context.request`, so `optimistic()` would keep it anyway.
+- `reads_screen_dependent` runs `screen_dependent` over `base` only. A shaped rule reads only `context.request`, so it is never screen-dependent.
+
+- [ ] **Step 1: Failing tests** in `grant_shape.rs` (`#[cfg(test)] mod tests`). Write each rule text in the generator's exact form (copy the expected strings of `generate.rs` tests `a_team_rule_lists_the_team_and_all_its_projects` and the project rule):
+  - `the_three_generator_forms_are_shaped`: the team form gives `Some(Scope)`, the project form gives `Some(Scope)`, the key form gives `Some(Key)`. Each also without `unless` (an empty grant).
+  - `escaped_literals_are_shaped`: a scope `prn:"x\y\u{e9}` written with `cedar_string`-style escapes (`\"`, `\\`, `\u{e9}`) gives `Some(Scope)`. A non-ASCII action name `caf\u{e9}` gives `Some(_)`.
+  - `variants_are_not_shaped`: each of these gives `None`: an id without `grant/` (`@id("team/x")`); a `permit`; `principal == Pgs::Iam::Principal::"u"` in the head; `action == …` in the head; a second annotation `@reason("x")`; `when { context.request.scope like "*" }`; `when { context.request.model == "m" }`; `when { action == Pgs::Gateway::Action::"a" }`; `when { context has input }`; `when { [..].contains(context.request.scope) || true }`; `when { [..].contains(context.request.scope) && context.input.x == 1 }`; two `when` clauses; `unless { action in Pgs::Gateway::Action::"InvokeTool" }` (no list); an `unless` literal of another type (`Pgs::Iam::Principal::"a"`); an `unless` literal `Read_File` (not normal); a comment `// x` inside the text.
+  - In `compile.rs` tests: `a_non_normal_literal_in_a_grant_rule_is_still_a_compile_error` (`@id("grant/team/x") forbid (principal, action, resource) when { context.request.scope == "s" } unless { action in [Pgs::Gateway::Action::"Read_File"] };` gives `ActionNotNormal("Read_File")`).
+  - In `compile.rs` tests: `shaped_rules_keep_the_optimistic_and_screen_results`: for a tenant text with `@id("all") permit(principal, action, resource);`, one floor forbid that reads `context.findings`, and three shaped rules, the optimistic set holds the same ids as `optimistic(&full_set, DROP_READS, true)`, and `reads_screen_dependent()` equals the value that the full JSON walk gives (compute both in the test).
+- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-kernel --features tool-policy --lib tool_policy::grant_shape tool_policy::compile`. Expected: compile error (`grant_shape` does not exist).
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same command, then `cd rs && cargo nextest run -p paigasus-kernel --features tool-policy && cargo clippy -p paigasus-kernel --features tool-policy --all-targets -- -D warnings`. Expected: pass, with every existing kernel test unchanged.
+- [ ] **Step 5: Commit.** `git add rs/crates/libs/paigasus-kernel/src/tool_policy` — `perf(rs): compile generated grant rules without a JSON walk (SMA-917)`.
+
+**Task 23 update:** none for this task alone (Task 22c gives the numbers).
+**Task 24 update:** Mutation D (below) targets `grant_shape`.
+
+### Task 22b: The per-(scope, key) prefilter, the bounded cache and the borrowed `Entities`
+
+**Files:** Create `rs/crates/libs/paigasus-kernel/src/tool_policy/prefilter.rs`. Modify `rs/crates/libs/paigasus-kernel/src/tool_policy/{mod.rs, compile.rs, decide.rs, optimistic.rs}`.
+
+**Interfaces:**
+
+```rust
+// prefilter.rs
+/// The most cached slices for one compiled `ToolPolicies`. At the bound, the whole map is cleared.
+pub(crate) const GRANT_SLICE_CACHE_BOUND: usize = 4096;
+
+/// The base sets and the shaped grant rules of one compiled set, with the slice cache.
+pub(crate) struct GrantIndex {
+    base_merged: PolicySet,
+    base_optimistic: PolicySet,
+    rules: PolicySet,                     // the shaped rules, ids `tenant/grant/…`
+    bound: usize,                         // GRANT_SLICE_CACHE_BOUND; a smaller value in tests only
+    cache: Mutex<HashMap<(String, String), Arc<GrantSlice>>>,
+}
+/// `Clone` gives the same sets and an EMPTY cache.
+impl Clone for GrantIndex { … }
+
+/// base ∪ the shaped rules whose `when` holds (or errors) for one (scope, key).
+pub(crate) struct GrantSlice { pub merged: PolicySet, pub optimistic: PolicySet }
+
+/// The sets that one decision evaluates.
+pub(crate) enum Sets<'a> { Full(&'a ToolPolicies), Slice(Arc<GrantSlice>) }
+impl Sets<'_> { pub fn merged(&self) -> &PolicySet; pub fn optimistic(&self) -> &PolicySet; }
+
+/// Counts for tests and logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GrantPrefilter {
+    /// `grant/` rules that the prefilter may leave out of a slice.
+    pub shaped: usize,
+    /// `grant/` rules that stay in every slice (they failed the structural check).
+    pub unshaped: usize,
+}
+
+// compile.rs
+impl ToolPolicies {
+    /// The prefilter counts of this compiled set.
+    #[must_use]
+    pub fn grant_prefilter(&self) -> GrantPrefilter;
+    /// The sets for a request. `Full` when the set has no shaped rule.
+    pub(crate) fn sets_for(&self, request: &RequestInfo) -> Sets<'_>;
+    #[cfg(test)] pub(crate) fn without_prefilter(&self) -> ToolPolicies;   // grant index None
+    #[cfg(test)] pub(crate) fn with_cache_bound(self, bound: usize) -> ToolPolicies;
+    #[cfg(test)] pub(crate) fn cached_slices(&self) -> usize;
+}
+pub(crate) fn action_entity(policies: &ToolPolicies, normalised: &str) -> (EntityUid, Cow<'_, Entities>, ActionGroup);
+// decide.rs
+pub(crate) fn request<'p>(…, policies: &'p ToolPolicies) -> Option<(Request, Cow<'p, Entities>, Seen, ActionGroup)>;
+```
+
+`ToolPolicies` gets a field `grants: Option<GrantIndex>`: `None` when the compiled set has no shaped rule (no slice, no cache, no extra cost). `ToolPolicies` keeps `#[derive(Clone)]`; the `GrantIndex` `Clone` gives the empty cache.
+
+Body rules that the tests do not fix by themselves:
+- **The slice build (one Cedar pass).** Build a request with the parsed principal and resource of the facts, a SENTINEL action of another entity type, `Pgs::Gateway::Prefilter::"sentinel"`, and a context that holds only `{ request: { scope, key } }`. Use `Entities::empty()`. Run `Authorizer::is_authorized` over `rules`. A rule is live when it is in the reason set or in the error set. The sentinel has another type and no parents, so no `unless` list holds it. A shaped forbid is therefore in the reason set exactly when its `when` holds for (scope, key). The slice is `base_merged ∪ live` and `base_optimistic ∪ live`. If the request cannot be built, return `Sets::Full`.
+- **The cache.** The key is the pair `(scope, key)`, owned strings in a tuple (never a joined string). Look up under the lock, and release the lock before the Cedar pass. After the pass, insert under the lock. When `len() >= bound`, `clear()` the map first. A poisoned lock gives `Sets::Full` for that decision (correct, only slower). Two threads that miss the same key both build the slice; the second insert replaces the first, and both slices are equal. The cache lives in the `ToolPolicies` instance, so a recompile (a new policy version) starts with an empty cache, and `Clone` starts with an empty cache too. The worst case under eviction is one Cedar pass over the shaped rules per decision, which is the cost of today.
+- **Bound: 4096 entries.** Each entry holds two sets that share their policies with the base, plus the live rules. A gateway pod sees one (scope, key) per API key and per signed-in scope. 4096 covers the active keys of one org and caps the memory. Whole-map clear is chosen over LRU: no new dependency, O(1) amortised, and no eviction order to get wrong.
+- `decide_with_slots` evaluates `policies.sets_for(&facts.request).merged()`. `is_forbid` and `origin` keep reading the full `set` (every slice policy is in it). `decide_tool`'s `evaluate` uses `.optimistic()` of the same `Sets`.
+- `action_entity` returns `Cow::Borrowed(&policies.entities)` for a catalog name and `Cow::Owned(…)` for an unregistered name (as today).
+
+- [ ] **Step 1: Failing tests** in `prefilter.rs` (`#[cfg(test)] mod tests`). The fixture: the shipped floor (`include_str!` as in `compile.rs` tests), a tenant permit-all, one tenant forbid (`no-rm`), and grant rules in the generator's exact form: 2 team rules (team PRN + 2 project PRNs each, overlapping in one project), 2 project rules (one without `unless`), 2 key rules (one with 2 key ids), one rule with escaped literals. Add 4 MALFORMED `grant/` rules that are valid Cedar and that each deny only part of the pool: `when { context.request.scope like "prn:pgs:iam:::team/*" }`, `when { action == Pgs::Gateway::Action::"t1" }`, `when { context.request.model == "m2" }`, `when { context.input has x }`. Catalog: `t0..t9`, `blocked_rm`. The `like "*"` form is covered by `variants_are_not_shaped`; here it would deny every request and hide differences.
+  - `prefiltered_decisions_equal_full_decisions` (proptest, 512 cases): draw scope from the 5 PRNs, `prn:pgs:iam:::org/x`, an unmatched PRN and `""`; key from the 3 key ids, an unmatched id and `""`; model from `m1`, `m2`; tool from the catalog and `zzz` (unknown); input from `{}`, `{"x":1}`, free text. For one shared compiled instance `p` and `p.without_prefilter()`: `decide(..)` gives equal `Verdict`s (the whole struct: decision, determining, errored, the forbid lists, the floor flag) and `decide_tool(..)` gives equal `ToolVerdict`s. Run the same draws on a second instance with `with_cache_bound(2)`, so the eviction path runs.
+  - `the_fixture_gives_both_outcomes`: fixed draws give at least one `Allow` and one `Deny` from `decide`, and at least one `MayAllow` and one `DeniedForAllInputs` from `decide_tool`, so the equivalence test cannot pass on a set that denies everything.
+  - `a_malformed_grant_rule_is_never_filtered`: `p.grant_prefilter() == GrantPrefilter { shaped: 7, unshaped: 4 }`; for every (scope, key) of the pool, each of the 4 malformed ids is in `sets_for(..).merged()` and `.optimistic()` where the full optimistic set holds it.
+  - `a_matching_rule_is_in_the_slice_and_a_non_matching_rule_is_not`: for one project PRN, both team rules that list it and its project rule are in the slice; the other project rule is not. For a key id, its key rule is in, the other key rule is not. For scope `""` and key `""`, no shaped rule is in.
+  - `a_tenant_policy_is_never_filtered`: every non-`grant/` policy of the full set is in every slice of the pool.
+  - `the_cache_keys_on_scope_and_key`: decide with (s1, k1), then with (s1, k2): the key rule of k1 denies in the first and is absent in the second; `cached_slices() == 2`.
+  - `the_cache_is_bounded_and_clears_at_the_bound`: with `with_cache_bound(2)`, 3 distinct pairs give `cached_slices() == 1` after the third.
+  - `a_recompile_and_a_clone_start_with_an_empty_cache`: after one decision `cached_slices() == 1`; a new `compile` of the same text gives 0; `p.clone()` gives 0.
+  - `a_set_without_shaped_rules_uses_the_full_sets`: tenant text without `grant/` gives `GrantPrefilter { shaped: 0, unshaped: 0 }` and `matches!(sets_for(..), Sets::Full(_))`.
+  - `concurrent_decisions_agree`: 8 `std::thread::scope` threads share one `&ToolPolicies` (and call through an `Arc`), each runs the whole pool; every verdict equals the `without_prefilter()` verdict.
+  - `tool_policies_is_send_and_sync`: `fn assert_send_sync<T: Send + Sync>() {}` called with `ToolPolicies`.
+  - In `compile.rs` tests, extend `catalog_and_unregistered_parents`: the catalog name gives `Cow::Borrowed(_)`, the unregistered name gives `Cow::Owned(_)`.
+- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-kernel --features tool-policy --lib tool_policy::prefilter tool_policy::compile`. Expected: compile error.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the same command, then the whole kernel suite and clippy as in Task 22a, then `cd rs && cargo nextest run -p paigasus-iam-core --test tool_grant_kernel --test tool_grant_probe && cargo nextest run -p paigasus-gateway-core`. Expected: pass. The gateway-core suite is the check that the gateway behaviour does not change.
+- [ ] **Step 5: Commit.** `git add rs/crates/libs/paigasus-kernel/src/tool_policy` — `perf(rs): prefilter grant rules per scope and key in the kernel (SMA-917)`.
+
+**Task 23 update:** the runbook section 15 states the prefilter: which rules it filters (shaped `grant/` rules only), that an unshaped `grant/` rule stays in every slice, the bound (4096 pairs, whole-map clear), and that a recompile drops the cache.
+**Task 24 update:** Mutations D, E and F (below) target this task's tests.
+
+### Task 22c: Re-measure, the generator drift check and the tools/list limit
+
+**Files:** Modify `rs/crates/services/paigasus-gateway/tests/perf.rs` (the three grant tests of Task 22), `rs/crates/libs/paigasus-iam-core/tests/tool_grant_kernel.rs` (one new test).
+
+**Interfaces:**
+- Consumes: `ToolPolicies::grant_prefilter`, `GrantPrefilter` (Task 22b); `generate_grant_rules`, `cedar_string` (Task 6).
+
+- [ ] **Step 1: Write the tests.**
+  - In `tool_grant_kernel.rs`, `every_generated_rule_is_prefiltered`: a model with a team (2 projects, one archived), a project, two keys with equal lists, one key with an empty list, one grant whose names left the catalog, and a project PRN with `"`, `\` and `é` (escaped by `cedar_string`). Compile the generated text. Assert `grant_prefilter().unshaped == 0` and `shaped` equals the number of `@id("grant/` lines. This test reds when the generator form and the kernel matcher drift apart (a lost speed-up, not a lost forbid).
+  - In `perf.rs`, `tools_list_decisions_over_500_tools_with_200_grant_rules`: assert `policies.grant_prefilter() == GrantPrefilter { shaped: 200, unshaped: 0 }` (`assert_eq!` on the two fields, because the struct is `non_exhaustive`). Replace `total < 15 ms` with `total < Duration::from_millis(20)`. Compile a second set with only 2 rules (the matching team rule and one other rule, from the same model), measure its tools/list `small` the same way, and assert `total <= small.mul_f64(1.25) + Duration::from_millis(1)`. Print `total`, `small` and the ratio. Add a comment that cites this addendum's ruling.
+  - In `perf.rs`, the p99 test and the cold-load test keep their limits (15 ms, 50 ms). Add the same `grant_prefilter` assertion to the cold-load test, so the measured compile is the shaped path.
+- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam-core --test tool_grant_kernel every_generated` and `cd rs && cargo nextest run --release -p paigasus-gateway --test perf --run-ignored only --no-capture grant` three times. Expected: pass every time. The prototype figures to compare against: p99 about 1.2-1.5 ms, cold load 32-44 ms, tools/list about 14.4-14.7 ms. If the cold load passes 45 ms in a run, report it to the coordinator with the three numbers. Do not raise the 50 ms limit.
+- [ ] **Step 3: Record** the three runs (and the 0-rule baseline of the existing tests) in `.superpowers/sdd/2026-12-17-sma-917-pr1-iam-tool-grants/task-22c-report.md` for Task 23.
+- [ ] **Step 4: Commit.** `git add rs/crates/services/paigasus-gateway/tests/perf.rs rs/crates/libs/paigasus-iam-core/tests/tool_grant_kernel.rs` — `test(rs): hold the grant perf limits after the kernel prefilter (SMA-917)`.
+
+**Task 23 update:** the runbook "Task 22 numbers" become two tables: before the kernel fix (Task 22 report: 14.6-15.5 / 121-135 / 67 ms, and the `max_grant_bytes` sweep that shows a byte cap cannot fix it) and after it (the Task 22c runs). State the tools/list limit as 20 ms plus the relative bound, and that it is a new SMA-917 limit, not an SMA-752 limit. State that action-group entities (part 4) are a known further gain of about 5 ms for tools/list.
+**Task 24 update:** add these mutation steps before Step 5 (each must compile; run with `--no-fail-fast`; restore by deleting the inserted line, not with `git checkout --`):
+- **Mutation D — disable the structural check.** In `grant_shape`, return `Some(GrantField::Scope)` right after the `grant/` prefix test. Run `cd rs && cargo nextest run -p paigasus-kernel --features tool-policy --lib --no-fail-fast tool_policy::`. Expected red: `prefiltered_decisions_equal_full_decisions`, `a_malformed_grant_rule_is_never_filtered`, `variants_are_not_shaped`.
+- **Mutation E — drop a matching rule from the slice.** In the slice build, add `.skip(1)` to the iteration over the live rules. Same command. Expected red: `prefiltered_decisions_equal_full_decisions`, `a_matching_rule_is_in_the_slice_and_a_non_matching_rule_is_not`.
+- **Mutation F — key the cache on the scope only.** Insert and look up with `(scope, String::new())`. Same command. Expected red: `the_cache_keys_on_scope_and_key`, `prefiltered_decisions_equal_full_decisions`.
+- Step 6 records the D, E and F results too.
+
+**Self-review of the addendum.** Security rule → 22a (`variants_are_not_shaped`, non-`grant/` never shaped) and 22b (`a_tenant_policy_is_never_filtered`, `a_malformed_grant_rule_is_never_filtered`, the equivalence proptest over `decide` and `decide_tool`, with no match, one match, several matches, unknown tools and an empty key). Cache bound, eviction and lifetime → 22b. Perf limits → 22c. FFI and wasm → none affected (see above). Mutations → Task 24 D, E, F.
