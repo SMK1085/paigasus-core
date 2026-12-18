@@ -7,6 +7,7 @@
 
 mod compile;
 mod decide;
+mod grant_shape;
 pub mod history;
 pub(crate) mod input;
 mod name;
