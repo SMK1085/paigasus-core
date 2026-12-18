@@ -135,6 +135,10 @@ impl RunSocketConnector {
     async fn reregister(&self, seen: &Path) -> io::Result<PathBuf> {
         let s = &self.shared;
         let mut flight = s.flight.lock().await;
+        // First: a closed or stopped connector returns no path, also not the path of another caller.
+        if let Some(e) = s.halted() {
+            return Err(e);
+        }
         let current = s.current();
         if current != seen {
             // Another caller registered again while this one waited.
@@ -144,9 +148,6 @@ impl RunSocketConnector {
             && at.elapsed() < REREGISTER_INTERVAL
         {
             return result.clone().map_err(io::Error::other);
-        }
-        if let Some(e) = s.halted() {
-            return Err(e);
         }
         let reply = match tokio::time::timeout(REREGISTER_LIMIT, s.registrar.register(&s.reg, REREGISTER_LIMIT)).await {
             Ok(reply) => reply,
@@ -229,6 +230,8 @@ pub(crate) mod fake {
         gate: Option<Semaphore>,
         /// A register call never answers.
         silent: bool,
+        /// An unregister call never answers.
+        silent_unregister: bool,
         replies: Mutex<VecDeque<Result<RegisteredReply, ControlCallError>>>,
         unregister_reply: Result<(), ControlCallError>,
     }
@@ -244,6 +247,7 @@ pub(crate) mod fake {
                 saw_dir: Mutex::new(Vec::new()),
                 gate: None,
                 silent: false,
+                silent_unregister: false,
                 replies: Mutex::new(VecDeque::new()),
                 unregister_reply: Ok(()),
             }
@@ -257,6 +261,11 @@ pub(crate) mod fake {
 
         pub(crate) fn silent(mut self) -> Self {
             self.silent = true;
+            self
+        }
+
+        pub(crate) fn silent_unregister(mut self) -> Self {
+            self.silent_unregister = true;
             self
         }
 
@@ -306,6 +315,9 @@ pub(crate) mod fake {
             self.calls.lock().unwrap().push("unregister");
             if let Some(path) = self.watch.lock().unwrap().as_ref() {
                 self.saw_dir.lock().unwrap().push(path.exists());
+            }
+            if self.silent_unregister {
+                std::future::pending::<()>().await;
             }
             self.unregister_reply
         }
@@ -500,6 +512,29 @@ mod tests {
         f.connector.settle().await;
         assert_eq!(f.connector.socket_path(), f.path("gone.sock"));
         assert!(!f.run_dir().join("ca-bundle.pem").exists());
+    }
+
+    /// A caller that waited on the flight lock finds a new socket or a cached result. If the
+    /// connector closed or stopped meanwhile, the caller gets the error and no path.
+    #[tokio::test]
+    async fn a_halted_connector_returns_no_path_from_the_reregister() {
+        for stop in [false, true] {
+            let f = fixture(FakeRegistrar::new(), "new.sock");
+            let gone = f.path("gone.sock");
+            assert_eq!(f.connector.reregister(&gone).await.expect("the path of another caller"), f.path("new.sock"));
+            // A cached good result of the last second.
+            let same = f.path("new.sock");
+            f.connector.shared.flight.lock().await.last = Some((Instant::now(), Ok(same.clone())));
+            assert_eq!(f.connector.reregister(&same).await.expect("the cached path"), same);
+            if stop {
+                f.connector.shared.stopped.store(true, Ordering::SeqCst);
+            } else {
+                f.connector.close();
+            }
+            assert!(f.connector.reregister(&gone).await.is_err(), "stop={stop}: the path of another caller");
+            assert!(f.connector.reregister(&same).await.is_err(), "stop={stop}: the cached path");
+            assert_eq!(f.registrar.registers(), 0);
+        }
     }
 
     #[tokio::test]

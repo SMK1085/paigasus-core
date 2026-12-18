@@ -236,6 +236,8 @@ it returns, the worker checks the lease and shutdown again, before `p.runner.run
 a lost lease or a shutdown during the open ends the run before the model is called:
 
 - A lease loss gives `Drop`. A shutdown gives `Shutdown`. An open error gives the outcome of §5.4.
+  *Amendment (2026-12-18, follow-up sweep).* If the lease is lost or the shutdown started when an
+  open error comes back, the lease loss or the shutdown decides, for every open error.
 - On a resuming run, the approval markers are already committed (`run.rs:389-398`). Every one of
   these ends releases the markers, as the shutdown branch at `run.rs:475-479` does. So an approved
   `Bash` call that never ran is not reported as "outcome unknown".
@@ -244,6 +246,12 @@ a lost lease or a shutdown during the open ends the run before the model is call
 
 1. `RegisterRun`. As soon as it returns `Ok`, `open` makes the guard (below), before any other
    `await`. From then on, a drop of the future also cleans up.
+   *Amendment (2026-12-18, follow-up sweep).* If the result of `RegisterRun` is unknown (the time
+   limit, `Unreachable`, `Protocol`, or a drop of the future during the call), `open` starts one
+   `UnregisterRun` in the background and does not wait for it. An error code of the sidecar is a
+   definite refusal and starts none. If that unregister also fails, or the sidecar handles it
+   before the register, the sidecar removes the run at its re-check, when the lease is gone or the
+   deadline passed.
 2. Make `<workspace_dir>/<run_id>/` with mode 0700, and make `work/` in it with mode 0700. Only
    `work/` is bound into the sandbox, at `/workspace`.
 3. Write the CA bundle to `<workspace_dir>/<run_id>/ca-bundle.pem`. Its content is `ca_pem`, then
@@ -323,7 +331,8 @@ R6).
 **At startup.** When `[sandbox]` is set, the host makes `workspace_dir` if it is missing, with mode
 0700. It takes an exclusive `flock` on `<workspace_dir>/.lock` and holds it while the process
 runs. If the lock is taken, the boot fails: two processes must not share one `workspace_dir`. It
-then deletes, with the removal walk, every directory under it whose name is a UUID. It leaves
+then deletes, with the removal walk, every directory under it whose name is a UUID (lower case,
+with hyphens). It leaves
 every other entry, and logs a `warn` line for it. This happens before the worker pool starts.
 
 **The flush path.** `runner.flush` (compaction) never opens a sandbox run. `build_flush_agent`

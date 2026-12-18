@@ -1254,7 +1254,8 @@ How to read this section:
   Then the pod restarts in a loop. No gauge 0 and no alert appear, because the probe does not run.
   To see the cause, read the `error` line in the log of the previous container
   (`kubectl logs <pod> --previous`). Then the host deletes each directory in `workspace_dir`
-  whose name is a UUID. These are the run directories of a process that ended without cleanup. The
+  whose name is a UUID in lower case with hyphens. These are the run directories of a process that
+  ended without cleanup. The
   host keeps every other entry and logs one `warn` line for each: `the sandbox workspace root holds
   an entry that is not a run directory; the startup wipe kept it`. Delete such an entry by hand.
 - **The probe.** The host runs the boot probe once, also when `worker.enabled` is `false`. It
@@ -1285,9 +1286,13 @@ this can be longer than the drain time of 10 s. The guard of the run then does t
 The run is not given back, so its attempt counts as used. A slow shutdown can cost one attempt of
 each event of an open run.
 
-If the register call ends by its time limit (5 s), the host sends no unregister. The sidecar
-removes the run by itself when the lease is gone. A failed unregister at `close` logs a `warn`
-line and is not a run error. The same rule applies.
+The result of a register call can be unknown: the time limit ended, the answer was lost or broken,
+or the run stopped during the call. Then the sidecar can hold the registration, so the host sends
+one unregister in the background. The run does not wait for it. An error code of the sidecar is a
+refusal, and the host sends no unregister after it. A failed unregister, in the background or at
+`close`, logs a `warn` line and is not a run error. The sidecar then removes the run by itself, at
+the next re-check after the lease is gone or the deadline passed. The same applies, with no `warn`
+line, if the sidecar handles the background unregister before the register.
 
 ### The pod
 
@@ -1484,8 +1489,10 @@ Use this after a suspected compromise of a worker:
 Each fault of the sandbox ends the run with a `HostFault`. No fault is a deterministic error,
 because each one comes from the host, the pod or the sidecar, not from the event. The events of
 the run are delayed and keep their attempt. Many faults in a row can open the host-fault breaker
-of the worker. The host logs one `error` line for each fault. The line has the cause and a link to its entry here. The detail of a failed backend
-build is in a `debug` line only, because it can hold host paths.
+of the worker. The host logs one `error` line for each fault. The line has the cause and a link to
+its entry here. The detail of a failed backend build is in a `debug` line only, because it can
+hold host paths. An open error that comes after the lease is lost, or during a shutdown, is not a
+fault: the run ends as a lost lease or a shutdown, with no `error` line.
 
 #### Sandbox fault: sidecar_unreachable
 

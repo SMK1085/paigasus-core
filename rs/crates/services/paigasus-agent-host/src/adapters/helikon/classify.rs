@@ -188,7 +188,9 @@ fn agent_error(e: AgentError, text: String) -> RunEnd {
         | AgentError::ToolCallsNotRun { finish_reason: Some(_), .. }
         | AgentError::MalformedModelTurn { .. }
         // The model called only unknown tools on repeated turns. A retry would call them again.
-        | AgentError::UnknownToolCallsRepeated { .. } => deterministic(text, false),
+        | AgentError::UnknownToolCallsRepeated { .. }
+        // The agent has no tools, but the model called one. A retry sends the same empty tool list.
+        | AgentError::ToolCallsWithoutTools { .. } => deterministic(text, false),
         // The stream ended with tool calls and no `Finish` event: the model did not end the turn, so
         // the link cut it. A transient end commits no memory. A deterministic end would commit the
         // memory changes of the earlier turns and drop the session that explains them.
@@ -860,6 +862,45 @@ mod tests {
         }
     }
 
+    /// Run `agent` through the real loop on a new session.
+    async fn run_loop(agent: LlmAgent<(), SharedModel>) -> Result<RunResult, RunError> {
+        let ctx = RunContext::new(
+            Arc::new(()),
+            Arc::new(MemorySession::new()) as Arc<dyn Session>,
+            HookRegistry::new(),
+            TracerHandle::default(),
+            CancellationToken::new(),
+        )
+        .with_deferred_tool_calls(false);
+        let mut input_items = AgentInput::new();
+        input_items.messages = vec![Item::UserMessage {
+            content: vec![ContentPart::Text { text: "go".to_owned() }],
+        }];
+        TokioRunner.run(&agent, ctx, input_items, RunConfig::new()).await
+    }
+
+    /// `ToolCallsWithoutTools` is `#[non_exhaustive]`, so only the loop can make it. The agent has
+    /// no tools, and the model calls one.
+    #[tokio::test]
+    async fn a_tool_call_without_tools_ends_deterministic() {
+        let events = vec![
+            ModelEvent::ToolCallDelta {
+                call_id: "call-1".into(),
+                name: Some("nope".into()),
+                args_delta: "{}".into(),
+            },
+            ModelEvent::Finish { reason: FinishReason::ToolCalls },
+        ];
+        let result = run_loop(LlmAgent::builder::<()>().name("bare").model(SharedModel::new(OneTurn(events))).instructions("i").build()).await;
+        assert!(matches!(&result, Err(RunError::Agent(AgentError::ToolCallsWithoutTools { .. }))), "{result:?}");
+        match super::classify(result, None, &LastCall::default()) {
+            RunEnd::Deterministic { error, close_thread: false } => {
+                assert!(error.contains("nope"), "the text names the tool: {error}");
+            }
+            other => panic!("expected a deterministic end that keeps the thread open, got {other:?}"),
+        }
+    }
+
     /// `UnknownToolCallsRepeated` is `#[non_exhaustive]`, so only the loop can make it. The model
     /// calls a tool that the agent does not have on every turn, until the loop stops the run.
     #[tokio::test]
@@ -879,19 +920,7 @@ mod tests {
             .instructions("i")
             .tool(KnownTool(serde_json::json!({"type": "object"})))
             .build();
-        let ctx = RunContext::new(
-            Arc::new(()),
-            Arc::new(MemorySession::new()) as Arc<dyn Session>,
-            HookRegistry::new(),
-            TracerHandle::default(),
-            CancellationToken::new(),
-        )
-        .with_deferred_tool_calls(false);
-        let mut input_items = AgentInput::new();
-        input_items.messages = vec![Item::UserMessage {
-            content: vec![ContentPart::Text { text: "go".to_owned() }],
-        }];
-        let result = TokioRunner.run(&agent, ctx, input_items, RunConfig::new()).await;
+        let result = run_loop(agent).await;
         assert!(matches!(&result, Err(RunError::Agent(AgentError::UnknownToolCallsRepeated { .. }))), "{result:?}");
         match super::classify(result, None, &LastCall::default()) {
             RunEnd::Deterministic { error, close_thread: false } => {

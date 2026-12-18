@@ -13,7 +13,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -138,15 +137,24 @@ fn dry_build(cfg: &SandboxConfig, roots: &[u8], registrar: Arc<dyn RunRegistrar>
     built
 }
 
+/// `dry_build` on the blocking pool: it makes, syncs and deletes files. A task that does not end
+/// is a failure of part 2.
+async fn dry_build_step(cfg: &SandboxConfig, roots: Arc<[u8]>, registrar: Arc<dyn RunRegistrar>, factory: Arc<dyn BackendFactory>) -> Result<(), ProbeVerdict> {
+    let cfg = cfg.clone();
+    tokio::task::spawn_blocking(move || dry_build(&cfg, &roots, registrar, factory.as_ref()))
+        .await
+        .unwrap_or_else(|e| Err(ProbeVerdict::fail(STEP_DRY_BUILD, None, format!("the dry build task did not end: {e}"))))
+}
+
 /// Part 1, then part 2. Both must pass. On a target that is not Linux x86_64 or aarch64 the
 /// result is `Fail` with the step `unsupported_platform`. The `registrar` is for the connector of
 /// the dry build only. It is never called.
-pub async fn probe(cfg: &SandboxConfig, roots: &[u8], registrar: Arc<dyn RunRegistrar>, factory: &dyn BackendFactory) -> ProbeVerdict {
+pub async fn probe(cfg: &SandboxConfig, roots: Arc<[u8]>, registrar: Arc<dyn RunRegistrar>, factory: Arc<dyn BackendFactory>) -> ProbeVerdict {
     let facts = match namespace_part(cfg).await {
         Ok(facts) => facts,
         Err(fail) => return fail,
     };
-    match dry_build(cfg, roots, registrar, factory) {
+    match dry_build_step(cfg, roots, registrar, factory).await {
         Ok(()) => ProbeVerdict::Pass {
             proc_available: facts.proc_available,
             landlock_abi: facts.landlock_abi,
@@ -305,8 +313,14 @@ mod tests {
     #[tokio::test]
     async fn the_probe_fails_with_unsupported_platform_here() {
         let dir = tempfile::tempdir().unwrap();
-        let factory = FakeFactory::default();
-        let verdict = probe(&config(dir.path()), b"roots", Arc::new(DryRegistrar), &factory).await;
+        let factory = Arc::new(FakeFactory::default());
+        let verdict = probe(
+            &config(dir.path()),
+            Arc::from(b"roots".as_slice()),
+            Arc::new(DryRegistrar),
+            Arc::clone(&factory) as Arc<dyn BackendFactory>,
+        )
+        .await;
         let ProbeVerdict::Fail { step, errno, .. } = verdict else {
             panic!("a pass on an unsupported target");
         };
@@ -354,6 +368,26 @@ mod tests {
         assert_eq!(step, STEP_DRY_BUILD);
         assert!(detail.contains("not a file"), "the factory text is the detail: {detail}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "the scratch dir is gone after a failure");
+    }
+
+    /// A factory that panics: the blocking task does not end, and that is a failed dry build.
+    #[tokio::test]
+    async fn a_panic_in_the_dry_build_is_a_dry_build_failure() {
+        struct PanicFactory;
+        impl BackendFactory for PanicFactory {
+            fn build(&self, _spec: BackendSpec, _connector: RunSocketConnector) -> Result<Arc<dyn ExecutionBackend>, String> {
+                panic!("a defect in the build")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let verdict = dry_build_step(&config(dir.path()), Arc::from(b"roots".as_slice()), Arc::new(DryRegistrar), Arc::new(PanicFactory))
+            .await
+            .expect_err("a failure");
+        let ProbeVerdict::Fail { step, detail, .. } = verdict else {
+            panic!("not a failure");
+        };
+        assert_eq!(step, STEP_DRY_BUILD);
+        assert!(detail.contains("did not end"), "{detail}");
     }
 
     #[test]
