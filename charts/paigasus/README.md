@@ -447,7 +447,9 @@ agent host path. A rollback of IAM removes the policy write refusal and `authori
 approvals then fail closed. No rollback gives a signal.
 
 Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to `<console-origin>/<base-path>/auth/login`
-of each console, and to `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect no 403.
+of each console, and to `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect no 403. This check covers the
+public endpoint path only. Before you enable sandbox egress, do the acceptance check from a
+sandbox (spec 6.8, the SMA-924 acceptance row).
 
 IAM needs no chart value for this. IAM returns `authorized_party` for a proved access token, as
 the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy, tool

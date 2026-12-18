@@ -121,7 +121,7 @@ Step 2a (§6.3) is only as strong as these IdP settings. The README of the agent
 | I3 | The approver issuer's ID tokens are not access tokens to IAM. | Yes, fail closed: §6.2 fills `authorized_party` only for a token that IAM knows is an access token. |
 | I4 | The allow-list names the issuer of each client. | Yes: the config shape (§6.3). |
 | I5 | **Required.** No inbox principal has IdP admin or impersonation rights, and no IdP login can be finished by one header or by a link alone without a second factor. | No. This is the real control for P3 (R3, R11). |
-| I6 | Every hop between the sidecar and the agent host or a console forwards `paigasus-agent-egress`. | No. Q3 proves it for Traefik 3.7 in kind, for the consoles only. The README has a post-deploy check for each deployment (§6.8). |
+| I6 | Every hop between the sidecar and the agent host or a console forwards `paigasus-agent-egress`. | No. Q3 proves it for Traefik 3.7 in kind, for the consoles only. The README has a post-deploy check for the public endpoint path only. The sandbox acceptance check covers the rest (§6.8). |
 
 ## 4. Decisions by Sven
 
@@ -350,10 +350,12 @@ Upgrade order:
 
 **Post-deploy check (README and `docs/ops/RUNBOOK-agent-host.md`).** Send
 `curl -H 'paigasus-agent-egress: 1'` to each public console login URL and to the public approval
-route, and expect 403. Send the same request without the header and expect no 403. This proves I6
-for that deployment.
+route, and expect 403. Send the same request without the header and expect no 403. This check puts
+the marker on the request from outside the sandbox. So it covers the public endpoint path only. It
+does not prove I6 for a hop that only sidecar traffic uses. The acceptance check below is required
+before sandbox egress is enabled.
 
-**Acceptance for the sandbox egress work.** Record in SMA-924 (and the SMA-794 Core PR 3 plan): from
+**Acceptance for the sandbox egress work (required before sandbox egress is enabled).** Record in SMA-924 (and the SMA-794 Core PR 3 plan): from
 a sandbox, `curl` to a console path and to `/v1/approvals/<x>` gives 403; an unmarked control
 request from outside does not.
 

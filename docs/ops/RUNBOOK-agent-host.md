@@ -1023,7 +1023,10 @@ gateway-console to reach the agent-host port `grpc`.
 Post-deploy check (SMA-954). Send `curl -H 'paigasus-agent-egress: 1'` to
 `<console-origin>/<base-path>/auth/login` of each console, and to
 `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect
-no 403. This proves that every hop forwards the marker.
+no 403. This check puts the marker on the request from outside the sandbox. So it covers the
+public endpoint path only. A hop that only sidecar traffic uses can still drop the marker. Before
+you enable sandbox egress, do the acceptance check from a sandbox (spec 6.8, the SMA-924
+acceptance row).
 
 Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
 starts. A rollback of a console removes the marker refusal at that

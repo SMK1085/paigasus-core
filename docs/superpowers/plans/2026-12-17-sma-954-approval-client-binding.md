@@ -24,7 +24,7 @@
 | P6 | §6.7 the marker name shared with IAM | IAM does not depend on `paigasus-egress-core`. | IAM keeps its own constant. A unit test in IAM compares it with `paigasus_egress_core::AGENT_EGRESS_HEADER`, through a new dev-dependency. |
 | P7 | §6.7 "`createAuthMiddleware` returns a discriminated result" (an example) | Both `proxy.ts` files treat a decision as final only when it has `location`. `NextResponse.next()` sets the header `x-middleware-next`. | `createAuthMiddleware` keeps its return type. Both proxies treat every decision WITHOUT `x-middleware-next` as final. This is the smallest change that makes a 403 final. |
 | P8 | §6.9 agent host "`CreateAgent`, `UpdateAgent`" on HTTP | The HTTP agent routes share one authenticate middleware. | The middleware refuses a marked request whose (method, `MatchedPath`) is in `AGENT_EGRESS_REFUSED_ROUTES` = `[(POST, "/v1/agents"), (PATCH, "/v1/agents/{agent}")]`, before it authenticates. Credentials have no HTTP route; gRPC refuses in `GrpcSlot::guarded`. |
-| P9 | §11 IAM "for each action in the list", REST and gRPC | Seven actions, two transports. One site enforces all of them (P4). | The unit test covers all seven actions. The integration tests cover each REST route of a listed action and two gRPC writes (`PutAgentPolicySet`, `RetireSystemPolicy`). |
+| P9 | §11 IAM "for each action in the list", REST and gRPC | Eight actions, two transports. One site enforces all of them (P4). | The unit test covers all eight actions. The integration tests cover each REST route of a listed action and two gRPC writes (`PutAgentPolicySet`, `RetireSystemPolicy`). |
 | P10 | §6.3 a missing `approver_clients` "is a boot error that names `approvals.approver_clients`" | A serde-required field gives a figment error with no stable key text. | The field has `#[serde(default)]`. `ApprovalsConfig::validate` refuses an empty list with `ConfigError::ApproverClients`, whose text starts with `approvals.approver_clients`. |
 
 ## Global Constraints
@@ -393,17 +393,19 @@ git commit -m "feat(rs): agent host refuses approval requests that carry the age
 
 **Interfaces:**
 - Produces:
-  - `paigasus_iam_core::Action::REFUSED_FOR_AGENT_EGRESS: &[Action]` = `[PutPolicy, DeletePolicy, RetireSystemPolicy, ManageToolPolicies, ManageToolPolicyFloor, ManageToolPolicySettings, ManageCredentials]`, with a doc comment: these actions change what an agent may do or whether a tool call defers; a request through the egress sidecar must not perform them (SMA-954 §6.9); role grants are not here because a grant changes who may act.
+  - `paigasus_iam_core::Action::REFUSED_FOR_AGENT_EGRESS: &[Action]` = `[PutPolicy, DeletePolicy, RetireSystemPolicy, ManageToolPolicies, ManageToolPolicyFloor, ManageToolPolicySettings, ManageCredentials, ManageToolCatalog]`, with a doc comment: these actions change what an agent may do or whether a tool call defers; a request through the egress sidecar must not perform them (SMA-954 §6.9); role grants are not here because a grant changes who may act.
   - `impl Action { pub fn refused_for_agent_egress(&self) -> bool }` — an exhaustive `match` with no wildcard, so a new variant must be classified to compile.
   - `application::agent_egress`: `pub const AGENT_EGRESS_HEADER: &str = "paigasus-agent-egress";` `pub async fn scope<F: Future>(marked: bool, f: F) -> F::Output;` `pub fn is_marked() -> bool` (false outside a scope).
   - `adapters::auth::is_agent_egress(headers: &http::HeaderMap) -> bool`.
   - `Authorize::with_egress_audit(self, sink: Arc<dyn AuditSink>) -> Self`.
   - The refusal event: `AuthzDecisionEvent { principal_prn: actor.canonical(), action: action.as_wire().to_owned(), resource_prn: resource.canonical(), effect: Effect::Deny, determining_policies: vec!["agent_egress".to_owned()], at: Utc::now() }`.
 
+Note: the final review added `ManageToolCatalog` to the list, so the list now holds eight actions.
+
 Note: `ManageToolPolicies` covers the tool policy sets and `PutAgentPolicySet`. `PutAgentPolicySet` is an RPC, not an `Action`.
 
 - [ ] **Step 1: Write the failing unit tests.**
-  - `action.rs`: `the_agent_egress_list_is_pinned`: `Action::REFUSED_FOR_AGENT_EGRESS` equals the seven variants above in that order; for every `a` in `Action::ALL`, `a.refused_for_agent_egress() == REFUSED_FOR_AGENT_EGRESS.contains(&a)`.
+  - `action.rs`: `the_agent_egress_list_is_pinned`: `Action::REFUSED_FOR_AGENT_EGRESS` equals the eight variants above in that order; for every `a` in `Action::ALL`, `a.refused_for_agent_egress() == REFUSED_FOR_AGENT_EGRESS.contains(&a)`.
   - `agent_egress.rs`: `is_marked_is_false_outside_a_scope`; `is_marked_is_true_inside_a_marked_scope_and_false_inside_an_unmarked_one`; `the_header_name_equals_the_egress_core_name`: `assert_eq!(AGENT_EGRESS_HEADER, paigasus_egress_core::AGENT_EGRESS_HEADER)`.
   - `authorize.rs`: `a_marked_check_refuses_every_listed_action_and_audits_it`: a `FakeAuthorizer` that allows everything at `root_prn()`, a recording `AuditSink` fake; inside `agent_egress::scope(true, ..)` each listed action → `Err(TenancyError::Forbidden)`, and the sink holds one event per action with `determining_policies == ["agent_egress"]`; `ReadToolPolicies` → `Ok`. `an_unmarked_check_is_unchanged`: the same calls in `scope(false, ..)` → `Ok`, and the sink is empty.
 
