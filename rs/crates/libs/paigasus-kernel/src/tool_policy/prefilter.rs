@@ -16,13 +16,14 @@
 //! Two maps cache the result. The pair map takes a (scope, key) to its slice. The slice map takes
 //! a live rule set (the sorted rule ids) to one shared slice. Many pairs have the same live set
 //! (every pair that no grant matches has the empty set), so they share one `Arc<GrantSlice>`. The
-//! bound caps the pair entries; at the bound both maps are cleared.
+//! pair bound caps the pair entries; at the pair bound both maps are cleared.
 //!
-//! The worst case: the number of distinct live sets is at most the number of cached pairs, so it
-//! can approach the bound. That happens when many API keys each have their own key grant, because
-//! each such key gives its own live set. Then the slices hold up to bound x 2 copies of the base
-//! sets (a merged and an optimistic copy for each slice). The sharing helps the common case, where
-//! many pairs have the same live set. It is not a guarantee.
+//! Memory: each slice holds 2 copies of the base sets (a merged and an optimistic copy). Cedar
+//! cannot share one policy between two `PolicySet`s, and a copy holds the source text of each
+//! policy. Many API keys that each have their own key grant give many distinct live sets. So the
+//! slice cap (`GRANT_SLICE_CAP`) limits the distinct slices. When the slice map is full, a pair
+//! with a new live set gets no slice: the decision uses the full sets. That answer is the same,
+//! only slower. The worst case is the slice cap x 2 copies of the base sets for one compiled set.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -37,14 +38,22 @@ use super::compile::ToolPolicies;
 /// and the slice map are both cleared. The slices themselves are shared by their live rule set.
 pub(crate) const GRANT_SLICE_CACHE_BOUND: usize = 4096;
 
+/// The most distinct slices (live rule sets) for one compiled `ToolPolicies`. Each slice holds
+/// 2 copies of the base sets, so this caps the memory at 64 x 2 copies of the base text. One base
+/// copy is at most `max_result_bytes` (3 MiB by default), so the worst case is about 384 MiB, and
+/// for a typical tenant text of tens of KiB it is a few MiB. 64 is far above the live sets of the
+/// common case: a pair that no grant matches, and a key with no own grant, shares the slice of
+/// its team and project. Only keys with their own grant lists add slices. Past the cap, a pair
+/// with a new live set uses the full sets (correct, only slower). The cap does not clear the
+/// cache; the pair bound does.
+pub(crate) const GRANT_SLICE_CAP: usize = 64;
+
 /// The entity type of the sentinel. It is not `Pgs::Gateway::Action`, so the sentinel is in no
 /// `unless` list of `Pgs::Gateway::Action` literals, and it has no parents.
 const SENTINEL_TYPE: &str = "Pgs::Gateway::Prefilter";
 const SENTINEL_ID: &str = "sentinel";
 
-/// The two maps of the cache. Worst case: the distinct live sets can approach the pair bound
-/// (many keys with their own key grants), so the slice map can hold up to bound x 2 copies of the
-/// base sets. The sharing helps the common case only.
+/// The two maps of the cache. The slice map holds at most `GRANT_SLICE_CAP` slices.
 #[derive(Default)]
 struct Cache {
     /// scope → key → slice. Nested, so a lookup borrows the request strings.
@@ -65,6 +74,8 @@ pub(crate) struct GrantIndex {
     rules: PolicySet,
     /// `GRANT_SLICE_CACHE_BOUND`; a smaller value in tests only. It caps the pair entries.
     bound: usize,
+    /// `GRANT_SLICE_CAP`; a smaller value in tests only. It caps the distinct slices.
+    slice_cap: usize,
     cache: RwLock<Cache>,
 }
 
@@ -76,6 +87,7 @@ impl Clone for GrantIndex {
             base_optimistic: self.base_optimistic.clone(),
             rules: self.rules.clone(),
             bound: self.bound,
+            slice_cap: self.slice_cap,
             cache: RwLock::new(Cache::default()),
         }
     }
@@ -87,6 +99,7 @@ impl fmt::Debug for GrantIndex {
         f.debug_struct("GrantIndex")
             .field("rules", &self.rules.policies().count())
             .field("bound", &self.bound)
+            .field("slice_cap", &self.slice_cap)
             .finish_non_exhaustive()
     }
 }
@@ -148,12 +161,15 @@ impl GrantIndex {
             base_optimistic,
             rules,
             bound: GRANT_SLICE_CACHE_BOUND,
+            slice_cap: GRANT_SLICE_CAP,
             cache: RwLock::new(Cache::default()),
         }
     }
 
     /// The slice for (scope, key), from the cache or built now. `None` (use the full sets) when
-    /// a cache lock (read or write) is poisoned or the sentinel request cannot be built.
+    /// a cache lock (read or write) is poisoned, the sentinel request cannot be built, or the
+    /// pair has a new live set and the slice map holds `slice_cap` slices. Such a pair is not
+    /// cached, so its next request runs the live pass again.
     pub(crate) fn slice(&self, scope: &str, key: &str) -> Option<Arc<GrantSlice>> {
         // A hit takes the read lock only and allocates nothing. The guard ends with the statement.
         let hit = self.cache.read().ok()?.pairs.get(scope).and_then(|keys| keys.get(key)).cloned();
@@ -162,7 +178,15 @@ impl GrantIndex {
         }
         // The Cedar pass runs without a lock.
         let live = self.live(scope, key)?;
-        let shared = self.cache.read().ok()?.slices.get(&live).cloned();
+        let shared = {
+            let cache = self.cache.read().ok()?;
+            match cache.slices.get(&live) {
+                Some(s) => Some(Arc::clone(s)),
+                // The slice map is full: make no copy, use the full sets.
+                None if cache.slices.len() >= self.slice_cap => return None,
+                None => None,
+            }
+        };
         let slice = match shared {
             Some(s) => s,
             // A new live set: copy the base sets once for it, without a lock.
@@ -172,6 +196,10 @@ impl GrantIndex {
         let present = cache.pairs.get(scope).is_some_and(|keys| keys.contains_key(key));
         if !present && cache.pair_count >= self.bound {
             *cache = Cache::default();
+        }
+        // Check the cap again under the write lock: another thread can have filled the map.
+        if !cache.slices.contains_key(&live) && cache.slices.len() >= self.slice_cap {
+            return None;
         }
         // Two threads that build the same live set keep the first slice; both are equal.
         let slice = Arc::clone(cache.slices.entry(live).or_insert(slice));
@@ -223,6 +251,11 @@ impl GrantIndex {
     #[cfg(test)]
     pub(crate) fn set_bound(&mut self, bound: usize) {
         self.bound = bound;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_slice_cap(&mut self, cap: usize) {
+        self.slice_cap = cap;
     }
 
     /// The number of cached (scope, key) pairs.
@@ -337,22 +370,24 @@ mod tests {
         assert_eq!(decide_tool(tool, &f, &Findings::new(), p), decide_tool(tool, &f, &Findings::new(), full), "decide_tool: {what}");
     }
 
-    fn fixture() -> &'static (ToolPolicies, ToolPolicies, ToolPolicies) {
-        static FIXTURE: std::sync::OnceLock<(ToolPolicies, ToolPolicies, ToolPolicies)> = std::sync::OnceLock::new();
+    fn fixture() -> &'static (ToolPolicies, ToolPolicies, ToolPolicies, ToolPolicies) {
+        static FIXTURE: std::sync::OnceLock<(ToolPolicies, ToolPolicies, ToolPolicies, ToolPolicies)> = std::sync::OnceLock::new();
         FIXTURE.get_or_init(|| {
             let p = compile(TENANT);
             let full = p.without_prefilter();
             let small = compile(TENANT).with_cache_bound(2);
-            (p, full, small)
+            let capped = compile(TENANT).with_slice_cap(2);
+            (p, full, small, capped)
         })
     }
 
     /// Every draw of the finite pool: scope × key × model × tool × input (2880 draws). The whole
     /// `Verdict` and `ToolVerdict` must equal the answers of the full sets, on the default
-    /// instance and on an instance whose bound of 2 clears the cache all the time.
+    /// instance, on an instance whose bound of 2 clears the cache all the time, and on an
+    /// instance whose slice cap of 2 sends most pairs to the full sets.
     #[test]
     fn prefiltered_decisions_equal_full_decisions() {
-        let (p, full, small) = fixture();
+        let (p, full, small, capped) = fixture();
         for scope in SCOPES {
             for key in KEYS {
                 for model in MODELS {
@@ -360,6 +395,7 @@ mod tests {
                         for i in 0..3 {
                             assert_same(p, full, scope, key, model, tool, i);
                             assert_same(small, full, scope, key, model, tool, i);
+                            assert_same(capped, full, scope, key, model, tool, i);
                         }
                     }
                 }
@@ -502,6 +538,40 @@ mod tests {
             assert_eq!(p.grant_index().expect("an index").distinct_slices(), if n < 2 { n + 1 } else { 1 }, "after {scope}");
         }
         assert_eq!(GRANT_SLICE_CACHE_BOUND, 4096);
+    }
+
+    #[test]
+    fn the_slice_cap_holds_and_past_it_the_full_sets_decide() {
+        const CAP: usize = 3;
+        let p = compile(TENANT).with_slice_cap(CAP);
+        let full = p.without_prefilter();
+        let index = p.grant_index().expect("an index");
+        let uncapped = compile(TENANT);
+        let mut live_sets = std::collections::BTreeSet::new();
+        let mut past_cap = 0;
+        for scope in SCOPES {
+            for key in KEYS {
+                live_sets.insert(slice_ids(&uncapped, scope, key));
+                if matches!(p.sets_for(&RequestInfo::new(scope, "responses", "m1", key)), Sets::Full(_)) {
+                    past_cap += 1;
+                }
+                assert!(index.distinct_slices() <= CAP, "{} > {CAP} after {scope:?} {key:?}", index.distinct_slices());
+                for tool in TOOLS {
+                    for i in 0..3 {
+                        assert_same(&p, &full, scope, key, "m2", tool, i);
+                    }
+                }
+            }
+        }
+        // The pool has more live sets than the cap, so the cap was reached and some pairs used
+        // the full sets.
+        assert!(live_sets.len() > CAP, "{} live sets", live_sets.len());
+        assert_eq!(index.distinct_slices(), CAP);
+        assert!(past_cap > 0);
+        // A pair past the cap is not cached; the first pair still gets its cached slice.
+        assert!(p.cached_slices() < SCOPES.len() * KEYS.len());
+        assert!(matches!(p.sets_for(&RequestInfo::new(SCOPES[0], "responses", "m1", KEYS[0])), Sets::Slice(_)));
+        assert_eq!(GRANT_SLICE_CAP, 64);
     }
 
     #[test]

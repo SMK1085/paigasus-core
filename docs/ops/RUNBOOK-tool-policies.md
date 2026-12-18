@@ -1906,9 +1906,11 @@ and key.
 - The cache holds at most 4096 pairs of scope and key for each compiled set. At the bound, the
   kernel clears the cache.
 - Operator note on memory. The kernel shares a slice between pairs that have the same live rules.
-  When many different key grant lists exist, the number of slices can reach the bound. The
-  worst case is the bound times 2 copies of the base policy set. Watch the gateway memory if
-  your organizations have thousands of keys with different grants.
+  Each slice holds 2 copies of the base policy set. The kernel keeps at most 64 distinct slices
+  for each compiled set. So the worst case is 64 times 2 copies of the base policy set (about
+  384 MiB at the 3 MiB `max_result_bytes` default). When the 64 slices exist, a pair with new live
+  rules uses the full sets. The decision is the same, only slower. Many keys that each have their
+  own grant list can cause this.
 
 ### Measured limits
 

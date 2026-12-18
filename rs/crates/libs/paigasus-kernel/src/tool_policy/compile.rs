@@ -341,6 +341,15 @@ impl ToolPolicies {
         self
     }
 
+    /// The same compiled set with another slice cap.
+    #[cfg(test)]
+    pub(crate) fn with_slice_cap(mut self, cap: usize) -> ToolPolicies {
+        if let Some(g) = self.grants.as_mut() {
+            g.set_slice_cap(cap);
+        }
+        self
+    }
+
     /// The number of cached slices.
     #[cfg(test)]
     pub(crate) fn cached_slices(&self) -> usize {
