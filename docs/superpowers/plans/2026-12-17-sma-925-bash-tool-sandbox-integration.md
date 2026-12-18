@@ -1325,8 +1325,7 @@ passed. This includes `:deny`, `:osv`, `:machete`, `:affected-smoke`, `:ruff-ci`
 - Two spec mappings: the HTTPS server stays in the sidecar's `tests/support/` and the agent host
   test shares it with `#[path]`. The seccomp header facts live in `ops/seccomp/README.md` and in
   the per-entry `comment` fields, because JSON has no comments.
-- The commit trailer names Claude Opus 5.5 for most commits (ruling R15). The fix commit
-  `979d2c3c` names Claude Sonnet 5.5, as the harness gave it.
+- The commit trailer names Claude Opus 5.5 on every commit (ruling R15).
 
 ### Follow-ups and PR checks
 
