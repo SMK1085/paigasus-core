@@ -15,7 +15,7 @@ use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::uow::recover_txn;
 use paigasus_iam::adapters::persistence::{Migrator, PgServiceAccountRepository, PgToolGrants, PgToolPolicies, SeaOrmUnitOfWork};
 use paigasus_iam_core::tool_grant::{GrantKey, GrantLevel, GrantOrigin, StoredGrant, SubjectKind, SubjectRef, ToolGrantRepository, ToolGrantSetVersion, ToolGrantState};
-use paigasus_iam_core::tool_policy::{ToolPolicyRepository, ToolPolicySetKey, ToolPolicyVersion, VersionOrigin, VersionStatus};
+use paigasus_iam_core::tool_policy::{HeldStatus, HeldVersion, ToolPolicyRepository, ToolPolicySetKey, ToolPolicyVersion, VersionOrigin, VersionStatus, failed_report};
 use paigasus_iam_core::{ApiKeyId, ConflictKind, IdGenerator, ProjectId, RepositoryError, ServiceAccountRepository, TeamId, TenancyNodeRef, UnitOfWork};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
@@ -625,12 +625,75 @@ async fn resolve_subject_follows_the_table() {
     assert!(repo.resolve_subject(&SubjectRef::Key(key_project)).await.unwrap().unwrap().archived);
     assert!(!repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
 
+    // A project archived by its own status, in an active team, is archived.
+    raw(&db, format!("UPDATE \"team\" SET status = 'active' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
+    assert!(!repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
+    raw(&db, format!("UPDATE \"project\" SET status = 'archived' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
+    assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
+    assert!(!repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
+    raw(&db, format!("UPDATE \"project\" SET status = 'active' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
+    // An archived organization archives its team, its project and its keys.
+    raw(&db, format!("UPDATE \"organization\" SET status = 'archived' WHERE id = '{org}'")).await.unwrap();
+    assert!(repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
+    assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
+    assert!(repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
+    assert!(repo.resolve_subject(&SubjectRef::Key(key_team)).await.unwrap().unwrap().archived);
+
+    // A forged project PRN (another org in the slot) gives None.
+    let forged_project = ProjectId::from_parts(fresh(), project.resource_uuid());
+    assert_eq!(repo.resolve_subject(&SubjectRef::Node(forged_project.prn().clone())).await.unwrap(), None);
     // A forged node PRN (another org in the slot), an unknown node and an unknown key give None.
     let forged = TeamId::from_parts(fresh(), team.resource_uuid());
     assert_eq!(repo.resolve_subject(&SubjectRef::Node(forged.prn().clone())).await.unwrap(), None);
     let missing = TeamId::from_parts(org, fresh());
     assert_eq!(repo.resolve_subject(&SubjectRef::Node(missing.prn().clone())).await.unwrap(), None);
     assert_eq!(repo.resolve_subject(&SubjectRef::Key(KernelIdGenerator.new_api_key_id())).await.unwrap(), None);
+}
+
+fn live_version_row(key: ToolPolicySetKey, version: u64) -> ToolPolicyVersion {
+    ToolPolicyVersion {
+        key,
+        version,
+        source: "// v".to_owned(),
+        compiled: vec![1],
+        compiler_generation: 1,
+        schema_revision: 1,
+        catalog_revision: Some(0),
+        status: VersionStatus::Live,
+        origin: VersionOrigin::Save,
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    }
+}
+
+fn held_version_row(key: ToolPolicySetKey, version: u64) -> HeldVersion {
+    HeldVersion {
+        key,
+        version,
+        base_version: 1,
+        source: "// h".to_owned(),
+        compiled: None,
+        compiler_generation: 1,
+        schema_revision: 1,
+        catalog_revision: Some(0),
+        status: HeldStatus::Held,
+        report: failed_report(vec![]),
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    }
+}
+
+async fn set_tenant_counters(db: &DatabaseConnection, org: Uuid, n: u64) {
+    raw(db, format!("UPDATE tool_policy_state SET live_version = {n}, last_version = {n} WHERE set_key = 'tenant:{org}'"))
+        .await
+        .unwrap();
+}
+
+fn assert_limit_refusal(err: RepositoryError) {
+    match err {
+        RepositoryError::Backend(inner) => assert!(inner.to_string().contains("a tenant version reached the limit of 2^32"), "unexpected message: {inner}"),
+        other => panic!("expected a Backend refusal, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -645,30 +708,48 @@ async fn a_tenant_version_at_the_limit_is_refused() {
     let tx = uow.begin().await.unwrap();
     repo.lock_state_in(&*tx, &key).await.unwrap();
     tx.commit().await.unwrap();
-    raw(
-        &db,
-        format!("UPDATE tool_policy_state SET live_version = 4294967295, last_version = 4294967295 WHERE set_key = 'tenant:{org}'"),
-    )
-    .await
-    .unwrap();
-    let v = ToolPolicyVersion {
-        key,
-        version: 4_294_967_296,
-        source: "// v".to_owned(),
-        compiled: vec![1],
-        compiler_generation: 1,
-        schema_revision: 1,
-        catalog_revision: Some(0),
-        status: VersionStatus::Live,
-        origin: VersionOrigin::Save,
-        created_by: "t".to_owned(),
-        created_at: Utc::now(),
-    };
+
+    // Positive control: 2^32 - 1 follows 2^32 - 2 and is accepted.
+    set_tenant_counters(&db, org, 4_294_967_294).await;
     let tx = uow.begin().await.unwrap();
     repo.lock_state_in(&*tx, &key).await.unwrap();
-    assert!(repo.insert_live_version_in(&*tx, &v).await.is_err(), "a tenant version at 2^32 must be refused");
+    repo.insert_live_version_in(&*tx, &live_version_row(key, 4_294_967_295)).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(repo.state(&key).await.unwrap().live_version, 4_294_967_295);
+
+    // 2^32 follows 2^32 - 1 and is refused, and the state does not move.
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    assert_limit_refusal(repo.insert_live_version_in(&*tx, &live_version_row(key, 4_294_967_296)).await.expect_err("2^32 must be refused"));
     drop(tx);
     assert_eq!(repo.state(&key).await.unwrap().live_version, 4_294_967_295);
+}
+
+#[tokio::test]
+async fn a_held_tenant_version_at_the_limit_is_refused() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let key = ToolPolicySetKey::Tenant(org);
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    tx.commit().await.unwrap();
+
+    set_tenant_counters(&db, org, 4_294_967_294).await;
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    repo.insert_held_in(&*tx, &held_version_row(key, 4_294_967_295)).await.unwrap();
+    tx.commit().await.unwrap();
+
+    set_tenant_counters(&db, org, 4_294_967_295).await;
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    assert_limit_refusal(repo.insert_held_in(&*tx, &held_version_row(key, 4_294_967_296)).await.expect_err("2^32 must be refused"));
+    drop(tx);
+    assert_eq!(repo.state(&key).await.unwrap().last_version, 4_294_967_295);
 }
 
 fn fresh() -> Uuid {
