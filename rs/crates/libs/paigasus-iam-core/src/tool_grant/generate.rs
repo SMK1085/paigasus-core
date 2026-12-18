@@ -34,10 +34,30 @@ pub fn cedar_string(s: &str) -> String {
     out
 }
 
-/// "grant/keys/" + the first 16 hex chars of blake3 over the emitted names joined by "\n".
+/// "grant/keys/" + the first 16 hex chars of blake3 over the emitted names. Each name is
+/// hashed as its length (8 bytes, big endian) and its bytes, so two different lists never give
+/// the same input. The 16 hex chars can still collide, so the generator makes ids unique with
+/// [`unique_ids`].
 pub fn key_group_id(emitted: &[String]) -> String {
-    let hash = blake3::hash(emitted.join("\n").as_bytes());
-    format!("{GRANT_ID_PREFIX}keys/{}", &hash.to_hex()[..16])
+    let mut hasher = blake3::Hasher::new();
+    for name in emitted {
+        hasher.update(&(name.len() as u64).to_be_bytes());
+        hasher.update(name.as_bytes());
+    }
+    format!("{GRANT_ID_PREFIX}keys/{}", &hasher.finalize().to_hex()[..16])
+}
+
+/// Makes a list of ids unique: the second and later copies of an id get `-2`, `-3`, ... in list
+/// order.
+fn unique_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    ids.into_iter()
+        .map(|id| {
+            let n = seen.entry(id.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 { id } else { format!("{id}-{n}") }
+        })
+        .collect()
 }
 
 /// Stored names that are still in the catalog, sorted.
@@ -84,17 +104,19 @@ pub fn generate_grant_rules(model: &GrantModel, catalog: &BTreeSet<String>) -> S
         lines.push(rule(&id, &when, &emitted(&project.names, catalog)));
     }
 
-    let mut groups: BTreeMap<String, (Vec<String>, BTreeSet<String>)> = BTreeMap::new();
+    let mut groups: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
     for key in model.keys.iter().filter(|k| !k.revoked) {
-        let names = emitted(&key.names, catalog);
-        let entry = groups.entry(key_group_id(&names)).or_insert_with(|| (names, BTreeSet::new()));
-        entry.1.insert(key.key_id.clone());
+        groups.entry(emitted(&key.names, catalog)).or_default().insert(key.key_id.clone());
     }
-    for (id, (names, key_ids)) in groups {
+    let ids = unique_ids(groups.keys().map(|names| key_group_id(names)).collect());
+    let mut key_rules: Vec<(String, String)> = Vec::new();
+    for (id, (names, key_ids)) in ids.into_iter().zip(groups) {
         let key_ids: Vec<String> = key_ids.into_iter().collect();
         let when = format!("[{}].contains(context.request.key)", literal_list(&key_ids));
-        lines.push(rule(&id, &when, &names));
+        key_rules.push((id.clone(), rule(&id, &when, &names)));
     }
+    key_rules.sort();
+    lines.extend(key_rules.into_iter().map(|(_, line)| line));
 
     let mut out = lines.join("\n");
     if !out.is_empty() {
@@ -108,10 +130,9 @@ pub fn reserved_grant_ids(cedar: &str) -> Vec<String> {
     let Ok(set) = PolicySet::from_str(cedar) else {
         return Vec::new();
     };
-    set.policies()
-        .filter_map(|p| p.annotation("id").map(str::to_owned))
-        .filter(|id| id.starts_with(GRANT_ID_PREFIX))
-        .collect()
+    let policies = set.policies().map(|p| p.annotation("id").map(str::to_owned));
+    let templates = set.templates().map(|t| t.annotation("id").map(str::to_owned));
+    policies.chain(templates).flatten().filter(|id| id.starts_with(GRANT_ID_PREFIX)).collect()
 }
 
 #[cfg(test)]
@@ -273,5 +294,24 @@ mod tests {
         let text = "@id(\"grant/x\") forbid (principal, action, resource);\n@id(\"grants\") forbid (principal, action, resource);\n";
         assert_eq!(reserved_grant_ids(text), vec!["grant/x".to_owned()]);
         assert!(reserved_grant_ids("not cedar {").is_empty());
+    }
+
+    #[test]
+    fn reserved_grant_ids_scans_templates() {
+        let text = "@id(\"grant/t\") forbid (principal == ?principal, action, resource);\n";
+        assert_eq!(reserved_grant_ids(text), vec!["grant/t".to_owned()]);
+    }
+
+    #[test]
+    fn the_group_id_hash_input_cannot_merge_two_splits() {
+        let joined = key_group_id(&["a\nb".to_owned()]);
+        let split = key_group_id(&["a".to_owned(), "b".to_owned()]);
+        assert_ne!(joined, split);
+    }
+
+    #[test]
+    fn equal_ids_get_a_numbered_suffix() {
+        let ids = unique_ids(vec!["x".into(), "y".into(), "x".into(), "x".into()]);
+        assert_eq!(ids, vec!["x", "y", "x-2", "x-3"]);
     }
 }
