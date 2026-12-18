@@ -531,6 +531,10 @@ The render fails when one of these three values is missing. Each message names t
 - `agentHost.enabled`.
 - `agentHost.grpcPort`.
 
+The zone has a fourth condition that the render does not check. The agent host cannot use the
+plain-text gRPC listener of the chart's own IAM backend. It needs an IAM gRPC address with TLS. See
+`docs/ops/RUNBOOK-chart.md` § 12 ([RUNBOOK-chart.md](../../docs/ops/RUNBOOK-chart.md)).
+
 Add two URIs to the OIDC client of the console before you turn the zone on:
 
 - Redirect URI: `https://<ingress.host>/agents/auth/callback`

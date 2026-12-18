@@ -27,7 +27,7 @@
 ## Review Focus
 
 1. A signed-in user with no `ReadAgents` (an inbox owner) opens the organization page: expect the 403 page with the shell, not an error page. Test in Task 5.
-2. An agent PRN of another organization is put under this organization's URL: expect not-found, with no text of that agent. Test in Task 6.
+2. An agent PRN of another organization is put under this organization's URL: expect not-found for a caller who can read both organizations, with no text of that agent. The real host answers `PermissionDenied` for a caller without rights in the other organization, so that user sees the 403 page. Test in Task 6.
 3. An older agent host reports no `agents.registry`, or is down: expect "Agents are not available", and no `ListAgents` call for the first case. Test in Task 5.
 4. A stale or edited `pageToken` in the URL: expect an error state with a link to the first page. Test in Task 5.
 5. Instructions with HTML, very long lines or many lines: expect literal text that wraps, with line breaks kept. Test in Task 6.
