@@ -299,10 +299,12 @@ enum ErrorReason {
   // "tool-grant-exceeds-parent" — rejection: a name that a tool grant save adds is not allowed by
   // the grants above the subject.
   ERROR_REASON_TOOL_GRANT_EXCEEDS_PARENT = 72;
-  // "tool-grant-subject-invalid" — rejection: the subject does not exist, is in another
-  // organization, or is a revoked API key.
+  // "tool-grant-subject-invalid" — rejection: the subject does not exist (also a node PRN whose
+  // organization segment is not the organization of the node), or is a revoked API key. A subject
+  // in another organization gets PermissionDenied, not this reason.
   ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID = 73;
-  // "tool-grant-subject-archived" — rejection: the subject, or the scope node of the key, is archived.
+  // "tool-grant-subject-archived" — rejection: the subject (a team or a project) is archived. A key
+  // whose scope node is archived gets PermissionDenied: the check at the parent denies the write.
   ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED = 74;
   // "tool-grant-set-too-large" — the generated tool grant rules exceed tool_policies.max_grant_bytes,
   // or a grant names more tools than tool_policies.max_tools. A rejection on a grant save; gRPC

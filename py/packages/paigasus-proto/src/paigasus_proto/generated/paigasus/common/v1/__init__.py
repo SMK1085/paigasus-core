@@ -672,13 +672,15 @@ class ErrorReason(betterproto2.Enum):
 
     TOOL_GRANT_SUBJECT_INVALID = 73
     """
-    "tool-grant-subject-invalid" — rejection: the subject does not exist, is in another
-    organization, or is a revoked API key.
+    "tool-grant-subject-invalid" — rejection: the subject does not exist (also a node PRN whose
+    organization segment is not the organization of the node), or is a revoked API key. A subject
+    in another organization gets PermissionDenied, not this reason.
     """
 
     TOOL_GRANT_SUBJECT_ARCHIVED = 74
     """
-    "tool-grant-subject-archived" — rejection: the subject, or the scope node of the key, is archived.
+    "tool-grant-subject-archived" — rejection: the subject (a team or a project) is archived. A key
+    whose scope node is archived gets PermissionDenied: the check at the parent denies the write.
     """
 
     TOOL_GRANT_SET_TOO_LARGE = 75
