@@ -107,6 +107,12 @@ class Capability(betterproto2.Enum):
     "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
     """
 
+    AGENTS_REGISTRY = 9
+    """
+    "agents.registry" — the agent host serves AgentService over gRPC: agent definitions and their
+    inboxes can be read and changed. Absent when the host has no gRPC listener.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -119,6 +125,7 @@ class Capability(betterproto2.Enum):
             6: "CAPABILITY_IAM_AUTHN_GRANTS",
             7: "CAPABILITY_IAM_TOOL_POLICIES",
             8: "CAPABILITY_GATEWAY_DECISION_TRACE",
+            9: "CAPABILITY_AGENTS_REGISTRY",
         }
 
     @classmethod
@@ -133,6 +140,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_AUTHN_GRANTS": 6,
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
             "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
+            "CAPABILITY_AGENTS_REGISTRY": 9,
         }
 
 

@@ -24,7 +24,7 @@ describe('capability vocabulary', () => {
   });
 
   it('derives service slugs as the first dot-segment of every key', () => {
-    expect([...SERVICE_SLUGS].sort()).toEqual(['gateway', 'iam']);
+    expect([...SERVICE_SLUGS].sort()).toEqual(['agents', 'gateway', 'iam']);
   });
 
   it('every capability key starts with one of the service slugs', () => {
@@ -43,7 +43,17 @@ describe('capability vocabulary', () => {
     // reason the type is not `string`. Hand-declaring it re-opens a drift risk, and THIS
     // assertion is what closes it: the union's members are listed once here and compared to the
     // registry-derived runtime list, so a new capability in the proto reds this test.
-    const declared: CapabilityKey[] = ['iam.authz.cedar', 'iam.apikeys', 'iam.audit', 'gateway.chat.stream', 'iam.deadletters', 'iam.authn.grants', 'iam.tool.policies', 'gateway.decision.trace'];
+    const declared: CapabilityKey[] = [
+      'iam.authz.cedar',
+      'iam.apikeys',
+      'iam.audit',
+      'gateway.chat.stream',
+      'iam.deadletters',
+      'iam.authn.grants',
+      'iam.tool.policies',
+      'gateway.decision.trace',
+      'agents.registry',
+    ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());
   });
 });
