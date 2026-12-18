@@ -347,7 +347,9 @@ New RPCs on `ToolPolicyService`:
 - `GetToolGrant(subject)` → the stored names (each with a state: effective, blocked above with the
   level, or not in the catalog), the revision, `set_by`, `set_at_level`, and the **parent's
   effective names**, each with a flag "new, not selected". It does not return the whole catalog,
-  so `ReadToolCatalog` is not needed and the catalog does not leak past it.
+  so `ReadToolCatalog` is not needed. For a team subject the parent is the org. The answer then
+  holds the catalog names that the tenant set allows. The members of the team can already call
+  these tools. The reader sees no tool that the team cannot use.
 - `PutToolGrant(subject, names, expected_revision)` → `WriteResult` with the rejection codes of
   §5.3.
 - `DeleteToolGrant(subject, expected_revision)` → the subject inherits again.
@@ -444,7 +446,8 @@ when a tool is replaced.
 - A key grant is checked at the key's scope PRN.
 - Grants are not served without a live tenant set.
 - `GetToolGrant` returns the parent's effective names, not the catalog; `ReadToolCatalog` does
-  not change.
+  not change. For a team subject these are the catalog names that the tenant set allows. The team
+  can already use them.
 - The served-version encoding `(tenant << 32) | grants`.
 - A non-grant trigger over the size budget fails instead of keeping the old grants version.
 - Revoke does not regenerate.

@@ -28,6 +28,7 @@
 - Event: `iam.policy.tool_set.published` with `version` = the new served version. No new NATS subject.
 - Audit actions: `PutToolGrant`, `DeleteToolGrant`.
 - Docker-backed IAM suites need `PAIGASUS_REQUIRE_DOCKER=1` when run with a filter.
+- `repo:error-code-single-site` scans every `src/**/*.rs` file. In `src/**`, outside the error-registry MANIFEST files, compare with `RejectionReason::X` or `.code()`. Never write a code string such as `"tool-grant-exceeds-parent"` there. Literals are allowed only under `tests/`. Tasks 13 to 20 run `python3 ci/error-registry/check.py --single-site` in Step 4.
 
 ## Review Focus
 
@@ -75,7 +76,6 @@
 - `src/adapters/tool_policy_wire.rs` — `served_compiled`.
 - `src/adapters/grpc/tool_policies.rs` — the three RPCs; `served_compiled` in `GetCompiledToolPolicies`.
 - `src/adapters/http/tool_policies.rs` — `served_compiled` in the compiled route.
-- `src/adapters/grpc/convert.rs`, `src/adapters/http/error.rs` — map the new `TenancyError` (wherever `McpServerLimitExceeded` is mapped).
 - `src/config.rs`, `iam.toml.example` — `tool_policies.max_grant_bytes` and its start-up check.
 - `src/main.rs` — the boot sweep.
 - `tests/tool_grants_pg.rs` — repository, migration, sweep, lock order (Docker).
@@ -113,7 +113,7 @@
 
 ## Task 2: Contracts — RPCs, messages and reason codes
 
-**Files:** Modify `contracts/proto/paigasus/iam/v1/iam.proto` (service block at lines 1549-1574; the comment of `GetCompiledToolPoliciesResponse` at lines 1414-1417; new messages after `GetCompiledAgentPoliciesResponse`, end of file). Modify `contracts/proto/paigasus/common/v1/error.proto` (after line 296). Modify `rs/crates/libs/paigasus-proto/src/error.rs` (IAM list near line 237; count at line 318; a new resolve test after line 496). Modify `ts/packages/paigasus-sdk/src/errors/presentation.ts` (five rows after `ErrorReason.LAST_ADMIN`; the table is total over `ErrorReason`). Add stubs: `rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs` (in `impl ToolPolicyService for ToolPolicyGrpc`), `rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs` (in `impl ToolPolicyService for Fake`), `rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs`.
+**Files:** Modify `contracts/proto/paigasus/iam/v1/iam.proto` (service block at lines 1549-1574; the comment of `GetCompiledToolPoliciesResponse` at lines 1414-1417; new messages after `GetCompiledAgentPoliciesResponse`, end of file). Modify `contracts/proto/paigasus/common/v1/error.proto` (after line 296). Modify `rs/crates/libs/paigasus-proto/src/error.rs` (IAM list near line 237; count at line 318; a new resolve test after line 496). Modify `ts/packages/paigasus-sdk/src/errors/presentation.ts` (five rows after `ErrorReason.LAST_ADMIN`; the table is total over `ErrorReason`). Modify the two TS count pins `ts/packages/paigasus-sdk/tests/presentation.test.ts` (line 13) and `ts/packages/paigasus-proto/src/error.test.ts` (line 61). Add stubs: `rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs` (in `impl ToolPolicyService for ToolPolicyGrpc`), `rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs` (in `impl ToolPolicyService for Fake`), `rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs`.
 
 **Interfaces:**
 - Produces (proto, verbatim — PR 2 depends on it):
@@ -294,9 +294,9 @@ fn the_tool_grant_reasons_resolve_both_ways() {
 
   The rows can only compile after Step 3 regenerates the TS enum. Add them in Step 3.
 - [ ] **Step 2: Run.** `cd rs && cargo nextest run -p paigasus-proto error`. Expected: compile error (no `ErrorReason::ToolGrantUnknownTool`).
-- [ ] **Step 3: Edit the protos** as above. `cd contracts && buf format -w`. Then `moon run contracts:fmt contracts:lint contracts:generate`. Add the five rows of Step 1b. Add the three stub methods (each `Err(Status::unimplemented("not part of this test"))` in the two fakes; `Err(Status::unimplemented("SMA-917: Task 19"))` in `ToolPolicyGrpc`).
-- [ ] **Step 4: Run.** `cd rs && cargo nextest run -p paigasus-proto error && cargo build --workspace --all-targets`. Expected: pass. `moon run paigasus-sdk-ts:typecheck`. Expected: pass (it fails without the Step 1b rows). `cd contracts && buf breaking --against "$(git rev-parse --git-common-dir)#branch=main,subdir=contracts"`. Expected: no output, exit 0 (additions only). `python3 ci/error-registry/check.py --self-test && python3 ci/error-registry/check.py --single-site`. Expected: pass.
-- [ ] **Step 5: Commit.** `git add contracts/proto rs/crates/libs/paigasus-proto ts/packages/paigasus-proto/src/generated py/packages/paigasus-proto/src/paigasus_proto/generated rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs ts/packages/paigasus-sdk/src/errors/presentation.ts` — `feat(contracts): add the tool grant RPCs and reason codes (SMA-917)`.
+- [ ] **Step 3: Edit the protos** as above. `cd contracts && buf format -w`. Then `moon run contracts:fmt contracts:lint contracts:generate`. Add the five rows of Step 1b. In `ts/packages/paigasus-sdk/tests/presentation.test.ts:13` and `ts/packages/paigasus-proto/src/error.test.ts:61` change `toHaveLength(130)` to `toHaveLength(135)`. Add the three stub methods (each `Err(Status::unimplemented("not part of this test"))` in the two fakes; `Err(Status::unimplemented("SMA-917: Task 19"))` in `ToolPolicyGrpc`).
+- [ ] **Step 4: Run.** `cd rs && cargo nextest run -p paigasus-proto error && cargo build --workspace --all-targets`. Expected: pass. `moon run paigasus-sdk-ts:typecheck`. Expected: pass (it fails without the Step 1b rows). `moon run paigasus-sdk-ts:test paigasus-proto-ts:test`. Expected: pass (both fail without the two `135` pins). `cd contracts && buf breaking --against "$(git rev-parse --git-common-dir)#branch=main,subdir=contracts"`. Expected: no output, exit 0 (additions only). `python3 ci/error-registry/check.py --self-test && python3 ci/error-registry/check.py --single-site`. Expected: pass.
+- [ ] **Step 5: Commit.** `git add contracts/proto rs/crates/libs/paigasus-proto ts/packages/paigasus-proto/src/generated py/packages/paigasus-proto/src/paigasus_proto/generated rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs rs/crates/services/paigasus-gateway/tests/tool_policy_iam_source.rs rs/crates/services/paigasus-agent-host/tests/support/fake_iam.rs ts/packages/paigasus-sdk/src/errors/presentation.ts ts/packages/paigasus-sdk/tests/presentation.test.ts ts/packages/paigasus-proto/src/error.test.ts` — `feat(contracts): add the tool grant RPCs and reason codes (SMA-917)`.
 
 ## Task 3: iam-core model, served version and ports
 
@@ -310,17 +310,19 @@ fn the_tool_grant_reasons_resolve_both_ways() {
 pub const VERSION_PART_LIMIT: u64 = 1 << 32;
 pub enum SubjectKind { Team, Project, Key }            // as_str: "team" | "project" | "key"; parse(&str) -> Option<Self>
 pub enum GrantLevel { Org, Team, Project }             // as_str: "org" | "team" | "project"; parse
-pub enum GrantOrigin { GrantChange, CatalogChange, TenancyChange, Regenerate } // as_str: "grant_change" | "catalog_change" | "tenancy_change" | "regenerate"
+pub enum GrantOrigin { GrantChange, CatalogChange, TenancyChange, Regenerate } // as_str: "grant_change" | "catalog_change" | "tenancy_change" | "regenerate"; parse(&str) -> Option<Self>
 pub struct GrantKey { pub org: Uuid, pub kind: SubjectKind, pub id: Uuid }
+/// catalog_revision = the tenant catalog revision (`tool_policy_state.catalog_revision`) read at the save.
 pub struct StoredGrant { pub key: GrantKey, pub names: BTreeSet<String>, pub revision: u64, pub set_by: String, pub set_at_level: GrantLevel, pub catalog_revision: u64, pub updated_at: DateTime<Utc> }
-pub struct ToolGrantState { pub live_version: u64, pub next_revision: u64, pub generator_revision: u32, pub catalog_revision: u64 }
+pub struct ToolGrantState { pub live_version: u64, pub next_revision: u64, pub generator_revision: u32 } // no catalog revision: the catalog counter is the tenant one
 pub struct ToolGrantSetVersion { pub org: Uuid, pub version: u64, pub cedar: String, pub origin: GrantOrigin, pub created_by: String, pub created_at: DateTime<Utc> }
 pub enum SubjectRef { Node(Prn), Key(ApiKeyId) }
 pub struct ResolvedSubject {
     pub key: GrantKey,
     pub own_prn: Prn,          // ReadToolGrants is checked here (the scope PRN for a key)
     pub parent_prn: Prn,       // ManageToolGrants is checked here (§5.4 table)
-    pub set_at_level: GrantLevel,
+    pub org_prn: Prn,          // the org of the subject; the top of the level probe (Task 16)
+    pub team_prn: Option<Prn>, // the team of a project, or of a key scoped to a team or a project; None for a team or an org-scoped key
     pub ancestors: Vec<GrantKey>, // nearest first: key→[project, team]; project→[team]; team→[]
     pub archived: bool,        // own or scope node effectively archived
     pub revoked: bool,         // keys only
@@ -346,12 +348,13 @@ pub trait ToolGrantRepository: Send + Sync {
     async fn put_grant_in(&self, tx: &dyn Transaction, grant: &StoredGrant) -> Result<(), RepositoryError>; // replaces the row and its entries
     async fn delete_grant_in(&self, tx: &dyn Transaction, key: &GrantKey) -> Result<bool, RepositoryError>;
     async fn model_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<GrantModel, RepositoryError>;
-    async fn catalog_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<Vec<ToolEntry>, RepositoryError>;
+    /// The catalog and the tenant catalog revision, read with a plain SELECT of `tool_policy_state.catalog_revision` (no row lock, so the lock order does not change).
+    async fn catalog_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<(Vec<ToolEntry>, u64), RepositoryError>;
     async fn tenant_live_version_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<u64, RepositoryError>;
     async fn live(&self, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError>;
     async fn version(&self, org: Uuid, version: u64) -> Result<Option<ToolGrantSetVersion>, RepositoryError>;
     async fn insert_live_version_in(&self, tx: &dyn Transaction, v: &ToolGrantSetVersion) -> Result<(), RepositoryError>; // CAS v.version == live_version + 1 and < VERSION_PART_LIMIT, else Conflict(ConflictKind::ToolPolicyVersion)
-    async fn set_generation_in(&self, tx: &dyn Transaction, org: Uuid, generator_revision: u32, catalog_revision: u64) -> Result<(), RepositoryError>;
+    async fn set_generation_in(&self, tx: &dyn Transaction, org: Uuid, generator_revision: u32) -> Result<(), RepositoryError>;
     async fn orgs_with_generator_other_than(&self, generator_revision: u32) -> Result<Vec<Uuid>, RepositoryError>;
     async fn resolve_subject(&self, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError>;
     async fn record_first_seen_in(&self, tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError>; // ON CONFLICT DO NOTHING
@@ -379,7 +382,7 @@ pub enum GrantHookError {
   - `served_version_packs_the_tenant_part_high`: `served_version(5, 2) == Some((5 << 32) | 2)`; `split_served((5 << 32) | 2) == (5, 2)`; `served_version(0, 7) == Some(7)`.
   - `served_version_refuses_a_part_at_the_limit`: `served_version(VERSION_PART_LIMIT, 1) == None`; `served_version(1, VERSION_PART_LIMIT) == None`; `served_version(VERSION_PART_LIMIT - 1, VERSION_PART_LIMIT - 1) == Some(u64::MAX)`.
   - `served_version_grows_when_either_part_grows`: for `(t, g)` in `[(1,0),(1,1),(2,0),(2,5)]` the served values are strictly increasing.
-  - `the_wire_strings_round_trip`: `parse(as_str())` for every variant of `SubjectKind`, `GrantLevel`; `GrantOrigin::Regenerate.as_str() == "regenerate"`.
+  - `the_wire_strings_round_trip`: `parse(as_str())` for every variant of `SubjectKind`, `GrantLevel` and all four `GrantOrigin` variants (`GrantOrigin::parse` is new, Task 11 reads the origin text back with it); `GrantOrigin::Regenerate.as_str() == "regenerate"`; `GrantOrigin::parse("x") == None`.
 - [ ] **Step 2: Run.** `cd rs && cargo nextest run -p paigasus-iam-core tool_grant`. Expected: compile error.
 - [ ] **Step 3: Implement** the types and the two functions in `mod.rs`, the traits in `ports.rs`.
 - [ ] **Step 4: Run** the same command. Expected: pass.
@@ -429,7 +432,7 @@ pub fn validate_grant(new: &BTreeSet<String>, stored: Option<&BTreeSet<String>>,
 
 ## Task 6: The generator
 
-**Files:** Create `rs/crates/libs/paigasus-iam-core/src/tool_grant/generate.rs`; re-export.
+**Files:** Create `rs/crates/libs/paigasus-iam-core/src/tool_grant/generate.rs`; re-export. Modify `rs/crates/libs/paigasus-iam-core/tests/tool_grant_probe.rs` (one new test).
 
 **Interfaces:**
 - Consumes: `GrantModel` (Task 3); the forms verified in Task 1.
@@ -459,11 +462,11 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
   - `the_output_is_deterministic` (shuffle input vectors → equal text).
   - `cedar_string_escapes_quote_backslash_and_unicode`: `cedar_string("a\"b\\c\u{e9}\n")` contains `\"`, `\\`, no raw `\n`; then `format!("@id(\"x\") forbid (principal, action, resource) when {{ context.request.scope == {} }};", cedar_string(..))` parses with `cedar_policy::PolicySet::from_str`, and the parsed literal equals the input.
   - `reserved_grant_ids_finds_the_prefix_only`: text with `@id("grant/x")` and `@id("grants")` → `["grant/x"]`.
-  - `generated_rules_pass_strict_validation_and_kernel_compile`: run a model with a team, a project and a key group through the Task 1 `probe` checks (copy the helper into the test module).
+  - `generated_rules_pass_strict_validation_and_kernel_compile`: write it in `tests/tool_grant_probe.rs`, not in `generate.rs`. It builds a model with a team, a project and a key group, calls `generate_grant_rules`, and runs the output through the existing Task 1 `probe` helper. Do not copy the helper.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam-core tool_grant::generate`. Expected: compile error.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** Expected: pass.
-- [ ] **Step 5: Commit.** `git add rs/crates/libs/paigasus-iam-core/src/tool_grant` — `feat(rs): generate Cedar forbid rules from tool grants (SMA-917)`.
+- [ ] **Step 4: Run** the same command and `cd rs && cargo nextest run -p paigasus-iam-core --test tool_grant_probe`. Expected: pass.
+- [ ] **Step 5: Commit.** `git add rs/crates/libs/paigasus-iam-core/src/tool_grant rs/crates/libs/paigasus-iam-core/tests/tool_grant_probe.rs` — `feat(rs): generate Cedar forbid rules from tool grants (SMA-917)`.
 
 ## Task 7: Kernel-level decision tests
 
@@ -476,7 +479,7 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
   - `a_project_scoped_key_is_bound_by_its_team_grant`: team grant `{a}`, no project grant; scope = project PRN, key = an unrelated id → `b` is `Deny`, `a` is `Allow`.
   - `an_oidc_request_is_not_bound`: scope = org PRN, key = `""` → `a`, `b`, `c` all `Allow`.
   - `an_unregistered_tool_is_blocked_when_a_grant_applies`: name `zzz` → `Deny` for the project-scoped key, `Allow` for OIDC.
-  - `the_effective_function_agrees_with_the_kernel`: for a model with team `{a,b}`, project `{b,c}`, key grant `{b}`, for each of 4 request shapes (team key, project key, project key with own grant, org key) and each tool in `["a","b","c","zzz"]`, `decide(..).decision == Allow` iff the name is in `effective_tools(chain, catalog)`.
+  - `the_effective_function_agrees_with_the_kernel`: for a model with team `{a,b}`, project `{b,c}`, key grant `{b}`, for each of 4 request shapes (team key, project key, project key with own grant, org key) and each catalog tool in `["a","b","c"]`, `decide(..).decision == Allow` iff the name is in `effective_tools(chain, catalog)`. For the unregistered name `zzz` the rule is different: `Deny` iff at least one link of the chain has a grant, else `Allow` (the org-key shape has no grant, so the kernel allows `zzz` while `effective_tools` excludes it; do not change the generator to block unregistered tools for traffic that no grant binds).
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam-core --test tool_grant_kernel`. Expected: pass (no production change). A failure is a generator defect: fix Task 6 first.
 - [ ] **Step 3: Commit.** `git add rs/crates/libs/paigasus-iam-core/tests/tool_grant_kernel.rs` — `test(rs): check generated grant rules against kernel decisions (SMA-917)`.
 
@@ -495,7 +498,7 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
 
 ## Task 9: Rejection reasons and the too-large error
 
-**Files:** Modify `rs/crates/services/paigasus-iam/src/application/tool_policies/rejection.rs` (enum lines 13-28, `code` lines 31-44, test count line 117); `src/application/error.rs` (every site that names `McpServerLimitExceeded`: lines 238, 305, 361, 441, 596); `src/adapters/grpc/convert.rs` and `src/adapters/http/error.rs` (only where `McpServerLimitExceeded` is matched).
+**Files:** Modify `rs/crates/services/paigasus-iam/src/application/tool_policies/rejection.rs` (enum lines 13-28, `code` lines 31-44, test count line 117); `src/application/error.rs` (every site that names `McpServerLimitExceeded`: lines 238, 305, 361, 441, 596). Do not edit `src/adapters/grpc/convert.rs` or `src/adapters/http/error.rs`: neither file matches `McpServerLimitExceeded`. The class table in `error.rs` and the registry test in `convert.rs` cover the new variant.
 
 **Interfaces:**
 - Produces: `RejectionReason::{GrantUnknownTool, GrantExceedsParent, GrantSubjectInvalid, GrantSubjectArchived, GrantSetTooLarge}` with codes `tool-grant-unknown-tool`, `tool-grant-exceeds-parent`, `tool-grant-subject-invalid`, `tool-grant-subject-archived`, `tool-grant-set-too-large`. `TenancyError::ToolGrantSetTooLarge` with code `tool-grant-set-too-large`, class `ErrorClass::Precondition`. `from_wire` does not change (the compiler never sends them).
@@ -504,7 +507,7 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib rejection error`. Expected: fail.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same command and `python3 ci/error-registry/check.py --single-site`. Expected: pass.
-- [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application rs/crates/services/paigasus-iam/src/adapters/grpc/convert.rs rs/crates/services/paigasus-iam/src/adapters/http/error.rs` — `feat(rs): add the tool grant rejection reasons (SMA-917)`.
+- [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application` — `feat(rs): add the tool grant rejection reasons (SMA-917)`.
 
 ## Task 10: Migration m0021
 
@@ -512,8 +515,8 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
 
 **Interfaces:**
 - Produces tables (new tables only; `tool_policy_*` tables do not change):
-  - `tool_grant_state(org_id uuid PK → organization ON DELETE CASCADE, live_version bigint NOT NULL DEFAULT 0 CHECK (live_version >= 0 AND live_version < 4294967296), next_revision bigint NOT NULL DEFAULT 0, generator_revision integer NOT NULL DEFAULT 0, catalog_revision bigint NOT NULL DEFAULT 0)`.
-  - `tool_grant(org_id, subject_kind text CHECK IN ('team','project','key'), subject_id uuid, revision bigint NOT NULL, set_by text NOT NULL, set_at_level text CHECK IN ('org','team','project'), catalog_revision bigint NOT NULL, updated_at timestamptz NOT NULL, PK (org_id, subject_kind, subject_id))`, org FK cascade.
+  - `tool_grant_state(org_id uuid PK → organization ON DELETE CASCADE, live_version bigint NOT NULL DEFAULT 0 CHECK (live_version >= 0 AND live_version < 4294967296), next_revision bigint NOT NULL DEFAULT 0, generator_revision integer NOT NULL DEFAULT 0)`. It has no catalog revision column.
+  - `tool_grant(org_id, subject_kind text CHECK IN ('team','project','key'), subject_id uuid, revision bigint NOT NULL, set_by text NOT NULL, set_at_level text CHECK IN ('org','team','project'), catalog_revision bigint NOT NULL /* the tenant catalog revision at the save */, updated_at timestamptz NOT NULL, PK (org_id, subject_kind, subject_id))`, org FK cascade.
   - `tool_grant_entry(org_id, subject_kind, subject_id, name_key text, PK (all four), FK (org_id, subject_kind, subject_id) → tool_grant ON DELETE CASCADE)`.
   - `tool_grant_set_version(org_id, version bigint CHECK (version > 0 AND version < 4294967296), cedar text NOT NULL, bytes integer NOT NULL, origin text CHECK IN ('grant_change','catalog_change','tenancy_change','regenerate'), created_at timestamptz NOT NULL, created_by text NOT NULL, PK (org_id, version))`, org FK cascade.
   - `tool_catalog_first_seen(org_id, name_key text, catalog_revision bigint NOT NULL, PK (org_id, name_key))`, org FK cascade; backfilled with `INSERT … SELECT org_id, name_key, 0 FROM tool_catalog_entry`.
@@ -536,18 +539,19 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
 
 **Interfaces:**
 - Consumes: `ToolGrantRepository` (Task 3), `recover_txn`, `map_err`, `TeamId::from_parts`, `ProjectId::from_parts`, `ApiKeyId`.
-- Produces: `pub struct PgToolGrants` with `pub fn new(db: DatabaseConnection) -> Self` implementing `ToolGrantRepository`. Raw SQL, as `pg_agent_policies.rs`. `model_in` reads every grant of the org, every project of each granted team (archived included), and each granted key's status (`revoked = status != 'active'`). `resolve_subject` reads the node or the key with its effective archived state (own, team and org status) and builds `ResolvedSubject` per the §5.4 table: team → parent org PRN, level Org; project → parent team PRN, level Team; key → scope PRN for both, level = scope kind (an org-scoped key has level Org). A node PRN whose embedded org differs from the stored org gives `None`.
+- Produces: `pub struct PgToolGrants` with `pub fn new(db: DatabaseConnection) -> Self` implementing `ToolGrantRepository`. Raw SQL, as `pg_agent_policies.rs`. `model_in` reads every grant of the org, every project of each granted team (archived included), and each granted key's status (`revoked = status != 'active'`). `resolve_subject` reads the node or the key with its effective archived state (own, team and org status) and builds `ResolvedSubject` per the §5.4 table: team → parent org PRN, no level field (the saver's level is found in Task 16); project → parent team PRN; key → scope PRN for both. It also fills `org_prn` and `team_prn` (Some for a project, and for a key scoped to a team or a project). A node PRN whose embedded org differs from the stored org gives `None`.
 
 - [ ] **Step 1: Failing tests** (Docker):
   - `lock_state_blocks_a_second_locker_until_commit` (copy the shape of `tool_policies_pg.rs::lock_state_blocks_a_second_locker_until_commit`, with `support::race::expect_racer_blocked` and the prefix of the state lock SQL).
-  - `lock_state_makes_a_missing_row`: an org with no row → state `(0,0,0,0)` and the row exists after commit.
+  - `lock_state_makes_a_missing_row`: an org with no row → state `(0,0,0)` and the row exists after commit.
   - `a_revision_is_never_reused`: `take_revision_in` gives 1, 2; delete the grant; the next is 3.
-  - `put_and_read_a_grant_round_trips` (names, `set_by`, `set_at_level`, `catalog_revision`).
+  - `put_and_read_a_grant_round_trips` (names, `set_by`, `set_at_level`, `catalog_revision`; the origin text of a stored version parses back with `GrantOrigin::parse`).
+  - `catalog_in_returns_the_tenant_catalog_revision` (raw-set `tool_policy_state.catalog_revision = 7` → `catalog_in` gives 7 and the catalog rows; it takes no row lock).
   - `model_in_lists_archived_projects_and_flags_revoked_keys`.
   - `model_in_sees_a_project_written_earlier_in_the_same_transaction`.
   - `insert_live_version_is_a_compare_and_set` (version 2 on live 0 → `Conflict(ConflictKind::ToolPolicyVersion)`).
   - `first_seen_keeps_the_first_revision` (record at 3, then at 5 → 3).
-  - `resolve_subject_follows_the_table` (team, project, org-key, team-key, project-key; archived team → project `archived = true`; revoked key → `revoked = true`; forged node PRN with another org → `None`).
+  - `resolve_subject_follows_the_table` (team, project, org-key, team-key, project-key; `org_prn` always set, `team_prn` per the Task 3 rule; archived team → project `archived = true`; revoked key → `revoked = true`; forged node PRN with another org → `None`).
   - `a_tenant_version_at_the_limit_is_refused` (in `tool_policies_pg.rs`-style: state raw-set to `last_version = 4294967295`, then `insert_live_version_in` of `4294967296` → `Err`).
 - [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_grants_pg`. Expected: compile error.
 - [ ] **Step 3: Implement.**
@@ -569,7 +573,7 @@ Body rules the tests do not fix by themselves: emitted names = stored names ∩ 
 
 ## Task 13: `GrantRegenerator`, the event and the in-memory fake
 
-**Files:** Create `rs/crates/services/paigasus-iam/src/application/tool_policies/grants.rs`. Modify `tool_policies/mod.rs` (line 30-40: `pub mod grants;`), `tool_policies/events.rs` (add `grants_published`), `application/fakes.rs` (add `FakeToolGrants`).
+**Files:** Create `rs/crates/services/paigasus-iam/src/application/tool_policies/grants.rs`. Modify `tool_policies/mod.rs` (line 30-40: `pub mod grants;`; make the private struct `Author` (line 183) and `Author::of` `pub(crate)`), `tool_policies/events.rs` (add `grants_published`), `application/fakes.rs` (add `FakeToolGrants`).
 
 **Interfaces:**
 - Consumes: `ToolGrantRepository`, `generate_grant_rules`, `check_compiled`, `tenant_schema_json`, `ToolPolicies::{compile_floor, compile}`, `served_version`, `super::Author`, `Outbox`, `IdGenerator`, `Clock`.
@@ -584,20 +588,21 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
     pub fn new(repo: Arc<dyn ToolGrantRepository>, outbox: Arc<dyn Outbox>, limits: GrantLimits, ids: I, clock: C) -> Self;
     pub fn repo(&self) -> &Arc<dyn ToolGrantRepository>;
     pub fn limits(&self) -> GrantLimits;
+    /// `lock_in` and `regenerate_in` are `pub(crate)`: `Author` is `pub(crate)`, and a `pub` method with it fails the `private_interfaces` lint under `warnings = "deny"`. All callers are in this crate.
     /// The grants lock. Every path that writes a grants version calls it before any read.
-    pub async fn lock_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<ToolGrantState, TenancyError>;
+    pub(crate) async fn lock_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<ToolGrantState, TenancyError>;
     /// Precondition: lock_in ran in tx. Reads model_in, generates, checks size, check_compiled and
     /// the kernel compile, compares with the live text (absent = ""). Byte-identical → Unchanged
     /// (no version, no event). Else inserts version live_version + 1 (refused at VERSION_PART_LIMIT
     /// with tracing::error and TenancyError::Internal), enqueues grants_published with the served
     /// version (tenant_live_version_in << 32 | new), and sets the generator revision.
-    pub async fn regenerate_in(&self, tx: &dyn Transaction, org: Uuid, catalog: &[ToolEntry], origin: GrantOrigin, author: &Author, corr: Uuid) -> Result<RegenOutcome, RegenError>;
+    pub(crate) async fn regenerate_in(&self, tx: &dyn Transaction, org: Uuid, catalog: &[ToolEntry], origin: GrantOrigin, author: &Author, corr: Uuid) -> Result<RegenOutcome, RegenError>;
 }
 // events.rs
 pub(crate) fn grants_published(ids: &impl IdGenerator, corr: Uuid, author: &Author, org_prn: &Prn, org: Uuid, served: u64, origin: GrantOrigin, now: DateTime<Utc>) -> DomainEvent; // EventType::ToolPolicySetPublished, payload {"org_id","version": served,"origin": origin.as_str()}
 // fakes.rs
 pub struct FakeToolGrants { /* Mutex state */ }
-impl FakeToolGrants { pub fn lock_calls(&self) -> usize; pub fn seed_team_projects(&self, org: Uuid, team: Uuid, project_prns: Vec<String>); pub fn set_tenant_live(&self, org: Uuid, v: u64); pub fn seed_subject(&self, subject: SubjectRef, resolved: ResolvedSubject); }
+impl FakeToolGrants { pub fn lock_calls(&self) -> usize; pub fn seed_team_projects(&self, org: Uuid, team: Uuid, project_prns: Vec<String>); pub fn set_tenant_live(&self, org: Uuid, v: u64); pub fn seed_subject(&self, subject: SubjectRef, resolved: ResolvedSubject); pub fn set_state(&self, org: Uuid, state: ToolGrantState); pub fn seed_catalog(&self, org: Uuid, catalog: Vec<ToolEntry>, catalog_revision: u64); } // the fake models no rollback: unit tests assert "writes nothing" as no new version, no event, no audit entry and `uow.commits() == 0`; the unchanged grant row is proved only in the Docker test of Task 19
 ```
 
 - [ ] **Step 1: Failing unit tests** in `grants.rs` (with `FakeToolGrants`, `FakeUnitOfWork`, `FakeOutbox`, `SeqIds`, `FixedClock`):
@@ -605,33 +610,33 @@ impl FakeToolGrants { pub fn lock_calls(&self) -> usize; pub fn seed_team_projec
   - `a_byte_identical_regeneration_writes_nothing` (second call → `Unchanged`, no new event).
   - `the_event_carries_the_grants_version_alone_without_a_tenant_set` (tenant live 0 → payload `version == 1`).
   - `a_set_over_the_budget_is_too_large` (`max_grant_bytes = 10` → `RegenError::TooLarge { bytes, limit: 10 }`; nothing written).
-  - `a_version_at_the_limit_is_refused` (fake state `live_version = VERSION_PART_LIMIT - 1` → `Err(RegenError::Tenancy(TenancyError::Internal))`).
+  - `a_version_at_the_limit_is_refused` (`set_state(org, ToolGrantState { live_version: VERSION_PART_LIMIT - 1, .. })` → `Err(RegenError::Tenancy(TenancyError::Internal))`).
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::grants`. Expected: compile error.
 - [ ] **Step 3: Implement** `FakeToolGrants`, `grants_published` and `GrantRegenerator`.
-- [ ] **Step 4: Run.** Expected: pass.
+- [ ] **Step 4: Run.** Expected: pass. Then `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application` — `feat(rs): regenerate the tool grant rules under the grants lock (SMA-917)`.
 
 ## Task 14: The `CreateProject` hook and the wiring
 
-**Files:** Modify `rs/crates/services/paigasus-iam/src/application/projects.rs` (`ProjectServiceDeps` lines 30-39, struct lines 46-55, `new`, `create` lines 163-167, tests lines 289-340 and 834); `application/tool_policies/grants.rs` (hook impl); `application/fakes.rs` (`RecordingGrantsHook`, `FailingGrantsHook`); `adapters/http/mod.rs` (lines 504-513: hook; line 982: create `tool_policy_outbox` before the projects block; new field `grant_regenerator`; accessor); `application/tool_policies/mod.rs` (deps field `grants`, lines 89-106 and 136-182).
+**Files:** Modify `rs/crates/services/paigasus-iam/src/application/projects.rs` (`ProjectServiceDeps` lines 30-39, struct lines 46-55, `new`, `create` lines 163-167, tests lines 289-340 and 834); `application/tool_policies/grants.rs` (hook impl); `application/fakes.rs` (`RecordingGrantsHook`, `FailingGrantsHook`); `adapters/http/mod.rs` (lines 504-513: hook; line 982: create `tool_policy_outbox` before the projects block; new field `grant_regenerator`; accessor); `application/tool_policies/mod.rs` (deps field `grants`, lines 89-106 and 136-182; the `ToolPolicyServiceDeps` literal at line 944). Also `adapters/http/mod.rs:360` (`with_tool_policies` builds a `ToolPolicyServiceDeps`).
 
 **Interfaces:**
 - Consumes: `ToolGrantsHook`, `GrantHookError` (Task 3), `GrantRegenerator` (Task 13).
 - Produces:
   - `ProjectServiceDeps.grants_hook: Arc<dyn ToolGrantsHook>`.
-  - `impl<I: IdGenerator + 'static, C: Clock + 'static> ToolGrantsHook for GrantRegenerator<I, C>`: `lock_in` **without a condition**, then `grant_in(Team)`; no team grant → `Ok(())`; else `catalog_in` and `regenerate_in(.., GrantOrigin::TenancyChange, ..)`. Maps `RegenError::TooLarge` → `GrantHookError::SetTooLarge`, `Invalid` → `Invalid`, `Tenancy` → `Repository` via a logged backend error.
+  - `impl<I: IdGenerator + 'static, C: Clock + 'static> ToolGrantsHook for GrantRegenerator<I, C>`: `lock_in` **without a condition**, then `grant_in(Team)`; no team grant → `Ok(())`; else `catalog_in` (use the catalog, drop the revision) and `regenerate_in(.., GrantOrigin::TenancyChange, ..)`. Maps `RegenError::TooLarge` → `GrantHookError::SetTooLarge`, `Invalid` → `Invalid`, `Tenancy` → `Repository` via a logged backend error.
   - `ProjectService::create` calls `self.grants_hook.on_project_created(&*tx, org, team, actor.prn())` after `create_in` and before the outbox write. `SetTooLarge` → `TenancyError::ToolGrantSetTooLarge`; `Invalid` → `tracing::error!` and `TenancyError::Internal`; `Repository(e)` → `e.into()`.
   - `ToolPolicyServiceDeps.grants: Arc<GrantRegenerator<I, C>>`.
   - `AppState::grant_regenerator(&self) -> Arc<GrantRegenerator<KernelIdGenerator, SystemClock>>`, built once in `AppState::new` from `PgToolGrants`, the tool policy outbox and `GrantLimits { max_grant_bytes: cfg.tool_policies.max_grant_bytes, max_names: cfg.tool_policies.max_tools }`. It exists also when the tool policy feature is off.
-  - `fakes.rs`: `RecordingGrantsHook { calls: Mutex<Vec<(Uuid, Uuid)>> }`, `FailingGrantsHook(fn() -> GrantHookError)`.
+  - `fakes.rs`: `RecordingGrantsHook { uow: FakeUnitOfWork, calls: Mutex<Vec<(Uuid, Uuid, usize)>> }` (it holds a clone of the `FakeUnitOfWork` of the harness and records `(org, team, commits_at_call)`, the commit count read at call time), `FailingGrantsHook(fn() -> GrantHookError)`.
 - [ ] **Step 1: Failing tests** in `projects.rs`:
-  - `create_calls_the_grants_hook_inside_the_transaction` (the hook records `(org, team)`; the fake uow commit count is 0 when the hook runs — the hook reads the counter at call time — and 1 after).
+  - `create_calls_the_grants_hook_inside_the_transaction` (the hook records `(org, team, commits_at_call)`; assert `commits_at_call == 0` and a uow commit count of 1 after the call).
   - `create_fails_and_commits_nothing_when_the_grant_set_is_too_large` (`FailingGrantsHook` with `SetTooLarge` → `Err(TenancyError::ToolGrantSetTooLarge)`, commit count 0, no `ProjectCreated` event).
   In `grants.rs`: `the_hook_locks_even_when_the_team_has_no_grant` (`FakeToolGrants::lock_calls() == 1`, no version written) and `the_hook_regenerates_when_the_team_has_a_grant` (the new project PRN is in the live text).
-  Update every `ProjectServiceDeps` and `ToolPolicyServiceDeps` literal (unit harnesses and `tests/agent_policies_pg.rs:229`, `tests/tool_policies_pg.rs:687`, `tests/tool_policies_held_pg.rs:560`, `tests/mcp_servers_pg.rs:238`).
+  Update every `ProjectServiceDeps` and `ToolPolicyServiceDeps` literal (unit harnesses and `tests/agent_policies_pg.rs:229`, `tests/tool_policies_pg.rs:687`, `tests/tool_policies_held_pg.rs:560`, `tests/mcp_servers_pg.rs:238`, `adapters/http/mod.rs:360`, `application/tool_policies/mod.rs:944`).
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib projects tool_policies::grants`. Expected: compile error.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same, then `cd rs && cargo build -p paigasus-iam --all-targets`. Expected: pass.
+- [ ] **Step 4: Run** the same, then `cd rs && cargo build -p paigasus-iam --all-targets` and `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src rs/crates/services/paigasus-iam/tests` — `feat(rs): bind a new project to its team grant in CreateProject (SMA-917)`.
 
 ## Task 15: The catalog-write trigger, first-seen and the lock order
@@ -640,17 +645,17 @@ impl FakeToolGrants { pub fn lock_calls(&self) -> usize; pub fn seed_team_projec
 
 **Interfaces:**
 - Consumes: `GrantRegenerator::{lock_in, regenerate_in}`, `ToolGrantRepository::record_first_seen_in`.
-- Produces: in `catalog_write` step 4, after `apply_catalog_in` and the coupled tenant version: `self.grants.lock_in(&*tx, org)` (the tenant `tool_policy_state` lock is already held from step 3), `record_first_seen_in(tx, org, <upsert name keys>, catalog_revision)`, `regenerate_in(tx, org, &next, GrantOrigin::CatalogChange, &author, corr)`. `RegenError::TooLarge` → `Err(TenancyError::ToolGrantSetTooLarge)` (the transaction drops; nothing is written). `CatalogAccepted` does not change.
+- Produces: in `catalog_write` step 4, after `apply_catalog_in` and the coupled tenant version: `self.grants.lock_in(&*tx, org)` (the tenant `tool_policy_state` lock is already held from step 3), `record_first_seen_in(tx, org, <upsert name keys>, catalog_revision)` (`catalog_revision` is the tenant catalog revision that `apply_catalog_in` sets in this write; the grant save of Task 16 stamps the same counter), `regenerate_in(tx, org, &next, GrantOrigin::CatalogChange, &author, corr)`. `RegenError::TooLarge` → `Err(TenancyError::ToolGrantSetTooLarge)` (the transaction drops; nothing is written). `CatalogAccepted` does not change.
 
-- [ ] **Step 1: Failing tests.** Unit (`mod.rs` tests, harness with `FakeToolGrants`): `a_catalog_write_regenerates_the_grant_rules` (a team grant `{a}`; put tool `b`; the live grants text still lists only `a`, and it changes when tool `a` is deleted: no `unless`); `a_catalog_write_over_the_grant_budget_fails_and_writes_nothing`; `a_catalog_write_records_first_seen_revisions`. Docker (`tool_grants_pg.rs`, real `ToolPolicyService` built as in `tool_policies_pg.rs:687`): `a_catalog_write_takes_the_tenant_lock_before_the_grants_lock` (hold `tool_grant_state` in tx A; a `put_tool` racer must block inside the grant-state lock statement — `expect_racer_blocked` — and it already holds the tenant row: a second probe tx with `SELECT … FROM tool_policy_state … FOR UPDATE NOWAIT` fails); `a_grant_save_never_locks_the_tenant_state` (hold the tenant `tool_policy_state` row; `put_tool_grant` completes).
-- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::tests::a_catalog_write` and `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_grants_pg lock`. Expected: fail. (`a_grant_save_never_locks_the_tenant_state` compiles after Task 16; add it there if Task 16 is not done.)
+- [ ] **Step 1: Failing tests.** Unit (`mod.rs` tests, harness with `FakeToolGrants`): `a_catalog_write_regenerates_the_grant_rules` (a team grant `{a}`; put tool `b`; the live grants text still lists only `a`, and it changes when tool `a` is deleted: no `unless`); `a_catalog_write_over_the_grant_budget_fails_and_writes_nothing` (assert the error, no new grants version, no event, no audit entry and `uow.commits() == 0`; the fake does not model a rollback of the grant row); `a_catalog_write_records_first_seen_revisions`. Docker (`tool_grants_pg.rs`, real `ToolPolicyService` built as in `tool_policies_pg.rs:687`): `a_catalog_write_takes_the_tenant_lock_before_the_grants_lock` (hold `tool_grant_state` in tx A; a `put_tool` racer must block inside the grant-state lock statement — `expect_racer_blocked` — and it already holds the tenant row: a second probe tx with `SELECT … FROM tool_policy_state … FOR UPDATE NOWAIT` fails). The test `a_grant_save_never_locks_the_tenant_state` needs `put_tool_grant`, so it lives in Task 16.
+- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::tests::a_catalog_write` and `PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_grants_pg a_catalog_write_takes`. Expected: fail.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** Expected: pass.
+- [ ] **Step 4: Run.** Expected: pass. Then `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application/tool_policies/mod.rs rs/crates/services/paigasus-iam/tests/tool_grants_pg.rs` — `feat(rs): regenerate tool grant rules on every catalog write (SMA-917)`.
 
 ## Task 16: The grant use cases (put, get, delete) and audit
 
-**Files:** Create `rs/crates/services/paigasus-iam/src/application/tool_policies/grant_rpcs.rs`. Modify `tool_policies/mod.rs` (`mod grant_rpcs;`, re-exports).
+**Files:** Create `rs/crates/services/paigasus-iam/src/application/tool_policies/grant_rpcs.rs`. Modify `tool_policies/mod.rs` (`mod grant_rpcs;`, re-exports). Extend `rs/crates/services/paigasus-iam/tests/tool_grants_pg.rs` (Docker, one test).
 
 **Interfaces:**
 - Consumes: `ResolvedSubject`, `validate_grant`, `effective_tools`, `blocked_by`, `name_key`, `GrantRegenerator`, `Authorize::check`, `ToolPolicyRepository::catalog_snapshot`.
@@ -670,27 +675,30 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
 }
 ```
 
-Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `ManageToolGrants` at the org PRN inside the node PRN, then reject `GrantSubjectInvalid`; a key id → reject `GrantSubjectInvalid`. (2) Authorize `ManageToolGrants` at `parent_prn`. (3) `revoked` → `GrantSubjectInvalid`; `archived` → `GrantSubjectArchived`. (4) Canonicalise names with `name_key`, dedupe into a `BTreeSet`. (5) Begin tx; `self.grants.lock_in`; `grant_in` of the subject; `expected_revision` differs → `ToolPolicyVersionConflict` (no row and `expected_revision == 0` is a match). (6) Read the ancestors' grants with `grant_in` and `catalog_in`; `parent_effective = effective_tools(ancestors)`; `validate_grant(.., self.grants.limits().max_names)`; violations → `Rejected` (`UnknownTools` → `GrantUnknownTool`, `ExceedsParent` → `GrantExceedsParent` with the names in the message, `TooManyNames` → `GrantSetTooLarge`). (7) `take_revision_in`, `put_grant_in` (`set_by = actor.canonical()`, `set_at_level = resolved.set_at_level`, `catalog_revision = state.catalog_revision`), `regenerate_in(.., GrantOrigin::GrantChange, ..)`; `TooLarge` → `Rejected(GrantSetTooLarge)`. (8) One audit entry `PutToolGrant` at `own_prn` with detail `{"subject_kind","subject_id","level","added":[…],"removed":[…],"revision","grants_version"}`, same `corr` as the event. Commit. Delete follows the same steps (no name checks; a missing row with `expected_revision == 0` is `Accepted { revision: 0, grants_version: 0 }` and writes nothing; audit action `DeleteToolGrant`). `get_tool_grant`: unresolved → `NotFound` after the org authorization above; else authorize `ReadToolGrants` at `own_prn`; names: `NotInCatalog` when out of the catalog, else `BlockedAbove` with `blocked_by(ancestors)`, else `Effective`; `parent_effective` sorted, `new_not_selected = grant.is_some() && !grant.names.contains(n) && first_seen[n] > grant.catalog_revision`. `enforcement`: read the live tenant set and the mode of the subject's org with the same repository reads that `get_compiled` and `get_tool_policy_settings` use, with no `ReadToolPolicies` check (the caller passed `ReadToolGrants`). No live tenant set → `NoTenantSet`. Else the mode: `Enforce` → `Enforced`, `LogOnly` → `LogOnly`, `Off` → `Off`.
+Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `ManageToolGrants` at the org PRN inside the node PRN, then reject `GrantSubjectInvalid`; a key id → reject `GrantSubjectInvalid`. (2) Authorize `ManageToolGrants` and find `set_at_level` top-down. Probe these PRNs in order with the same `Authorize::check`, with no audit entry: `org_prn`; then `team_prn` when it is `Some`; then `parent_prn` when it is lower than both (a project-scoped key). The first allow gives the level (`Org`, `Team`, `Project`). No allow at all is `PermissionDenied` (the last probe is the check at `parent_prn`). `set_at_level` is the level of the person who saves, not the level of the parent; `set_by` names the person. (3) `revoked` → `GrantSubjectInvalid`; `archived` → `GrantSubjectArchived`. (4) Canonicalise names with `name_key`, dedupe into a `BTreeSet`. (5) Begin tx; `self.grants.lock_in`; `grant_in` of the subject; `expected_revision` differs → `ToolPolicyVersionConflict` (no row and `expected_revision == 0` is a match). (6) Read the ancestors' grants with `grant_in`, and `(catalog, catalog_revision) = catalog_in`; `parent_effective = effective_tools(ancestors)`; `validate_grant(.., self.grants.limits().max_names)`; violations → `Rejected` (`UnknownTools` → `GrantUnknownTool`, `ExceedsParent` → `GrantExceedsParent` with the names in the message, `TooManyNames` → `GrantSetTooLarge`). (7) `take_revision_in`, `put_grant_in` (`set_by = actor.canonical()`, `set_at_level` = the level from step 2, `catalog_revision` = the tenant catalog revision that `catalog_in` returned in step 6), `regenerate_in(.., GrantOrigin::GrantChange, ..)`; `TooLarge` → `Rejected(GrantSetTooLarge)`. (8) One audit entry `PutToolGrant` at `own_prn` with detail `{"subject_kind","subject_id","level","added":[…],"removed":[…],"revision","grants_version"}`, same `corr` as the event. Commit. Delete follows the same steps (no name checks; a missing row with `expected_revision == 0` is `Accepted { revision: 0, grants_version: 0 }` and writes nothing; audit action `DeleteToolGrant`). `get_tool_grant`: unresolved → `NotFound` after the org authorization above; else authorize `ReadToolGrants` at `own_prn`; names: `NotInCatalog` when out of the catalog, else `BlockedAbove` with `blocked_by(ancestors)`, else `Effective`; `parent_effective` sorted, `new_not_selected = grant.is_some() && !grant.names.contains(n) && first_seen[n] > grant.catalog_revision` (both counters are the tenant catalog revision; `get` reads the catalog with `catalog_snapshot`). `enforcement`: read the live tenant set and the mode of the subject's org with the same repository reads that `get_compiled` and `get_tool_policy_settings` use, with no `ReadToolPolicies` check (the caller passed `ReadToolGrants`). No live tenant set → `NoTenantSet`. Else the mode: `Enforce` → `Enforced`, `LogOnly` → `LogOnly`, `Off` → `Off`.
 
 - [ ] **Step 1: Failing unit tests** (harness with `FakeToolGrants`, `FakeAuthorizer`):
-  - `put_creates_a_grant_and_one_audit_entry` (audit action `PutToolGrant`, detail `level == "org"` for a team subject).
+  - `put_creates_a_grant_and_one_audit_entry` (audit action `PutToolGrant`, detail `level == "org"` for a team subject saved by an org admin).
+  - `set_at_level_is_the_level_of_the_saver` (`FakeAuthorizer` allows `ManageToolGrants` only at the team PRN: a project subject is stored with `set_at_level == Team`; allowed at the org PRN: `Org`; a project-scoped key saved by a project admin: `Project`).
   - `put_canonicalises_names_to_name_keys` (`["GitHub.Create_Issue", "github.create_issue"]` → stored `{"github.create_issue"}`).
   - `put_rejects_an_added_name_the_parent_blocks` (`tool-grant-exceeds-parent`, message names the tool).
   - `put_rejects_an_unknown_tool`.
   - `put_rejects_a_revoked_key`, `put_rejects_an_archived_subject`, `put_rejects_an_unknown_subject`.
   - `a_stale_expected_revision_is_a_conflict`.
   - `a_recreated_grant_never_reuses_a_revision` (put rev 1, delete with 1, put with 0 → rev 3; a put with expected 1 → `ToolPolicyVersionConflict`).
-  - `manage_is_checked_at_the_parent_and_read_at_the_subject` (`FakeAuthorizer::checks()` holds `(ManageToolGrants, <org PRN>)` for a team put, `(ReadToolGrants, <team PRN>)` for a team get).
+  - `manage_is_checked_at_the_parent_and_read_at_the_subject` (`FakeAuthorizer::checks()` holds `(ManageToolGrants, <org PRN>)` for a team put, `(ReadToolGrants, <team PRN>)` for a team get; for a project put the checks run `<org PRN>`, then `<team PRN>`, and stop at the first allow).
   - `a_put_takes_the_grants_lock` (`FakeToolGrants::lock_calls() == 1`).
   - `get_marks_blocked_above_not_in_catalog_and_new_not_selected`.
   - `get_enforcement_is_no_tenant_set_without_a_live_tenant_set` (mode `enforce` stored, no live set → `NoTenantSet`).
   - `get_enforcement_follows_the_org_mode` (`it`-style table over a live set: `Enforce` → `Enforced`, `LogOnly` → `LogOnly`, `Off` → `Off`).
   - `get_enforcement_needs_no_read_tool_policies` (`FakeAuthorizer::checks()` holds no `ReadToolPolicies`).
-  - `a_save_over_the_budget_is_rejected_and_writes_nothing`.
+  - `a_save_over_the_budget_is_rejected_and_writes_nothing` (assert `Rejected(GrantSetTooLarge)`, no new version, no event, no audit entry and `uow.commits() == 0`; the fake does not model a rollback of `put_grant_in`).
+  - `a_put_uses_the_catalog_revision_of_the_tenant_state` (`seed_catalog(org, catalog, 7)` → the stored grant has `catalog_revision == 7`).
+  Docker, in `tests/tool_grants_pg.rs`: `a_grant_save_never_locks_the_tenant_state` (hold the tenant `tool_policy_state` row in a raw tx; `put_tool_grant` completes). Moved here from Task 15: it needs `put_tool_grant`.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::grant_rpcs`. Expected: compile error.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** Expected: pass.
-- [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application/tool_policies` — `feat(rs): add the tool grant use cases (SMA-917)`.
+- [ ] **Step 4: Run.** Expected: pass. Then `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_grants_pg a_grant_save_never_locks` and `python3 ci/error-registry/check.py --single-site`. Expected: pass. In `src/`, compare reasons with `RejectionReason::X`, never with a code string.
+- [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application/tool_policies rs/crates/services/paigasus-iam/tests/tool_grants_pg.rs` — `feat(rs): add the tool grant use cases (SMA-917)`.
 
 ## Task 17: Reserve the `grant/` id prefix on tenant saves
 
@@ -698,12 +706,12 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 
 **Interfaces:**
 - Consumes: `reserved_grant_ids` (Task 6).
-- Produces: for `SetKind::Tenant`, after `check_compiled` passes, each id from `reserved_grant_ids(&out.cedar_policies)` is a `RejectionReason::IdInvalid` rejection with `policy_id = Some(id)` and the message `the @id prefix "grant/" is reserved for generated tool grant rules`. The floor is not checked.
+- Produces: for `SetKind::Tenant`, after `check_compiled` passes, each id from `reserved_grant_ids(&out.cedar_policies)` is a `RejectionReason::IdInvalid` rejection with `policy_id = Some(id)` and the message `the @id prefix "grant/" is reserved for generated tool grant rules`. The floor is not checked. Add a doc comment on the check: the Dogwood compiler already refuses `/` in an `@id` (`rs/tools/paigasus-policy-compiler/src/compile.rs:193,210`), so this check is defence in depth; the spec requires the reservation.
 
 - [ ] **Step 1: Failing test** in the `mod.rs` tests: `a_tenant_save_with_a_grant_id_is_rejected` (the fake compiler answers with `@id("grant/team/x") forbid(principal, action, resource);` → one `tool-policy-id-invalid` rejection naming `grant/team/x`; nothing stored); `a_floor_save_with_a_grant_id_is_not_checked`.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies::tests::a_tenant_save_with_a_grant_id`. Expected: fail.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run.** Expected: pass.
+- [ ] **Step 4: Run.** Expected: pass. Then `python3 ci/error-registry/check.py --single-site`. Expected: pass (use `RejectionReason::IdInvalid`, no code string, in `src/`).
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/application/tool_policies/mod.rs` — `feat(rs): reserve the grant/ policy id prefix (SMA-917)`.
 
 ## Task 18: Merge grants into `GetCompiledToolPolicies`
@@ -725,7 +733,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
   - Update the existing assertions to the served form (`Some(1)` → `Some(1 << 32)`; `version == N` → `N << 32`).
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-iam --lib tool_policies tool_policy_wire`. Expected: fail.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same, then `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test grpc_tool_policies --test grpc_tool_policies_held --test grpc_mcp_servers --test http_tool_policies`. Expected: pass.
+- [ ] **Step 4: Run** the same, then `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test grpc_tool_policies --test grpc_tool_policies_held --test grpc_mcp_servers --test http_tool_policies`, then `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam` — `feat(rs): serve tool grant rules with the tenant set (SMA-917)`.
 
 ## Task 19: gRPC adapter and service-level Docker tests
@@ -734,7 +742,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 
 **Interfaces:**
 - Consumes: Task 16 methods; `rejections_to_pb`; `convert::status_to_grpc`; `record_grpc`.
-- Produces: `fn subject_from_pb(s: Option<pb::ToolGrantSubject>) -> Result<SubjectRef, Status>` — a missing oneof, an unparsable PRN, a PRN that is not a team or a project (`TenancyNodeRef::from_prn`), or an unparsable key id (`ApiKeyId::from_str`) is `InvalidArgument` through `convert::node_uuid`'s error path; `fn level_to_pb(GrantLevel) -> i32`; `fn kind_level_to_pb(SubjectKind) -> i32` (`Team` → `TEAM`, `Project` → `PROJECT`); `fn grant_view_to_pb(&ToolGrantView) -> pb::GetToolGrantResponse` (sets `enforcement`; `fn enforcement_to_pb(GrantEnforcement) -> i32`). RPC names in `record_grpc`: `GetToolGrant`, `PutToolGrant`, `DeleteToolGrant`.
+- Produces: `fn subject_from_pb(s: Option<pb::ToolGrantSubject>) -> Result<SubjectRef, Status>` — a missing oneof, an unparsable PRN, a PRN that is not a team or a project (`TenancyNodeRef::from_prn` accepts an organization PRN, so `subject_from_pb` refuses `TenancyNodeRef::Organization` itself with `InvalidArgument`), or an unparsable key id (`ApiKeyId::from_str`) is `InvalidArgument` through `convert::node_uuid`'s error path; `fn level_to_pb(GrantLevel) -> i32`; `fn kind_level_to_pb(SubjectKind) -> i32` (`Team` → `TEAM`, `Project` → `PROJECT`); `fn grant_view_to_pb(&ToolGrantView) -> pb::GetToolGrantResponse` (sets `enforcement`; `fn enforcement_to_pb(GrantEnforcement) -> i32`). RPC names in `record_grpc`: `GetToolGrant`, `PutToolGrant`, `DeleteToolGrant`.
 
 - [ ] **Step 1: Failing tests** in `tests/grpc_tool_grants.rs` (copy `Env` and `setup(true, true, ..)` from `tests/grpc_tool_policies.rs`; create teams and projects with the tenancy gRPC service; issue keys with the service-account gRPC service; put the catalog `["a","b","c"]` and an accepting tenant set):
   - `the_authorization_table_holds`: team subject — `org_admin` put accepted, `team_admin` of that team → `PermissionDenied`; project subject — `team_admin` accepted, `project_admin` of it → `PermissionDenied`; project-scoped key — `project_admin` accepted, `org_member` → `PermissionDenied`; `team_admin` get of its own team → OK; `org_member` get → `PermissionDenied`.
@@ -747,11 +755,12 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
   - `the_size_budget_rejects_a_save_and_fails_create_project` (config `max_grant_bytes` small: a put gets `tool-grant-set-too-large`; with a stored team grant just under the budget, `CreateProject` fails with reason `tool-grant-set-too-large` and `ListProjects` is empty).
   - `an_archived_subject_and_a_revoked_key_are_rejected`.
   - `a_tenant_save_with_a_grant_id_is_rejected_over_grpc`.
+  - `an_organization_prn_subject_is_invalid_argument` (a `ToolGrantSubject` with the org PRN → `InvalidArgument` on `GetToolGrant` and `PutToolGrant`; no `tool-grant-subject-invalid` rejection).
   - `get_reports_the_parent_effective_names`.
   - `get_reports_the_enforcement_state` (a `team_admin`, who lacks `ReadToolPolicies`, gets `NO_TENANT_SET` before the first tenant save, then `ENFORCED` after a save with mode enforce, then `LOG_ONLY` and `OFF` after mode changes).
 - [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test grpc_tool_grants`. Expected: `Unimplemented` failures.
 - [ ] **Step 3: Implement** the three RPCs.
-- [ ] **Step 4: Run.** Expected: pass.
+- [ ] **Step 4: Run.** Expected: pass. Then `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src/adapters/grpc/tool_policies.rs rs/crates/services/paigasus-iam/tests/grpc_tool_grants.rs` — `feat(rs): serve the tool grant RPCs (SMA-917)`.
 
 ## Task 20: The generator-revision sweep at boot
@@ -759,12 +768,12 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 **Files:** Modify `rs/crates/services/paigasus-iam/src/application/tool_policies/grants.rs`, `src/main.rs` (spawn next to the re-compile boot run, lines 755-790). Extend `tests/tool_grants_pg.rs`.
 
 **Interfaces:**
-- Produces: `pub async fn sweep_generator_revision(&self) -> Result<usize, TenancyError>` on `GrantRegenerator`. For each org from `orgs_with_generator_other_than(TOOL_GRANT_GENERATOR_REVISION)`: begin, `lock_in`, re-check the revision, `catalog_in`, `regenerate_in(.., GrantOrigin::Regenerate, Author::of(None), ..)`, `set_generation_in`, commit. A `TooLarge` or `Invalid` org is logged with `tracing::error!` and skipped (its old version stays). Returns the number of orgs regenerated. `main` runs it in a background task always (also with the tool policy feature off) and logs the count.
+- Produces: `pub async fn sweep_generator_revision(&self) -> Result<usize, TenancyError>` on `GrantRegenerator`. For each org from `orgs_with_generator_other_than(TOOL_GRANT_GENERATOR_REVISION)`: begin, `lock_in`, re-check the revision, `catalog_in` (use the catalog, drop the revision), `regenerate_in(.., GrantOrigin::Regenerate, Author::of(None), ..)`, `set_generation_in(tx, org, TOOL_GRANT_GENERATOR_REVISION)`, commit. A `TooLarge` or `Invalid` org is logged with `tracing::error!` and skipped (its old version stays). Returns the number of orgs processed (the generator revision was stamped), including an org whose text did not change. `main` spawns it the same way as the boot recompile (`servers.spawn`, lines 761-787), always (also with the tool policy feature off), and logs the count.
 
-- [ ] **Step 1: Failing tests** (Docker): `the_sweep_regenerates_an_org_at_an_older_generator_revision` (raw-set `generator_revision = 0` with a grant row and no version → sweep returns 1; version 1 with `origin = 'regenerate'`; `generator_revision == TOOL_GRANT_GENERATOR_REVISION`); `the_sweep_writes_no_version_for_identical_text` (a second sweep after a raw reset of the revision → returns 1, no version 2).
+- [ ] **Step 1: Failing tests** (Docker): `the_sweep_regenerates_an_org_at_an_older_generator_revision` (raw-set `generator_revision = 0` with a grant row and no version → sweep returns 1 (processed); version 1 with `origin = 'regenerate'`; `generator_revision == TOOL_GRANT_GENERATOR_REVISION`); `the_sweep_writes_no_version_for_identical_text` (a second sweep after a raw reset of the revision → returns 1 (processed, text unchanged), no version 2).
 - [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test tool_grants_pg sweep`. Expected: compile error.
 - [ ] **Step 3: Implement** and wire in `main.rs`.
-- [ ] **Step 4: Run.** Expected: pass. `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test boot_lifecycle_pg`. Expected: pass.
+- [ ] **Step 4: Run.** Expected: pass. `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-iam --test boot_lifecycle_pg`, then `python3 ci/error-registry/check.py --single-site`. Expected: pass.
 - [ ] **Step 5: Commit.** `git add rs/crates/services/paigasus-iam/src rs/crates/services/paigasus-iam/tests/tool_grants_pg.rs` — `feat(rs): regenerate tool grant rules after a generator change (SMA-917)`.
 
 ## Task 21: Gateway-level test (no gateway code change)
@@ -774,7 +783,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 **Interfaces:**
 - Consumes: the real `IamPolicySource` (it calls `tenant_from_response`) and `PolicyCache`, `RequestToolPolicy`, the fake server, `tenant_response`.
 
-- [ ] **Step 1: Write the tests.**
+- [ ] **Step 1: Write the tests.** `PERMIT_ALL` does not exist in this file. Define `const PERMIT_ALL: &str = r#"@id("all") permit(principal, action, resource);"#;` in the test file.
   - `a_grants_part_change_alone_recompiles_the_set`: script `tenant_response((3 << 32) | 1, Enforce, PERMIT_ALL)`; tools `x`, `y` both pass. Script `tenant_response((3 << 32) | 2, Enforce, PERMIT_ALL + "\n@id(\"grant/keys/0000000000000000\") forbid (principal, action, resource) unless { action in [Pgs::Gateway::Action::\"y\"] };")`; `cache.invalidate_all()`; the next apply sends only `y`.
   - `the_same_served_version_keeps_the_stored_set` (control): the second script keeps `(3 << 32) | 1` with the grant text; after `invalidate_all()` both tools still pass. This proves that the version, not the text, drives the recompile.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-gateway --test tool_policy_iam_source grants_part same_served`. Expected: pass. If the first fails, the served encoding does not reach the token: stop and report.
@@ -798,7 +807,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 
 **Files:** Modify `docs/tool-policies/tenant-guide.md` (new "## 8. Tool grants (SMA-917)" after section 7; the error table in section 6, line 575); `docs/ops/RUNBOOK-tool-policies.md` (new "## 15. Tool grants (SMA-917)").
 
-- [ ] **Step 1: Write.** Tenant guide: grants limit API keys only, not people who sign in; no grant = inherit; an empty grant blocks all tools; new catalog tools are blocked until selected; the reserved `grant/` prefix; rule ids `grant/team/<uuid>`, `grant/project/<uuid>`, `grant/keys/<n>` with origin `tenant` in the decision trace; who edits which grant (the §5.4 table, and that a lower admin can edit a grant that a higher admin saved, with `set_by` and `set_at_level`); mode `off` and `log_only`; no grants without a live tenant set; fail-open with `max_stale` stops grants with the tenant set; the propagation delay (the event, then the next load); the SMA-756 hand-written examples stay valid. Add the five codes to the error table. Runbook: `max_grant_bytes` and its start-up check with `max_result_bytes` and the 256 KiB margin; the served-version encoding and the one-time recompile at rollout; the Task 22 numbers; the generator-revision sweep; rollback: an older IAM ignores the tables, serves the tenant version alone, the served version goes down and the gateway loads the tenant-only set, so **grants stop being enforced and nothing reports it**; the down migration drops the five tables.
+- [ ] **Step 1: Write.** Tenant guide: grants limit API keys only, not people who sign in; no grant = inherit; an empty grant blocks all tools; new catalog tools are blocked until selected; the reserved `grant/` prefix; rule ids `grant/team/<uuid>`, `grant/project/<uuid>`, `grant/keys/<n>` with origin `tenant` in the decision trace; who edits which grant (the §5.4 table, and that a lower admin can edit a grant that a higher admin saved, with `set_by` and `set_at_level`; `set_at_level` is the level at which the save was authorized, found top-down, so an org admin who saves a project grant shows `org`; the compiler already refuses `/` in an `@id`, so the `grant/` reservation is defence in depth); mode `off` and `log_only`; no grants without a live tenant set; fail-open with `max_stale` stops grants with the tenant set; the propagation delay (the event, then the next load); the SMA-756 hand-written examples stay valid. Add the five codes to the error table. Runbook: `max_grant_bytes` and its start-up check with `max_result_bytes` and the 256 KiB margin; the served-version encoding and the one-time recompile at rollout; the Task 22 numbers; the generator-revision sweep; rollback: an older IAM ignores the tables, serves the tenant version alone, the served version goes down and the gateway loads the tenant-only set, so **grants stop being enforced and nothing reports it**; the down migration drops the five tables.
 - [ ] **Step 2: Check.** `grep -n "grant/" docs/tool-policies/tenant-guide.md` shows the new section. If the docs name `ciReport.json`, add the `<!-- moon-diagnosis:ok -->` marker (ci/CLAUDE.md check 12).
 - [ ] **Step 3: Commit.** `git add docs/tool-policies/tenant-guide.md docs/ops/RUNBOOK-tool-policies.md` — `docs(repo): document tool grants for tenants and operators (SMA-917)`.
 
@@ -848,7 +857,7 @@ Order of a write: (1) `resolve_subject`. `None`: a node PRN → authorize `Manag
 
 **Deviations from the spec text, made inside §7's latitude.**
 - Five tables, not four: `tool_catalog_first_seen` holds the first-seen catalog revision per name (§5.8) without a change to an existing table (§5.2, §5.11).
-- `tool_grant` also stores `catalog_revision` (needed for "new, not selected", §5.8).
+- `tool_grant` also stores `catalog_revision`, the tenant catalog revision at the save (needed for "new, not selected", §5.8). `tool_grant_state` has no catalog revision.
 - A grant with more names than `limits.max_tools` is rejected with `tool-grant-set-too-large`; the spec names no code for it.
 - The tenant `iam.policy.tool_set.published` event of a tenant write keeps its raw tenant version. Only the grants event carries the served version (§5.6 states only that).
 - Added after the PR 2 plan found two gaps: the five SDK `PRESENTATION` rows (Task 2, Step 1b), because the TS table is total over `ErrorReason` and `paigasus-sdk-ts:typecheck` fails in this PR without them; and `GetToolGrantResponse.enforcement` (Tasks 2, 16, 19), because team and project admins lack `ReadToolPolicies` and the console cannot read the mode.
