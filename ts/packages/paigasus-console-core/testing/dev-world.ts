@@ -371,8 +371,8 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
 
 /**
  * The agent host the DEV STACK talks to: the registry reads for the three sample agents. A call
- * for another organization or agent gets the same answers a real host gives: an empty list, or
- * `agent-not-found`.
+ * for another organization gets an empty list. An unknown agent gets PermissionDenied with the reason
+ * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
 export function devAgentsWorld(): FakeAgentsHandlers {
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
@@ -380,7 +380,7 @@ export function devAgentsWorld(): FakeAgentsHandlers {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
     getAgent: (req) => {
       const agent = find(req.agentPrn);
-      if (agent === undefined) throw agentsError(Code.NotFound, 'agent-not-found');
+      if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { agent };
     },
     listInboxes: (req) => ({ inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) }),

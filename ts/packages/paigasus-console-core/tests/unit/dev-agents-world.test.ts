@@ -2,6 +2,7 @@
 //
 // The sample agents of the dev stack: one active, one archived and one with an inbox. The dev stack
 // has no automated run, so this test holds the data that its agents console shows.
+import { Code, ConnectError } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
 import { DEV_AGENTS_DESCRIPTOR, devAgentsWorld } from '../../testing/index';
 
@@ -29,8 +30,15 @@ describe('devAgentsWorld', () => {
     expect(counts).toEqual([0, 0, 1]);
   });
 
-  it('refuses an agent that does not exist', () => {
-    expect(() => devAgentsWorld().getAgent?.({ agentPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:agent/0190a1f0-0000-7000-8000-00000000ffff' } as never)).toThrow();
+  it('answers an unknown agent as the real host does: PermissionDenied with the reason `forbidden`', () => {
+    let thrown: unknown;
+    try {
+      devAgentsWorld().getAgent?.({ agentPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:agent/0190a1f0-0000-7000-8000-00000000ffff' } as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(ConnectError.from(thrown).code).toBe(Code.PermissionDenied);
+    expect(ConnectError.from(thrown).details).toEqual([expect.objectContaining({ value: expect.objectContaining({ reason: 'forbidden', domain: 'agents.paigasus.io' }) })]);
   });
 
   it('reports the registry capability', () => {

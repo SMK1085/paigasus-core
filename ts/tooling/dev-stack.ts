@@ -121,7 +121,7 @@ async function preflight(): Promise<void> {
  * cannot reach them (it needs `pathname === prefix` or `prefix + '/'`).
  *
  * KNOWN LIMITATION: zones on one origin cannot both own `/__nextjs_*`. The iam zone is the
- * default, so the GATEWAY and AGENTS zones' error overlays loses its source-mapped frames, its fonts and
+ * default, so the GATEWAY and AGENTS zones' error overlays lose their source-mapped frames, their fonts and
  * "open in editor". The overlay still reports the error.
  */
 async function startDefaultZone(): Promise<{ url: string; close: () => Promise<void> }> {
