@@ -167,6 +167,13 @@ describe('the agent list page', () => {
     expect(env.agents.registryCalls).toEqual([]);
   });
 
+  it('says that agents are not available, with no call, when the probe fails', async () => {
+    env.agentsHttp.setReachable(false);
+    const html = await renderPage();
+    expect(html).toContain('Agents are not available');
+    expect(env.agents.registryCalls).toEqual([]);
+  });
+
   it('shows the error state for an unavailable host', async () => {
     env.agents.setHandlers({
       listAgents: () => {

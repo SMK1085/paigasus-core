@@ -20,6 +20,11 @@ describe('agent PRN', () => {
     expect(parseAgentPrn('')).toBeNull();
   });
 
+  it('gives null when the organization or the agent id is not a UUID', () => {
+    expect(parseAgentPrn(`prn:pgs:agents::acme:agent/${AGENT}`)).toBeNull();
+    expect(parseAgentPrn(`prn:pgs:agents::${ORG}:agent/abc`)).toBeNull();
+  });
+
   it('refuses an id that is not a UUID', () => {
     expect(() => agentPrn('x', AGENT)).toThrow(TypeError);
   });

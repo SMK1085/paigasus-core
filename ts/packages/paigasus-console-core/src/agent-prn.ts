@@ -33,6 +33,8 @@ export function parseAgentPrn(prn: string): AgentRef | null {
     const parsed = prnParse(prn);
     if (!parsed.ok) return null;
     if (parsed.service !== 'agents' || parsed.region !== '' || parsed.org === '' || parsed.resourceType !== 'agent') return null;
+    // The kernel checks the ids too. This check keeps the rule of agentPrn in one place.
+    if (!isUuid(parsed.org) || !isUuid(parsed.resourceId)) return null;
     return { orgId: parsed.org, agentId: parsed.resourceId };
   } catch (error) {
     logger.appEvent('prn.kernel_call_failed', { error: error instanceof Error ? error.name : 'unknown' });
