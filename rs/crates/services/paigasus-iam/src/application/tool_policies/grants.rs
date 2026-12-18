@@ -12,7 +12,7 @@ use paigasus_iam_core::tool_grant::{
     generate_grant_rules, served_version,
 };
 use paigasus_iam_core::tool_policy::{CompiledOutput, SetKind, ToolEntry, catalog_names, check_compiled, tenant_schema_json};
-use paigasus_iam_core::{Clock, IdGenerator, Outbox, RepositoryError, Transaction};
+use paigasus_iam_core::{Clock, IdGenerator, Outbox, RepositoryError, Transaction, UnitOfWork};
 use paigasus_kernel::Prn;
 use paigasus_kernel::tool_policy::ToolPolicies;
 use uuid::Uuid;
@@ -88,6 +88,41 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
     /// tenant `tool_policy_state` row is locked first when a path needs both.
     pub(crate) async fn lock_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<ToolGrantState, TenancyError> {
         Ok(self.repo.lock_state_in(tx, org).await?)
+    }
+
+    /// The boot sweep (spec section 5.9). It regenerates every org whose stored generator
+    /// revision differs from [`TOOL_GRANT_GENERATOR_REVISION`], one transaction per org. Returns
+    /// the number of orgs that were stamped with the current revision, also an org whose text did
+    /// not change. An org that fails (`TooLarge`, `Invalid`, or any database error) is logged and
+    /// skipped, and its old version stays; the other orgs go on. Only a failure to list the orgs
+    /// ends the sweep. `regenerate_in` writes the revision stamp itself on both of its success
+    /// paths, so the sweep does not stamp again.
+    pub async fn sweep_generator_revision(&self, uow: &dyn UnitOfWork) -> Result<usize, TenancyError> {
+        let orgs = self.repo.orgs_with_generator_other_than(TOOL_GRANT_GENERATOR_REVISION).await?;
+        let mut processed = 0;
+        for org in orgs {
+            match self.sweep_org(uow, org).await {
+                Ok(true) => processed += 1,
+                Ok(false) => {}
+                Err(error) => tracing::error!(%org, error = ?error, "the tool grant generator sweep skipped an org; its old grant rules stay"),
+            }
+        }
+        Ok(processed)
+    }
+
+    /// One org of the sweep. `Ok(false)` means that another replica stamped the org first.
+    async fn sweep_org(&self, uow: &dyn UnitOfWork, org: Uuid) -> Result<bool, RegenError> {
+        let tx = uow.begin().await?;
+        let state = self.lock_in(&*tx, org).await.map_err(RegenError::Tenancy)?;
+        if state.generator_revision == TOOL_GRANT_GENERATOR_REVISION {
+            drop(tx); // a dropped transaction rolls back
+            return Ok(false);
+        }
+        let (catalog, _catalog_revision) = self.repo.catalog_in(&*tx, org).await?;
+        let corr = self.ids.new_correlation_id();
+        self.regenerate_in(&*tx, org, &catalog, GrantOrigin::Regenerate, &Author::of(None), corr).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Precondition: [`Self::lock_in`] ran in `tx`. A text that is byte-identical to the live

@@ -949,3 +949,88 @@ async fn a_grant_save_never_locks_the_tenant_state() {
     assert_eq!(stored.names, BTreeSet::from(["alpha".to_owned()]));
     assert_eq!(stored.catalog_revision, 1);
 }
+
+/// The grant rule generator of the sweep tests: the same adapters as `tool_policy_service`.
+fn sweep_regenerator(db: &DatabaseConnection) -> paigasus_iam::application::tool_policies::grants::GrantRegenerator<KernelIdGenerator, paigasus_iam::adapters::clock::SystemClock> {
+    use paigasus_iam::adapters::clock::SystemClock;
+    use paigasus_iam::adapters::persistence::PgOutbox;
+    use paigasus_iam::application::tool_policies::grants::{GrantLimits, GrantRegenerator};
+
+    GrantRegenerator::new(
+        std::sync::Arc::new(PgToolGrants::new(db.clone())),
+        std::sync::Arc::new(PgOutbox::new(false)),
+        GrantLimits {
+            max_grant_bytes: 524_288,
+            max_names: 500,
+        },
+        KernelIdGenerator,
+        SystemClock,
+    )
+}
+
+/// An org with a catalog tool `alpha`, a team grant row and no grants version, at generator
+/// revision 0 (as an org that an older IAM release left behind).
+async fn org_at_an_old_generator_revision(db: &DatabaseConnection) -> Uuid {
+    use paigasus_iam::application::tool_policies::WriteResult;
+    use paigasus_iam_core::tool_policy::ToolKind;
+    use paigasus_kernel::Prn;
+
+    let org_ref = support::seed_org_ref(db).await;
+    let org = org_ref.resource_uuid();
+    let team = support::seed_team_ref(db, &org_ref).await;
+    let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+    let put = tool_policy_service(db).put_tool(&actor, org, "alpha", ToolKind::Custom, None, 0).await.unwrap();
+    assert!(matches!(put, WriteResult::Accepted(_)), "{put:?}");
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Team, team.resource_uuid(), &["alpha"], 1)).await.unwrap();
+    repo.set_generation_in(&*tx, org, 0).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(repo.live(org).await.unwrap().is_none(), "the setup leaves no grants version");
+    org
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_regenerates_an_org_at_an_older_generator_revision() {
+    use paigasus_iam_core::tool_grant::TOOL_GRANT_GENERATOR_REVISION;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = org_at_an_old_generator_revision(&db).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let repo = PgToolGrants::new(db.clone());
+
+    assert_eq!(sweep_regenerator(&db).sweep_generator_revision(&uow).await.unwrap(), 1);
+    let live = repo.live(org).await.unwrap().expect("the sweep wrote a version");
+    assert_eq!(live.version, 1);
+    assert_eq!(live.origin, GrantOrigin::Regenerate);
+    assert_eq!(repo.state(org).await.unwrap().generator_revision, TOOL_GRANT_GENERATOR_REVISION);
+    // Nothing is left to sweep.
+    assert_eq!(sweep_regenerator(&db).sweep_generator_revision(&uow).await.unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sweep_writes_no_version_for_identical_text() {
+    use paigasus_iam_core::tool_grant::TOOL_GRANT_GENERATOR_REVISION;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = org_at_an_old_generator_revision(&db).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let repo = PgToolGrants::new(db.clone());
+    let regen = sweep_regenerator(&db);
+    assert_eq!(regen.sweep_generator_revision(&uow).await.unwrap(), 1);
+
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    repo.set_generation_in(&*tx, org, 0).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(regen.sweep_generator_revision(&uow).await.unwrap(), 1, "processed, text unchanged");
+    assert_eq!(repo.live(org).await.unwrap().expect("live").version, 1, "no version 2");
+    assert_eq!(repo.state(org).await.unwrap().generator_revision, TOOL_GRANT_GENERATOR_REVISION);
+}
