@@ -104,10 +104,10 @@ In `ingress_http.rs`, extend the service-info test: with `capabilities: enabled(
   - `createAgentsClient` does not change.
 - Produces, in `/testing`: `FakeAgentsHandlers` also takes `listAgents?`, `getAgent?` and `listInboxes?`, each `(req) => MessageInitShape<typeof XResponseSchema>`. `FakeAgents` also has `registryCalls: { method: 'ListAgents' | 'GetAgent' | 'ListInboxes'; authorization: string | null; request: unknown }[]`. `calls` keeps its type, so the approval tests do not change.
 
-- [ ] **Step 1: Write the failing tests.** SDK: `createAgentServiceClient({ baseUrl }, { bearer: 't1' }).listAgents({ orgPrn, pageSize: 50 })` sends `authorization: Bearer t1` and returns the agents. Fake: each new handler answers and records one `registryCalls` entry with the bearer. A missing handler gives `agentsError(Code.NotFound, 'agent-not-found')`. An unhandled write RPC gives `Code.Unimplemented`.
+- [ ] **Step 1: Write the failing tests.** SDK: `createAgentServiceClient({ baseUrl }, { bearer: 't1' }).listAgents({ orgPrn, pageSize: 50 })` sends `authorization: Bearer t1` and returns the agents. Fake: each new handler answers and records one `registryCalls` entry with the bearer. A missing handler gives `agentsError(Code.PermissionDenied, 'forbidden')`: the real host answers an unknown id that way (`deny_unknown` in `application/auth.rs`). An unhandled write RPC gives `Code.Unimplemented`.
 - [ ] **Step 2: Run** `moon run paigasus-sdk-ts:test paigasus-console-core-ts:test`. Expected: FAIL.
 - [ ] **Step 3: Implement both.** Use the pattern of `createAgentsClient` (`bindAuth(createClient(...), auth)`).
-- [ ] **Step 4: Run Step 2 again**, then `moon run ts:typecheck`. Expected: PASS.
+- [ ] **Step 4: Run Step 2 again**, then the `:typecheck` target of both packages. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(ts): add the AgentService client and its fake`.
 
 ### Task 4: The app skeleton and its gates
@@ -166,7 +166,7 @@ The organization name comes from `myScopes()`, and the UUID is the fallback. Do 
   - No agents: the text is "This organization has no agents."
   - `PermissionDenied` calls `forbidden()` (Review Focus 1).
   - The service state has no `agents.registry`: the text is "Agents are not available", and `registryCalls` is empty. `Code.Unavailable` gives the `ErrorState` of `PageError` (Review Focus 3).
-  - `InvalidArgument` with a token in the URL gives `bad-token`: the text is "This page link is not valid any more." with a link to the first page. `InvalidArgument` with no token gives `error` (Review Focus 4).
+  - The reason `invalid-cursor` gives `bad-token`: the text is "This page link is not valid any more." with a link to the first page. Another `InvalidArgument` reason gives `error` (Review Focus 4).
   - A path segment that is not a UUID calls `notFound()`, with no call.
 - [ ] **Step 2: Run** `moon run agents-console-ts:test`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.** `loadAgents` checks the capability first and returns `unavailable`.
@@ -182,19 +182,19 @@ The organization name comes from `myScopes()`, and the UUID is the fallback. Do 
 **Interfaces:**
 - Consumes: Task 5 names.
 - Produces:
-  - `lib/agent-prn.ts`: `agentPrn(orgId: string, agentId: string): string`, the canonical form of `AgentId` in `rs/crates/libs/paigasus-agent-host-core/src/ids.rs`, `prn:pgs:agents::<org uuid>:agent/<agent uuid>` (test at line 221 there); `uuidOfPrn(prn: string): string | null`, which Task 5's table also uses for its links.
+  - `lib/agent-prn.ts` (created in Task 5, because its table needs it): `agentPrn(orgId: string, agentId: string): string`, the canonical form of `AgentId` in `rs/crates/libs/paigasus-agent-host-core/src/ids.rs`, `prn:pgs:agents::<org uuid>:agent/<agent uuid>` (test at line 221 there); `uuidOfPrn(prn: string): string | null`, which Task 5's table also uses for its links.
   - `loadAgent(input: { orgId: string; agentId: string; pageToken: string }): Promise<{ kind: 'ok'; agent: Agent; inboxes: AgentsResult<{ inboxes: Inbox[]; nextPageToken: string }> } | { kind: 'not-found' } | { kind: 'unavailable' } | { kind: 'error'; error: PaigasusError }>`
 
 - [ ] **Step 1: Write the failing tests:**
   - The page shows name, model, version, tools, egress domains, created and updated time, and each field of `ContextPolicy`. An absent `compact_at_tokens` shows "Default". Empty tools show "No tools". Empty egress domains show "No domains".
   - The inbox table shows the principal PRN and the created time. No inbox: "This agent has no inboxes."
   - `ListInboxes` fails: the definition still shows, and the inbox section shows `SectionError`.
-  - `agent.orgPrn` is not the organization in the URL: `notFound()`, and the rendered output holds no text of the agent (Review Focus 2). The same for the `agent-not-found` reason.
+  - `agent.orgPrn` is not the organization in the URL: `notFound()`, and the rendered output holds no text of the agent (Review Focus 2). An unknown agent id gets `PermissionDenied` from the host, so that page calls `forbidden()`.
   - Instructions `<img src=x onerror=alert(1)>\nline 2` render as literal text, in an element with the classes `whitespace-pre-wrap` and `break-words` (Review Focus 5).
   - An archived agent shows the badge and the archive time.
 - [ ] **Step 2: Run** `moon run agents-console-ts:test`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.** Call `getAgent` first. Call `listInboxes` only after the organization check. Runs arrive with PR 2, so do not show a placeholder for them.
-- [ ] **Step 4: Run** `moon run agents-console-ts:test ts:lint ts:fmt ts:typecheck`. Expected: PASS.
+- [ ] **Step 4: Run** `moon run agents-console-ts:test agents-console-ts:typecheck ts:lint ts:fmt`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(ts): show an agent and its inboxes in the agents console`.
 
 ### Task 7: The switcher in all consoles, and the dev stack
