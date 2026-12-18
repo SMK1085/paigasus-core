@@ -45,14 +45,20 @@ export function buildNavEntries(input: { iam: ServiceState; auditAllowed: boolea
 
 /**
  * The console switcher's entries (SMA-783): every console, this one included, in the same order in
- * every zone (gateway-console/lib/nav.ts mirrors it). The switcher drops a console whose zone is
+ * every zone (gateway-console and agents-console mirror it). The switcher drops a console whose zone is
  * not in the map (its rule 1), and navStateOf answers `absent` for a service that is not configured.
  */
-export function buildConsoleEntries(input: { iam: ServiceState; gateway: ServiceState; zones: ZoneMap }): NavEntry[] {
+export function buildConsoleEntries(input: { iam: ServiceState; gateway: ServiceState; agents: ServiceState; zones: ZoneMap }): NavEntry[] {
   const entries: NavEntry[] = [{ zone: 'iam', href: `${IAM_BASE_PATH}/orgs`, label: 'IAM', state: navStateOf(input.iam) }];
   const gatewayBase = input.zones['gateway'];
   if (gatewayBase !== undefined) {
     entries.push({ zone: 'gateway', href: `${gatewayBase}/`, label: 'AI Gateway', state: navStateOf(input.gateway) });
+  }
+  // A deployment with no agents zone has no `agents` key in the zone map, so it gets no entry and
+  // keeps the entries it had before.
+  const agentsBase = input.zones['agents'];
+  if (agentsBase !== undefined) {
+    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents) });
   }
   return entries;
 }

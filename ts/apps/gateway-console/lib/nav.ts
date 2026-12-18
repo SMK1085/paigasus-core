@@ -30,13 +30,19 @@ export function buildNavEntries(input: { gateway: ServiceState }): NavEntry[] {
  * every zone (the mirror image of iam-console/lib/nav.ts). The switcher drops a console whose zone
  * is not in the map (its rule 1), and navStateOf answers `absent` for a service that is not configured.
  */
-export function buildConsoleEntries(input: { iam: ServiceState; gateway: ServiceState; zones: ZoneMap }): NavEntry[] {
+export function buildConsoleEntries(input: { iam: ServiceState; gateway: ServiceState; agents: ServiceState; zones: ZoneMap }): NavEntry[] {
   const entries: NavEntry[] = [];
   const iamBase = input.zones['iam'];
   if (iamBase !== undefined) {
     entries.push({ zone: 'iam', href: `${iamBase}/orgs`, label: 'IAM', state: navStateOf(input.iam) });
   }
   entries.push({ zone: 'gateway', href: `${GATEWAY_BASE_PATH}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway) });
+  // A deployment with no agents zone has no `agents` key in the zone map, so it gets no entry and
+  // keeps the entries it had before.
+  const agentsBase = input.zones['agents'];
+  if (agentsBase !== undefined) {
+    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents) });
+  }
   return entries;
 }
 

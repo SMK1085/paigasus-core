@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The two-zone dev stack (SMA-641). One command starts everything `next dev` needs and spawns both
-// zone servers against it:
+// The three-zone dev stack (SMA-641). One command starts everything `next dev` needs and spawns all
+// three zone servers against it:
 //
 //   browser --https--> TLS terminator :8443 -- /iam/*     --> next dev :3000 (iam-console)
 //                                            |- /gateway/* --> next dev :3001 (gateway-console)
+//                                            |- /agents/*  --> next dev :3002 (agents-console)
 //                                            \- /*         --> the default-zone handler below
 //
 // WHY A SUPERVISOR AND NOT A .env.local. Three reasons, in order of weight. The fake IAM, the fake
-// gateway and Redis take RANDOM ports, so PAIGASUS_SERVICES, PAIGASUS_IAM_GRPC_URL and
-// PAIGASUS_SESSION_REDIS_URL are not knowable before the stack runs. Both children must agree on
+// gateway, the fake agent host and Redis take RANDOM ports, so PAIGASUS_SERVICES,
+// PAIGASUS_IAM_GRPC_URL, PAIGASUS_AGENTS_GRPC_URL and PAIGASUS_SESSION_REDIS_URL are not knowable
+// before the stack runs. All three children must agree on
 // ONE PAIGASUS_PUBLIC_ORIGIN, which is the terminator's. And NODE_EXTRA_CA_CERTS cannot come from
 // an env file at all: Node captures it while it initializes, before Next loads .env.local.
 //
-// DOCKER IS REQUIRED AND FAILS LOUDLY, the same rule the two-zone e2e tier states: two zones force
+// DOCKER IS REQUIRED AND FAILS LOUDLY, the same rule the two-zone e2e tier states: many zones force
 // PAIGASUS_SESSION_STORE=redis, because createAuthRuntime refuses the memory store once
 // PAIGASUS_ZONES names more than one zone.
 //
-// This file has no automated coverage and never will — CI cannot run Docker plus two dev servers —
+// This file has no automated coverage and never will — CI cannot run Docker plus three dev servers —
 // so a review pass and one hand-verification are the only gates it ever gets (SMA-641 dev-stack
 // review round 1).
 //
@@ -38,10 +40,13 @@ import { createRequire } from 'node:module';
 import { GenericContainer } from 'testcontainers';
 import {
   buildDevEnv,
+  DEV_AGENTS_DESCRIPTOR,
   DEV_GATEWAY_DESCRIPTOR,
   DEV_IAM_DESCRIPTOR,
+  devAgentsWorld,
   devWorld,
   forwardableHeaders,
+  startFakeAgents,
   startFakeGateway,
   startFakeIam,
   startFakeIdp,
@@ -56,6 +61,7 @@ const IDP_PORT = 8444;
 /** Not browser-facing. Fixed only so the terminator's routes exist before the children start. */
 const IAM_PORT = 3000;
 const GATEWAY_PORT = 3001;
+const AGENTS_PORT = 3002;
 
 /** A dev certificate that expired daily would mean accepting two exceptions again every day. */
 const CERT_DAYS = 30;
@@ -70,13 +76,14 @@ const HEALTH_FETCH_TIMEOUT_MS = 5_000;
 
 const TS_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-type Zone = 'iam' | 'gateway';
+type Zone = 'iam' | 'gateway' | 'agents';
 
 const ZONE_DIR: Record<Zone, string> = {
   iam: path.join(TS_ROOT, 'apps', 'iam-console'),
   gateway: path.join(TS_ROOT, 'apps', 'gateway-console'),
+  agents: path.join(TS_ROOT, 'apps', 'agents-console'),
 };
-const ZONE_PORT: Record<Zone, number> = { iam: IAM_PORT, gateway: GATEWAY_PORT };
+const ZONE_PORT: Record<Zone, number> = { iam: IAM_PORT, gateway: GATEWAY_PORT, agents: AGENTS_PORT };
 
 function log(message: string): void {
   console.log(`[dev-stack] ${message}`);
@@ -84,12 +91,12 @@ function log(message: string): void {
 
 /**
  * Advisory only. It RACES anything that takes the port in between, so the authoritative check is
- * each server's own listen error. It exists because failing here names all four ports at once,
+ * each server's own listen error. It exists because failing here names all five ports at once,
  * before a Docker pull.
  */
 async function preflight(): Promise<void> {
   const busy: number[] = [];
-  for (const port of [TERMINATOR_PORT, IDP_PORT, IAM_PORT, GATEWAY_PORT]) {
+  for (const port of [TERMINATOR_PORT, IDP_PORT, IAM_PORT, GATEWAY_PORT, AGENTS_PORT]) {
     const free = await new Promise<boolean>((resolve) => {
       const probe = createConnection({ host: '127.0.0.1', port });
       probe.once('connect', () => {
@@ -113,8 +120,8 @@ async function preflight(): Promise<void> {
  * `/__nextjs_source-map` and the rest — with no basePath, so the terminator's prefix matcher
  * cannot reach them (it needs `pathname === prefix` or `prefix + '/'`).
  *
- * KNOWN LIMITATION: two zones on one origin cannot both own `/__nextjs_*`. The iam zone is the
- * default, so the GATEWAY zone's error overlay loses its source-mapped frames, its fonts and
+ * KNOWN LIMITATION: zones on one origin cannot both own `/__nextjs_*`. The iam zone is the
+ * default, so the GATEWAY and AGENTS zones' error overlays loses its source-mapped frames, its fonts and
  * "open in editor". The overlay still reports the error.
  */
 async function startDefaultZone(): Promise<{ url: string; close: () => Promise<void> }> {
@@ -473,6 +480,12 @@ async function main(): Promise<void> {
     const gateway = await startFakeGateway();
     started.unshift(() => gateway.close());
     gateway.setServiceInfo(DEV_GATEWAY_DESCRIPTOR);
+    // The agent host has two sides: gRPC for the registry reads, and plain HTTP for service-info.
+    const agentsGrpc = await startFakeAgents({ handlers: devAgentsWorld() });
+    started.unshift(() => agentsGrpc.close());
+    const agentsHttp = await startFakeGateway();
+    started.unshift(() => agentsHttp.close());
+    agentsHttp.setServiceInfo(DEV_AGENTS_DESCRIPTOR);
     checkpoint();
 
     const defaultZone = await startDefaultZone();
@@ -484,6 +497,7 @@ async function main(): Promise<void> {
       routes: [
         { prefix: '/iam', target: `http://127.0.0.1:${String(IAM_PORT)}` },
         { prefix: '/gateway', target: `http://127.0.0.1:${String(GATEWAY_PORT)}` },
+        { prefix: '/agents', target: `http://127.0.0.1:${String(AGENTS_PORT)}` },
         // Last by the longest-prefix rule: the root redirect and every root-relative dev path.
         { prefix: '/', target: defaultZone.url },
       ],
@@ -496,6 +510,7 @@ async function main(): Promise<void> {
       certPath: tls.certPath,
       idp: { issuer: idp.issuer, clientId: idp.clientId, clientSecret: idp.clientSecret },
       iam: { grpcUrl: iam.grpcUrl, httpUrl: iam.httpUrl },
+      agents: { grpcUrl: agentsGrpc.grpcUrl, httpUrl: agentsHttp.url },
       gatewayUrl: gateway.url,
       redisUrl,
       publicOrigin: terminator.origin,
@@ -507,10 +522,12 @@ async function main(): Promise<void> {
     // their app directory (SMA-641 dev-stack review round 3).
     const iamSnapshot = await snapshotZone('iam');
     const gatewaySnapshot = await snapshotZone('gateway');
+    const agentsSnapshot = await snapshotZone('agents');
     started.unshift(() => restoreZone('iam', iamSnapshot));
     started.unshift(() => restoreZone('gateway', gatewaySnapshot));
+    started.unshift(() => restoreZone('agents', agentsSnapshot));
 
-    log('starting both zones with `next dev` — the first request compiles, so this takes a while');
+    log('starting the three zones with `next dev` — the first request compiles, so this takes a while');
     // Split so each child's closer is registered before the NEXT child starts: with both spawned
     // inside one object literal, a synchronous throw from the second spawnZone call (e.g. the
     // gateway zone's own `createRequire(...).resolve(...)` failing on a partially provisioned
@@ -521,6 +538,8 @@ async function main(): Promise<void> {
     started.unshift(() => stop(iamChild));
     const gatewayChild = spawnZone('gateway', env);
     started.unshift(() => stop(gatewayChild));
+    const agentsChild = spawnZone('agents', env);
+    started.unshift(() => stop(agentsChild));
 
     // Each zone's watcher installs right after ITS OWN waitForZone resolves, not after both zones
     // are ready: with a single watch-both-at-the-end step, the iam child was unwatched for the
@@ -538,16 +557,22 @@ async function main(): Promise<void> {
     assertZoneAlive('gateway', gatewayChild);
     watchZone('gateway', gatewayChild, () => shutdownRequested || closing, onZoneDied);
 
+    await waitForZone('agents', agentsChild, () => shutdownRequested);
+    checkpoint();
+    assertZoneAlive('agents', agentsChild);
+    watchZone('agents', agentsChild, () => shutdownRequested || closing, onZoneDied);
+
     ready = true;
 
     console.log('');
     console.log(`  open  ${terminator.origin}/iam`);
+    console.log(`        ${terminator.origin}/agents`);
     console.log('');
     console.log('  Accept the certificate once for BOTH origins — the second is where login redirects:');
     console.log(`    ${terminator.origin}`);
     console.log(`    ${idp.issuer}`);
     console.log('');
-    console.log('  The environment both servers received:');
+    console.log('  The environment all three servers received:');
     for (const key of Object.keys(env)
       .filter((name) => name.startsWith('PAIGASUS_') || name === 'NODE_EXTRA_CA_CERTS')
       .sort()) {

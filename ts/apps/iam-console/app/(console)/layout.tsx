@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Every page that needs a session (spec § 5.4). It resolves the session FIRST — requireSession()
-// redirects to login when there is none — then builds the shell from five request-scoped reads, and
+// redirects to login when there is none — then builds the shell from six request-scoped reads, and
 // asks mayI() two questions in parallel: ListAuditLog and ListOutboxDeadLetters, both at Root. Each
 // question is one IsAuthorized call, so SMA-629 added one IAM call to every console render.
 //
@@ -30,10 +30,17 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
   const session = await currentSession();
   const { zone, zones } = getPublicConfig();
   const probe = discovery();
-  const [iam, gateway, may, scopes] = await Promise.all([probe.getServiceState('iam', session.accessToken), probe.getServiceState('gateway', session.accessToken), mayI(), myScopes()]);
+  // A service map with no `agents` entry gives the state `absent`, with no call and no log line.
+  const [iam, gateway, agents, may, scopes] = await Promise.all([
+    probe.getServiceState('iam', session.accessToken),
+    probe.getServiceState('gateway', session.accessToken),
+    probe.getServiceState('agents', session.accessToken),
+    mayI(),
+    myScopes(),
+  ]);
   const [auditAllowed, deadLettersAllowed, usersAllowed] = await Promise.all([may('ListAuditLog', ROOT_PRN), may('ListOutboxDeadLetters', ROOT_PRN), may('SearchUsers', ROOT_PRN)]);
   const nav = buildNavEntries({ iam, auditAllowed, deadLettersAllowed, usersAllowed });
-  const consoles = buildConsoleEntries({ iam, gateway, zones });
+  const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>
       <OrgSwitcherShell brand={{ label: 'IAM', href: `${IAM_BASE_PATH}/orgs` }} nav={nav} consoles={consoles} orgs={switcherOrgs(scopes)}>
