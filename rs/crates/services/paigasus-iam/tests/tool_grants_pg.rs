@@ -782,3 +782,126 @@ async fn a_held_tenant_version_at_the_limit_is_refused() {
 fn fresh() -> Uuid {
     KernelIdGenerator.new_api_key_id().uuid()
 }
+
+/// An authorizer that allows every request.
+struct AllowAll;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::Authorizer for AllowAll {
+    async fn is_authorized(&self, _req: &paigasus_iam_core::AccessRequest) -> Result<paigasus_iam_core::Decision, paigasus_iam_core::AuthzError> {
+        Ok(paigasus_iam_core::Decision {
+            effect: paigasus_iam_core::Effect::Allow,
+            determining_policies: vec![],
+        })
+    }
+}
+
+/// A compiler that is never called: the org has no live tenant set.
+struct UnusedCompiler;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::tool_policy::PolicyCompiler for UnusedCompiler {
+    fn generation(&self) -> u32 {
+        1
+    }
+
+    async fn compile(&self, _req: &paigasus_iam_core::tool_policy::CompileRequest) -> Result<paigasus_iam_core::tool_policy::CompileOutcome, paigasus_iam_core::tool_policy::CompilerFailure> {
+        panic!("a catalog write with no live tenant set must not compile");
+    }
+}
+
+/// A real `ToolPolicyService` on the Postgres adapters, as in `tool_policies_pg.rs`.
+fn tool_policy_service(db: &DatabaseConnection) -> paigasus_iam::application::tool_policies::ToolPolicyService<KernelIdGenerator, paigasus_iam::adapters::clock::SystemClock> {
+    use paigasus_iam::adapters::authz::Generations;
+    use paigasus_iam::adapters::clock::SystemClock;
+    use paigasus_iam::adapters::persistence::{PgAgentPolicyRepository, PgAuditLog, PgMcpServerRepository, PgOrganizationRepository, PgOutbox, PgRecompileLock};
+    use paigasus_iam::application::authorize::Authorize;
+    use paigasus_iam::application::tool_policies::grants::{GrantLimits, GrantRegenerator};
+    use paigasus_iam::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps};
+    use paigasus_iam_core::tool_policy::CatalogLimits;
+    use std::sync::Arc;
+
+    ToolPolicyService::new(ToolPolicyServiceDeps {
+        repo: Arc::new(PgToolPolicies::new(db.clone())),
+        agent_repo: Arc::new(PgAgentPolicyRepository::new(db.clone())),
+        mcp: Arc::new(PgMcpServerRepository::new(db.clone())),
+        orgs: Arc::new(PgOrganizationRepository::new(db.clone(), Generations::memory())),
+        compiler: Arc::new(UnusedCompiler),
+        authorize: Authorize::new(Arc::new(AllowAll)),
+        uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+        audit: Arc::new(PgAuditLog::new(db.clone())),
+        outbox: Arc::new(PgOutbox::new(false)),
+        recompile_lock: Arc::new(PgRecompileLock::new(db.clone())),
+        grants: Arc::new(GrantRegenerator::new(
+            Arc::new(PgToolGrants::new(db.clone())),
+            Arc::new(PgOutbox::new(false)),
+            GrantLimits {
+                max_grant_bytes: 524_288,
+                max_names: 500,
+            },
+            KernelIdGenerator,
+            SystemClock,
+        )),
+        limits: ToolPolicyLimits {
+            catalog: CatalogLimits::default(),
+            max_source_bytes: 65_536,
+            max_window_ms: 3_600_000,
+            max_catalog_response_bytes: 2_097_152,
+            history_conditions: false,
+            max_mcp_servers: 50,
+        },
+        ids: KernelIdGenerator,
+        clock: SystemClock,
+    })
+}
+
+/// The lock order of a catalog write (spec section 5.7): the tenant `tool_policy_state` row
+/// first, the `tool_grant_state` row second. A holder of the grants lock blocks the catalog
+/// write INSIDE the grants lock statement, and the writer already holds the tenant row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_catalog_write_takes_the_tenant_lock_before_the_grants_lock() {
+    use paigasus_iam::application::tool_policies::WriteResult;
+    use paigasus_iam_core::tool_policy::ToolKind;
+    use paigasus_kernel::Prn;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let svc = tool_policy_service(&db);
+    let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+
+    // The state row exists first, so the racer blocks on the row lock and not on the insert. The tenant row exists too, so the NOWAIT probe sees it.
+    let seed = uow.begin().await.unwrap();
+    repo.lock_state_in(&*seed, org).await.unwrap();
+    PgToolPolicies::new(db.clone()).lock_state_in(&*seed, &ToolPolicySetKey::Tenant(org)).await.unwrap();
+    seed.commit().await.unwrap();
+
+    // Tx A holds the grants lock.
+    let holder = uow.begin().await.unwrap();
+    repo.lock_state_in(&*holder, org).await.unwrap();
+    let holder_pid = support::race::backend_pid(recover_txn(&*holder).unwrap()).await;
+
+    let mut racer = tokio::spawn(async move { svc.put_tool(&actor, org, "alpha", ToolKind::Custom, None, 0).await });
+    support::race::expect_racer_blocked(&db, holder_pid, &mut racer, "select live_version, next_revision%", |r| format!("{r:?}")).await;
+
+    // The blocked writer already holds the tenant row: a probe cannot lock it.
+    let probe = uow.begin().await.unwrap();
+    let held = recover_txn(&*probe)
+        .unwrap()
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT 1 FROM tool_policy_state WHERE org_id = '{org}' FOR UPDATE NOWAIT"),
+        ))
+        .await;
+    assert!(held.is_err(), "the tenant tool_policy_state row must be locked by the blocked writer");
+    drop(probe);
+
+    holder.commit().await.unwrap();
+    let outcome = racer.await.unwrap().unwrap();
+    assert!(matches!(outcome, WriteResult::Accepted(_)), "{outcome:?}");
+    let seen = repo.first_seen(org).await.unwrap();
+    assert_eq!(seen.get("alpha"), Some(&1));
+}
