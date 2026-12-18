@@ -1294,6 +1294,10 @@ profile `ops/seccomp/agent-host-sandbox.json`. It is the moby default profile pl
 adds no capability. `ops/seccomp/README.md` lists each added call with its call site, and says how
 to update the file and how to install it with the Security Profiles Operator.
 
+The file uses the Docker profile format, with rules that depend on a capability. Do not copy it
+as it is into a `SeccompProfile` object. Resolve it first, as the README says. A copy that loses
+the conditions gives the agent host the rules of `CAP_SYS_ADMIN`.
+
 `Unconfined` seccomp also works. It removes the filter of the container, so use it only if you
 cannot install the profile. The seccomp filter that the sandbox installs inside each sandbox
 still applies.

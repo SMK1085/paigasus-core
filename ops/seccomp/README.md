@@ -57,8 +57,44 @@ Update it on each bump of Helikon or of the moby tag.
 
 ## How to install the profile with the Security Profiles Operator
 
-1. Make a `SeccompProfile` object. Copy the `defaultAction`, `archMap` and `syscalls` keys of
-   the file into `spec`.
+The file uses the Docker profile format. Docker reads it as it is, and the image smoke test
+(`ci/images/run.sh`) uses it that way. The Docker format has keys that other formats do not have:
+
+- `archMap`. The `SeccompProfile` object of the operator and the OCI runtime format use
+  `architectures`.
+- `includes` and `excludes` on a rule. Docker applies such a rule only if the container has (or
+  does not have) the named capability, or runs on the named architecture. 22 rules of the file
+  have `includes` and 3 rules have `excludes`.
+
+The `SeccompProfile` object does not accept `includes` or `excludes`. Strict validation refuses
+the object. If the API removes the keys, each conditional rule applies to every container. Rules
+that the moby default gives only to `CAP_SYS_ADMIN` then apply to the agent host too, and the
+policy becomes wider. **Do not copy the `syscalls` key as it is.** Resolve it first, once for
+each architecture. The steps below resolve the profile for one architecture. If the agent host
+runs on nodes of more than one architecture, make one `SeccompProfile` for each architecture.
+Then use a node selector on `kubernetes.io/arch` so that each pod gets the profile of its node.
+
+1. Remove each rule whose `includes.caps` names a capability that the container does not have.
+   The agent-host container has the default capability set and no `CAP_SYS_ADMIN`.
+2. Remove each rule whose `includes.arches` does not name the architecture of the nodes. Use the
+   Docker name, not the `uname -m` name: `amd64` for `x86_64`, and `arm64` for `aarch64`.
+3. Remove each rule whose `excludes.caps` names a capability that the container has, or whose
+   `excludes.arches` names the architecture of the nodes.
+4. Delete the `includes`, `excludes` and `comment` keys from the rules that stay.
+5. Replace `archMap` with `architectures`: the `architecture` of the node and its
+   `subArchitectures`, from the `archMap` entry.
+
+Then check the result:
+
+- The `clone3` rule with `SCMP_ACT_ERRNO` and `errnoRet` 38 (`ENOSYS`) is still there. Helikon
+  expects `ENOSYS` from `clone3`.
+- No rule that step 1 removed is in the result.
+- After the rollout, the gauge `agent_host_sandbox_available` is 1. The boot probe runs the
+  sandbox setup under the profile, so a refused call shows as 0.
+
+The same rules apply if you copy the file to the nodes for a runtime that reads the OCI format.
+
+1. Make a `SeccompProfile` object with the resolved keys in `spec`.
 
    ```yaml
    apiVersion: security-profiles-operator.x-k8s.io/v1beta1
@@ -68,7 +104,7 @@ Update it on each bump of Helikon or of the moby tag.
      namespace: paigasus
    spec:
      defaultAction: SCMP_ACT_ERRNO
-     # archMap and syscalls: copy them from ops/seccomp/agent-host-sandbox.json.
+     # architectures and syscalls: the resolved result of the steps above.
    ```
 
 2. Wait until the operator writes the profile on the nodes. The status of the object says when.
