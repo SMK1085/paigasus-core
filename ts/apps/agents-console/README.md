@@ -5,8 +5,8 @@ standalone server, beside the other zones of a multi-zone deployment. People use
 always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
-Today it has the sign-in, the console shell, the overview and the agent list of an organization. The
-overview shows the state of the agent host and a link for each of your organizations.
+Today it has the sign-in, the console shell, the overview, the agent list of an organization and the
+page of one agent with its inboxes. The overview shows the state of the agent host and a link for each of your organizations.
 
 ## Rules that the code depends on
 
@@ -48,21 +48,20 @@ export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 | Build (asserts the standalone `server.js`) | `moon run agents-console-ts:build`     |
 | Unit and integration tests, Tailwind guard | `moon run agents-console-ts:test`      |
 | Type check                                 | `moon run agents-console-ts:typecheck` |
+| End-to-end tests (Playwright)              | `moon run agents-console-ts:test-e2e`  |
 
-No task needs Docker or a live service.
+No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwright: `pnpm --dir ts/apps/agents-console exec playwright install chromium`.
 
 ## Test tiers
 
 - **Unit** (`tests/unit`, vitest).
 - **Integration** (`tests/integration`, vitest). The tests use real gRPC to a fake IAM and a fake agent host of `@paigasus/console-core/testing`.
 - **Built server** (`tests/standalone-runtime.test.ts`, `tests/standalone-staging.test.ts`, vitest). The tests start the standalone server that the `build` task made.
-
-`playwright.config.ts` is the configuration of a browser tier. It has no spec yet, so there is no
-`test-e2e` task.
+- **End to end** (`tests/e2e`, Playwright). Chromium opens the standalone server through a TLS terminator. The identity provider, IAM and the agent host are fakes in the test process. No test writes into the build tree.
 
 ## Known limits
 
-- An organization link on the overview opens `/agents/orgs/<org>`, the agent list. A row links to `/agents/orgs/<org>/agents/<agent>`. That page does not exist yet, so the link answers 404.
+- An organization link on the overview opens `/agents/orgs/<org>`, the agent list. A row links to `/agents/orgs/<org>/agents/<agent>`.
 - The agent list pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.

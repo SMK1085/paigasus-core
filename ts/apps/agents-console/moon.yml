@@ -296,7 +296,9 @@ tasks:
       - 'proxy.ts'
       - 'tests/**/*'
       - 'vitest.config.ts'
-      # `merge: replace` below removes the inherited inputs, so each root-level config file is listed.
+      # tests/unit/hydration.test.ts compares its limit with the timeouts of this config, and
+      # tests/unit/e2e-read-only.test.ts reads its globalSetup. `merge: replace` below removes the
+      # inherited inputs, so each root-level config file is listed.
       - 'playwright.config.ts'
       # SMA-655: `build`'s script stages the standalone tree and tests/standalone-staging.test.ts
       # checks it. This task carries `merge: replace`, and nothing else makes a moon.yml-only edit
@@ -351,3 +353,75 @@ tasks:
       - '/rs/crates/bindings/paigasus-node-bindings/package.json'
     options:
       merge: replace
+
+  test-e2e:
+    # The e2e tier: Playwright against the standalone server.js behind a TLS terminator, with an
+    # in-process fake IAM, fake IdP and fake agent host. No Docker, and no Rust binary. `script` (not
+    # `command`): Moon's `command` refuses shell syntax. `set -euo pipefail` because Moon does not
+    # enable errexit for `script:` blocks. tests/e2e/support/harness.ts starts and stops the server.
+    # tests/unit/e2e-read-only.test.ts allows only the two lines below.
+    script: |
+      set -euo pipefail
+      pnpm exec playwright test
+    deps:
+      # The production build. On a cache hit Moon restores `.next`, standalone tree included.
+      - '~:build'
+      # repo:next-env-drift; the same serialization `test` has (see the comment there).
+      - 'repo:next-env-drift'
+      # Stated here for the same reason as in `test`: @paigasus/console-core's testing/fake-iam.ts
+      # imports @paigasus/proto, so this tier reads the generated tree itself.
+      - 'contracts:generate'
+    # A NEW task name, so it inherits NOTHING: every input is listed.
+    inputs:
+      - '@group(sources)'
+      - 'app/**/*'
+      - 'lib/**/*'
+      - 'proxy.ts'
+      - 'tests/**/*'
+      - 'package.json'
+      - 'tsconfig.json'
+      - 'next.config.ts'
+      - 'postcss.config.mjs'
+      - 'playwright.config.ts'
+      - '/ts/pnpm-lock.yaml'
+      - '/ts/tsconfig.base.json'
+      - '/ts/packages/paigasus-next-config/src/**/*'
+      - '/ts/packages/paigasus-next-config/package.json'
+      - '/ts/packages/paigasus-next-config/tsconfig.app.json'
+      - '/ts/packages/paigasus-ui/src/**/*'
+      - '/ts/packages/paigasus-ui/package.json'
+      - '/ts/packages/paigasus-auth/src/**/*'
+      - '/ts/packages/paigasus-auth/package.json'
+      - '/ts/packages/paigasus-sdk/src/**/*'
+      - '/ts/packages/paigasus-sdk/package.json'
+      # The composition root imports @paigasus/console-core.
+      - '/ts/packages/paigasus-console-core/src/**/*'
+      - '/ts/packages/paigasus-console-core/package.json'
+      # tests/e2e/support/harness.ts imports the fakes for the stack that every spec runs against.
+      - '/ts/packages/paigasus-console-core/testing/**/*'
+      # SMA-634. @paigasus/console-core reads the kernel's source and, through it, the five
+      # COMMITTED wasm artifacts. There is deliberately no `deps` on a kernel task and no dependsOn
+      # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
+      # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
+      # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+      - '/ts/packages/paigasus-discovery/src/**/*'
+      - '/ts/packages/paigasus-discovery/package.json'
+      - '/ts/packages/paigasus-app-shell/src/**/*'
+      - '/ts/packages/paigasus-app-shell/package.json'
+      - '/ts/packages/paigasus-proto/src/**/*'
+      - '/ts/packages/paigasus-proto/package.json'
+    options:
+      # A real build and a real Chromium. A cached PASS would replay a green that tested nothing.
+      cache: false
+      # This task and paigasus-iam-rs:test share one CI runner. That Rust task runs about 520 s of
+      # Docker-backed nextest suites, Keycloak e2e included. Overlap starves the browser, so React
+      # never hydrates here (SMA-718). The mutex stops the two tasks from running at the same time.
+      mutex: 'heavy-integration'

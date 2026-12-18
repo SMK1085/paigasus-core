@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The browser tier. It has no spec yet.
+// The browser tier (moon task `test-e2e`). tests/e2e/global-setup.ts checks the build.
+// tests/e2e/support/harness.ts starts the fakes, the TLS terminator and the standalone server in the
+// WORKER: a test scripts the fakes and reads their calls, and globalSetup runs in another process.
 import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
@@ -10,6 +12,7 @@ const isCI = !!process.env.CI;
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/*.spec.ts',
+  globalSetup: './tests/e2e/global-setup.ts',
   // A committed test.only would remove the other tests from CI with no message.
   forbidOnly: isCI,
   // One worker: every spec shares one server and one set of fakes.

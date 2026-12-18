@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The state of IAM and of the agent host that the e2e tier scripts. setHandlers() REPLACES the whole
+// map, so each function here returns the full set.
+//
+// PRNs are literal strings: the PRN helpers of @paigasus/console-core import server-only, which throws
+// under Playwright. NodeStatus comes from the guard-free ./iam/types entry of @paigasus/sdk.
+import { Code } from '@connectrpc/connect';
+import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
+
+export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
+export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
+export const ORG_PRN = `prn:pgs:iam:::organization/${ORG_ID}`;
+export const ORG_NAME = 'Acme Research';
+/** The service principal of the one inbox. */
+export const INBOX_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a9';
+
+/** The page size of the app (lib/page-token.ts). One agent more than that makes a second page. */
+const PAGE_SIZE = 50;
+export const AGENT_COUNT = PAGE_SIZE + 1;
+/** The cursor of the second page. The characters need URL encoding, so a lost encoding gives a bad cursor. */
+export const PAGE_2_TOKEN = 'p2+/=&cursor';
+
+export const agentId = (index: number): string => `0190a1f0-0000-7000-8000-${String(index).padStart(12, '0')}`;
+export const agentPrn = (id: string): string => `prn:pgs:agents::${ORG_ID}:agent/${id}`;
+export const agentName = (index: number): string => `agent-${String(index).padStart(2, '0')}`;
+/** An agent id that the host does not know. */
+export const UNKNOWN_AGENT_ID = '0190a1f0-0000-7000-8000-00000000ffff';
+
+const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
+
+export type Descriptor = { service: string; version: string; capabilities: string[] };
+export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] };
+export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry'] };
+
+export type WorldOptions = {
+  /** The instructions of every agent. */
+  readonly instructions?: string;
+  /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
+  readonly agents?: FakeAgentsHandlers;
+};
+
+export function iamHandlers(): FakeIamHandlers {
+  return {
+    'authn.whoAmI': () => ({
+      principalPrn: PRINCIPAL_PRN,
+      status: 'active',
+      issuer: 'fake-idp',
+      subject: 'e2e-user',
+      memberships: [{ id: '0190a1d4-0000-7000-8000-0000000000f1', principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN }],
+    }),
+    'authz.listRoleGrants': () => ({ grants: [] }),
+    'tenancy.getOrganization': (req) => {
+      if (req.prn !== ORG_PRN) throw denial({ code: Code.NotFound, reason: 'not-found' });
+      return { organization: { prn: ORG_PRN, slug: 'acme', name: ORG_NAME, status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE } };
+    },
+  };
+}
+
+export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
+  const agents = Array.from({ length: AGENT_COUNT }, (_, index) => ({
+    agentPrn: agentPrn(agentId(index + 1)),
+    orgPrn: ORG_PRN,
+    name: agentName(index + 1),
+    model: 'claude-sonnet-5-5',
+    instructions: options.instructions ?? 'Answer in short sentences.',
+    tools: ['search'],
+    version: 1n,
+    createTime: CREATED,
+    updateTime: CREATED,
+  }));
+  // The host answers a refused and an unknown resource in the same way, so a caller cannot probe for ids.
+  const forbidden = (): Error => agentsError(Code.PermissionDenied, 'forbidden');
+  return {
+    listAgents: (req) => {
+      if (req.orgPrn !== ORG_PRN) throw forbidden();
+      if (req.pageToken !== '' && req.pageToken !== PAGE_2_TOKEN) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
+      const start = req.pageToken === '' ? 0 : PAGE_SIZE;
+      const end = start + req.pageSize;
+      return { agents: agents.slice(start, end), nextPageToken: end < agents.length ? PAGE_2_TOKEN : '' };
+    },
+    getAgent: (req) => {
+      const agent = agents.find((candidate) => candidate.agentPrn === req.agentPrn);
+      if (agent === undefined) throw forbidden();
+      return { agent };
+    },
+    listInboxes: (req) => ({
+      inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: INBOX_PRINCIPAL_PRN, createTime: CREATED }],
+      nextPageToken: '',
+    }),
+    ...options.agents,
+  };
+}
