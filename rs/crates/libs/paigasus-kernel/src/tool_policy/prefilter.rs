@@ -11,25 +11,43 @@
 //! One Cedar pass over the shaped rules, with a sentinel action that no `unless` list holds,
 //! finds the rules whose `when` holds (or errors) for a (scope, key). The slice is the base set
 //! (every policy that is not a shaped rule) plus those live rules. A rule that failed the
-//! structural check is in the base, so it is in every slice. The slices are cached per
-//! (scope, key) in the compiled set, with a bound.
+//! structural check is in the base, so it is in every slice.
+//!
+//! Two maps cache the result. The pair map takes a (scope, key) to its slice. The slice map takes
+//! a live rule set (the sorted rule ids) to one shared slice. Many pairs have the same live set
+//! (every pair that no grant matches has the empty set), so they share one `Arc<GrantSlice>`. The
+//! bound caps the pair entries; at the bound both maps are cleared. The memory of the slices is
+//! bounded by the number of distinct live sets, and that number depends on the grants, not on the
+//! callers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use cedar_policy::{AuthorizationError, Authorizer, Context, Entities, EntityId, EntityTypeName, EntityUid, PolicyId, PolicySet, Request, RestrictedExpression};
 
 use super::compile::ToolPolicies;
 
-/// The most cached slices for one compiled `ToolPolicies`. At the bound, the whole map is cleared.
+/// The most cached (scope, key) pairs for one compiled `ToolPolicies`. At the bound, the pair map
+/// and the slice map are both cleared. The slices themselves are shared by their live rule set.
 pub(crate) const GRANT_SLICE_CACHE_BOUND: usize = 4096;
 
 /// The entity type of the sentinel. It is not `Pgs::Gateway::Action`, so the sentinel is in no
 /// `unless` list of `Pgs::Gateway::Action` literals, and it has no parents.
 const SENTINEL_TYPE: &str = "Pgs::Gateway::Prefilter";
 const SENTINEL_ID: &str = "sentinel";
+
+/// The two maps of the cache.
+#[derive(Default)]
+struct Cache {
+    /// scope → key → slice. Nested, so a lookup borrows the request strings.
+    pairs: HashMap<String, HashMap<String, Arc<GrantSlice>>>,
+    /// The number of (scope, key) entries in `pairs`.
+    pair_count: usize,
+    /// The sorted live rule ids → the one slice for that live set.
+    slices: HashMap<Vec<PolicyId>, Arc<GrantSlice>>,
+}
 
 /// The base sets and the shaped grant rules of one compiled set, with the slice cache.
 pub(crate) struct GrantIndex {
@@ -39,9 +57,9 @@ pub(crate) struct GrantIndex {
     base_optimistic: PolicySet,
     /// The shaped rules, ids `tenant/grant/…`.
     rules: PolicySet,
-    /// `GRANT_SLICE_CACHE_BOUND`; a smaller value in tests only.
+    /// `GRANT_SLICE_CACHE_BOUND`; a smaller value in tests only. It caps the pair entries.
     bound: usize,
-    cache: Mutex<HashMap<(String, String), Arc<GrantSlice>>>,
+    cache: RwLock<Cache>,
 }
 
 /// `Clone` gives the same sets and an EMPTY cache.
@@ -52,7 +70,7 @@ impl Clone for GrantIndex {
             base_optimistic: self.base_optimistic.clone(),
             rules: self.rules.clone(),
             bound: self.bound,
-            cache: Mutex::new(HashMap::new()),
+            cache: RwLock::new(Cache::default()),
         }
     }
 }
@@ -124,40 +142,46 @@ impl GrantIndex {
             base_optimistic,
             rules,
             bound: GRANT_SLICE_CACHE_BOUND,
-            cache: Mutex::new(HashMap::new()),
+            cache: RwLock::new(Cache::default()),
         }
     }
 
     /// The slice for (scope, key), from the cache or built now. `None` (use the full sets) when
-    /// the cache lock is poisoned or the sentinel request cannot be built.
+    /// a cache lock (read or write) is poisoned or the sentinel request cannot be built.
     pub(crate) fn slice(&self, scope: &str, key: &str) -> Option<Arc<GrantSlice>> {
-        let k = (scope.to_owned(), key.to_owned());
-        // The lock is released at the end of this statement, before the Cedar pass.
-        let hit = match self.cache.lock() {
-            Ok(map) => map.get(&k).cloned(),
-            Err(_) => return None,
-        };
+        // A hit takes the read lock only and allocates nothing. The guard ends with the statement.
+        let hit = self.cache.read().ok()?.pairs.get(scope).and_then(|keys| keys.get(key)).cloned();
         if hit.is_some() {
             return hit;
         }
-        let slice = Arc::new(self.build(scope, key)?);
-        // Two threads that miss the same key both build it; the slices are equal, and the second
-        // insert replaces the first. A lock poisoned since the lookup skips the insert only: the
-        // slice is still correct.
-        if let Ok(mut map) = self.cache.lock() {
-            if !map.contains_key(&k) && map.len() >= self.bound {
-                map.clear();
-            }
-            map.insert(k, Arc::clone(&slice));
+        // The Cedar pass runs without a lock.
+        let live = self.live(scope, key)?;
+        let shared = self.cache.read().ok()?.slices.get(&live).cloned();
+        let slice = match shared {
+            Some(s) => s,
+            // A new live set: copy the base sets once for it, without a lock.
+            None => Arc::new(self.build(&live)?),
+        };
+        let mut cache = self.cache.write().ok()?;
+        let present = cache.pairs.get(scope).is_some_and(|keys| keys.contains_key(key));
+        if !present && cache.pair_count >= self.bound {
+            *cache = Cache::default();
+        }
+        // Two threads that build the same live set keep the first slice; both are equal.
+        let slice = Arc::clone(cache.slices.entry(live).or_insert(slice));
+        let previous = cache.pairs.entry(scope.to_owned()).or_default().insert(key.to_owned(), Arc::clone(&slice));
+        if previous.is_none() {
+            cache.pair_count += 1;
         }
         Some(slice)
     }
 
-    /// One Cedar pass over the shaped rules. A rule is live when it is in the reason set or in
-    /// the error set. The sentinel action has another type and no parents, so no `unless` holds,
-    /// and a shaped forbid is in the reason set exactly when its `when` holds for (scope, key).
-    /// A shaped rule reads nothing else, so the principal and the resource are the sentinel too.
-    fn build(&self, scope: &str, key: &str) -> Option<GrantSlice> {
+    /// One Cedar pass over the shaped rules: the sorted ids of the live rules. A rule is live when
+    /// it is in the reason set or in the error set. The sentinel action has another type and no
+    /// parents, so no `unless` holds, and a shaped forbid is in the reason set exactly when its
+    /// `when` holds for (scope, key). A shaped rule reads nothing else, so the principal and the
+    /// resource are the sentinel too.
+    fn live(&self, scope: &str, key: &str) -> Option<Vec<PolicyId>> {
         let ty = EntityTypeName::from_str(SENTINEL_TYPE).ok()?;
         let sentinel = EntityUid::from_type_name_and_id(ty, EntityId::new(SENTINEL_ID));
         let request = RestrictedExpression::new_record([
@@ -172,7 +196,14 @@ impl GrantIndex {
         let errored = diagnostics.errors().map(|e| match e {
             AuthorizationError::PolicyEvaluationError(pe) => pe.policy_id(),
         });
-        let live: HashSet<&PolicyId> = diagnostics.reason().chain(errored).collect();
+        let mut live: Vec<PolicyId> = diagnostics.reason().chain(errored).cloned().collect();
+        live.sort();
+        live.dedup();
+        Some(live)
+    }
+
+    /// The slice of a live set: `base_merged ∪ live` and `base_optimistic ∪ live`.
+    fn build(&self, live: &[PolicyId]) -> Option<GrantSlice> {
         let mut merged = self.base_merged.clone();
         let mut optimistic = self.base_optimistic.clone();
         for id in live {
@@ -188,9 +219,16 @@ impl GrantIndex {
         self.bound = bound;
     }
 
+    /// The number of cached (scope, key) pairs.
     #[cfg(test)]
     pub(crate) fn cached(&self) -> usize {
-        self.cache.lock().map_or(0, |m| m.len())
+        self.cache.read().map_or(0, |c| c.pair_count)
+    }
+
+    /// The number of distinct slices.
+    #[cfg(test)]
+    pub(crate) fn distinct_slices(&self) -> usize {
+        self.cache.read().map_or(0, |c| c.slices.len())
     }
 }
 
@@ -200,8 +238,6 @@ mod tests {
     use std::sync::Arc;
 
     use cedar_policy::PolicyId;
-    use proptest::prelude::*;
-    use proptest::sample::select;
     use uuid::Uuid;
 
     use super::*;
@@ -305,20 +341,55 @@ mod tests {
         })
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(512))]
-        #[test]
-        fn prefiltered_decisions_equal_full_decisions(
-            scope in select(SCOPES.to_vec()),
-            key in select(KEYS.to_vec()),
-            model in select(MODELS.to_vec()),
-            tool in select(TOOLS.to_vec()),
-            i in 0usize..3,
-        ) {
-            let (p, full, small) = fixture();
-            assert_same(p, full, scope, key, model, tool, i);
-            assert_same(small, full, scope, key, model, tool, i);
+    /// Every draw of the finite pool: scope × key × model × tool × input (2880 draws). The whole
+    /// `Verdict` and `ToolVerdict` must equal the answers of the full sets, on the default
+    /// instance and on an instance whose bound of 2 clears the cache all the time.
+    #[test]
+    fn prefiltered_decisions_equal_full_decisions() {
+        let (p, full, small) = fixture();
+        for scope in SCOPES {
+            for key in KEYS {
+                for model in MODELS {
+                    for tool in TOOLS {
+                        for i in 0..3 {
+                            assert_same(p, full, scope, key, model, tool, i);
+                            assert_same(small, full, scope, key, model, tool, i);
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    #[test]
+    fn pairs_with_the_same_live_set_share_one_slice() {
+        let p = compile(TENANT);
+        let index = p.grant_index().expect("an index");
+        // 100 pairs that no grant matches: one live set (empty), one slice.
+        let empty = index.slice("", "").expect("a slice");
+        for n in 0..100 {
+            let s = index.slice(&format!("prn:pgs:iam:::org/{n}"), &format!("key-x{n}")).expect("a slice");
+            assert!(Arc::ptr_eq(&s, &empty), "pair {n}");
+        }
+        assert_eq!(p.cached_slices(), 101);
+        assert_eq!(index.distinct_slices(), 1);
+        // The empty live set is the base: no shaped rule is in it.
+        assert!(SHAPED.iter().all(|id| !has(&empty.merged, id) && !has(&empty.optimistic, id)));
+        // p1 with key-1 and project/p1 with key-2 have the same live set (team a, key rule 1).
+        let a = index.slice(P1, "key-1").expect("a slice");
+        let b = index.slice(P1, "key-2").expect("a slice");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &empty));
+        assert_eq!(index.distinct_slices(), 2);
+        // Every pair of the pool: the slice map stays at the number of distinct live sets.
+        let mut live_sets = std::collections::BTreeSet::new();
+        for scope in SCOPES {
+            for key in KEYS {
+                live_sets.insert(slice_ids(&p, scope, key));
+            }
+        }
+        assert!(index.distinct_slices() <= live_sets.len(), "{} > {}", index.distinct_slices(), live_sets.len());
+        assert_eq!(index.distinct_slices(), live_sets.len());
     }
 
     #[test]
@@ -421,6 +492,8 @@ mod tests {
         for (n, scope) in [TEAM_A, TEAM_B, P1].into_iter().enumerate() {
             let _ = p.sets_for(&RequestInfo::new(scope, "responses", "m1", ""));
             assert_eq!(p.cached_slices(), if n < 2 { n + 1 } else { 1 }, "after {scope}");
+            // The three scopes have three different live sets; the clear empties the slice map too.
+            assert_eq!(p.grant_index().expect("an index").distinct_slices(), if n < 2 { n + 1 } else { 1 }, "after {scope}");
         }
         assert_eq!(GRANT_SLICE_CACHE_BOUND, 4096);
     }
@@ -458,13 +531,14 @@ mod tests {
         let index = p.grant_index().expect("an index");
         let _ = std::thread::scope(|s| {
             s.spawn(|| {
-                let _guard = index.cache.lock().expect("not yet poisoned");
+                let _guard = index.cache.write().expect("not yet poisoned");
                 panic!("poison the cache lock");
             })
             .join()
         });
         assert!(index.cache.is_poisoned());
         assert!(matches!(p.sets_for(&RequestInfo::new(P1, "responses", "m1", "")), Sets::Full(_)));
+        assert!(index.cache.read().is_err() && index.cache.write().is_err(), "both locks report the poison");
         let full = p.without_prefilter();
         for tool in TOOLS {
             assert_same(&p, &full, P2, "key-1", "m1", tool, 0);
