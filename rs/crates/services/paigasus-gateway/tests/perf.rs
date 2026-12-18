@@ -331,10 +331,13 @@ async fn cold_load_and_compile_with_200_grant_rules() {
     let Lookup::Ready(floor) = cache.floor(OnUnavailable::Closed).await else {
         panic!("the floor loads");
     };
-    let Lookup::Ready(_tenant) = cache.tenant(org, &floor, OnUnavailable::Closed).await else {
+    let Lookup::Ready(tenant) = cache.tenant(org, &floor, OnUnavailable::Closed).await else {
         panic!("the tenant loads");
     };
     let took = started.elapsed();
+    // The measured compile is the shaped path: every grant rule is recognised by the kernel prefilter.
+    let counts = tenant.policies.grant_prefilter();
+    assert_eq!((counts.shaped, counts.unshaped), (GRANT_RULES, 0));
     println!(
         "cold load and compile of the floor, {POLICIES} policies and {GRANT_RULES} grant rules ({} text bytes) = {:.3} ms",
         text.len(),
@@ -351,7 +354,9 @@ fn tools_list_decisions_over_500_tools_with_200_grant_rules() {
     let (text, model, catalog) = write_grant_policies(dir.path());
     let floor = Arc::new(ToolPolicies::compile_floor(FLOOR).expect("floor"));
     let tenant = format!("{}{text}", tenant_policies());
-    let policies = ToolPolicies::compile(floor, &tenant, &catalog).expect("the set compiles");
+    let policies = ToolPolicies::compile(Arc::clone(&floor), &tenant, &catalog).expect("the set compiles");
+    let counts = policies.grant_prefilter();
+    assert_eq!((counts.shaped, counts.unshaped), (GRANT_RULES, 0));
 
     // Team 3 owns the project `project_prn(3)`. Its rule matches that scope.
     let scope = model.teams[3].project_prns[0].clone();
@@ -365,9 +370,12 @@ fn tools_list_decisions_over_500_tools_with_200_grant_rules() {
         SessionInfo::new("", 0),
     );
     let findings = Findings::new();
-    let started = Instant::now();
-    let verdicts: Vec<ToolVerdict> = catalog.iter().map(|name| decide_tool(name, &facts, &findings, &policies)).collect();
-    let total = started.elapsed();
+    let decide_all = |policies: &ToolPolicies| -> (Duration, Vec<ToolVerdict>) {
+        let started = Instant::now();
+        let verdicts: Vec<ToolVerdict> = catalog.iter().map(|name| decide_tool(name, &facts, &findings, policies)).collect();
+        (started.elapsed(), verdicts)
+    };
+    let (total, verdicts) = decide_all(&policies);
     let denied = verdicts.iter().filter(|v| matches!(v, ToolVerdict::DeniedForAllInputs { .. })).count();
     println!(
         "tools/list decisions over {} tools with {GRANT_RULES} grant rules = {:.3} ms ({denied} denied)",
@@ -380,7 +388,30 @@ fn tools_list_decisions_over_500_tools_with_200_grant_rules() {
     let outside = catalog.iter().find(|n| !granted.contains(*n) && n.as_str() != "blocked_rm").expect("an ungranted tool");
     assert_eq!(verdict_of(in_grant), ToolVerdict::MayAllow, "{in_grant} is granted");
     assert!(matches!(verdict_of(outside), ToolVerdict::DeniedForAllInputs { by_floor: false }), "{outside} is not granted");
-    assert!(total < Duration::from_millis(15), "{total:?}");
+
+    // The same decisions over a set with 2 grant rules from the same model: the matching team rule
+    // and one project rule. With the kernel prefilter, 200 rules must cost about the same as 2.
+    let small_model = GrantModel {
+        teams: vec![model.teams[3].clone()],
+        projects: vec![model.projects[0].clone()],
+        keys: Vec::new(),
+    };
+    let small_text = generate_grant_rules(&small_model, &catalog.iter().cloned().collect());
+    let small_set = ToolPolicies::compile(floor, &format!("{}{small_text}", tenant_policies()), &catalog).expect("the small set compiles");
+    let small_counts = small_set.grant_prefilter();
+    assert_eq!((small_counts.shaped, small_counts.unshaped), (2, 0));
+    let (small, _) = decide_all(&small_set);
+    let ratio = total.as_secs_f64() / small.as_secs_f64();
+    println!(
+        "tools/list decisions with 2 grant rules = {:.3} ms; 200 rules = {:.3} ms; ratio = {ratio:.3}",
+        small.as_secs_f64() * 1e3,
+        total.as_secs_f64() * 1e3
+    );
+    // SMA-917 PR 1 addendum ruling: the tools/list limit is 20 ms (a new SMA-917 limit, not the
+    // SMA-752 15 ms), plus a relative bound. The bound shows that the cost no longer grows with the
+    // number of grant rules. Action-group entities (part 4) are a known further gain of about 5 ms.
+    assert!(total < Duration::from_millis(20), "{total:?}");
+    assert!(total <= small.mul_f64(1.25) + Duration::from_millis(1), "200 rules {total:?} against 2 rules {small:?}");
 }
 
 /// SMA-755 § 5.3: the cost of the HMAC-SHA256 argument digest at three sizes. The input is built outside the timed region.

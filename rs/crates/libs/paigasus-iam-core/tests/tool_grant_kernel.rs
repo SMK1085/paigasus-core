@@ -148,3 +148,58 @@ fn the_effective_function_agrees_with_the_kernel() {
         assert_eq!(decision(&p, "zzz", scope, key), expected, "zzz for scope {scope}, key {key}");
     }
 }
+
+/// The generator form and the kernel matcher (`grant_shape`) must agree. When they drift apart, the
+/// kernel keeps the rule in every slice. That is a lost speed-up, not a lost forbid. This test reds
+/// on the drift (SMA-917 PR 1, Task 22c).
+#[test]
+fn every_generated_rule_is_prefiltered() {
+    let awkward_project = format!("prn:pgs:iam:::project/{}\"\\\u{e9}", Uuid::from_u128(0x22).hyphenated());
+    let model = GrantModel {
+        // A team with two projects. The caller leaves the archived project out of `project_prns`.
+        teams: vec![TeamRuleInput {
+            team: Uuid::from_u128(0x11),
+            team_prn: team_prn(),
+            project_prns: vec![project_prn(), awkward_project.clone()],
+            names: set(&["a", "b"]),
+        }],
+        projects: vec![
+            ProjectRuleInput {
+                project: Uuid::from_u128(0x21),
+                project_prn: project_prn(),
+                names: set(&["a"]),
+            },
+            ProjectRuleInput {
+                project: Uuid::from_u128(0x22),
+                project_prn: awkward_project,
+                // `gone` left the catalog.
+                names: set(&["b", "gone"]),
+            },
+        ],
+        keys: vec![
+            KeyRuleInput {
+                key_id: key_id(1),
+                revoked: false,
+                names: set(&["a"]),
+            },
+            KeyRuleInput {
+                key_id: key_id(2),
+                revoked: false,
+                names: set(&["a"]),
+            },
+            KeyRuleInput {
+                key_id: key_id(3),
+                revoked: false,
+                names: BTreeSet::new(),
+            },
+        ],
+    };
+    let catalog = set(&CATALOG);
+    let generated = generate_grant_rules(&model, &catalog);
+    let rules = generated.lines().filter(|l| l.contains("@id(\"grant/")).count();
+    assert!(rules >= 5, "the model produces rules:\n{generated}");
+    let p = compile(&model);
+    let counts = p.grant_prefilter();
+    assert_eq!(counts.unshaped, 0, "a generated rule is not recognised by the kernel:\n{generated}");
+    assert_eq!(counts.shaped, rules, "{generated}");
+}

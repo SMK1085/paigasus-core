@@ -16,9 +16,13 @@
 //! Two maps cache the result. The pair map takes a (scope, key) to its slice. The slice map takes
 //! a live rule set (the sorted rule ids) to one shared slice. Many pairs have the same live set
 //! (every pair that no grant matches has the empty set), so they share one `Arc<GrantSlice>`. The
-//! bound caps the pair entries; at the bound both maps are cleared. The memory of the slices is
-//! bounded by the number of distinct live sets, and that number depends on the grants, not on the
-//! callers.
+//! bound caps the pair entries; at the bound both maps are cleared.
+//!
+//! The worst case: the number of distinct live sets is at most the number of cached pairs, so it
+//! can approach the bound. That happens when many API keys each have their own key grant, because
+//! each such key gives its own live set. Then the slices hold up to bound x 2 copies of the base
+//! sets (a merged and an optimistic copy for each slice). The sharing helps the common case, where
+//! many pairs have the same live set. It is not a guarantee.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -38,7 +42,9 @@ pub(crate) const GRANT_SLICE_CACHE_BOUND: usize = 4096;
 const SENTINEL_TYPE: &str = "Pgs::Gateway::Prefilter";
 const SENTINEL_ID: &str = "sentinel";
 
-/// The two maps of the cache.
+/// The two maps of the cache. Worst case: the distinct live sets can approach the pair bound
+/// (many keys with their own key grants), so the slice map can hold up to bound x 2 copies of the
+/// base sets. The sharing helps the common case only.
 #[derive(Default)]
 struct Cache {
     /// scope → key → slice. Nested, so a lookup borrows the request strings.
@@ -375,7 +381,7 @@ mod tests {
         assert_eq!(index.distinct_slices(), 1);
         // The empty live set is the base: no shaped rule is in it.
         assert!(SHAPED.iter().all(|id| !has(&empty.merged, id) && !has(&empty.optimistic, id)));
-        // p1 with key-1 and project/p1 with key-2 have the same live set (team a, key rule 1).
+        // (p1, key-1) and (p1, key-2) have the same live set (team a, key rule 1).
         let a = index.slice(P1, "key-1").expect("a slice");
         let b = index.slice(P1, "key-2").expect("a slice");
         assert!(Arc::ptr_eq(&a, &b));
