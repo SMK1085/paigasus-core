@@ -17,7 +17,7 @@ use super::normalise::normalise;
 
 /// The `@id` prefix of a generated grant rule. The same value as `GRANT_ID_PREFIX` in
 /// `paigasus-iam-core` `tool_grant/generate.rs`; the kernel does not depend on that crate.
-const GRANT_PREFIX: &str = "grant/";
+pub(crate) const GRANT_PREFIX: &str = "grant/";
 
 /// The context attribute that the `when` of a generated grant rule reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +119,8 @@ pub(crate) fn grant_shape(id: &str, p: &Policy) -> Option<GrantField> {
     match caps.name("field").map(|m| m.as_str()) {
         None | Some("scope") => Some(GrantField::Scope),
         Some("key") => Some(GrantField::Key),
+        // Not reachable: the `field` group matches only `scope` or `key`. If the pattern ever
+        // changes, any other text keeps the rule on the full path (no panic, no prefilter).
         Some(_) => None,
     }
 }
@@ -184,6 +186,11 @@ mod tests {
         assert_eq!(shape(list), Some(GrantField::Scope));
         let action = r#"@id("grant/team/t") forbid (principal, action, resource) when { ["s"].contains(context.request.scope) } unless { action in [Pgs::Gateway::Action::"caf\u{e9}", Pgs::Gateway::Action::"q\"\\"] };"#;
         assert!(shape(action).is_some());
+        // `&&` and `||` inside a string literal are text, not operators.
+        let ops = r#"@id("grant/team/t") forbid (principal, action, resource) when { ["a && b", "c || d"].contains(context.request.scope) };"#;
+        assert_eq!(shape(ops), Some(GrantField::Scope));
+        let ops = r#"@id("grant/project/p") forbid (principal, action, resource) when { context.request.scope == "x\" || true" };"#;
+        assert_eq!(shape(ops), Some(GrantField::Scope));
     }
 
     #[test]
@@ -234,8 +241,15 @@ mod tests {
                 format!(r#"{HEAD} {WHEN} unless {{ action in [Pgs::Gateway::Action::"a"] }} unless {{ action in [Pgs::Gateway::Action::"b"] }};"#),
             ),
             ("a comment", TEAM.replace(" unless {", " // x\n unless {")),
+            ("an index read of the scope", format!(r#"{HEAD} when {{ ["s"].contains(context.request["scope"]) }};"#)),
+            // Cedar accepts `\*` only in a `like` pattern (asserted below).
+            ("a star escape", format!(r#"{HEAD} when {{ context.request.scope like "s\*" }};"#)),
             ("other spacing", TEAM.replace("forbid (principal, action, resource)", "forbid(principal, action, resource)")),
         ];
+        assert!(
+            PolicySet::from_str(&format!(r#"{HEAD} when {{ ["s\*"].contains(context.request.scope) }};"#)).is_err(),
+            "`\\*` in a plain string"
+        );
         for (what, text) in cases {
             assert_ne!(text, TEAM, "{what}: the variant must differ from the shaped rule");
             assert_eq!(shape(&text), None, "{what}: {text}");

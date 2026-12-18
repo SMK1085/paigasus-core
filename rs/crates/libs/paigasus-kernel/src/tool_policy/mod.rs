@@ -13,6 +13,7 @@ pub(crate) mod input;
 mod name;
 mod normalise;
 mod optimistic;
+mod prefilter;
 mod types;
 pub(crate) mod walk;
 
@@ -21,5 +22,6 @@ pub use decide::{Effect, RESERVED_CONTEXT_NAMES, Verdict, decide, decide_with_sl
 pub use name::{NameError, NameGrammar, RESERVED_NAME_KEYS, ToolName, is_valid_name_part, name_key, parse_qualified, parse_tool_name};
 pub use normalise::normalise;
 pub use optimistic::{ToolVerdict, decide_tool};
+pub use prefilter::GrantPrefilter;
 pub use types::{Declared, FORGED_HISTORY, Facts, Findings, HISTORY_TRUNCATED, MIXED_SESSIONS, NAME_COLLISION, RequestInfo, SessionInfo, ToolInput, ToolInvocation, UNPARSED_ARGUMENTS};
 pub use walk::parses_strictly;
