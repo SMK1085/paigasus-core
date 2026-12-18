@@ -88,9 +88,9 @@ describe('OverviewPage', () => {
     expect(html).toContain(`<a href="/orgs/${ORG_B}" data-prefetch="false">Globex</a>`);
   });
 
-  it('says so when the user is not a member of an organization', async () => {
+  it('says so when there is no organization to show', async () => {
     env.iam.setHandlers({ 'authn.whoAmI': () => ({ memberships: [] }) });
-    expect(await renderPage()).toContain('You are not a member of an organization.');
+    expect(await renderPage()).toContain('No organization to show.');
   });
 
   it('shows the section error, and still the state of the agent host, when the scopes cannot be read', async () => {
@@ -102,7 +102,7 @@ describe('OverviewPage', () => {
     const html = await renderPage();
     expect(html).toContain('data-testid="section-error"');
     expect(html).toContain('data-state="available"');
-    expect(html).not.toContain('You are not a member');
+    expect(html).not.toContain('No organization to show.');
     expect(html).not.toContain('internal text');
   });
 });

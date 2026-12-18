@@ -16,6 +16,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { SESSION_COOKIE } from '@paigasus/auth/server';
 import { describe, expect, it } from 'vitest';
 
 const SERVER_ENTRY = fileURLToPath(new URL('../.next/standalone/apps/agents-console/server.js', import.meta.url));
@@ -56,6 +57,8 @@ type Answer = { status: number; body: string; headers: Headers; output: string }
 type BootOptions = {
   /** Keep the server alive until its output holds this text, for at most 5 s. */
   waitForOutput?: string;
+  /** Headers that the request carries. */
+  requestHeaders?: Readonly<Record<string, string>>;
   /** Values that replace COMPLETE_ENV entries for this boot. */
   env?: Readonly<Record<string, string>>;
 };
@@ -97,7 +100,11 @@ async function getWith(path: string, zones: Record<string, string>, options: Boo
       let answer: { status: number; body: string; headers: Headers } | undefined;
       try {
         // `redirect: 'manual'`: a redirect must reach the assertions, not be followed.
-        const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, { redirect: 'manual', signal: AbortSignal.timeout(5_000) });
+        const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+          redirect: 'manual',
+          ...(options.requestHeaders === undefined ? {} : { headers: options.requestHeaders }),
+          signal: AbortSignal.timeout(5_000),
+        });
         // The signal also covers the body read, so the read is inside the `try`: a slow body is retried.
         answer = { status: res.status, body: await res.text(), headers: res.headers };
       } catch {
@@ -156,6 +163,15 @@ describe('a protected page on the built server', () => {
     const result = await getWith('/agents/overview', { agents: '/agents' });
     expect(result.status).toBe(307);
     expect(result.headers.get('location') ?? '').toContain('/agents/auth/login?returnTo=%2Fagents%2Foverview');
+  });
+
+  it('sends a request with an unknown session cookie to the login route of this zone', async () => {
+    const result = await getWith('/agents/overview', { agents: '/agents' }, { requestHeaders: { cookie: `${SESSION_COOKIE}=unknown` } });
+    expect(result.status).toBe(307);
+    // The path of the login route is the assertion. The returnTo value of a stale cookie is the zone root, not the page.
+    const location = new URL(result.headers.get('location') ?? '', 'https://console.example.test');
+    expect(location.pathname).toBe('/agents/auth/login');
+    expect(location.searchParams.get('returnTo')).toMatch(/^\/agents/);
   });
 
   it('serves the landing page with a sign-in link and no session', async () => {

@@ -9,7 +9,7 @@ import { AGENTS_BASE_PATH } from '../../lib/nav';
 import type { OrgSwitcherOrg } from './org-switcher';
 
 export function YourOrganizations({ orgs }: { readonly orgs: readonly OrgSwitcherOrg[] }): ReactElement {
-  if (orgs.length === 0) return <EmptyState title="You are not a member of an organization." />;
+  if (orgs.length === 0) return <EmptyState title="No organization to show." />;
   return (
     <ul className="flex flex-col gap-1 text-sm" data-testid="your-organizations">
       {orgs.map((org) => (

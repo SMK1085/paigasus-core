@@ -12,7 +12,7 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   // A committed test.only would remove the other tests from CI with no message.
   forbidOnly: isCI,
-  // One worker: every spec shares one server and one set of fakes, and the specs count calls.
+  // One worker: every spec shares one server and one set of fakes.
   fullyParallel: false,
   workers: 1,
   // Retries and longer limits in CI ONLY. A CI runner has the load of other tasks, and a local run
