@@ -273,6 +273,18 @@ async fn resolve_key<C: ConnectionTrait>(conn: &C, id: ApiKeyId) -> Result<Optio
     }))
 }
 
+async fn read_live<C: ConnectionTrait>(conn: &C, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError> {
+    let row = conn
+        .query_one_raw(stmt(
+            "SELECT v.version, v.cedar, v.origin, v.created_by, v.created_at FROM tool_grant_set_version v \
+             JOIN tool_grant_state s ON s.org_id = v.org_id AND s.live_version = v.version WHERE v.org_id = $1",
+            [org.into()],
+        ))
+        .await
+        .map_err(map_err)?;
+    row.map(|r| version_from_row(org, &r)).transpose()
+}
+
 async fn read_model<C: ConnectionTrait>(conn: &C, org: Uuid) -> Result<GrantModel, RepositoryError> {
     let entries = read_entries(conn, org).await?;
     let mut model = GrantModel::default();
@@ -483,16 +495,11 @@ impl ToolGrantRepository for PgToolGrants {
     }
 
     async fn live(&self, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError> {
-        let row = self
-            .db
-            .query_one_raw(stmt(
-                "SELECT v.version, v.cedar, v.origin, v.created_by, v.created_at FROM tool_grant_set_version v \
-                 JOIN tool_grant_state s ON s.org_id = v.org_id AND s.live_version = v.version WHERE v.org_id = $1",
-                [org.into()],
-            ))
-            .await
-            .map_err(map_err)?;
-        row.map(|r| version_from_row(org, &r)).transpose()
+        read_live(&self.db, org).await
+    }
+
+    async fn live_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError> {
+        read_live(recover_txn(tx)?, org).await
     }
 
     async fn version(&self, org: Uuid, version: u64) -> Result<Option<ToolGrantSetVersion>, RepositoryError> {

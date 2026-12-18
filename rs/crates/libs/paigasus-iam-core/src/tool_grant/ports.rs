@@ -31,6 +31,8 @@ pub trait ToolGrantRepository: Send + Sync {
     async fn catalog_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<(Vec<ToolEntry>, u64), RepositoryError>;
     async fn tenant_live_version_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<u64, RepositoryError>;
     async fn live(&self, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError>;
+    /// The live version, read on the caller's transaction (sees its own writes).
+    async fn live_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError>;
     async fn version(&self, org: Uuid, version: u64) -> Result<Option<ToolGrantSetVersion>, RepositoryError>;
     /// CAS: `v.version == live_version + 1` and below `VERSION_PART_LIMIT`, else
     /// `Conflict(ConflictKind::ToolPolicyVersion)`.

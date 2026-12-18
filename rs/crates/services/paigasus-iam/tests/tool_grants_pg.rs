@@ -460,6 +460,33 @@ async fn model_in_sees_a_project_written_earlier_in_the_same_transaction() {
 }
 
 #[tokio::test]
+async fn live_in_sees_a_version_written_earlier_in_the_same_transaction() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    assert!(repo.live_in(&*tx, org).await.unwrap().is_none());
+    let v = ToolGrantSetVersion {
+        org,
+        version: 1,
+        cedar: "// inside\n".to_owned(),
+        origin: GrantOrigin::GrantChange,
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    };
+    repo.insert_live_version_in(&*tx, &v).await.unwrap();
+    let seen = repo.live_in(&*tx, org).await.unwrap().expect("the version written in this transaction");
+    assert_eq!(seen.version, 1);
+    assert_eq!(seen.cedar, "// inside\n");
+    assert!(repo.live(org).await.unwrap().is_none(), "the pool does not see the uncommitted version");
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
 async fn insert_live_version_is_a_compare_and_set() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;

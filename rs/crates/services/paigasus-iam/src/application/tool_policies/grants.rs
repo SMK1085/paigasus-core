@@ -106,12 +106,16 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
         }
         validate_text(&text, catalog)?;
 
-        let live_text = self.repo.live(org).await?.map(|v| v.cedar).unwrap_or_default();
+        let live_text = self.repo.live_in(tx, org).await?.map(|v| v.cedar).unwrap_or_default();
+        // The state row is already locked in this transaction, so this read is idempotent.
+        let state = self.repo.lock_state_in(tx, org).await?;
         if text == live_text {
+            if state.generator_revision != TOOL_GRANT_GENERATOR_REVISION {
+                self.repo.set_generation_in(tx, org, TOOL_GRANT_GENERATOR_REVISION).await?;
+            }
             return Ok(RegenOutcome::Unchanged);
         }
 
-        let state = self.repo.state(org).await?;
         let version = state.live_version + 1;
         let tenant = self.repo.tenant_live_version_in(tx, org).await?;
         let served = match served_version(tenant, version) {
@@ -260,7 +264,9 @@ mod tests {
         assert_eq!(events[0].event_type, EventType::ToolPolicySetPublished);
         assert_eq!(events[0].payload["version"], (4u64 << 32) | 1);
         assert_eq!(events[0].payload["origin"], "grant_change");
-        assert_eq!(r.grants.lock_calls(), 1);
+        assert!(r.grants.lock_calls() >= 1);
+        assert_eq!(events[0].payload["org_id"], r.org.to_string());
+        assert_eq!(events[0].correlation_id, Some(Uuid::from_u128(99)));
     }
 
     #[tokio::test]
@@ -294,6 +300,7 @@ mod tests {
         }
         assert!(r.outbox.0.lock().unwrap().is_empty());
         assert_eq!(r.grants.state(r.org).await.unwrap().live_version, 0);
+        assert_eq!(r.uow.commits(), 0);
     }
 
     #[tokio::test]
@@ -310,5 +317,22 @@ mod tests {
         );
         assert!(matches!(run(&r, GrantOrigin::GrantChange).await, Err(RegenError::Tenancy(TenancyError::Internal))));
         assert!(r.outbox.0.lock().unwrap().is_empty());
+        assert_eq!(r.grants.state(r.org).await.unwrap().live_version, VERSION_PART_LIMIT - 1);
+        assert_eq!(r.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_regeneration_records_the_generator_revision() {
+        let r = rig(524_288);
+        grant_team(&r).await;
+        run(&r, GrantOrigin::GrantChange).await.unwrap();
+        let mut state = r.grants.state(r.org).await.unwrap();
+        state.generator_revision = 0;
+        r.grants.set_state(r.org, state);
+        assert_eq!(run(&r, GrantOrigin::Regenerate).await.unwrap(), RegenOutcome::Unchanged);
+        let after = r.grants.state(r.org).await.unwrap();
+        assert_eq!(after.generator_revision, paigasus_iam_core::tool_grant::TOOL_GRANT_GENERATOR_REVISION);
+        assert_eq!(after.live_version, 1);
+        assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
     }
 }

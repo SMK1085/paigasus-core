@@ -3172,6 +3172,10 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
         Ok(s.versions.iter().find(|v| v.org == org && v.version == live).cloned())
     }
 
+    async fn live_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>, RepositoryError> {
+        self.live(org).await
+    }
+
     async fn version(&self, org: Uuid, version: u64) -> Result<Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>, RepositoryError> {
         Ok(self.0.lock().unwrap().versions.iter().find(|v| v.org == org && v.version == version).cloned())
     }
