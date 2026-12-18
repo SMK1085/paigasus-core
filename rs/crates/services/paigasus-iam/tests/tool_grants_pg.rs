@@ -905,3 +905,47 @@ async fn a_catalog_write_takes_the_tenant_lock_before_the_grants_lock() {
     let seen = repo.first_seen(org).await.unwrap();
     assert_eq!(seen.get("alpha"), Some(&1));
 }
+
+/// A grant save never takes the tenant `tool_policy_state` row (spec section 5.7): a holder of
+/// that row does not block `put_tool_grant`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_save_never_locks_the_tenant_state() {
+    use paigasus_iam::application::tool_policies::WriteResult;
+    use paigasus_iam_core::tool_policy::ToolKind;
+    use paigasus_kernel::Prn;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.resource_uuid();
+    let team = support::seed_team_ref(&db, &org_ref).await;
+    let svc = tool_policy_service(&db);
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+    let put = svc.put_tool(&actor, org, "alpha", ToolKind::Custom, None, 0).await.unwrap();
+    assert!(matches!(put, WriteResult::Accepted(_)), "{put:?}");
+
+    // A raw transaction holds the tenant state row for the whole save.
+    let holder = uow.begin().await.unwrap();
+    PgToolPolicies::new(db.clone()).lock_state_in(&*holder, &ToolPolicySetKey::Tenant(org)).await.unwrap();
+
+    let subject = SubjectRef::Node(Prn::parse(&team.canonical()).unwrap());
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(20), svc.put_tool_grant(&actor, &subject, &["alpha".to_owned()], 0))
+        .await
+        .expect("a grant save must not wait for the tenant state row")
+        .unwrap();
+    assert!(matches!(saved, WriteResult::Accepted(_)), "{saved:?}");
+    holder.commit().await.unwrap();
+    let stored = PgToolGrants::new(db.clone())
+        .grant(&GrantKey {
+            org,
+            kind: SubjectKind::Team,
+            id: team.resource_uuid(),
+        })
+        .await
+        .unwrap()
+        .expect("the grant is stored");
+    assert_eq!(stored.names, BTreeSet::from(["alpha".to_owned()]));
+    assert_eq!(stored.catalog_revision, 1);
+}

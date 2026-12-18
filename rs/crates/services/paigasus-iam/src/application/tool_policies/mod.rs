@@ -31,6 +31,7 @@ pub mod agent_sets;
 pub mod catalog;
 mod events;
 mod fetch;
+mod grant_rpcs;
 pub mod grants;
 mod held;
 pub mod mcp_servers;
@@ -58,6 +59,7 @@ use uuid::Uuid;
 
 use self::catalog::{CatalogPlan, PlanStop, apply_plan, check_catalog_size, check_tool_limit, plan_delete, plan_import, plan_put, problems_to_stop, size_check_time, stored_next, stored_upserts};
 pub use self::fetch::CompiledTenant;
+pub use self::grant_rpcs::{GrantAccepted, GrantEnforcement, GrantNameState, GrantNameView, ParentNameView, ToolGrantView};
 use self::grants::{GrantRegenerator, RegenError};
 pub use self::held::HeldTarget;
 pub use self::mcp_servers::PutMcpOutcome;
@@ -958,7 +960,7 @@ mod tests {
         bare_harness_full(max_catalog_response_bytes, history_conditions, 524_288)
     }
 
-    fn bare_harness_full(max_catalog_response_bytes: usize, history_conditions: bool, grant_bytes: usize) -> Harness {
+    pub(super) fn bare_harness_full(max_catalog_response_bytes: usize, history_conditions: bool, grant_bytes: usize) -> Harness {
         let orgs = InMemoryOrgs::default();
         let org_id = seed_org(&orgs.0, ORG);
         let repo = InMemoryToolPolicies::default();
