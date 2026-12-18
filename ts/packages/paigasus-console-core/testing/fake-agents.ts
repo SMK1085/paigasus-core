@@ -3,7 +3,7 @@
 // A fake agent host ApprovalService (SMA-795). HTTP/2 cleartext with connectNodeAdapter, like the
 // gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
 // (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
-// (`agent-not-found` for the AgentService reads).
+// (`forbidden` for the AgentService reads).
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
@@ -74,7 +74,9 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   const registryCalls: FakeAgentsRegistryCall[] = [];
   const notFound = (): ConnectError => agentsError(Code.NotFound, 'approval-not-found');
 
-  const agentNotFound = (): ConnectError => agentsError(Code.NotFound, 'agent-not-found');
+  // The real agent host answers an unknown id with PermissionDenied and the reason `forbidden`, so a
+  // caller cannot probe for ids (`deny_unknown`). The fake gives the same answer.
+  const registryForbidden = (): ConnectError => agentsError(Code.PermissionDenied, 'forbidden');
 
   const server = createServer(
     connectNodeAdapter({
@@ -83,17 +85,17 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
         router.service(AgentService, {
           listAgents(req: ListAgentsRequest, ctx: HandlerContext) {
             registryCalls.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listAgents === undefined) throw agentNotFound();
+            if (handlers.listAgents === undefined) throw registryForbidden();
             return handlers.listAgents(req);
           },
           getAgent(req: GetAgentRequest, ctx: HandlerContext) {
             registryCalls.push({ method: 'GetAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getAgent === undefined) throw agentNotFound();
+            if (handlers.getAgent === undefined) throw registryForbidden();
             return handlers.getAgent(req);
           },
           listInboxes(req: ListInboxesRequest, ctx: HandlerContext) {
             registryCalls.push({ method: 'ListInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listInboxes === undefined) throw agentNotFound();
+            if (handlers.listInboxes === undefined) throw registryForbidden();
             return handlers.listInboxes(req);
           },
         });

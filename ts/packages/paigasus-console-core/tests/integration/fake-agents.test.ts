@@ -82,7 +82,7 @@ describe('the fake AgentService', () => {
     expect(recorded[1]?.request).toMatchObject({ agentPrn: 'prn:agent:a' });
   });
 
-  it.each(['getAgent', 'listAgents', 'listInboxes'] as const)('answers agent-not-found with the agents domain when %s has no handler', async (method) => {
+  it.each(['getAgent', 'listAgents', 'listInboxes'] as const)('answers forbidden with the agents domain when %s has no handler', async (method) => {
     agents.setHandlers({});
     const client = createAgentServiceClient({ baseUrl: agents.grpcUrl }, { bearer: 'tok-n' });
     const call = {
@@ -93,9 +93,9 @@ describe('the fake AgentService', () => {
     const err: unknown = await call().catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(ConnectError);
-    expect((err as ConnectError).code).toBe(Code.NotFound);
+    expect((err as ConnectError).code).toBe(Code.PermissionDenied);
     const info = (err as ConnectError).findDetails(ErrorInfoSchema)[0];
-    expect(info?.reason).toBe('agent-not-found');
+    expect(info?.reason).toBe('forbidden');
     expect(info?.domain).toBe('agents.paigasus.io');
   });
 

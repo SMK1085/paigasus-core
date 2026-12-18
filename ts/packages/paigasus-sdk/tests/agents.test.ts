@@ -17,6 +17,7 @@ import { mapError } from '../src/errors/map-error.js';
 type Seen = { readonly method: string; readonly authorization: string | null; readonly token: string; readonly decision: ApprovalDecisionKind | null };
 
 const seen: Seen[] = [];
+const seenLists: { readonly authorization: string | null; readonly orgPrn: string }[] = [];
 let failWith: string | null = null;
 let server: Http2Server;
 let baseUrl: string;
@@ -37,7 +38,7 @@ function failIfAsked(): void {
 function routes(router: ConnectRouter): void {
   router.service(AgentService, {
     listAgents(req, ctx) {
-      seen.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), token: req.orgPrn, decision: null });
+      seenLists.push({ authorization: ctx.requestHeader.get('authorization'), orgPrn: req.orgPrn });
       return { agents: [{ name: 'support' }] };
     },
   });
@@ -68,6 +69,7 @@ afterAll(async () => {
 afterEach(() => {
   disposeTransports();
   seen.length = 0;
+  seenLists.length = 0;
   failWith = null;
 });
 
@@ -133,7 +135,7 @@ describe('createAgentServiceClient', () => {
     const answer = await client.listAgents({ orgPrn: 'prn:org:acme', pageSize: 50 });
 
     expect(answer.agents.map((a) => a.name)).toEqual(['support']);
-    expect(seen).toEqual([{ method: 'ListAgents', authorization: 'Bearer t1', token: 'prn:org:acme', decision: null }]);
+    expect(seenLists).toEqual([{ authorization: 'Bearer t1', orgPrn: 'prn:org:acme' }]);
   });
 
   it('refuses a client with no auth at compile time', () => {
