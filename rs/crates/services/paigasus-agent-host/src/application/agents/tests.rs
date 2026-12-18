@@ -850,6 +850,21 @@ async fn an_update_that_keeps_bash_is_refused_when_the_host_has_no_sandbox() {
     assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
 }
 
+/// The way out for an agent that has `Bash` on a host with no sandbox.
+#[tokio::test]
+async fn an_update_that_removes_bash_is_accepted_when_the_host_has_no_sandbox() {
+    let h = harness(Answer::Grants(BOTH));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a0");
+    h.registry.set_tools(&agent, &["memory", "Bash"]);
+    let f = AgentWrite {
+        tool_names: vec!["memory".to_owned()],
+        ..fields()
+    };
+    let updated = h.admin.update(&user(), key(agent.uuid()), 1, f).await.expect("the update");
+    assert_eq!(updated.definition.tool_names, vec!["memory".to_owned()]);
+    assert_eq!(h.registry.writes().len(), 1, "{:?}", h.registry.calls());
+}
+
 #[tokio::test]
 async fn a_bash_agent_is_accepted_with_a_sandbox_config() {
     let mut h = harness(Answer::Grants(BOTH));

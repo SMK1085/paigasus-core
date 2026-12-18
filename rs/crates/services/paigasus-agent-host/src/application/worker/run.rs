@@ -492,22 +492,32 @@ impl RunWorker {
                     principal: agent.principal.clone(),
                     agent: agent.definition.id.clone(),
                 };
+                // The open can end at the same time as the lease or a shutdown. Then also an open
+                // error is an interrupted run: no ERROR line, no back-off and no host fault.
                 let opened = match guarded(keeper, shutdown, provider.open(&req)).await {
-                    Ok(Ok(opened)) => opened,
-                    Ok(Err(e)) => return self.open_failed(keeper, claim, inbox, &passed, &resume, &e, run_started).await,
+                    Ok(Ok(opened)) => match interruption(keeper, shutdown) {
+                        Some(why) => {
+                            opened.close().await;
+                            Err(why)
+                        }
+                        None => Ok(opened),
+                    },
+                    Ok(Err(e)) => match interruption(keeper, shutdown) {
+                        Some(why) => {
+                            tracing::debug!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = ?e, "the sandbox open failed in an interrupted run");
+                            Err(why)
+                        }
+                        None => return self.open_failed(keeper, claim, inbox, &passed, &resume, &e, run_started).await,
+                    },
+                    Err(why) => Err(why),
+                };
+                match opened {
+                    Ok(opened) => Some(opened),
                     Err(why) => {
                         self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
                         return interrupted_run(why);
                     }
-                };
-                // The open can end at the same time as the lease or a shutdown.
-                let lost = keeper.is_lost();
-                if lost || shutdown.is_cancelled() {
-                    opened.close().await;
-                    self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
-                    return interrupted_run(if lost { Interrupted::LeaseLost } else { Interrupted::Shutdown });
                 }
-                Some(opened)
             }
             _ => None,
         };
@@ -945,6 +955,17 @@ fn interrupted_run(why: Interrupted) -> Step {
             count_run("shutdown");
             Step::Shutdown
         }
+    }
+}
+
+/// Why the run must stop now, if it must. A lost lease comes before a shutdown, as in `guarded`.
+fn interruption(keeper: &LeaseKeeper, shutdown: &CancellationToken) -> Option<Interrupted> {
+    if keeper.is_lost() {
+        Some(Interrupted::LeaseLost)
+    } else if shutdown.is_cancelled() {
+        Some(Interrupted::Shutdown)
+    } else {
+        None
     }
 }
 
@@ -3675,28 +3696,58 @@ mod tests {
             assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
         }
 
-        /// Real time on two threads: `refused` comes back after the keeper lost the lease. That is
-        /// a lease loss, not a host fault.
+        /// Real time on two threads: an open error comes back after the keeper lost the lease. That
+        /// is a lease loss, not a host fault, for each kind of error.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        async fn a_refused_open_with_a_lost_lease_drops_the_claim() {
-            let recorder = DebuggingRecorder::new();
-            let _guard = metrics::set_default_local_recorder(&recorder);
-            let sandbox = Arc::new(FakeSandbox::failing(SandboxOpenError::Refused).on_open(wait_for_the_lost_lease));
-            let r = sandboxed(
-                &sandbox,
-                Parts {
-                    heartbeat: Err(HeartbeatError::LeaseLost),
-                    timing: Some(short_timing()),
-                    ..Parts::default()
-                },
-            );
-            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
-            assert_eq!(r.runner.calls(), 0);
-            assert_eq!(sandbox.closes(), 0);
-            assert!(r.committer.calls().is_empty(), "no commit and no back-off: {:?}", r.committer.calls());
-            let runs = Counters::take(&recorder);
-            assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
-            assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 0);
+        async fn an_open_error_with_a_lost_lease_drops_the_claim() {
+            for e in [SandboxOpenError::Refused, SandboxOpenError::Unreachable, SandboxOpenError::DescriptionRead("pg down".into())] {
+                let recorder = DebuggingRecorder::new();
+                let _guard = metrics::set_default_local_recorder(&recorder);
+                let (logs, _logs) = paigasus_logging::test_support::capture_logs();
+                let sandbox = Arc::new(FakeSandbox::failing(e.clone()).on_open(wait_for_the_lost_lease));
+                let r = sandboxed(
+                    &sandbox,
+                    Parts {
+                        heartbeat: Err(HeartbeatError::LeaseLost),
+                        timing: Some(short_timing()),
+                        ..Parts::default()
+                    },
+                );
+                assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped, "{e:?}");
+                assert_eq!(r.runner.calls(), 0, "{e:?}");
+                assert_eq!(sandbox.closes(), 0, "{e:?}");
+                assert!(r.committer.calls().is_empty(), "{e:?}: no commit and no back-off: {:?}", r.committer.calls());
+                let runs = Counters::take(&recorder);
+                assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1, "{e:?}");
+                assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 0, "{e:?}");
+                let text = logs.text();
+                assert!(!text.contains("the sandbox of the run did not open"), "{e:?}: {text}");
+            }
+        }
+
+        /// An open error that comes back after the shutdown started is the shutdown path: no ERROR
+        /// line, no host fault, and the approved rows of a resuming run go back.
+        #[tokio::test(start_paused = true)]
+        async fn an_open_error_during_a_shutdown_ends_as_shutdown() {
+            let run = live_claim(vec![decision_event(1)]).run;
+            for e in [SandboxOpenError::Refused, SandboxOpenError::Unreachable, SandboxOpenError::DescriptionRead("pg down".into())] {
+                let recorder = DebuggingRecorder::new();
+                let _guard = metrics::set_default_local_recorder(&recorder);
+                let (logs, _logs) = paigasus_logging::test_support::capture_logs();
+                let shutdown = CancellationToken::new();
+                let stop = shutdown.clone();
+                let sandbox = Arc::new(FakeSandbox::failing(e.clone()).on_open(move || stop.cancel()));
+                let r = sandboxed(&sandbox, resuming());
+                assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown, "{e:?}");
+                assert_eq!(r.runner.calls(), 0, "{e:?}");
+                assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown], "{e:?}");
+                assert_eq!(r.resolutions.released(), vec![run.clone()], "{e:?}");
+                let runs = Counters::take(&recorder);
+                assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1, "{e:?}");
+                assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 0, "{e:?}");
+                let text = logs.text();
+                assert!(!text.contains("the sandbox of the run did not open"), "{e:?}: {text}");
+            }
         }
 
         /// Each end of the open of a resuming run puts the approved rows back to `decided`, so the

@@ -439,4 +439,11 @@ async fn the_pg_source_reads_active_credentials_and_covered_domains() {
     assert_eq!(data.credentials[0].hosts, vec!["api.github.com:443".to_owned()]);
     assert_eq!(data.credentials[0].placeholder_env.as_deref(), Some("GITHUB_TOKEN"));
     assert_eq!(data.egress_domains, vec!["api.example.com".to_owned()]);
+    // The row of the agent belongs to `ORG`. A read for another org gives none of its domains.
+    let foreign = source.read(u(9), u(PRINCIPAL), &AgentId::new(u(9), agent)).await.expect("read");
+    assert!(foreign.egress_domains.is_empty(), "{foreign:?}");
+    // An agent with no row gives no domain and no error.
+    let missing = source.read(u(ORG), u(PRINCIPAL), &AgentId::new(u(ORG), u(51))).await.expect("read");
+    assert!(missing.egress_domains.is_empty(), "{missing:?}");
+    assert_eq!(missing.credentials.len(), 1, "the credentials do not depend on the agent row");
 }
