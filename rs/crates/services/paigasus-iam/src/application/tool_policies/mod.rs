@@ -46,7 +46,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::AgentPolicyRepository;
 use paigasus_iam_core::authz::model::root_prn;
-use paigasus_iam_core::tool_grant::GrantOrigin;
+use paigasus_iam_core::tool_grant::{GrantOrigin, reserved_grant_ids};
 use paigasus_iam_core::tool_policy::{
     CatalogLimits, CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, FailMode, ImportFormat, McpServerRepository, PROTOCOL_VERSION, PolicyCompiler, RecompileLock,
     STARTER_TOOL_POLICY_SOURCE, SetKind, StoredTool, TOOL_SCHEMA_REVISION, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState,
@@ -552,8 +552,11 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let raw = match self.compiler.compile(&request).await {
             Ok(CompileOutcome::Accepted(out)) => match check_compiled(kind, &out) {
                 Ok(()) => {
-                    let history = history_rejections(&out, self.limits.history_conditions);
-                    return Ok(if history.is_empty() { Compiled::Accepted(out) } else { Compiled::Rejected(history) });
+                    let mut found = history_rejections(&out, self.limits.history_conditions);
+                    if matches!(kind, SetKind::Tenant) {
+                        found.extend(reserved_grant_id_rejections(&out.cedar_policies));
+                    }
+                    return Ok(if found.is_empty() { Compiled::Accepted(out) } else { Compiled::Rejected(found) });
                 }
                 // IAM's own checks: their reasons are `tool-policy-invalid` and
                 // `tool-policy-floor-permit`, and they pass through unchanged.
@@ -875,6 +878,22 @@ fn set_detail(set: &str, version: Option<&ToolPolicyVersion>, catalog_revision: 
         "origin": version.map(|v| origin_str(v.origin)),
         "catalog_revision": catalog_revision,
     })
+}
+
+/// One `IdInvalid` rejection per `@id` that starts with the `grant/` prefix. Those ids belong to
+/// the generated tool grant rules, so a tenant save may not use them.
+///
+/// The Dogwood compiler already refuses a `/` in an `@id` (`rs/tools/paigasus-policy-compiler/src/compile.rs:193,210`).
+/// This check is defence in depth, and the spec requires the reservation.
+fn reserved_grant_id_rejections(cedar: &str) -> Vec<ToolPolicyRejection> {
+    reserved_grant_ids(cedar)
+        .into_iter()
+        .map(|id| {
+            let mut rejection = ToolPolicyRejection::new(RejectionReason::IdInvalid, "the @id prefix \"grant/\" is reserved for generated tool grant rules");
+            rejection.policy_id = Some(id);
+            rejection
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1451,6 +1470,35 @@ mod tests {
         let rejections = rejected(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
         let ids: Vec<Option<&str>> = rejections.iter().map(|r| r.policy_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("a"), Some("b")]);
+    }
+
+    #[tokio::test]
+    async fn a_tenant_save_with_a_grant_id_is_rejected_and_stores_nothing() {
+        let h = harness();
+        h.compiler.push(Ok(CompileOutcome::Accepted(output_with_history(
+            "@id(\"grant/team/x\") forbid(principal, action, resource);",
+            tenant_schema_json(&[]),
+            &[],
+        ))));
+        let rejections = rejected(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        assert_eq!(rejections.len(), 1, "{rejections:?}");
+        assert_eq!((rejections[0].reason, rejections[0].policy_id.as_deref()), (RejectionReason::IdInvalid, Some("grant/team/x")));
+        assert_eq!(rejections[0].message, "the @id prefix \"grant/\" is reserved for generated tool grant rules");
+        assert_eq!((h.repo.writes(), h.repo.insert_attempts(), h.uow.commits()), (0, 0, 0));
+        assert!(audit_actions(&h).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_floor_save_with_a_grant_id_is_not_checked() {
+        let h = harness();
+        h.compiler.push(Ok(CompileOutcome::Accepted(output_with_history(
+            "@id(\"grant/team/x\") forbid(principal, action, resource);",
+            base_schema_json(),
+            &[],
+        ))));
+        let saved = accepted(h.svc.put_floor(&h.actor, FLOOR_DENY, 0).await);
+        assert_eq!(saved.version, 1);
+        assert_eq!(h.repo.writes(), 1);
     }
 
     #[tokio::test]
