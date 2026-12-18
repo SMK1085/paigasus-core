@@ -1218,8 +1218,139 @@ The unit-test controls run on macOS. The Linux controls need the e2e test: run t
 
 ## Negative-control results
 
-(Task 16 fills this section.)
+Method. Each mutation was a marked insert or a marked replacement that compiles under `-D warnings`
+(`std::hint::black_box`). All work was committed first (ruling R7). A script put the original text
+back after each run. `git diff` was empty after each restore, and `git status --short` was clean
+after the battery. The Linux rows ran in a local privileged container (`rust:1.95.0-bookworm`,
+rootfs in the Docker volume `sbe-rootfs`, the command of Task 14). The unit rows ran on macOS with
+`cargo nextest ... --profile agent-host`. No branch was pushed. Each Linux row took about 30 s to
+fail, because the build is incremental.
+
+| Control | Mutation | Red test | Failure line | Green after restore |
+|---|---|---|---|---|
+| no `close` | `run.rs` `run_claim`: `drop(opened)` in place of `opened.close().await` | `bash_reaches_the_api_only_through_the_proxy` (Linux) | `sandbox_done_when_pg.rs:579` "the guard line appeared: a run ended with no close" | 4 of 4 passed |
+| no startup wipe | `fs.rs` `prepare_workspace_root`: `continue` on every entry | `a_stale_workspace_is_gone_after_the_start` (Linux), and `prepare_wipes_only_uuid_directories` (unit) | `sandbox_done_when_pg.rs:764` "the stale run directory is still there"; unit `fs.rs:412` | 4 of 4, and 6 of 6 unit |
+| `remove_dir_all` | `fs.rs` `remove_tree`: first line `return std::fs::remove_dir_all(path)` | `bash_reaches_the_api_only_through_the_proxy` (Linux), and `the_walk_deletes_a_locked_tree` (unit) | `sandbox_done_when_pg.rs:578` "the run directory ... still exists"; unit `fs.rs:338` | 4 of 4, and 6 of 6 unit |
+| no relay limit | `backend.rs`: `.max_relay_connections(64)` (the Helikon default) in place of the config value 8 | `bash_reaches_the_api_only_through_the_proxy` (Linux) | `sandbox_done_when_pg.rs:965` "the server saw 64 concurrent /slow requests of one run; the relay limit is 8" | 4 of 4 |
+| bundle without `ca_pem` | `fs.rs` `write_bundle`: write `b""` in place of `ca_pem` | `bash_reaches_the_api_only_through_the_proxy` (Linux), phase 1 | `sandbox_done_when_pg.rs:712` "static h1: ... curl: (60) SSL certificate problem: unable to get local issuer certificate" | 4 of 4 |
+| fixed vars first | `env.rs` `compose_env`: the fixed list before the placeholders | `a_placeholder_named_https_proxy_does_not_win` (unit) | `env.rs:109` `assertion left == right failed` | 6 of 6 unit |
+
+Result: 6 of 6 controls red, and 6 of 6 green after the restore. The final green run was
+`cargo nextest` for the four unit tests plus `write_bundle` tests (6 passed), and the whole
+`sandbox_done_when_pg` binary (`4 passed`, 219.89 s).
+
+Open control of Task 14: the connection-limit row (peak 8 or less). Two layers limit the
+connections of one run. The relay inside the sandbox allows 8 (`RELAY_LIMIT`). The sidecar allows
+`max_connections_per_run = 64`. The two layers are in series.
+
+- Mutation "no relay limit" (above): the row is red. The server saw 64 concurrent requests.
+- Mutation "no sidecar limit" (`proxy.rs` `serve_run`: `Semaphore::MAX_PERMITS`): the row stays
+  GREEN (`1 passed`, 152.93 s). The relay limit of 8 sits in
+  front of the sidecar, so the sidecar never sees more than 8 connections of one run. The row does
+  not prove the sidecar limit. The unit tests in `proxy.rs` prove it.
+- Mutation "no relay limit and no sidecar limit": red at the same line 965, with 64 requests.
+  This is the same result as the relay mutation alone.
+
+The `umount2` control of P section 11.5 belongs to Helikon. It was not repeated.
+
+## Full gate run
+
+`moon ci` with the exact `ci-targets` list (with `:sandbox-e2e`), `--base origin/main
+--include-relations`, PATH set to the proto shims. Run 1 on macOS: 171 actions completed, 10
+failed. Run 2 after the fix: 183 completed (122 cached), 5 failed. Every gate not named below
+passed. This includes `:deny`, `:osv`, `:machete`, `:affected-smoke`, `:ruff-ci`,
+`:next-public-free`, `:publish-metadata`, `:nats-permissions`, `:moon-diagnosis-exec`,
+`:promtool`, `:breaking` and every Rust and TS `:build`, `:test`, `:lint`, `:fmt` and
+`:typecheck`. `:sandbox-e2e` prints SKIP on macOS.
+
+- Branch defect, fixed in a separate commit (`979d2c3c`): the TS `paigasus-sdk` presentation
+  table had no entry for `ErrorReason.SANDBOX_NOT_CONFIGURED` (Task 10 added the proto reason).
+  Run 1 failed `paigasus-sdk-ts:build`, `:test`, `:typecheck`, `paigasus-console-core-ts:build`,
+  `:typecheck`, `iam-console-ts:build` and `gateway-console-ts:build`. The commit adds the entry
+  (`from-transport`) and sets the count test to 131. All seven pass in run 2.
+- `repo:version-lockstep`: red in `moon ci` with `tar: Write error` and `INFRA: cannot stage a
+  scratch copy`. This is the known host artifact (SMA-686; the negative control step). The real
+  check under `/opt/homebrew/bin/bash ci/version-lockstep/run.sh` passed: "all 20
+  version-lockstep sites agree". The `--negative-control` step still prints `tar: Write error`
+  on this host.
+- `repo:actionlint`: rc 2 on the host, "a new pipe on this host holds only 512 bytes" (SMA-612).
+  It passed in a Linux container (`rust:1.95.0-bookworm`, bash 5.2, actionlint 1.7.12,
+  shellcheck, uv): the pipe preflight read 65536 bytes, the gate printed "release-plan negative
+  control passed", and the exit code was 0.
+- `paigasus-discovery-ts:test-e2e`, `iam-console-ts:test-e2e`, `gateway-console-ts:test-e2e`:
+  `browserType.launch: Executable doesn't exist` (the Playwright Chromium is not installed on
+  this host). No host software was installed. CI is the authority. These tests do not use this
+  branch's Rust code.
+- Side effect to know: the container run of the actionlint gate replaced `py/.venv` with a Linux
+  environment through the bind mount. The venv was removed and rebuilt with `uv sync` on the host
+  (`ci/release-plan/.venv` was removed). No tracked file changed.
 
 ## Notes for the PR body
 
-(Tasks 1 and 16 fill this section.)
+### Helikon 0.12.0 to 0.14.0 (B2, from Task 1) and the section 6.9 re-check
+
+- core 0.9.5: the new `AgentError::UnknownToolCallsRepeated` ends a run after 3 turns of only
+  unknown tool calls. The host classifies it as deterministic (`classify.rs`). Also: an agent with
+  an output type, handoffs and no tools gets a normal first turn. `ModelError::QuotaExceeded` is
+  new and is not retried.
+- core 0.9.6 and runtime-tokio 0.4.6 (SMA-874): each tool call has its own cancel token. A tool
+  cancel stops only its call. A run cancel still reaches every call.
+- facade 0.13.0 (SMA-893): the openai provider reads SSE without async-openai. The host does not
+  use it.
+- facade 0.13.2 (SMA-907): `serde_json` 1.0.157 or newer (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+- tools 0.5.7 (SMA-920): the namespace mode for the Linux OS sandbox.
+- facade 0.14.0 and tools 0.6.0 (SMA-942, breaking): the namespace mode ends the sandbox exactly,
+  gives each command at most 1024 open files by default (`NamespaceBuilder::max_open_files`), and
+  rate-limits relay warnings.
+- The feature `tools-os-sandbox` adds Linux-only dependencies (landlock, seccompiler, the cap-std
+  family). macOS builds them and does not run the namespace code.
+- Section 6.9 re-check: the facade re-exports the core. 0.14.0 keeps core 0.9 (the patch moves to
+  0.9.6). The facade surface that the host uses is the same. The pins of `providers-anthropic`
+  and `sessions-testkit` did not change.
+- `repo:deny`, `repo:osv` and `repo:machete`: pass at Task 1 and in both `moon ci` runs of Task
+  16. No new advisory ignore. `deny`: "advisories ok, bans ok, licenses ok, sources ok".
+
+### Deviations from the spec and known effects
+
+- `AdminError::SandboxNotConfigured` maps to 409 and `FAILED_PRECONDITION` (ruling R12). Section
+  5.8 of the spec words it differently. `FailedPrecondition` is bound to delivery (412).
+- The flush turn of a Bash agent sends a tool array that differs from the run bytes, so the
+  prompt cache misses once per flush turn (Task 7). The flush never opens a sandbox.
+- A lost lease cannot release markers, because the keeper fences every store call. The next claim
+  reports "outcome unknown" for that rare case (Task 8).
+- A close after a shutdown can exceed `DRAIN_TIMEOUT` (10 s). The guard then cleans up and the
+  attempt is not refunded (Task 8). The runbook says so.
+- `AgentError::ToolCallsWithoutTools` is not a named arm in `classify.rs`. It is transient by the
+  wildcard. This predates the branch. Left for the sweep.
+- Two spec mappings: the HTTPS server stays in the sidecar's `tests/support/` and the agent host
+  test shares it with `#[path]`. The seccomp header facts live in `ops/seccomp/README.md` and in
+  the per-entry `comment` fields, because JSON has no comments.
+- The commit trailer names Claude Opus 5.5 for most commits (ruling R15). The fix commit
+  `979d2c3c` names Claude Sonnet 5.5, as the harness gave it.
+
+### Follow-ups and PR checks
+
+- FOLLOW-UP (Helikon, product): the destructive-command guard of `paigasus-helikon-core` 0.9.6
+  reads the redirect in `$(find ... 2>/dev/null)` as a write to `/dev/null)`. It asks for
+  approval on a harmless command. A real agent can hit it. The test works around it.
+- PR CHECK: the first `images.yml` run must show row 1 gauge 1 with the committed bind-mount
+  form. It never ran on Linux (the runner uid 1001 owns the exported files). `images.yml` is not
+  a required check. Its new rows: the build and smoke of the agent-sandbox root file system, and
+  the sandbox rows that export it again.
+- PR CHECK: the first CI run of `:sandbox-e2e` is the real proof of `ci/sandbox-e2e/run.sh`, the
+  nextest profile and the sysctl step on `ubuntu-latest` under `heavy-integration`.
+- PR NOTE: CI builds the `sandbox-e2e` tree from nothing on every run, because it is kept out of
+  the Rust cache for disk reasons.
+- The local Linux run used `--privileged` with seccomp and AppArmor unconfined. A runner has no
+  container, so the namespace availability there depends on the sysctl step.
+
+### Tests that only Linux CI runs
+
+- `tests/sandbox_done_when_pg.rs` (feature `sandbox-e2e`): `the_sandbox_is_available_on_this_runner`,
+  `a_stale_workspace_is_gone_after_the_start`, `the_positive_control_finds_a_leaked_secret`,
+  `bash_reaches_the_api_only_through_the_proxy`. All 4 passed in a local Linux container.
+- The container rows of Task 11 (`images.yml`: the root file system smoke and the seccomp rows).
+- Every test or code path behind `cfg(all(target_os = "linux", any(target_arch = "x86_64",
+  target_arch = "aarch64")))`: the namespace backend (`backend.rs`), the probe (`probe.rs`), the
+  connector (`connector.rs`) and the `openat2` read in `fs.rs`.
+- The `paigasus-egress-proxy` `test-harness` tests that start the sidecar binary.
