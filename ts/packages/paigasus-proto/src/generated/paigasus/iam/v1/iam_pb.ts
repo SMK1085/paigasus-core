@@ -5788,7 +5788,8 @@ export type ToolGrantWriteAccepted = Message<"paigasus.iam.v1.ToolGrantWriteAcce
   revision: bigint;
 
   /**
-   * The new grants version. 0 when the generated rules did not change.
+   * The live grants version after the write. When the generated rules did not change, it is the
+   * live version from before the write. 0 when no grants version is live.
    *
    * @generated from field: uint64 grants_version = 2;
    */

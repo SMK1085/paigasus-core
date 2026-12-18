@@ -1707,7 +1707,8 @@ message PutToolGrantRequest {
 message ToolGrantWriteAccepted {
   // The revision of the stored grant. 0 after a delete.
   uint64 revision = 1;
-  // The new grants version. 0 when the generated rules did not change.
+  // The live grants version after the write. When the generated rules did not change, it is the
+  // live version from before the write. 0 when no grants version is live.
   uint64 grants_version = 2;
 }
 

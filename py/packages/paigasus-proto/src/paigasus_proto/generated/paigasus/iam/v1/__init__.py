@@ -4581,7 +4581,8 @@ class ToolGrantWriteAccepted(betterproto2.Message):
 
     grants_version: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
     """
-    The new grants version. 0 when the generated rules did not change.
+    The live grants version after the write. When the generated rules did not change, it is the
+    live version from before the write. 0 when no grants version is live.
     """
 
 
