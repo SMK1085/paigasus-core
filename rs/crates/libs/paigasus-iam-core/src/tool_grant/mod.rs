@@ -11,8 +11,10 @@ use uuid::Uuid;
 
 use crate::ApiKeyId;
 
+pub mod effective;
 pub mod ports;
 
+pub use effective::{ChainLink, blocked_by, effective_tools};
 pub use ports::{GrantHookError, ToolGrantRepository, ToolGrantsHook};
 
 /// Each part of the served version must stay below this limit.
