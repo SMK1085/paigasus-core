@@ -381,7 +381,8 @@ gets 401, with or without the marker. A marked request for an unknown organizati
 **IAM.** One shared site refuses a marked caller for these actions, on REST and gRPC:
 `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies` (tool policy sets and the
 agent policy sets, `PutAgentPolicySet`), `ManageToolPolicyFloor`, `ManageToolPolicySettings`,
-`ManageCredentials` and `ManageToolCatalog`. The last one was added in the final review. A catalog
+`ManageCredentials`, `ManageToolCatalog` and `ManageMcpServers`. The last one was added in the
+sweep for R13. The last one was added in the final review. A catalog
 write (`PutTool`, `DeleteTool`, `ImportTools`) recompiles the live tenant set and can store a new
 live version, so it can change whether a tool call defers. The list is a constant next to `Action` (for example
 `Action::REFUSED_FOR_AGENT_EGRESS`) with a doc comment that says why. The bearer enforcement layer
@@ -395,6 +396,15 @@ the reason `agent_egress`.
 (`CreateCredential`, `UpdateCredential`, `ReplaceCredentialSecret`, `DeleteCredential`), on HTTP and
 gRPC. `UpdateAgent` can change `egress_domains`; the credential writes change what the sidecar
 injects. Reads stay open.
+
+*Sweep (R13 closed).* The deny-list is replaced by a read allowlist, so a new write is refused by
+default. On REST, a marked request is refused unless its method is `GET` or `HEAD`. The check runs
+in the authentication middleware of the agent routes and of the delivery routes, before
+authentication. On gRPC, a marked call is refused unless the method is `GetAgent`, `ListAgents`,
+`GetInbox`, `ListInboxes`, `GetCredential`, `ListCredentials`, `GetDeliverySettings` or
+`ListDeadDeliveries`. The inbox event route and the approval routes keep their own rules. In IAM,
+`ManageMcpServers` is added to the list: a registration chooses which server a tool call reaches.
+Role grants stay outside the list (decision K12).
 
 Coordinator's call: `ManageCredentials` and the agent host credential writes are in the list,
 because a credential write widens the agent's own egress power in the same way. Role grants are
@@ -485,13 +495,13 @@ required check. I6 is proved for Traefik 3.7 and the consoles only.
   No kind journey decides an approval through the real console (D6), so CI does not see it first.
   `keycloak_e2e.rs` covers the Keycloak token format. A full journey needs IAM and the agent host
   in kind; it goes into the next follow-up sweep, if Sven wants it.
-- R13. Residuals. These agent host writes are outside the §6.9 list, and they do not refuse the
-  marker: `ArchiveAgent`, `CreateInbox`, the delivery settings and channels, `RotateWebhookSecret`
-  and `RedriveDelivery`. None of them changes the approval policy or decides an approval, so
-  none of them opens self-approval. A marked agent can still archive an agent or change a
-  delivery. That is a disruption, not an approval. A follow-up sweep can add them to the list.
-  `ManageMcpServers` is also outside the list. It is not shown to change whether a tool call
-  defers. A marked agent can still change an MCP server registration.
+- R13. **Closed by the follow-up sweep.** History: the first version of §6.9 refused only the
+  agent and credential writes. `ArchiveAgent`, `CreateInbox`, the delivery settings and channels,
+  `RotateWebhookSecret`, `RedriveDelivery` and the IAM action `ManageMcpServers` were outside it.
+  None of them opens self-approval. A marked agent could still archive an agent, change a
+  delivery or change an MCP server registration. Now a marked request makes no agent host write
+  (read allowlist, §6.9) and does no `ManageMcpServers` in IAM. Role grants stay outside the list
+  by decision K12.
 
 ## 10. Order of work
 
