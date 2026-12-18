@@ -8,7 +8,15 @@
 
 mod support;
 
-use paigasus_iam::adapters::persistence::Migrator;
+use std::collections::BTreeSet;
+
+use chrono::Utc;
+use paigasus_iam::adapters::id::KernelIdGenerator;
+use paigasus_iam::adapters::persistence::uow::recover_txn;
+use paigasus_iam::adapters::persistence::{Migrator, PgServiceAccountRepository, PgToolGrants, PgToolPolicies, SeaOrmUnitOfWork};
+use paigasus_iam_core::tool_grant::{GrantKey, GrantLevel, GrantOrigin, StoredGrant, SubjectKind, SubjectRef, ToolGrantRepository, ToolGrantSetVersion, ToolGrantState};
+use paigasus_iam_core::tool_policy::{ToolPolicyRepository, ToolPolicySetKey, ToolPolicyVersion, VersionOrigin, VersionStatus};
+use paigasus_iam_core::{ApiKeyId, ConflictKind, IdGenerator, ProjectId, RepositoryError, ServiceAccountRepository, TeamId, TenancyNodeRef, UnitOfWork};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 use uuid::Uuid;
@@ -120,4 +128,549 @@ async fn a_grant_version_at_the_limit_is_refused_by_the_check() {
     raw(&db, insert(4_294_967_295)).await.expect("the largest legal version is accepted");
     let err = raw(&db, insert(4_294_967_296)).await.expect_err("2^32 must be refused");
     assert!(err.to_string().contains("violates check constraint"), "unexpected error: {err}");
+}
+
+// --- PgToolGrants (SMA-917 Task 11) -------------------------------------------------------------
+
+async fn seed_org(db: &DatabaseConnection) -> Uuid {
+    support::seed_org_ref(db).await.resource_uuid()
+}
+
+fn grant(org: Uuid, kind: SubjectKind, id: Uuid, names: &[&str], revision: u64) -> StoredGrant {
+    StoredGrant {
+        key: GrantKey { org, kind, id },
+        names: names.iter().map(|n| (*n).to_owned()).collect::<BTreeSet<_>>(),
+        revision,
+        set_by: "prn:pgs:iam:::principal/x".to_owned(),
+        set_at_level: GrantLevel::Team,
+        catalog_revision: 4,
+        updated_at: Utc::now(),
+    }
+}
+
+async fn seed_project(db: &DatabaseConnection, org: Uuid, team: &TenancyNodeRef, status: &str) -> TenancyNodeRef {
+    let id = KernelIdGenerator.new_project_id(org);
+    let uuid = id.uuid();
+    raw(
+        db,
+        format!(
+            "INSERT INTO \"project\" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at) \
+             VALUES ('{uuid}', '{team}', '{org}', '{prn}', 'p-{slug}', 'P', '{status}', now(), now())",
+            team = team.resource_uuid(),
+            prn = id.canonical(),
+            slug = uuid.simple(),
+        ),
+    )
+    .await
+    .unwrap();
+    TenancyNodeRef::Project(id)
+}
+
+async fn seed_key(db: &DatabaseConnection, org: &TenancyNodeRef, scope: &TenancyNodeRef, status: &str) -> ApiKeyId {
+    let (p, sa) = support::sample_sa(&format!("grants-bot-{}", fresh().simple()), org.clone());
+    PgServiceAccountRepository::new(db.clone()).create(&p, &sa).await.unwrap();
+    let id = KernelIdGenerator.new_api_key_id();
+    let (o, t, pr) = match scope {
+        TenancyNodeRef::Organization(i) => (Some(i.uuid()), None, None),
+        TenancyNodeRef::Team(i) => (None, Some(i.uuid()), None),
+        TenancyNodeRef::Project(i) => (None, None, Some(i.uuid())),
+    };
+    let sql_uuid = |u: Option<Uuid>| u.map_or("NULL".to_owned(), |u| format!("'{u}'"));
+    raw(
+        db,
+        format!(
+            "INSERT INTO api_key (id, service_account_id, scope_org_id, scope_team_id, scope_project_id, prefix, key_hash, status, created_at) \
+             VALUES ('{}', '{}', {}, {}, {}, 'pgs_{}', '{}', '{status}', now())",
+            id.uuid(),
+            p.id.uuid(),
+            sql_uuid(o),
+            sql_uuid(t),
+            sql_uuid(pr),
+            id,
+            id,
+        ),
+    )
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn lock_state_blocks_a_second_locker_until_commit() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let first = uow.begin().await.unwrap();
+    repo.lock_state_in(&*first, org).await.unwrap();
+    let first_pid = support::race::backend_pid(recover_txn(&*first).unwrap()).await;
+
+    let (db2, repo2) = (db.clone(), repo.clone());
+    let mut second = tokio::spawn(async move {
+        let tx = SeaOrmUnitOfWork::new(db2).begin().await.unwrap();
+        let st = repo2.lock_state_in(&*tx, org).await.unwrap();
+        tx.commit().await.unwrap();
+        st.next_revision
+    });
+    support::race::expect_racer_blocked(&db, first_pid, &mut second, "select live_version, next_revision%", |r| format!("{r:?}")).await;
+
+    assert_eq!(repo.take_revision_in(&*first, org).await.unwrap(), 1);
+    first.commit().await.unwrap();
+    assert_eq!(second.await.unwrap(), 1, "the second locker reads the committed state");
+}
+
+#[tokio::test]
+async fn lock_state_makes_a_missing_row() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    assert_eq!(
+        repo.state(org).await.unwrap(),
+        ToolGrantState {
+            live_version: 0,
+            next_revision: 0,
+            generator_revision: 0
+        }
+    );
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    let st = repo.lock_state_in(&*tx, org).await.unwrap();
+    assert_eq!(
+        st,
+        ToolGrantState {
+            live_version: 0,
+            next_revision: 0,
+            generator_revision: 0
+        }
+    );
+    tx.commit().await.unwrap();
+    let rows = db
+        .query_all_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT 1 AS x FROM tool_grant_state WHERE org_id = '{org}'")))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    // A missing organization is not found, not a backend error.
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(matches!(repo.lock_state_in(&*tx, fresh()).await, Err(RepositoryError::NotFound)));
+}
+
+#[tokio::test]
+async fn a_revision_is_never_reused() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    let id = fresh();
+    let r1 = repo.take_revision_in(&*tx, org).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Team, id, &["a"], r1)).await.unwrap();
+    let r2 = repo.take_revision_in(&*tx, org).await.unwrap();
+    assert_eq!((r1, r2), (1, 2));
+    assert!(repo.delete_grant_in(&*tx, &GrantKey { org, kind: SubjectKind::Team, id }).await.unwrap());
+    assert!(!repo.delete_grant_in(&*tx, &GrantKey { org, kind: SubjectKind::Team, id }).await.unwrap());
+    assert_eq!(repo.take_revision_in(&*tx, org).await.unwrap(), 3);
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn put_and_read_a_grant_round_trips() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let id = fresh();
+    let key = GrantKey { org, kind: SubjectKind::Team, id };
+    assert_eq!(repo.grant(&key).await.unwrap(), None);
+
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    let mut g = grant(org, SubjectKind::Team, id, &["web_search", "github.create_issue"], 1);
+    repo.put_grant_in(&*tx, &g).await.unwrap();
+    assert_eq!(repo.grant_in(&*tx, &key).await.unwrap().map(|s| s.names), Some(g.names.clone()), "visible inside the transaction");
+    tx.commit().await.unwrap();
+    let read = repo.grant(&key).await.unwrap().expect("stored");
+    assert_eq!(
+        (read.names.clone(), read.revision, read.set_by.clone(), read.set_at_level, read.catalog_revision),
+        (g.names.clone(), 1, g.set_by.clone(), GrantLevel::Team, 4)
+    );
+
+    // A second put replaces the row and its entries.
+    let tx = uow.begin().await.unwrap();
+    g.names = ["only".to_owned()].into_iter().collect();
+    g.revision = 2;
+    g.set_at_level = GrantLevel::Org;
+    repo.put_grant_in(&*tx, &g).await.unwrap();
+    tx.commit().await.unwrap();
+    let read = repo.grant(&key).await.unwrap().unwrap();
+    assert_eq!((read.names, read.revision, read.set_at_level), (g.names.clone(), 2, GrantLevel::Org));
+
+    // A version row: the origin text parses back.
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    let v = ToolGrantSetVersion {
+        org,
+        version: 1,
+        cedar: "// grants".to_owned(),
+        origin: GrantOrigin::TenancyChange,
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    };
+    repo.insert_live_version_in(&*tx, &v).await.unwrap();
+    tx.commit().await.unwrap();
+    let live = repo.live(org).await.unwrap().expect("live");
+    assert_eq!((live.version, live.cedar.as_str(), live.origin), (1, "// grants", GrantOrigin::TenancyChange));
+    assert_eq!(repo.version(org, 1).await.unwrap().unwrap().origin, GrantOrigin::TenancyChange);
+    assert_eq!(repo.version(org, 2).await.unwrap(), None);
+    let stored: String = db
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT origin FROM tool_grant_set_version WHERE org_id = '{org}'")))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "origin")
+        .unwrap();
+    assert_eq!(GrantOrigin::parse(&stored), Some(GrantOrigin::TenancyChange));
+}
+
+#[tokio::test]
+async fn catalog_in_returns_the_tenant_catalog_revision() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    assert_eq!(repo.catalog_in(&*tx, org).await.unwrap().1, 0, "no state row: revision 0");
+    tx.commit().await.unwrap();
+
+    raw(
+        &db,
+        format!("INSERT INTO tool_policy_state (set_key, kind, org_id, catalog_revision) VALUES ('tenant:{org}', 'tenant', '{org}', 7)"),
+    )
+    .await
+    .unwrap();
+    raw(
+        &db,
+        format!(
+            "INSERT INTO tool_catalog_entry (org_id, name_key, display_name, kind, input_schema, cedar_input_type, dropped_fields, source, created_at, updated_at) \
+             VALUES ('{org}', 'web_search', 'web_search', 'custom', NULL, '{{}}'::jsonb, '[]'::jsonb, 'manual', now(), now())"
+        ),
+    )
+    .await
+    .unwrap();
+    // A held tool-policy row lock does not block `catalog_in`: it takes no row lock.
+    let holder = uow.begin().await.unwrap();
+    PgToolPolicies::new(db.clone()).lock_state_in(&*holder, &ToolPolicySetKey::Tenant(org)).await.unwrap();
+    let tx = uow.begin().await.unwrap();
+    let (tools, revision) = tokio::time::timeout(std::time::Duration::from_secs(5), repo.catalog_in(&*tx, org))
+        .await
+        .expect("catalog_in must not wait for the lock")
+        .unwrap();
+    assert_eq!(revision, 7);
+    assert_eq!(tools.iter().map(|t| t.name.name_key.as_str()).collect::<Vec<_>>(), ["web_search"]);
+    assert_eq!(repo.tenant_live_version_in(&*tx, org).await.unwrap(), 0);
+    tx.commit().await.unwrap();
+    holder.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn model_in_lists_archived_projects_and_flags_revoked_keys() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.resource_uuid();
+    let team = support::seed_team_ref(&db, &org_ref).await;
+    let other_team = support::seed_team_ref(&db, &org_ref).await;
+    let p_live = seed_project(&db, org, &team, "active").await;
+    let p_old = seed_project(&db, org, &team, "archived").await;
+    let _p_other = seed_project(&db, org, &other_team, "active").await;
+    let k_live = seed_key(&db, &org_ref, &team, "active").await;
+    let k_dead = seed_key(&db, &org_ref, &p_live, "revoked").await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Team, team.resource_uuid(), &["a"], 1)).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Project, p_live.resource_uuid(), &["b"], 2)).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Key, k_live.uuid(), &["c"], 3)).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Key, k_dead.uuid(), &[], 4)).await.unwrap();
+    let model = repo.model_in(&*tx, org).await.unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(model.teams.len(), 1);
+    assert_eq!(model.teams[0].team, team.resource_uuid());
+    assert_eq!(model.teams[0].team_prn, TeamId::from_parts(org, team.resource_uuid()).canonical());
+    let mut want = vec![p_live.canonical(), p_old.canonical()];
+    want.sort();
+    let mut got = model.teams[0].project_prns.clone();
+    got.sort();
+    assert_eq!(got, want, "archived projects are listed; other teams' projects are not");
+    assert_eq!(model.projects.len(), 1);
+    assert_eq!(model.projects[0].project_prn, ProjectId::from_parts(org, p_live.resource_uuid()).canonical());
+    assert_eq!(model.keys.len(), 2);
+    let by_id = |id: &ApiKeyId| model.keys.iter().find(|k| k.key_id == id.to_string()).expect("key in model");
+    assert!(!by_id(&k_live).revoked);
+    assert!(by_id(&k_dead).revoked);
+    assert!(by_id(&k_dead).names.is_empty());
+}
+
+#[tokio::test]
+async fn model_in_sees_a_project_written_earlier_in_the_same_transaction() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.resource_uuid();
+    let team = support::seed_team_ref(&db, &org_ref).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    repo.put_grant_in(&*tx, &grant(org, SubjectKind::Team, team.resource_uuid(), &["a"], 1)).await.unwrap();
+    let id = KernelIdGenerator.new_project_id(org);
+    let txn = recover_txn(&*tx).unwrap();
+    txn.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!(
+            "INSERT INTO \"project\" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at) VALUES ('{}', '{}', '{org}', '{}', 'inside', 'P', 'active', now(), now())",
+            id.uuid(),
+            team.resource_uuid(),
+            id.canonical()
+        ),
+    ))
+    .await
+    .unwrap();
+    let model = repo.model_in(&*tx, org).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(model.teams[0].project_prns, vec![id.canonical()]);
+}
+
+#[tokio::test]
+async fn insert_live_version_is_a_compare_and_set() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let v = |n: u64| ToolGrantSetVersion {
+        org,
+        version: n,
+        cedar: format!("// v{n}"),
+        origin: GrantOrigin::GrantChange,
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    };
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    assert!(matches!(
+        repo.insert_live_version_in(&*tx, &v(2)).await,
+        Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion))
+    ));
+    repo.insert_live_version_in(&*tx, &v(1)).await.unwrap();
+    repo.insert_live_version_in(&*tx, &v(2)).await.unwrap();
+    assert!(matches!(
+        repo.insert_live_version_in(&*tx, &v(2)).await,
+        Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion))
+    ));
+    tx.commit().await.unwrap();
+    // The limit: 2^32 is refused even when it follows the live version.
+    raw(&db, format!("UPDATE tool_grant_state SET live_version = 4294967295 WHERE org_id = '{org}'")).await.unwrap();
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    assert!(matches!(
+        repo.insert_live_version_in(&*tx, &v(4_294_967_296)).await,
+        Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion))
+    ));
+    tx.commit().await.unwrap();
+    assert_eq!(repo.state(org).await.unwrap().live_version, 4_294_967_295);
+}
+
+#[tokio::test]
+async fn generation_and_first_seen() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, org).await.unwrap();
+    repo.set_generation_in(&*tx, org, 5).await.unwrap();
+    repo.record_first_seen_in(&*tx, org, &["a".to_owned(), "b".to_owned()], 3).await.unwrap();
+    repo.record_first_seen_in(&*tx, org, &["a".to_owned(), "c".to_owned()], 5).await.unwrap();
+    tx.commit().await.unwrap();
+    let seen = repo.first_seen(org).await.unwrap();
+    assert_eq!(seen.get("a"), Some(&3), "the first revision stays");
+    assert_eq!(seen.get("b"), Some(&3));
+    assert_eq!(seen.get("c"), Some(&5));
+    assert_eq!(repo.state(org).await.unwrap().generator_revision, 5);
+    assert_eq!(repo.orgs_with_generator_other_than(5).await.unwrap(), Vec::<Uuid>::new());
+    assert_eq!(repo.orgs_with_generator_other_than(6).await.unwrap(), vec![org]);
+}
+
+#[tokio::test]
+async fn first_seen_keeps_the_first_revision() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    for rev in [3, 5] {
+        let tx = uow.begin().await.unwrap();
+        repo.record_first_seen_in(&*tx, org, &["tool".to_owned()], rev).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(repo.first_seen(org).await.unwrap().get("tool"), Some(&3));
+}
+
+#[tokio::test]
+async fn resolve_subject_follows_the_table() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.resource_uuid();
+    let org_prn = org_ref.canonical();
+    let team = support::seed_team_ref(&db, &org_ref).await;
+    let project = seed_project(&db, org, &team, "active").await;
+    let key_org = seed_key(&db, &org_ref, &org_ref, "active").await;
+    let key_team = seed_key(&db, &org_ref, &team, "active").await;
+    let key_project = seed_key(&db, &org_ref, &project, "revoked").await;
+    let repo = PgToolGrants::new(db.clone());
+    let node = |n: &TenancyNodeRef| {
+        SubjectRef::Node(match n {
+            TenancyNodeRef::Team(i) => i.prn().clone(),
+            TenancyNodeRef::Project(i) => i.prn().clone(),
+            TenancyNodeRef::Organization(i) => i.prn().clone(),
+        })
+    };
+    let team_key = GrantKey {
+        org,
+        kind: SubjectKind::Team,
+        id: team.resource_uuid(),
+    };
+    let project_key = GrantKey {
+        org,
+        kind: SubjectKind::Project,
+        id: project.resource_uuid(),
+    };
+
+    let t = repo.resolve_subject(&node(&team)).await.unwrap().expect("team");
+    assert_eq!(
+        (t.key, t.own_prn.canonical(), t.parent_prn.canonical(), t.org_prn.canonical()),
+        (team_key, team.canonical(), org_prn.clone(), org_prn.clone())
+    );
+    assert_eq!((t.team_prn.is_none(), t.ancestors.is_empty(), t.archived, t.revoked), (true, true, false, false));
+
+    let p = repo.resolve_subject(&node(&project)).await.unwrap().expect("project");
+    assert_eq!(
+        (p.key, p.own_prn.canonical(), p.parent_prn.canonical(), p.org_prn.canonical()),
+        (project_key, project.canonical(), team.canonical(), org_prn.clone())
+    );
+    assert_eq!((p.team_prn.map(|x| x.canonical()), p.ancestors.clone(), p.archived), (Some(team.canonical()), vec![team_key], false));
+
+    let k = repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().expect("org key");
+    assert_eq!(
+        k.key,
+        GrantKey {
+            org,
+            kind: SubjectKind::Key,
+            id: key_org.uuid()
+        }
+    );
+    assert_eq!(
+        (
+            k.own_prn.canonical(),
+            k.parent_prn.canonical(),
+            k.org_prn.canonical(),
+            k.team_prn.is_none(),
+            k.ancestors.is_empty(),
+            k.revoked
+        ),
+        (org_prn.clone(), org_prn.clone(), org_prn.clone(), true, true, false)
+    );
+
+    let k = repo.resolve_subject(&SubjectRef::Key(key_team)).await.unwrap().expect("team key");
+    assert_eq!(
+        (k.own_prn.canonical(), k.parent_prn.canonical(), k.team_prn.map(|x| x.canonical()), k.ancestors),
+        (team.canonical(), team.canonical(), Some(team.canonical()), vec![team_key])
+    );
+
+    let k = repo.resolve_subject(&SubjectRef::Key(key_project)).await.unwrap().expect("project key");
+    assert_eq!(
+        (k.own_prn.canonical(), k.parent_prn.canonical(), k.team_prn.map(|x| x.canonical()), k.ancestors, k.revoked),
+        (project.canonical(), project.canonical(), Some(team.canonical()), vec![project_key, team_key], true)
+    );
+
+    // An archived team archives its project and its keys.
+    raw(&db, format!("UPDATE \"team\" SET status = 'archived' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
+    assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
+    assert!(repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
+    assert!(repo.resolve_subject(&SubjectRef::Key(key_project)).await.unwrap().unwrap().archived);
+    assert!(!repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
+
+    // A forged node PRN (another org in the slot), an unknown node and an unknown key give None.
+    let forged = TeamId::from_parts(fresh(), team.resource_uuid());
+    assert_eq!(repo.resolve_subject(&SubjectRef::Node(forged.prn().clone())).await.unwrap(), None);
+    let missing = TeamId::from_parts(org, fresh());
+    assert_eq!(repo.resolve_subject(&SubjectRef::Node(missing.prn().clone())).await.unwrap(), None);
+    assert_eq!(repo.resolve_subject(&SubjectRef::Key(KernelIdGenerator.new_api_key_id())).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_tenant_version_at_the_limit_is_refused() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let key = ToolPolicySetKey::Tenant(org);
+    let repo = PgToolPolicies::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    tx.commit().await.unwrap();
+    raw(
+        &db,
+        format!("UPDATE tool_policy_state SET live_version = 4294967295, last_version = 4294967295 WHERE set_key = 'tenant:{org}'"),
+    )
+    .await
+    .unwrap();
+    let v = ToolPolicyVersion {
+        key,
+        version: 4_294_967_296,
+        source: "// v".to_owned(),
+        compiled: vec![1],
+        compiler_generation: 1,
+        schema_revision: 1,
+        catalog_revision: Some(0),
+        status: VersionStatus::Live,
+        origin: VersionOrigin::Save,
+        created_by: "t".to_owned(),
+        created_at: Utc::now(),
+    };
+    let tx = uow.begin().await.unwrap();
+    repo.lock_state_in(&*tx, &key).await.unwrap();
+    assert!(repo.insert_live_version_in(&*tx, &v).await.is_err(), "a tenant version at 2^32 must be refused");
+    drop(tx);
+    assert_eq!(repo.state(&key).await.unwrap().live_version, 4_294_967_295);
+}
+
+fn fresh() -> Uuid {
+    KernelIdGenerator.new_api_key_id().uuid()
 }
