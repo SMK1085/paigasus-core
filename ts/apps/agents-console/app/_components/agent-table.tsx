@@ -7,19 +7,7 @@ import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, Table
 import type { Agent } from '@paigasus/sdk/agents';
 import { uuidOfPrn } from '../../lib/agent-prn';
 import { AGENTS_BASE_PATH } from '../../lib/nav';
-
-// Years 0000 to 9999: the range in which toISOString writes four digits.
-const MIN_MS = -62_135_596_800_000;
-const MAX_MS = 253_402_300_799_000;
-
-/** A protobuf Timestamp as a UTC time of whole seconds, or null when it is unset or out of range. */
-function timeOf(value: { readonly seconds: bigint } | undefined): { iso: string; text: string } | null {
-  if (value === undefined) return null;
-  const ms = Number(value.seconds) * 1000;
-  if (!Number.isFinite(ms) || ms < MIN_MS || ms > MAX_MS) return null;
-  const iso = new Date(ms).toISOString();
-  return { iso: `${iso.slice(0, 19)}Z`, text: `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` };
-}
+import { timeOf } from '../../lib/time';
 
 export function AgentTable({ orgId, agents }: { readonly orgId: string; readonly agents: readonly Agent[] }): ReactElement {
   return (
