@@ -20,7 +20,7 @@ use paigasus_iam_core::tool_grant::{
     ChainLink, GrantLevel, GrantOrigin, GrantViolation, ResolvedSubject, StoredGrant, SubjectKind, SubjectRef, blocked_by, effective_tools, split_served, validate_grant,
 };
 use paigasus_iam_core::tool_policy::{ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, name_key};
-use paigasus_iam_core::{Action, Clock, IdGenerator};
+use paigasus_iam_core::{AccessRequest, Action, Clock, Effect, IdGenerator, RequestContext};
 use paigasus_kernel::Prn;
 use serde_json::json;
 use uuid::Uuid;
@@ -32,7 +32,8 @@ use crate::application::error::TenancyError;
 /// An accepted grant write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrantAccepted {
-    /// The revision of the grant. A delete takes a revision too. 0 when a delete found no grant.
+    /// The revision of the grant, which the next write must send. 0 after a delete, which
+    /// consumes a counter value but leaves no grant.
     pub revision: u64,
     /// The live grants version after the write. 0 when a delete found no grant.
     pub grants_version: u64,
@@ -113,27 +114,33 @@ fn names_of(chain: &[(SubjectKind, Option<StoredGrant>)]) -> Vec<ChainLink<'_>> 
 }
 
 impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
-    /// Step 1: resolves the subject. An unresolved node PRN is authorized (`ManageToolGrants`) at
-    /// the org inside the PRN before the caller learns that it does not resolve.
-    async fn resolve_authorized(&self, actor: &Prn, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, TenancyError> {
+    /// Step 1: resolves the subject. An unresolved node PRN is authorized (one audited check of
+    /// `action`) at the org inside the PRN before the caller learns that it does not resolve. An
+    /// unresolved key id is `Forbidden`, like a key of another org, so the answer does not tell
+    /// whether the key exists.
+    async fn resolve_authorized(&self, actor: &Prn, subject: &SubjectRef, action: Action) -> Result<Option<ResolvedSubject>, TenancyError> {
         let resolved = self.grants.repo().resolve_subject(subject).await?;
-        if resolved.is_none()
-            && let SubjectRef::Node(prn) = subject
-        {
-            let org_prn = match (prn.resource_type(), prn.org()) {
-                ("organization", _) => Some(prn.clone()),
-                (_, Some(org)) => Some(org_prn_of(org)?),
-                _ => None,
-            };
-            if let Some(org_prn) = org_prn {
-                self.authorize.check(actor, Action::ManageToolGrants, &org_prn).await?;
+        if resolved.is_none() {
+            match subject {
+                SubjectRef::Key(_) => return Err(TenancyError::Forbidden),
+                SubjectRef::Node(prn) => {
+                    let org_prn = match (prn.resource_type(), prn.org()) {
+                        ("organization", _) => Some(prn.clone()),
+                        (_, Some(org)) => Some(org_prn_of(org)?),
+                        _ => None,
+                    };
+                    if let Some(org_prn) = org_prn {
+                        self.authorize.check(actor, action, &org_prn).await?;
+                    }
+                }
             }
         }
         Ok(resolved)
     }
 
-    /// Step 2: the level of the person who saves. The probes run top down with the same check, and
-    /// the first allow wins. No allow is `Forbidden`.
+    /// Step 2: the level of the person who saves. The probes run top down on the unaudited path,
+    /// and the first allow wins. Then ONE audited check runs: at the PRN of the chosen level, or
+    /// at `parent_prn` when every probe denies (`Forbidden`).
     async fn manage_level(&self, actor: &Prn, subject: &ResolvedSubject) -> Result<GrantLevel, TenancyError> {
         let mut probes: Vec<(GrantLevel, &Prn)> = vec![(GrantLevel::Org, &subject.org_prn)];
         if let Some(team) = &subject.team_prn {
@@ -142,15 +149,20 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         if !probes.iter().any(|(_, prn)| prn.canonical() == subject.parent_prn.canonical()) {
             probes.push((GrantLevel::Project, &subject.parent_prn));
         }
-        let mut last = TenancyError::Forbidden;
         for (level, prn) in probes {
-            match self.authorize.check(actor, Action::ManageToolGrants, prn).await {
-                Ok(()) => return Ok(level),
-                Err(TenancyError::Forbidden) => last = TenancyError::Forbidden,
-                Err(other) => return Err(other),
+            let req = AccessRequest {
+                principal: actor.clone(),
+                action: Action::ManageToolGrants,
+                resource: prn.clone(),
+                context: RequestContext::empty(),
+            };
+            if self.authorize.decide_unaudited(&req).await?.effect == Effect::Allow {
+                self.authorize.check(actor, Action::ManageToolGrants, prn).await?;
+                return Ok(level);
             }
         }
-        Err(last)
+        self.authorize.check(actor, Action::ManageToolGrants, &subject.parent_prn).await?;
+        Err(TenancyError::Forbidden)
     }
 
     /// The grant of every ancestor, nearest first, read on `tx`.
@@ -176,7 +188,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let reject = |reason: RejectionReason, message: &str| Ok(WriteResult::Rejected(vec![ToolPolicyRejection::new(reason, message)]));
 
         // Steps 1 to 3: resolve, authorize, check the subject.
-        let Some(resolved) = self.resolve_authorized(actor, subject).await? else {
+        let Some(resolved) = self.resolve_authorized(actor, subject, Action::ManageToolGrants).await? else {
             return reject(RejectionReason::GrantSubjectInvalid, "the subject does not exist");
         };
         let level = self.manage_level(actor, &resolved).await?;
@@ -285,12 +297,15 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let entry = self.audit_entry(&author, op.action(), &resolved.own_prn, detail, now, corr);
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;
-        Ok(WriteResult::Accepted(GrantAccepted { revision, grants_version }))
+        Ok(WriteResult::Accepted(GrantAccepted {
+            revision: if matches!(op, GrantOp::Delete) { 0 } else { revision },
+            grants_version,
+        }))
     }
 
     /// The grant of one subject, the state of each name and the names that the parent allows.
     pub async fn get_tool_grant(&self, actor: &Prn, subject: &SubjectRef) -> Result<ToolGrantView, TenancyError> {
-        let Some(resolved) = self.resolve_authorized(actor, subject).await? else {
+        let Some(resolved) = self.resolve_authorized(actor, subject, Action::ReadToolGrants).await? else {
             return Err(TenancyError::NotFound);
         };
         self.authorize.check(actor, Action::ReadToolGrants, &resolved.own_prn).await?;
@@ -637,14 +652,16 @@ mod tests {
         let node = SubjectRef::Node(team_prn(&h));
         let got = reasons(h.svc.put_tool_grant(&h.actor, &node, &names(&[SEARCH]), 0).await);
         assert_eq!(got[0].0, RejectionReason::GrantSubjectInvalid);
+        // An unknown key id is Forbidden, like a key of another org: no existence oracle.
         let key = SubjectRef::Key(ApiKeyId::from_uuid(Uuid::from_u128(KEY)));
-        let got = reasons(h.svc.put_tool_grant(&h.actor, &key, &names(&[SEARCH]), 0).await);
-        assert_eq!(got[0].0, RejectionReason::GrantSubjectInvalid);
-        // The node PRN is authorized at its org first.
+        assert_eq!(h.svc.put_tool_grant(&h.actor, &key, &names(&[SEARCH]), 0).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.svc.delete_tool_grant(&h.actor, &key, 0).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.svc.get_tool_grant(&h.actor, &key).await.unwrap_err(), TenancyError::Forbidden);
+        // The node PRN is authorized at its org first, with one audited check.
         let h = bare_harness();
         let node = SubjectRef::Node(team_prn(&h));
         assert_eq!(h.svc.put_tool_grant(&h.actor, &node, &names(&[SEARCH]), 0).await.unwrap_err(), TenancyError::Forbidden);
-        assert_eq!(h.authz.checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
     }
 
     #[tokio::test]
@@ -668,7 +685,7 @@ mod tests {
         allow_manage_at_org(&h);
         let subject = team_subject(&h);
         assert_eq!(accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await).revision, 1);
-        assert_eq!(accepted(h.svc.delete_tool_grant(&h.actor, &subject, 1).await).revision, 2);
+        assert_eq!(accepted(h.svc.delete_tool_grant(&h.actor, &subject, 1).await).revision, 0);
         assert_eq!(accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await).revision, 3);
         assert_eq!(
             h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 1).await.unwrap_err(),
@@ -699,9 +716,9 @@ mod tests {
         h.authz.allow(Action::ReadToolGrants, &team_prn(&h));
         let subject = team_subject(&h);
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
-        assert_eq!(h.authz.checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
         h.svc.get_tool_grant(&h.actor, &subject).await.unwrap();
-        assert_eq!(h.authz.checks().last(), Some(&(Action::ReadToolGrants, team_prn(&h).canonical())));
+        assert_eq!(h.authz.audited_checks().last(), Some(&(Action::ReadToolGrants, team_prn(&h).canonical())));
 
         // A project put: the org, then the team, and it stops at the first allow.
         let h = harness();
@@ -709,19 +726,19 @@ mod tests {
         h.authz.allow(Action::ManageToolGrants, &team_prn(&h));
         let subject = project_subject(&h);
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
-        assert_eq!(
-            h.authz.checks(),
-            vec![(Action::ManageToolGrants, h.org_prn.canonical()), (Action::ManageToolGrants, team_prn(&h).canonical())]
-        );
+        let manage = |prn: Prn| (Action::ManageToolGrants, prn.canonical());
+        assert_eq!(h.authz.checks(), vec![manage(h.org_prn.clone()), manage(team_prn(&h)), manage(team_prn(&h))]);
+        // One audited decision only, at the level that allowed: no false deny at the org.
+        assert_eq!(h.authz.audited_checks(), vec![manage(team_prn(&h))]);
 
         let h = harness();
         seeded(&h);
         allow_manage_at_org(&h);
         let subject = project_subject(&h);
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
-        assert_eq!(h.authz.checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
 
-        // A project-scoped key probes the org, the team, then the project, and the last deny is Forbidden.
+        // A project-scoped key probes the org, the team, then the project. All deny: one audited check at the parent.
         let h = harness();
         seeded(&h);
         let subject = key_subject(&h, false);
@@ -732,8 +749,31 @@ mod tests {
                 (Action::ManageToolGrants, h.org_prn.canonical()),
                 (Action::ManageToolGrants, team_prn(&h).canonical()),
                 (Action::ManageToolGrants, project_prn(&h).canonical()),
+                (Action::ManageToolGrants, project_prn(&h).canonical()),
             ]
         );
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, project_prn(&h).canonical())]);
+    }
+
+    #[tokio::test]
+    async fn a_team_only_manager_cannot_save_a_team_grant() {
+        let h = harness();
+        seeded(&h);
+        h.authz.allow(Action::ManageToolGrants, &team_prn(&h));
+        let subject = team_subject(&h);
+        assert_eq!(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
+    }
+
+    #[tokio::test]
+    async fn a_project_put_denied_at_org_and_team_never_probes_the_project() {
+        let h = harness();
+        seeded(&h);
+        h.authz.allow(Action::ManageToolGrants, &project_prn(&h));
+        let subject = project_subject(&h);
+        assert_eq!(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await.unwrap_err(), TenancyError::Forbidden);
+        assert!(h.authz.checks().iter().all(|(_, prn)| *prn != project_prn(&h).canonical()));
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, team_prn(&h).canonical())]);
     }
 
     #[tokio::test]
@@ -743,8 +783,8 @@ mod tests {
         allow_manage_at_org(&h);
         let subject = team_subject(&h);
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
-        // `regenerate_in` reads the state row through `lock_state_in` as well, so the fake counts 2.
-        assert!(h.grants.lock_calls() >= 1);
+        // One call from `lock_in`, one from `regenerate_in`, which reads the locked state row again.
+        assert_eq!(h.grants.lock_calls(), 2);
     }
 
     #[tokio::test]
@@ -802,12 +842,13 @@ mod tests {
     #[tokio::test]
     async fn get_of_an_unknown_subject_is_not_found_after_the_org_check() {
         let h = harness();
-        allow_manage_at_org(&h);
+        h.authz.allow(Action::ReadToolGrants, &h.org_prn);
         let node = SubjectRef::Node(team_prn(&h));
         assert_eq!(h.svc.get_tool_grant(&h.actor, &node).await.unwrap_err(), TenancyError::NotFound);
         let h = bare_harness();
         let node = SubjectRef::Node(team_prn(&h));
         assert_eq!(h.svc.get_tool_grant(&h.actor, &node).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.authz.audited_checks(), vec![(Action::ReadToolGrants, h.org_prn.canonical())]);
     }
 
     async fn store_settings(h: &Harness, mode: ToolPolicyMode) {
