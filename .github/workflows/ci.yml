@@ -483,11 +483,13 @@ jobs:
       # The prune drops two parts that do not help a later run. The incremental/ directories
       # of an entry restored from before CARGO_INCREMENTAL=0 are not used again. Cargo
       # extracts ~/.cargo/registry/src again from the .crate files in ~/.cargo/registry/cache
-      # when a build needs it.
+      # when a build needs it. rs/target/sandbox-e2e is the own target dir of
+      # paigasus-agent-host-rs:sandbox-e2e (SMA-925): a second full debug tree that would double
+      # the cache. Its JUnit report is already uploaded above, so the prune drops the whole dir.
       - name: Prune the Rust cache before the save
         if: github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
         run: |
-          rm -rf rs/target/*/incremental rs/target/*/*/incremental \
+          rm -rf rs/target/*/incremental rs/target/*/*/incremental rs/target/sandbox-e2e \
             rs/tools/paigasus-policy-compiler/target/*/incremental ~/.cargo/registry/src
           du -sh ~/.cargo/registry ~/.cargo/git rs/target rs/tools/paigasus-policy-compiler/target \
             2>/dev/null || true
