@@ -158,7 +158,9 @@ impl Config {
     fn figment() -> Figment {
         Figment::from(Serialized::defaults(DEFAULTS))
             .merge(Toml::file("egress-proxy.toml"))
-            .merge(Env::prefixed("EGRESS_PROXY_").split("__"))
+            // `EGRESS_PROXY_TEST_RESOLVE` is the map of the test resolver (SMA-925, D4). It is
+            // not a config key; `main` reads it. Without the ignore, the strict config refuses it.
+            .merge(Env::prefixed("EGRESS_PROXY_").ignore(&["TEST_RESOLVE"]).split("__"))
     }
 
     // `figment::Error` is large, and clippy flags it in a `Result`. The signature returns it
@@ -297,6 +299,17 @@ mod tests {
             let cfg = Config::load()?;
             assert_eq!(cfg.log_level, "debug");
             assert_eq!(cfg.worker_uid, 2000);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_test_resolver_variable_is_not_a_config_key() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            jail.set_env("EGRESS_PROXY_TEST_RESOLVE", "api.test=127.0.0.1:8443");
+            let cfg = Config::load()?;
+            assert_eq!(cfg.validate(), Ok(()));
             Ok(())
         });
     }
