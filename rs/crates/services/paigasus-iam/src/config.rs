@@ -1831,7 +1831,7 @@ impl IamConfig {
                 tp.max_catalog_response_bytes
             ));
         }
-        if tp.max_grant_bytes == 0 || tp.max_result_bytes + tp.max_grant_bytes + GRANT_RESPONSE_MARGIN_BYTES >= TONIC_DEFAULT_DECODE_LIMIT_BYTES {
+        if tp.max_grant_bytes == 0 || tp.max_result_bytes.saturating_add(tp.max_grant_bytes).saturating_add(GRANT_RESPONSE_MARGIN_BYTES) >= TONIC_DEFAULT_DECODE_LIMIT_BYTES {
             return Err(format!(
                 "tool_policies.max_grant_bytes ({}) must be at least 1, and tool_policies.max_result_bytes ({}) plus it plus {GRANT_RESPONSE_MARGIN_BYTES} must be below {TONIC_DEFAULT_DECODE_LIMIT_BYTES} (the 4 MiB default decode limit of tonic)",
                 tp.max_grant_bytes, tp.max_result_bytes
@@ -4696,6 +4696,15 @@ mod tests {
         assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
         let cfg = tool_policies_config("[tool_policies]\nmax_grant_bytes = 786431\n").expect("the config loads");
         cfg.validate().expect("the sum stays below the decode limit");
+    }
+
+    #[test]
+    fn max_grant_bytes_at_usize_max_is_refused_without_overflow() {
+        // TOML integers are 64-bit signed, so set the field on the loaded struct instead.
+        let mut cfg = tool_policies_config("").expect("the config loads");
+        cfg.tool_policies.max_grant_bytes = usize::MAX;
+        let err = cfg.validate().expect_err("a huge grant budget must be refused");
+        assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
     }
 
     #[test]

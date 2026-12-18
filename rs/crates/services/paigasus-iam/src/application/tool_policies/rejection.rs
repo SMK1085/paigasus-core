@@ -33,8 +33,8 @@ pub enum RejectionReason {
     GrantSubjectInvalid,
     /// IAM only: a tool grant names a subject that is archived.
     GrantSubjectArchived,
-    /// IAM only: the tool grant set is larger than `tool_policies.max_grant_bytes`. The tool
-    /// count cap is `tool_policies.max_tools`.
+    /// IAM only: the tool grant set is larger than `tool_policies.max_grant_bytes`. The catalog
+    /// tool cap is `tool_policies.max_tools`.
     GrantSetTooLarge,
 }
 
