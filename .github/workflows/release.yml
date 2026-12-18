@@ -440,18 +440,20 @@ jobs:
       # SMA-658. One skip flag and one version for each image chain. The version is what
       # publish-images-<key> compares against the image's own label, so a chain can never publish
       # an archive built for a different version. SMA-688: the two console chains too.
-      # SMA-911: the agent-host chain too.
+      # SMA-911: the agent-host chain too. SMA-799: the agents-console chain too.
       # release_guard.py V16 asserts one pair for every key of ci/images/chains.toml.
       skip_iam: ${{ steps.decide.outputs.skip_iam }}
       skip_gateway: ${{ steps.decide.outputs.skip_gateway }}
       skip_iam-console: ${{ steps.decide.outputs.skip_iam-console }}
       skip_gateway-console: ${{ steps.decide.outputs.skip_gateway-console }}
       skip_agent-host: ${{ steps.decide.outputs.skip_agent-host }}
+      skip_agents-console: ${{ steps.decide.outputs.skip_agents-console }}
       version_iam: ${{ steps.decide.outputs.version_iam }}
       version_gateway: ${{ steps.decide.outputs.version_gateway }}
       version_iam-console: ${{ steps.decide.outputs.version_iam-console }}
       version_gateway-console: ${{ steps.decide.outputs.version_gateway-console }}
       version_agent-host: ${{ steps.decide.outputs.version_agent-host }}
+      version_agents-console: ${{ steps.decide.outputs.version_agents-console }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1234,7 +1236,8 @@ jobs:
           npm publish --provenance --access public
 
   # SMA-658. THE IMAGE CHAINS. Each image chain (two services, SMA-658; two consoles, SMA-688;
-  # the agent host, SMA-911) has its own four jobs and its own approval job, so a kernel release
+  # the agent host, SMA-911; the agents console, SMA-799) has its own four jobs and its own
+  # approval job, so a kernel release
   # and an image release never block each other in the job graph. release_guard.py V8 asserts the
   # per-chain boundary and V14 the capabilities. All approval jobs share the `release-approval` environment, so one human
   # approval releases every chain pending in the run (GitHub approves by environment, not by job;
@@ -2080,6 +2083,81 @@ jobs:
       SERVICE: gateway-console
       VERSION: ${{ needs.plan.outputs.version_gateway-console }}
       REVISION: ${{ needs.publish-images-gateway-console.outputs.revision }}
+    steps: *image-tag-steps
+
+  # SMA-799. The agents-console chain. It is a copy of the gateway-console chain with the names
+  # changed; every step list is aliased.
+  images-build-agents-console:
+    name: build the agents console image (${{ matrix.arch }})
+    needs: [plan]
+    if: needs.plan.outputs.skip_agents-console != 'true'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - amd64
+          - arm64
+    env:
+      SERVICE: agents-console
+      ARCH: ${{ matrix.arch }}
+      PROTO_REPORTER: text
+    steps: *image-build-steps
+
+  approve-images-agents-console:
+    name: approve the agents console image release
+    needs: [images-build-agents-console]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-approval
+    steps:
+      - run: echo "Approved. Everything below this point is irreversible."
+
+  publish-images-agents-console:
+    name: publish the agents console image
+    needs: [plan, images-build-agents-console, approve-images-agents-console]
+    if: needs.plan.outputs.skip_agents-console != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release-images
+    concurrency:
+      group: release-images-agents-console
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.publish.outputs.index }}
+      revision: ${{ steps.publish.outputs.revision }}
+    env:
+      SERVICE: agents-console
+      VERSION: ${{ needs.plan.outputs.version_agents-console }}
+      GHCR_IMAGE: ghcr.io/smk1085/paigasus-agents-console
+      HUB_IMAGE: docker.io/smaschek/paigasus-agents-console
+      PROTO_REPORTER: text
+    steps: *image-publish-steps
+
+  tag-agents-console:
+    name: tag the agents console release
+    needs: [plan, publish-images-agents-console]
+    if: needs.plan.outputs.skip_agents-console != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-publish
+    concurrency:
+      group: release-tag-agents-console
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      SERVICE: agents-console
+      VERSION: ${{ needs.plan.outputs.version_agents-console }}
+      REVISION: ${{ needs.publish-images-agents-console.outputs.revision }}
     steps: *image-tag-steps
 
   # SMA-911. The agent-host chain. Same shape as the gateway chain; every step list is aliased.

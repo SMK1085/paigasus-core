@@ -20,7 +20,7 @@ on:
       - '.github/workflows/chart.yml'
 
   # PRE-merge (SMA-514 D3): this job's own inputs AND the code under test in the journeys: the
-  # shell, the auth routes, discovery, both consoles and the lockfile (a Next bump is the most
+  # shell, the auth routes, discovery, the consoles and the lockfile (a Next bump is the most
   # probable cause of a prefetch or RSC change). The check is NOT required. Cost: every such PR pays for a
   # cold --release IAM build in `run.sh images` (the SMA-520 reason in images.yml). Any other PR
   # can start the job by hand: `gh workflow run chart.yml --ref <branch>`.
@@ -40,6 +40,7 @@ on:
       - 'ts/packages/paigasus-ui/**'
       - 'ts/apps/iam-console/**'
       - 'ts/apps/gateway-console/**'
+      - 'ts/apps/agents-console/**'
       - 'ts/pnpm-lock.yaml'
 
 # Nothing is pushed and nothing is published: kind loads the images locally (parent spec § 11).

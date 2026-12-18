@@ -383,7 +383,10 @@ images() {
   need docker; need kind
   mkdir -p "$STATE" || die_infra "cannot make $STATE"
   bash "$REPO_ROOT/ci/images/run.sh" build iam || die_infra "building paigasus-iam failed"
-  bash "$REPO_ROOT/ci/images/run.sh" build-console || die_infra "building the two consoles failed"
+  # SMA-799: one call per zone that the kind values enable. `build-console` with no argument also
+  # builds agents-console, and this job does not install the agents zone.
+  bash "$REPO_ROOT/ci/images/run.sh" build-console iam || die_infra "building iam-console failed"
+  bash "$REPO_ROOT/ci/images/run.sh" build-console gateway || die_infra "building gateway-console failed"
   load_images paigasus-iam:dev iam-console:dev gateway-console:dev
 }
 
