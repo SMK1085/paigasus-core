@@ -5,7 +5,7 @@
 #
 # Each check that SMA-670 added to assert_console_pins and smoke_consoles gets a surgical mutation
 # here that must red with that check's own named ::error:: substring, and the clean baseline must
-# stay green. .github/workflows/images.yml runs it directly before "Build + smoke both consoles".
+# stay green. .github/workflows/images.yml runs it directly before "Build + smoke the consoles".
 # It is NOT a Moon task, for the reason in the header of ci/images/run.sh.
 #
 # How it loads the code under test: awk copies each function named in FUNCS out of run.sh, from
@@ -1465,17 +1465,17 @@ w1_mut W1-m1 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" &
 stub_reset
 run_fn W1-m1 1 "step 'Console release sequence' runs a console smoke, but its own step env has no CONSOLE_PARITY_REQUIRED line" "" none w1_check "$T/W1-m1.yml"
 # m2: the env line moved to the cargo smoke step.
-w1_mut W1-m2 '{ l = $0; sub(/^ +/, "", l) } step == "Build + smoke both consoles" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { next } { print } $0 == "      - name: Smoke each service on its own" { print "        env:"; print "          CONSOLE_PARITY_REQUIRED: " q "1" q }'
+w1_mut W1-m2 '{ l = $0; sub(/^ +/, "", l) } step == "Build + smoke the consoles" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { next } { print } $0 == "      - name: Smoke each service on its own" { print "        env:"; print "          CONSOLE_PARITY_REQUIRED: " q "1" q }'
 stub_reset
-run_fn W1-m2 1 "step 'Build + smoke both consoles' runs a console smoke, but its own step env has no|step 'Smoke each service on its own' sets CONSOLE_PARITY_REQUIRED, but it runs no console smoke" "" none w1_check "$T/W1-m2.yml"
+run_fn W1-m2 1 "step 'Build + smoke the consoles' runs a console smoke, but its own step env has no|step 'Smoke each service on its own' sets CONSOLE_PARITY_REQUIRED, but it runs no console smoke" "" none w1_check "$T/W1-m2.yml"
 # m3: '1' changed to true.
 w1_mut W1-m3 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { sub(q "1" q, "true") } { print }'
 stub_reset
 run_fn W1-m3 1 "step 'Console release sequence' sets CONSOLE_PARITY_REQUIRED: true; the only accepted line" "" none w1_check "$T/W1-m3.yml"
 # m4: the host-build step moved after the release sequence.
-w1_mut W1-m4 '/^      [-#]/ { if (inrel && hold != "") { printf "%s", hold; hold = "" } inrel = 0; inhost = 0 } /^      - name: Host build of both consoles/ { inhost = 1 } inhost { hold = hold $0 "\n"; next } { print } /^      - name: Console release sequence$/ { inrel = 1 }'
+w1_mut W1-m4 '/^      [-#]/ { if (inrel && hold != "") { printf "%s", hold; hold = "" } inrel = 0; inhost = 0 } /^      - name: Host build of the consoles/ { inhost = 1 } inhost { hold = hold $0 "\n"; next } { print } /^      - name: Console release sequence$/ { inrel = 1 }'
 stub_reset
-run_fn W1-m4 1 "the host-build step 'Host build of both consoles (staged-tree parity reference)' comes after the console smoke step 'Console release sequence'" "" none w1_check "$T/W1-m4.yml"
+run_fn W1-m4 1 "the host-build step 'Host build of the consoles (staged-tree parity reference)' comes after the console smoke step 'Console release sequence'" "" none w1_check "$T/W1-m4.yml"
 # m5: the cargo smoke step turned into a console smoke step.
 w1_mut W1-m5 '/ci\/images\/run\.sh smoke iam$/ { sub(/smoke iam$/, "smoke iam-console") } { print }'
 stub_reset
@@ -1489,7 +1489,7 @@ w1_mut W1-m7 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" &
 stub_reset
 run_fn W1-m7 1 "step 'Console release sequence' runs a console smoke, but its own step env has no CONSOLE_PARITY_REQUIRED line" "" none w1_check "$T/W1-m7.yml"
 # m8: the host-build step deleted.
-w1_mut W1-m8 '/^      [-#]/ { inhost = 0 } /^      - name: Host build of both consoles/ { inhost = 1 } inhost { next } { print }'
+w1_mut W1-m8 '/^      [-#]/ { inhost = 0 } /^      - name: Host build of the consoles/ { inhost = 1 } inhost { next } { print }'
 stub_reset
 run_fn W1-m8 1 "W1: no host-build step in W1-m8.yml" "" none w1_check "$T/W1-m8.yml"
 # m9: no console smoke step at all must not read as a pass.

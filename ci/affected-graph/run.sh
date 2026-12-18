@@ -451,7 +451,7 @@ run_suite() {
   # change — a green that means nothing. Nothing else in the repo notices, so this case is the
   # control. Strict equality: re-baseline deliberately when the set legitimately changes.
   # SMA-536: `typecheck` is in the name filter now, so this case also asserts the `typecheck` of
-  # every task that carries this input (the package's own, app-shell's and both consoles').
+  # every task that carries this input (the package's own, app-shell's and each console's).
   # SMA-510: paigasus-app-shell-ts:{build,test,test-e2e} join this set — app-shell's inputs name
   # this package's sources.
   # SMA-511: iam-console-ts:{build,test,test-e2e} join this set — the app's inputs name this
@@ -462,7 +462,7 @@ run_suite() {
   run_task_case_ci "ui->console" "ts/packages/paigasus-ui/src/styles/tokens.css" \
     "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-503 fix round 2, item 4 — the SECOND anchor, and it is not redundant. The case above
-  # anchors only on src/styles/tokens.css, so narrowing either console task's
+  # anchors only on src/styles/tokens.css, so narrowing any console task's
   # `/ts/packages/paigasus-ui/src/**/*` input to `/ts/packages/paigasus-ui/src/styles/**/*`
   # leaves it green while an edit to a COMPONENT stops selecting the console — and
   # src/components/table.tsx is where sentinel A lives, so that is precisely the file the
@@ -704,7 +704,7 @@ run_suite() {
   #
   # The expected set is MEASURED with the same no-flag `moon query tasks --affected` traversal
   # `_assert_task_case_impl` uses, not copied from the iam-console pair — it happens to match,
-  # because the two apps declare the same `sources` group shape. The raw traversal also returns
+  # because the apps declare the same `sources` group shape. The raw traversal also returns
   # ts:fmt and three repo:* gates; the harness's name filter drops them, so this case does NOT
   # cover those. gateway-console-ts:typecheck passes the filter since SMA-536, so this case
   # asserts it.
@@ -734,8 +734,8 @@ run_suite() {
   # is identical for both anchors because both files sit inside the same declared input glob.
   # SMA-512 PR 3: gateway-console-ts:{build,test,test-e2e} join BOTH sets — the second zone's
   # composition root calls the same createConsoleRuntime factory, so its build, test and test-e2e
-  # each list '/ts/packages/paigasus-console-core/src/**/*' in their own `inputs`. "consumers" is
-  # now literally two apps, which is what this case's name always anticipated.
+  # each list '/ts/packages/paigasus-console-core/src/**/*' in their own `inputs`. SMA-799:
+  # agents-console-ts joins BOTH sets for the same reason, so "consumers" is three apps.
   # SMA-648: paigasus-console-core-ts:test-e2e joins BOTH sets — the new Docker tier's inputs name
   # this package's own `src/**/*`. It is correctly ABSENT from the console-core-testing case below:
   # the tier imports nothing from testing/, so its inputs do not list it. MEASURED with the no-flag
@@ -763,8 +763,9 @@ run_suite() {
   # is correctly ABSENT, exactly as iam-console-ts:build is. MEASURED, not assumed: the new zone's
   # `typecheck`, `test` and `test-e2e` each list
   # '/ts/packages/paigasus-console-core/testing/**/*', while its `build` does not, so an edit to a
-  # fake re-tests both zones without rebuilding either. That asymmetry is the reason this case is
+  # fake re-tests every zone without rebuilding one. That asymmetry is the reason this case is
   # worth having, and a re-baseline that quietly added a :build row here would have destroyed it.
+  # SMA-799: agents-console-ts has the same input lines, so its `build` is absent too.
   run_task_case_ci "console-core-testing->consumers" "ts/packages/paigasus-console-core/testing/fake-iam.ts" \
     "paigasus-console-core-ts:build,paigasus-console-core-ts:test,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-634 Task 8 fix round 1 — nothing anchored on the FIVE COMMITTED wasm artifacts (or on the
@@ -815,7 +816,7 @@ run_suite() {
   # preflight (ts/scripts/check-installed-bindings.mjs) holds that copy equal to this committed
   # file, so this file is a real input of every `tsc` task whose package closure holds the wasm
   # binding. This case is the behavioural control on those input lines: it must select the
-  # `typecheck` of the kernel, console-core and both apps. Expected set MEASURED with the same
+  # `typecheck` of the kernel, console-core and every console app. Expected set MEASURED with the same
   # no-flag `moon query tasks --affected` traversal `_assert_task_case_impl` uses.
   run_task_case_ci "wasm-typings->typecheck" "rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts" \
     "paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,paigasus-console-core-ts:typecheck,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,iam-console-ts:typecheck,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,gateway-console-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"

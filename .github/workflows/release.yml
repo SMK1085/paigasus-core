@@ -1934,7 +1934,7 @@ jobs:
     steps: *image-tag-steps
 
   # SMA-688. The two console chains. Same four-job shape as the service chains above; every step
-  # list is aliased from the anchors on the iam chain, so no step text differs between the four
+  # list is aliased from the anchors on the iam chain, so no step text differs between the
   # chains. ci/images/chains.toml names both keys, and release_guard.py V16 asserts that this file,
   # CHAIN_APPROVALS and the registry agree. All approval jobs share `release-approval`, so one
   # approval releases every chain that waits in the same run (spec D9).

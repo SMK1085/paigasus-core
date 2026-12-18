@@ -21,9 +21,9 @@ jobs:
   ci:
     name: moon ci
     runs-on: ubuntu-latest
-    # 45, not 30 (SMA-718). The heavy-integration mutex runs paigasus-iam-rs:test and the two
-    # console test-e2e tasks one after another, and a run that selects all three passed 30 minutes.
-    # SMA-799: agents-console-ts:test-e2e holds this mutex too.
+    # 45, not 30 (SMA-718). The heavy-integration mutex runs paigasus-iam-rs:test and the three
+    # console test-e2e tasks one after another. Before SMA-799 there were two console tasks, and a
+    # run that selected all of the mutex holders passed 30 minutes.
     # 60, not 45: a run with a cold Rust cache that selects the IAM suites and the policy
     # compiler took 41 to 45 minutes, and the Rust cache saves only after a green push to main.
     # 90, not 60 (SMA-929): with no saved Rust cache, a PR run builds all Rust code and passed 60.
@@ -272,7 +272,8 @@ jobs:
         # SMA-777: install once per DISTINCT Playwright version, not once per package. All six
         # packages take @playwright/test from the pnpm catalog, so today they resolve one version
         # and share one browser download in ~/.cache/ms-playwright. Each extra call still ran
-        # `apt-get update` for `--with-deps` (about 9 s for four extra calls). The version
+        # `apt-get update` for `--with-deps`. SMA-777 measured about 9 s for the four extra calls of
+        # that time. The version
         # check keeps the step correct if one package ever leaves the catalog: a second version
         # then gets its own install. No browser cache: the download took about 8 s, and a cache
         # entry would use budget that the Rust entry needs.
