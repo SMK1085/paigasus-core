@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { ApprovalDecisionKind, ApprovalState, createAgentServiceClient, createAgentsClient, disposeTransports } from '@paigasus/sdk/agents';
+import { ErrorInfoSchema } from '@paigasus/proto';
 import { mapError } from '@paigasus/sdk/errors';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { startFakeAgents, type FakeAgents } from '../../testing/index';
@@ -81,14 +82,21 @@ describe('the fake AgentService', () => {
     expect(recorded[1]?.request).toMatchObject({ agentPrn: 'prn:agent:a' });
   });
 
-  it('answers agent-not-found when a registry handler is missing', async () => {
+  it.each(['getAgent', 'listAgents', 'listInboxes'] as const)('answers agent-not-found with the agents domain when %s has no handler', async (method) => {
     agents.setHandlers({});
     const client = createAgentServiceClient({ baseUrl: agents.grpcUrl }, { bearer: 'tok-n' });
-    const err: unknown = await client.getAgent({ agentPrn: 'prn:agent:x' }).catch((e: unknown) => e);
+    const call = {
+      getAgent: () => client.getAgent({ agentPrn: 'prn:agent:x' }),
+      listAgents: () => client.listAgents({ orgPrn: 'prn:org:x' }),
+      listInboxes: () => client.listInboxes({ agentPrn: 'prn:agent:x' }),
+    }[method];
+    const err: unknown = await call().catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(ConnectError);
     expect((err as ConnectError).code).toBe(Code.NotFound);
-    expect((err as ConnectError).rawMessage).toContain('fake agent host');
+    const info = (err as ConnectError).findDetails(ErrorInfoSchema)[0];
+    expect(info?.reason).toBe('agent-not-found');
+    expect(info?.domain).toBe('agents.paigasus.io');
   });
 
   it('answers Unimplemented for a write RPC', async () => {
