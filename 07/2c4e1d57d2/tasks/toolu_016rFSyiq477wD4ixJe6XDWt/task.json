@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_016rFSyiq477wD4ixJe6XDWt",
+  "agent_id": "a07a159e5817c1a78",
+  "subagent_type": "Explore",
+  "task_description": "Map code for egress proxy",
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 141969,
+    "cache_read_tokens": 1633042,
+    "output_tokens": 12186,
+    "api_call_count": 19
+  },
+  "started_at": "2026-12-10T15:43:39.580936+01:00",
+  "completed_at": "2026-12-10T15:45:15.841644+01:00"
+}

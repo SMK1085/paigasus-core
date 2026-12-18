@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_0129qXy7RpHyWPKEcTWFLh8t",
+  "agent_id": "a93bfc762e3ee3f8e",
+  "task_description": "Egress proxy follow-up sweep",
+  "token_usage": {
+    "input_tokens": 278,
+    "cache_creation_tokens": 675397,
+    "cache_read_tokens": 32296991,
+    "output_tokens": 100824,
+    "api_call_count": 135
+  },
+  "started_at": "2026-12-13T11:44:22.72788+01:00",
+  "completed_at": "2026-12-17T19:03:59.579449+01:00"
+}

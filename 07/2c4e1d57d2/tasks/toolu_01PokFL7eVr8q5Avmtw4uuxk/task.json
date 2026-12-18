@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01PokFL7eVr8q5Avmtw4uuxk",
+  "agent_id": "a8d506760188f9b24",
+  "task_description": "SMA-920 design doc draft",
+  "token_usage": {
+    "input_tokens": 68,
+    "cache_creation_tokens": 437235,
+    "cache_read_tokens": 4398592,
+    "output_tokens": 92231,
+    "api_call_count": 33
+  },
+  "started_at": "2026-12-13T15:00:42.758896+01:00",
+  "completed_at": "2026-12-13T15:10:26.900957+01:00"
+}
