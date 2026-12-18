@@ -248,4 +248,36 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), all.len());
     }
+
+    /// The GitHub slug of a heading: lower case, spaces to `-`, and every character that is not
+    /// alphanumeric, `-` or `_` dropped.
+    fn slug(heading: &str) -> String {
+        heading
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c == ' ' { '-' } else { c })
+            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+            .collect()
+    }
+
+    #[test]
+    fn every_fault_anchor_is_a_runbook_heading() {
+        use crate::adapters::sandbox::probe::{RUNBOOK_SANDBOX, STEP_DRY_BUILD, STEP_ROOTFS_CA_ROOTS, STEP_UNSUPPORTED_PLATFORM};
+        use SandboxFault as F;
+        let runbook = include_str!("../../../../../../docs/ops/RUNBOOK-agent-host.md");
+        let headings: Vec<String> = runbook.lines().filter(|l| l.starts_with('#')).map(|l| slug(l.trim_start_matches('#'))).collect();
+        let has = |anchor: &str| headings.iter().any(|h| h == anchor);
+        let page = "docs/ops/RUNBOOK-agent-host.md#";
+        for fault in [F::SidecarUnreachable, F::SidecarError, F::RegistrationRefused, F::BadRequest, F::Protocol, F::LocalIo, F::BackendBuild] {
+            let anchor = fault.runbook().strip_prefix(page).expect("the runbook page");
+            assert!(has(anchor), "no runbook heading has the slug {anchor}");
+        }
+        let section = RUNBOOK_SANDBOX.strip_prefix(page).expect("the runbook page");
+        assert!(has(section), "no runbook heading has the slug {section}");
+        for step in [STEP_UNSUPPORTED_PLATFORM, STEP_ROOTFS_CA_ROOTS, STEP_DRY_BUILD] {
+            let heading = format!("#### Probe step: {step}");
+            assert!(runbook.lines().any(|l| l.trim_end() == heading), "no runbook entry `{heading}`");
+        }
+    }
 }
