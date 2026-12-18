@@ -278,9 +278,13 @@ list into the one issuer entry of `IAM_AUTHN__ISSUERS` in `templates/backend-dep
 
 **The authorized party (SMA-954).** IAM returns the OAuth client of a proved access token in
 `IntrospectResponse.authorized_party`. A token is proved when its `typ` is `Bearer` or `DPoP`, or
-when the issuer has a marker or required claim list. A token with an `act` claim gives an empty
-value. IAM reads `azp`, then `client_id`, and never `aud`. Keycloak works. Zitadel works with a
-defence list. Any other IdP gives an empty field, and the agent host then refuses every approval.
+when the issuer has a marker or required claim list. The check ignores letter case. A token with
+an `act` member, `null` included, gives an empty value. IAM uses `azp` if it is present. It uses
+`client_id` only if `azp` is absent. A valid value is a string of 1 to 256 bytes with no control
+character. If both are present, both must be valid and equal. IAM does not fall back from an
+invalid `azp`. IAM never reads `aud`. Any other case gives an empty field, and the agent host then
+refuses every approval. IAM does not check the vendor. Keycloak tokens have `typ` and `azp`.
+Zitadel tokens have no `typ`, so a Zitadel issuer needs a defence list.
 
 ## The required access-token claims (`oidc.accessTokenRequiredClaims`)
 
