@@ -138,7 +138,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         Ok(resolved)
     }
 
-    /// Step 2: the level of the person who saves. The probes run top down on the unaudited path,
+    /// Step 2: the level of the person who saves. The probes run top down on the uncached, unaudited path (an allow cached by a probe would hide the audited check that follows),
     /// and the first allow wins. Then ONE audited check runs: at the PRN of the chosen level, or
     /// at `parent_prn` when every probe denies (`Forbidden`).
     async fn manage_level(&self, actor: &Prn, subject: &ResolvedSubject) -> Result<GrantLevel, TenancyError> {
@@ -156,7 +156,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
                 resource: prn.clone(),
                 context: RequestContext::empty(),
             };
-            if self.authorize.decide_unaudited(&req).await?.effect == Effect::Allow {
+            if self.authorize.decide_uncached_unaudited(&req).await?.effect == Effect::Allow {
                 self.authorize.check(actor, Action::ManageToolGrants, prn).await?;
                 return Ok(level);
             }
