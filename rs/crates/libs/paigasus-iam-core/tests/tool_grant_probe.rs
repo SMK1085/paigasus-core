@@ -107,3 +107,45 @@ fn probe_fallback_forms() {
     );
     probe(&text, &FULL);
 }
+
+#[test]
+fn generated_rules_pass_strict_validation_and_kernel_compile() {
+    use paigasus_iam_core::tool_grant::{GrantModel, KeyRuleInput, ProjectRuleInput, TeamRuleInput, generate_grant_rules};
+    use std::collections::BTreeSet;
+
+    let set = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+    let model = GrantModel {
+        teams: vec![TeamRuleInput {
+            team: Uuid::from_u128(0x11),
+            team_prn: team_prn(),
+            project_prns: vec![project_prn(2), project_prn(1)],
+            names: set(&["web.search"]),
+        }],
+        projects: vec![ProjectRuleInput {
+            project: Uuid::from_u128(0x21),
+            project_prn: project_prn(1),
+            names: set(&[]),
+        }],
+        keys: vec![
+            KeyRuleInput {
+                key_id: key_id(1),
+                revoked: false,
+                names: set(&["github.create_issue", "web.search"]),
+            },
+            KeyRuleInput {
+                key_id: key_id(2),
+                revoked: false,
+                names: set(&["github.create_issue", "web.search"]),
+            },
+            KeyRuleInput {
+                key_id: key_id(3),
+                revoked: false,
+                names: set(&["gone"]),
+            },
+        ],
+    };
+    let catalog: BTreeSet<String> = FULL.iter().map(|n| (*n).to_owned()).collect();
+    let text = generate_grant_rules(&model, &catalog);
+    assert_eq!(text.lines().count(), 4, "{text}");
+    probe(&text, &FULL);
+}
