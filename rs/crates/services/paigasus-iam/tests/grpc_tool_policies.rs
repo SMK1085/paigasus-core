@@ -825,7 +825,7 @@ async fn the_gateway_key_reads_the_compiled_set_of_any_org_and_the_floor() {
         .expect("the key reads acme")
         .into_inner();
     let set = acme.set.expect("a set");
-    assert_eq!((set.version, set.kind), (1, ToolPolicySetKind::Tenant as i32));
+    assert_eq!((set.version, set.kind), (1 << 32, ToolPolicySetKind::Tenant as i32));
     assert_eq!(set.cedar_policies, STARTER_TOOL_POLICY_SOURCE);
     assert_eq!(acme.settings.expect("settings").mode, ToolPolicyMode::LogOnly as i32);
     assert_eq!(acme.floor_version, 1);
@@ -936,7 +936,7 @@ async fn the_first_enable_over_grpc_returns_starter_version_1_and_the_fetch_sees
 
     let got = c.get_compiled_tool_policies(authed(get_compiled(&org, None), &env.admin)).await.unwrap().into_inner();
     let set = got.set.expect("a set");
-    assert_eq!(set.version, 1);
+    assert_eq!(set.version, 1 << 32);
     assert!(!set.cedar_policies.is_empty());
     assert!(set.catalog_names.is_empty());
     assert_eq!(got.settings.expect("settings").mode, ToolPolicyMode::LogOnly as i32);
@@ -1074,13 +1074,13 @@ async fn a_held_version_is_not_found_over_grpc() {
     }
     let mut c = env.client();
     let live = c.get_compiled_tool_policies(authed(get_compiled(&org, None), &env.admin)).await.unwrap().into_inner();
-    assert_eq!(live.set.expect("a set").version, 1, "the live fetch skips the held row");
-    for version in [2, 3] {
+    assert_eq!(live.set.expect("a set").version, 1 << 32, "the live fetch skips the held row");
+    for version in [2_u64 << 32, 3 << 32] {
         let status = c.get_compiled_tool_policies(authed(get_compiled(&org, Some(version)), &env.admin)).await.unwrap_err();
         assert_status(&status, Code::NotFound, "tool-policy-version-not-found");
     }
-    let by_number = c.get_compiled_tool_policies(authed(get_compiled(&org, Some(1)), &env.admin)).await.unwrap().into_inner();
-    assert_eq!(by_number.set.expect("a set").version, 1);
+    let by_number = c.get_compiled_tool_policies(authed(get_compiled(&org, Some(1 << 32)), &env.admin)).await.unwrap().into_inner();
+    assert_eq!(by_number.set.expect("a set").version, 1 << 32);
 }
 
 #[tokio::test]

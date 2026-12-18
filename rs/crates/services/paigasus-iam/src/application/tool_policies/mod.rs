@@ -2508,10 +2508,10 @@ mod tests {
         let other = format!("{STARTER_TOOL_POLICY_SOURCE}\n");
         let v2 = accepted(h.svc.put_set(&h.actor, h.org, &other, 1).await);
         assert_eq!(v2.version, 2);
-        let r = h.svc.get_compiled(&h.actor, h.org, Some(1)).await.unwrap();
+        let r = h.svc.get_compiled(&h.actor, h.org, Some(1 << 32)).await.unwrap();
         assert_eq!(r.set.as_ref().map(|s| (s.version, s.status)), Some((1, VersionStatus::Superseded)));
         assert_eq!(r.set.unwrap().compiled, v1.compiled);
-        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(9 << 32)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
         assert_eq!(h.svc.get_compiled_floor(&h.actor, Some(9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
     }
 
@@ -2575,5 +2575,72 @@ mod tests {
         allow_compiled(&h);
         h.svc.get_compiled(&h.actor, h.org, None).await.unwrap();
         assert_eq!(h.repo.read_log(), vec!["settings", "live", "state"]);
+    }
+
+    /// Stores grants versions `1..=n` on the fake grants repository. Each has the cedar text of `texts`.
+    async fn seed_grants_versions(h: &Harness, texts: &[&str]) {
+        use paigasus_iam_core::UnitOfWork;
+        use paigasus_iam_core::tool_grant::{GrantOrigin, ToolGrantRepository, ToolGrantSetVersion};
+        let tx = h.uow.begin().await.unwrap();
+        for (i, text) in texts.iter().enumerate() {
+            h.grants
+                .insert_live_version_in(
+                    &*tx,
+                    &ToolGrantSetVersion {
+                        org: h.org,
+                        version: i as u64 + 1,
+                        cedar: (*text).to_owned(),
+                        origin: GrantOrigin::CatalogChange,
+                        created_by: h.actor.canonical(),
+                        created_at: chrono::DateTime::UNIX_EPOCH,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_requested_version_decodes_both_parts() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        seed_grants_versions(&h, &["// g1"]).await;
+        let r = h.svc.get_compiled(&h.actor, h.org, Some((1 << 32) | 1)).await.unwrap();
+        assert_eq!(r.set.as_ref().map(|s| s.version), Some(1));
+        assert_eq!(r.grants.as_ref().map(|g| g.version), Some(1));
+        let live = h.svc.get_compiled(&h.actor, h.org, None).await.unwrap();
+        assert_eq!(live.grants.as_ref().map(|g| g.version), Some(1));
+        // Grants part 0 means no grant rules.
+        let none = h.svc.get_compiled(&h.actor, h.org, Some(1 << 32)).await.unwrap();
+        assert_eq!(none.grants, None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_grants_part_is_not_found() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        seed_grants_versions(&h, &["// g1"]).await;
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some((1 << 32) | 9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+    }
+
+    #[tokio::test]
+    async fn a_raw_pre_rollout_version_is_not_found() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        accepted(h.svc.put_set(&h.actor, h.org, &format!("{STARTER_TOOL_POLICY_SOURCE}\n"), 1).await);
+        accepted(h.svc.put_set(&h.actor, h.org, &format!("{STARTER_TOOL_POLICY_SOURCE}\n\n"), 2).await);
+        // Tenant part 0 (the raw number 3) names no tenant version.
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(3)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+    }
+
+    #[tokio::test]
+    async fn no_live_tenant_set_reads_no_grants() {
+        let h = bare_harness();
+        allow_compiled(&h);
+        seed_grants_versions(&h, &["// g1"]).await;
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, None).await.unwrap().grants, None);
     }
 }

@@ -467,7 +467,7 @@ async fn http_and_grpc_return_the_same_compiled_set() {
     assert_eq!(status, StatusCode::OK, "{http}");
     assert_eq!(
         (http["set"]["version"].as_u64(), http["floor_version"].as_u64(), http["settings"]["mode"].as_str()),
-        (Some(1), Some(0), Some("log_only"))
+        (Some(1_u64 << 32), Some(0), Some("log_only"))
     );
     let (status, floor) = send(&env.app, "GET", "/v1/compiled-tool-policy-floor", None, Some(&env.admin)).await;
     assert_eq!(

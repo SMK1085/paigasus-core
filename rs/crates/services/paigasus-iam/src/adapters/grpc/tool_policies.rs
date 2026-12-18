@@ -28,7 +28,7 @@ use uuid::Uuid;
 use super::convert;
 use crate::adapters::auth::AuthContext;
 use crate::adapters::http::{AppState, ToolPolicySvc};
-use crate::adapters::tool_policy_wire::{compiled_or_empty, empty_set, held_to_pb, run_to_pb, version_to_pb};
+use crate::adapters::tool_policy_wire::{compiled_or_empty, empty_set, held_to_pb, run_to_pb, served_compiled, version_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::tool_policies::wire::tool_to_pb;
 use crate::application::tool_policies::{CatalogAccepted, HeldTarget, RejectionReason, ToolPolicyRejection, WriteResult};
@@ -563,7 +563,7 @@ impl ToolPolicyService for ToolPolicyGrpc {
             let org = org_uuid(&req.org_prn)?;
             let fetched = svc.get_compiled(&actor, org, req.version).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(pb::GetCompiledToolPoliciesResponse {
-                set: Some(compiled_or_empty(fetched.set.as_ref(), ToolPolicySetKey::Tenant(org)).map_err(convert::status_to_grpc)?),
+                set: Some(served_compiled(&fetched, org).map_err(convert::status_to_grpc)?),
                 settings: Some(settings_to_pb(&fetched.settings)),
                 floor_version: fetched.floor_version,
                 mcp_servers: fetched.mcp_servers.iter().map(mcp_server_to_pb).collect(),
