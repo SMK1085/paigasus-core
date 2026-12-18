@@ -156,11 +156,17 @@ const DEFAULTS: Defaults = Defaults {
 
 impl Config {
     fn figment() -> Figment {
-        Figment::from(Serialized::defaults(DEFAULTS))
-            .merge(Toml::file("egress-proxy.toml"))
-            // `EGRESS_PROXY_TEST_RESOLVE` is the map of the test resolver (SMA-925, D4). It is
-            // not a config key; `main` reads it. Without the ignore, the strict config refuses it.
-            .merge(Env::prefixed("EGRESS_PROXY_").ignore(&["TEST_RESOLVE"]).split("__"))
+        Figment::from(Serialized::defaults(DEFAULTS)).merge(Toml::file("egress-proxy.toml")).merge(Self::env())
+    }
+
+    /// The `EGRESS_PROXY_` variables. With the `test-harness` feature, `EGRESS_PROXY_TEST_RESOLVE`
+    /// is the map of the test resolver (SMA-925, D4), not a config key: `main` reads it, and the
+    /// config ignores it. A build without the feature refuses it as an unknown key.
+    fn env() -> Env {
+        let env = Env::prefixed("EGRESS_PROXY_");
+        #[cfg(feature = "test-harness")]
+        let env = env.ignore(&["TEST_RESOLVE"]);
+        env.split("__")
     }
 
     // `figment::Error` is large, and clippy flags it in a `Result`. The signature returns it
@@ -303,6 +309,7 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "test-harness")]
     #[test]
     fn the_test_resolver_variable_is_not_a_config_key() {
         figment::Jail::expect_with(|jail| {
@@ -310,6 +317,18 @@ mod tests {
             jail.set_env("EGRESS_PROXY_TEST_RESOLVE", "api.test=127.0.0.1:8443");
             let cfg = Config::load()?;
             assert_eq!(cfg.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[cfg(not(feature = "test-harness"))]
+    #[test]
+    fn a_release_build_refuses_the_test_resolver_variable() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            jail.set_env("EGRESS_PROXY_TEST_RESOLVE", "api.test=127.0.0.1:8443");
+            let err = Config::load().expect_err("the variable is not a config key without test-harness");
+            assert!(err.to_string().contains("test_resolve"), "{err}");
             Ok(())
         });
     }
