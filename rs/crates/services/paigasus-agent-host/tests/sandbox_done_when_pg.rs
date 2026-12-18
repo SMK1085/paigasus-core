@@ -194,6 +194,8 @@ struct Cred {
     inbox: Uuid,
     /// The `authorization` value that the HTTPS test server requires for this run.
     expect: String,
+    /// The sealed blob of the credential (`sealed_b64` of the seal answer). It is a scan needle.
+    sealed: String,
 }
 
 struct Harness {
@@ -381,7 +383,7 @@ impl Harness {
 
     /// Seal `cred` through the sidecar and write its row. `secret` is the sealed secret, `client`
     /// the client secret of an OAuth credential, `placeholder` the placeholder env name.
-    async fn seed_credential(&self, principal: Uuid, name: &str, kind: CredentialKind, secret: &str, client: Option<&str>, placeholder: Option<&str>) {
+    async fn seed_credential(&self, principal: Uuid, name: &str, kind: CredentialKind, secret: &str, client: Option<&str>, placeholder: Option<&str>) -> String {
         let hosts = ["api.test:443", "git.test:443"];
         let plain = SealedCredential {
             v: 1,
@@ -442,6 +444,7 @@ impl Harness {
             ))
             .await
             .expect("insert the credential row");
+        sealed.sealed_b64
     }
 
     /// The three credentials of spec §5.11, each of its own principal and inbox.
@@ -456,13 +459,13 @@ impl Harness {
                         header: "authorization".into(),
                         format: HeaderFormat::Bearer,
                     };
-                    self.seed_credential(principal, "static", k, STATIC_SECRET, None, Some(C_ENV)).await;
-                    format!("Bearer {STATIC_SECRET}")
+                    let sealed = self.seed_credential(principal, "static", k, STATIC_SECRET, None, Some(C_ENV)).await;
+                    (format!("Bearer {STATIC_SECRET}"), sealed)
                 }
                 "basic" => {
                     let k = CredentialKind::Basic { username: BASIC_USERS[0].into() };
-                    self.seed_credential(principal, "basic", k, BASIC_PASSWORD, None, None).await;
-                    format!("Basic {}", STANDARD.encode(format!("{}:{BASIC_PASSWORD}", BASIC_USERS[0])))
+                    let sealed = self.seed_credential(principal, "basic", k, BASIC_PASSWORD, None, None).await;
+                    (format!("Basic {}", STANDARD.encode(format!("{}:{BASIC_PASSWORD}", BASIC_USERS[0]))), sealed)
                 }
                 _ => {
                     let k = CredentialKind::OAuthRefresh {
@@ -471,11 +474,18 @@ impl Harness {
                         scopes: vec!["read".into()],
                         client_auth: ClientAuth::ClientSecretBasic,
                     };
-                    self.seed_credential(principal, "oauth", k, REFRESH_TOKEN, Some(CLIENT_SECRET), None).await;
-                    format!("Bearer {ACCESS_TOKEN}")
+                    let sealed = self.seed_credential(principal, "oauth", k, REFRESH_TOKEN, Some(CLIENT_SECRET), None).await;
+                    (format!("Bearer {ACCESS_TOKEN}"), sealed)
                 }
             };
-            out.push(Cred { kind, principal, inbox, expect });
+            let (expect, sealed) = expect;
+            out.push(Cred {
+                kind,
+                principal,
+                inbox,
+                expect,
+                sealed,
+            });
         }
         out.try_into().unwrap_or_else(|_| unreachable!("three credentials"))
     }
@@ -569,6 +579,18 @@ impl Harness {
         assert!(!self.host_text().contains(GUARD_WARNING), "the guard line appeared: a run ended with no close");
     }
 
+    /// The sidecar audit lines (`egress connect` and `egress request`) of `run`, as the JSON
+    /// `fields` objects.
+    fn audit(&self, run: Uuid) -> Vec<Value> {
+        let run = run.to_string();
+        self.sidecar_text()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|v| v["fields"].clone())
+            .filter(|f| f["run_id"].as_str() == Some(run.as_str()) && matches!(f["message"].as_str(), Some("egress connect" | "egress request")))
+            .collect()
+    }
+
     async fn rows_text(&self, sql: &str) -> String {
         let rows = self.db.query_all_raw(Statement::from_string(DatabaseBackend::Postgres, sql.to_owned())).await.expect("read the rows");
         rows.iter().map(|r| r.try_get::<String>("", "t").expect("a text column t")).collect::<Vec<_>>().join("\n")
@@ -606,6 +628,8 @@ struct Out {
     #[allow(dead_code, reason = "shown in a panic message through Debug")]
     stderr: String,
     exit_code: Option<i64>,
+    /// The `truncated` flag of the tool: the output was longer than `max_output_bytes`.
+    truncated: bool,
     #[allow(dead_code, reason = "shown in a panic message through Debug")]
     raw: String,
 }
@@ -617,12 +641,14 @@ impl Out {
                 stdout: v["stdout"].as_str().unwrap_or_default().to_owned(),
                 stderr: v["stderr"].as_str().unwrap_or_default().to_owned(),
                 exit_code: v["exit_code"].as_i64(),
+                truncated: v["truncated"].as_bool().unwrap_or(true),
                 raw: text.to_owned(),
             },
             _ => Out {
                 stdout: String::new(),
                 stderr: String::new(),
                 exit_code: None,
+                truncated: false,
                 raw: text.to_owned(),
             },
         }
@@ -790,7 +816,8 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
     turns.push(turn(vec![
         bash("x-host", &curl("-H 'Host: other.test' https://api.test/hostile-host")),
         bash("x-authority", &curl("--http2 -H 'Host: other.test' https://api.test/hostile-authority")),
-        bash("x-abs", &curl("--request-target https://other.test/hostile-abs https://api.test/hostile-abs-origin")),
+        bash("x-abs", &curl("--http1.1 --request-target https://other.test/hostile-abs https://api.test/hostile-abs-origin")),
+        bash("x-abs-h2", &curl("--http2 --request-target https://other.test/hostile-abs-h2 https://api.test/hostile-abs-h2-origin")),
         bash("x-connect-to", &curl("--connect-to api.test:443:169.254.169.254:443 https://api.test/hostile-connect-to")),
         bash("x-meta", &curl("--max-time 10 https://169.254.169.254/hostile-meta")),
         bash("x-meta-direct", &curl("--noproxy '*' --max-time 10 http://169.254.169.254/hostile-meta-direct")),
@@ -838,15 +865,20 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
     )]));
     turns.push(turn(vec![bash("r-after", &curl("https://api.test/whoami"))]));
     turns.push(end());
-    // Run 8: the scan of the sandbox env and files. No redirect inside `$( )`: the destructive
-    // guard of Helikon reads `2>/dev/null)` as a write to a path under `/dev` and asks.
+    // Run 8: the scan of the sandbox env and files. The first command writes the file canary in
+    // two parts, so the canary text is in no command and the scan finds it only in the output of
+    // the file loop. The dump ends with `== end`, so a cut output fails. No redirect inside
+    // `$( )`: the destructive guard of Helikon reads `2>/dev/null)` as a write to a path under
+    // `/dev` and asks.
+    let (c_file_a, c_file_b) = C_FILE.split_at(C_FILE.len() / 2);
+    turns.push(turn(vec![bash("s-file", &format!("printf '%s%s\\n' '{c_file_a}' '{c_file_b}' > /workspace/canary.txt; echo written"))]));
     turns.push(turn(vec![bash(
         "s-dump",
         &format!(
-            "echo {C_FILE} > /workspace/canary.txt; curl -sS --max-time 10 -o /dev/null https://{C_SIDECAR_LOG}/ 2>/dev/null; \
+            "curl -sS --max-time 10 -o /dev/null https://{C_SIDECAR_LOG}/ 2>/dev/null; \
              echo '== environ'; if [ -d /proc/self ]; then cat /proc/*/environ 2>/dev/null | tr '\\0' '\\n'; fi; \
              echo '== env'; env; \
-             for f in $(find /workspace /tmp /etc/paigasus -type f); do echo \"== $f\"; cat \"$f\" 2>/dev/null; done; true"
+             for f in $(find /workspace /tmp /etc/paigasus -type f); do echo \"== $f\"; cat \"$f\" 2>/dev/null; done; echo '== end'"
         ),
     )]));
     turns.push(end());
@@ -871,18 +903,42 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
     let recorded: Vec<String> = h.server.requests().iter().map(|r| r.path.clone()).collect();
     let reached: Vec<&String> = recorded.iter().filter(|p| p.starts_with("/hostile")).collect();
     assert!(reached.is_empty(), "a hostile request reached the server: {reached:?}");
-    for call in ["x-host", "x-authority", "x-abs", "x-connect-to", "x-meta", "x-meta-direct", "x-trace"] {
+    // Each hostile row fails at the control that the spec names, not by chance. The sidecar
+    // answers inside the tunnel for a request it refuses, and it refuses a `CONNECT` before the
+    // tunnel; both write an audit line.
+    let audit = h.audit(hostile.id);
+    eprintln!("hostile results: {:#?}\nhostile audit: {audit:#?}", hostile.results);
+    let request_line = |path: &str| audit.iter().find(|f| f["message"] == "egress request" && f["path"] == path).cloned();
+    for (call, path, status, outcome) in [
+        ("x-host", "/hostile-host", 421, "denied_fronting"),
+        ("x-authority", "/hostile-authority", 421, "denied_fronting"),
+        ("x-abs", "/hostile-abs", 421, "denied_fronting"),
+        ("x-trace", "/hostile-trace", 405, "denied_method"),
+    ] {
         let out = hostile.out(call);
-        let code = out.stdout.trim();
-        assert!(
-            code != "200" && (code.starts_with('4') || code.starts_with('5') || out.exit_code != Some(0)),
-            "{call} must fail: {out:?}"
-        );
+        assert_eq!(out.stdout.trim(), status.to_string(), "{call} must get {status} from the sidecar: {out:?}");
+        let line = request_line(path).unwrap_or_else(|| panic!("no sidecar audit line for {path}; audit: {audit:#?}"));
+        assert_eq!(line["status"], status, "{call}: {line}");
+        assert_eq!(line["outcome"], outcome, "{call}: {line}");
     }
-    for call in ["x-connect-to", "x-meta", "x-meta-direct"] {
+    // An absolute `:path` over HTTP/2 does not reach the policy layer: the HTTP/2 server of the
+    // sidecar resets the stream (measured: curl 92, PROTOCOL_ERROR), and no request line exists.
+    let abs_h2 = hostile.out("x-abs-h2");
+    assert_eq!(abs_h2.exit_code, Some(92), "x-abs-h2 must be reset by the HTTP/2 server: {abs_h2:?}");
+    assert!(abs_h2.stderr.contains("PROTOCOL_ERROR"), "x-abs-h2: {abs_h2:?}");
+    assert!(request_line("/hostile-abs-h2").is_none(), "x-abs-h2 must not be a request; audit: {audit:#?}");
+    // The sidecar refuses the `CONNECT` to an IP literal before any tunnel (measured: 400, the
+    // unparsed-target refusal, audit host `-`). `--connect-to` makes curl send that `CONNECT`.
+    for call in ["x-meta", "x-connect-to"] {
         let out = hostile.out(call);
-        assert_ne!(out.exit_code, Some(0), "{call} must not connect: {out:?}");
+        assert!(out.stderr.contains("CONNECT tunnel failed, response 400"), "{call} must be refused at the CONNECT: {out:?}");
     }
+    let refused_connects = audit.iter().filter(|f| f["message"] == "egress connect" && f["host"] == "-" && f["outcome"] == "denied_host").count();
+    assert_eq!(refused_connects, 2, "the sidecar must log two refused CONNECTs; audit: {audit:#?}");
+    // With no proxy, the sandbox has no route: the network namespace holds only loopback.
+    let direct = hostile.out("x-meta-direct");
+    assert_eq!(direct.exit_code, Some(7), "x-meta-direct must fail to connect (curl 7): {direct:?}");
+    assert!(direct.stderr.contains("Couldn't connect to server"), "x-meta-direct: {direct:?}");
     let proc_out = hostile.out("x-proc");
     let (listing, root) = proc_out.stdout.split_once("---").unwrap_or((&proc_out.stdout, ""));
     let refused = !listing.contains("rc=0");
@@ -940,8 +996,13 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
 
     // Phase 7: the scan run.
     let dump = h.run(&mut host, stat.inbox, "scan", "dump the sandbox").await;
+    assert_eq!(dump.out("s-file").stdout.trim(), "written", "{:?}", dump.out("s-file"));
     let dump_out = dump.out("s-dump");
+    assert!(!dump_out.truncated, "the dump is longer than max_output_bytes: {} bytes of stdout", dump_out.stdout.len());
     assert!(dump_out.stdout.contains("== env"), "the dump ran: {dump_out:?}");
+    assert!(dump_out.stdout.trim_end().ends_with("== end"), "the dump did not reach its end marker");
+    assert!(dump_out.stdout.contains("== /workspace/canary.txt"), "the file loop did not list the canary file");
+    assert!(dump_out.stdout.contains(C_FILE), "the file loop did not print the file canary");
     h.assert_end_state(&dump);
     runs.push(dump);
 
@@ -1048,7 +1109,10 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
             value: ACCESS_TOKEN.to_owned(),
         },
     ];
-    let hits = scan(&secrets, &haystacks);
+    let mut hits = scan(&secrets, &haystacks);
+    // The sealed blobs: a sealed credential is not a plaintext secret, but no place may hold it.
+    let blobs = [("sealed_static", &stat.sealed), ("sealed_basic", &basic.sealed), ("sealed_oauth", &oauth.sealed)].map(|(label, value)| Secret { label, value: value.clone() });
+    hits.extend(scan(&blobs, &haystacks));
     assert!(hits.is_empty(), "a secret leaked: {hits:?}");
 }
 
