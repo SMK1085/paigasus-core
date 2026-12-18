@@ -598,7 +598,7 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `invalid-webhook-opt-in` | error | 400 `INVALID_ARGUMENT` | A webhook name is not `[a-z0-9_]{1,64}`, or the list has more than 16 distinct names (reason 64). The field is `webhooks`. |
 | `tool-grant-unknown-tool` | rejection | - | A name that the save adds is not in the tool catalog (reason 71). |
 | `tool-grant-exceeds-parent` | rejection | - | A name that the save adds is not allowed by the grants above the subject (reason 72). |
-| `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team or project PRN with another organization also gets this rejection. A key of another organization gets `PermissionDenied`. |
+| `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team, project or key of another organization gets `PermissionDenied`, because the caller has no rights there. |
 | `tool-grant-subject-archived` | rejection | - | The subject, or the scope node of the key, is archived (reason 74). |
 | `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
 
@@ -875,7 +875,7 @@ still binds, so the lower admin cannot exceed it. Each grant shows `set_by` and 
 The value `set_at_level` is the level at which the save was authorized, found from the top down.
 An org admin who saves a project grant shows `org`.
 
-When an admin reads a team grant, the answer lists the tools in the catalog.
+When an admin reads a grant, the answer lists the catalog tools that the parent levels allow. For a team, this is the full catalog.
 
 A save of a grant for an archived subject gets `tool-grant-subject-archived`. A save for a
 revoked key gets `tool-grant-subject-invalid`. A key id that does not exist gets
