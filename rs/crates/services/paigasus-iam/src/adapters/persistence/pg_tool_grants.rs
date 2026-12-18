@@ -191,7 +191,7 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
             let org_prn = OrganizationId::from_uuid(org).prn().clone();
             Ok(Some(ResolvedSubject {
                 key: node_key(org, SubjectKind::Team, t.uuid()),
-                own_prn: t.prn().clone(),
+                own_prn: TeamId::from_parts(org, t.uuid()).prn().clone(),
                 parent_prn: org_prn.clone(),
                 org_prn,
                 team_prn: None,
@@ -211,7 +211,7 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
             let team_id = TeamId::from_parts(org, team);
             Ok(Some(ResolvedSubject {
                 key: node_key(org, SubjectKind::Project, p.uuid()),
-                own_prn: p.prn().clone(),
+                own_prn: ProjectId::from_parts(org, p.uuid()).prn().clone(),
                 parent_prn: team_id.prn().clone(),
                 org_prn: OrganizationId::from_uuid(org).prn().clone(),
                 team_prn: Some(team_id.prn().clone()),

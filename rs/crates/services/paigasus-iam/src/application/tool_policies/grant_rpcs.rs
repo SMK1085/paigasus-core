@@ -118,6 +118,10 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     /// `action`) at the org inside the PRN before the caller learns that it does not resolve. An
     /// unresolved key id is `Forbidden`, like a key of another org, so the answer does not tell
     /// whether the key exists.
+    ///
+    /// A node PRN that differs from the stored canonical PRN (for example a forged region) is a
+    /// `PrnMismatch`, like in the node RPCs. The check of `action` runs first, at the stored PRN
+    /// that the RPC uses, so a caller with no access gets `Forbidden`.
     async fn resolve_authorized(&self, actor: &Prn, subject: &SubjectRef, action: Action) -> Result<Option<ResolvedSubject>, TenancyError> {
         let resolved = self.grants.repo().resolve_subject(subject).await?;
         if resolved.is_none() {
@@ -134,6 +138,13 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
                     }
                 }
             }
+        }
+        if let (Some(found), SubjectRef::Node(prn)) = (&resolved, subject)
+            && found.own_prn != *prn
+        {
+            let target = if action == Action::ManageToolGrants { &found.parent_prn } else { &found.own_prn };
+            self.authorize.check(actor, action, target).await?;
+            return Err(TenancyError::PrnMismatch);
         }
         Ok(resolved)
     }

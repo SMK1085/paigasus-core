@@ -662,6 +662,43 @@ async fn an_organization_prn_subject_is_invalid_argument() {
     assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
 }
 
+/// A team or project PRN with a forged region names a stored node, but it is not the stored
+/// canonical PRN. Get, Put and Delete refuse it with `prn-mismatch`, like the node RPCs, and
+/// write nothing.
+#[tokio::test]
+async fn a_subject_prn_with_a_forged_region_is_a_prn_mismatch() {
+    let Some(env) = setup(None).await else { return };
+    env.prepare().await;
+    let team = env.team("platform").await;
+    let project = env.project(&team, "api").await;
+    let org_member = env.principal_with("tg-org-member", "org_member", &env.org_prn).await;
+
+    for canonical in [&team, &project] {
+        let forged = support::prn_with_region(canonical, "eu-west-1");
+        let assert_mismatch = |status: Status, rpc: &str| {
+            assert_eq!(status.code(), Code::InvalidArgument, "{rpc} {forged}: {status:?}");
+            assert_eq!(support::reason_of(&status), "prn-mismatch", "{rpc} {forged}");
+        };
+        assert_mismatch(env.get_grant(&env.admin, node(&forged)).await.expect_err("get refuses a forged region"), "get");
+        assert_mismatch(env.put_grant(&env.admin, node(&forged), &["a"], 0).await.expect_err("put refuses a forged region"), "put");
+        let delete = env
+            .client()
+            .delete_tool_grant(authed(
+                DeleteToolGrantRequest {
+                    subject: node(&forged),
+                    expected_revision: 0,
+                },
+                &env.admin,
+            ))
+            .await;
+        assert_mismatch(delete.expect_err("delete refuses a forged region"), "delete");
+        // The authorization check runs first: a caller with no access learns nothing.
+        assert_denied(env.get_grant(&org_member, node(&forged)).await);
+        assert_denied(env.put_grant(&org_member, node(&forged), &["a"], 0).await);
+        assert!(!env.get_grant(&env.admin, node(canonical)).await.expect("get").restricted, "a refused put writes no grant");
+    }
+}
+
 // ---- the read -------------------------------------------------------------------------------
 
 #[tokio::test]
