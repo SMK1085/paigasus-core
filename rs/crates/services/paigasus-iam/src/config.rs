@@ -370,7 +370,7 @@ pub struct ToolPoliciesConfig {
     pub max_source_bytes: usize,
     /// The largest compiler stdout that IAM reads. More output makes the run unavailable.
     pub max_result_bytes: usize,
-    /// The largest tool grant set of one subject, in bytes. A grant save over it is a
+    /// The largest tool grant set of one organization, in bytes. A grant save over it is a
     /// `tool-grant-set-too-large` rejection. It must be above 0, and `max_result_bytes` plus this
     /// value plus `GRANT_RESPONSE_MARGIN_BYTES` must stay below the 4 MiB default decode limit of
     /// tonic (env `IAM_TOOL_POLICIES__MAX_GRANT_BYTES`).
