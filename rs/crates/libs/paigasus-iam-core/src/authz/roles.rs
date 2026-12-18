@@ -92,7 +92,10 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// `13`: SMA-794 added `ManageCredentials` (a non-restore write) and `ReadCredentials` to
 /// `agent_admin`, and `ReadCredentials` to `org_admin`. Revision 12 was already on `main` with
 /// the MCP gateway content, so the credential actions take revision 13.
-pub const STARTER_POLICY_REVISION: u32 = 13;
+///
+/// `14`: SMA-917 added `ManageToolGrants` (a non-restore write) and `ReadToolGrants` to `org_admin`,
+/// `team_admin` and `project_admin`.
+pub const STARTER_POLICY_REVISION: u32 = 14;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -125,7 +128,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "765554e9da7095056a52e058e95cd75b0b35d0ac5df7659c4373105e36d7b75a";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "4909d1e9f205556a24975517e28daba6f36735f520670e66d12225a2a208121d";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -180,6 +183,8 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageMcpServers,
     Action::ReadMcpServers,
     Action::ReadCredentials,
+    Action::ManageToolGrants,
+    Action::ReadToolGrants,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2) — no membership rosters, no grant
@@ -221,6 +226,8 @@ const TEAM_ADMIN_ACTIONS: &[Action] = &[
     Action::IssueApiKey,
     Action::RevokeApiKey,
     Action::ListApiKeys,
+    Action::ManageToolGrants,
+    Action::ReadToolGrants,
 ];
 
 /// `team_member`: team/project reads only (design §3.2).
@@ -249,6 +256,8 @@ const PROJECT_ADMIN_ACTIONS: &[Action] = &[
     Action::IssueApiKey,
     Action::RevokeApiKey,
     Action::ListApiKeys,
+    Action::ManageToolGrants,
+    Action::ReadToolGrants,
 ];
 
 /// `project_member`: project reads only (design §3.2).
@@ -1329,6 +1338,48 @@ mod tests {
                 resource: uni.project_in_o.prn().clone(),
                 expect: Effect::Allow,
             },
+            Case {
+                name: "team_admin allows ManageToolGrants on a project in its team (SMA-917)",
+                grants: vec![grant(200, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin denies ManageToolGrants on its parent org (SMA-917)",
+                grants: vec![grant(201, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "project_admin allows ManageToolGrants on its project (SMA-917)",
+                grants: vec![grant(202, &uni.principal, "project_admin", GrantScope::Node(TenancyNodeRef::Project(uni.project_in_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin allows ReadToolGrants on its own team (SMA-917)",
+                grants: vec![grant(203, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ReadToolGrants,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_member denies ReadToolGrants on its org (SMA-917)",
+                grants: vec![grant(204, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadToolGrants,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin allows ManageToolGrants on its org (SMA-917)",
+                grants: vec![grant(205, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
         ];
 
         for case in cases {
@@ -1499,6 +1550,18 @@ mod tests {
             forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ManageCredentials""#),
             "ManageCredentials is a write action, so it must appear in forbid-archived-writes"
         );
+    }
+
+    /// SMA-917: `ManageToolGrants` is a non-restore write, so it must reach the generated forbid
+    /// list, and `ReadToolGrants` must not.
+    #[test]
+    fn the_tool_grant_actions_are_in_the_generated_forbid_source_as_they_should_be() {
+        let src = forbid_archived_writes_source();
+        assert!(
+            src.contains(r#"Pgs::Iam::Action::"ManageToolGrants""#),
+            "ManageToolGrants is a write, so it must appear in forbid-archived-writes"
+        );
+        assert!(!src.contains(r#"Pgs::Iam::Action::"ReadToolGrants""#), "ReadToolGrants is a read");
     }
 
     /// SMA-584: `CreateUser` is a non-restore write, so it must reach the generated forbid
