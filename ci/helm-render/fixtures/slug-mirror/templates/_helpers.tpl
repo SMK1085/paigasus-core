@@ -6,7 +6,7 @@ the TypeScript SERVICE_SLUGS and THROWS on an unknown one, in both consoles, at 
 Keep this list equal to ts/packages/paigasus-discovery/src/core/state.ts.
 */}}
 {{- define "paigasus.serviceSlugs" -}}
-iam gateway billing
+iam gateway agents billing
 {{- end -}}
 
 {{- define "paigasus.fullname" -}}
