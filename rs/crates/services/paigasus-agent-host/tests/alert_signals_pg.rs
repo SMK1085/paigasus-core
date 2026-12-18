@@ -364,8 +364,6 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
     assert_eq!(must(&text, "agent_host_outbox_deliveries_total", &dead_webhook), 1.0);
     assert_fresh(&text, "agent_host_outbox_last_dead_timestamp_seconds");
 
-    // Last: the alert expressions read series that the render holds. Render, run the upkeep and
-    // render again, so a series that the exporter drops between two scrapes cannot pass.
     // 5. The sandbox probe: a failed probe sets the gauge of `AgentHostSandboxUnavailable` to 0.
     record_probe(&ProbeVerdict::Fail {
         step: "dry_build".to_owned(),
@@ -373,6 +371,9 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
         detail: "not used".to_owned(),
     });
     assert_eq!(must(&handle.render(), "agent_host_sandbox_available", &[]), 0.0, "a failed probe renders 0");
+
+    // Last: the alert expressions read series that the render holds. Render, run the upkeep and
+    // render again, so a series that the exporter drops between two scrapes cannot pass.
     let _ = handle.render();
     handle.run_upkeep();
     let text = handle.render();

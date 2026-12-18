@@ -775,6 +775,25 @@ async fn update_body_egress_domains_presence_semantics() {
     assert_eq!(refused["error"]["metadata"], json!({ "field": "egress_domains" }));
 }
 
+/// The host of `router` has no `[sandbox]`, so a create and an update with `Bash` are refused.
+#[tokio::test]
+async fn a_bash_agent_without_a_sandbox_is_409() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let app = router(Arc::new(MemoryRegistry::default()), &iam, true);
+    let mut body = json!({ "org": org_prn(org()), "name": "helper", "model": "m1", "instructions": "i", "tools": [] });
+    let (status, created) = send(&app, Method::POST, "/v1/agents", Some(&body), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    body["name"] = json!("shell");
+    body["tools"] = json!(["Bash"]);
+    let mut patch = patch_body(1, None);
+    patch["tools"] = json!(["Bash"]);
+    for (method, path, body) in [(Method::POST, "/v1/agents".to_owned(), body), (Method::PATCH, agent_path(&created), patch)] {
+        let (status, refused) = send(&app, method.clone(), &path, Some(&body), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method}: {refused}");
+        assert_eq!(code(&refused), "sandbox-not-configured", "{method}");
+    }
+}
+
 /// A request that carries the agent marker. The value may be empty.
 async fn send_marked(app: &Router, method: Method, path: &str, body: Option<&Value>, marker: &str) -> (StatusCode, Value) {
     let mut req = Request::builder()

@@ -658,11 +658,12 @@ async fn boot_sandbox(config: &Config) -> anyhow::Result<Option<SandboxBoot>> {
     };
     let verdict = match read {
         Ok(roots) => {
-            let verdict = probe(cfg, &roots, Arc::new(DryRegistrar), &NamespaceBackendFactory).await;
+            let roots: Arc<[u8]> = roots.into();
+            let verdict = probe(cfg, Arc::clone(&roots), Arc::new(DryRegistrar), Arc::new(NamespaceBackendFactory)).await;
             record_probe(&verdict);
             return Ok(Some(SandboxBoot {
                 _lock: lock,
-                roots: matches!(verdict, ProbeVerdict::Pass { .. }).then(|| Arc::from(roots)),
+                roots: matches!(verdict, ProbeVerdict::Pass { .. }).then_some(roots),
             }));
         }
         Err(e) => ProbeVerdict::Fail {

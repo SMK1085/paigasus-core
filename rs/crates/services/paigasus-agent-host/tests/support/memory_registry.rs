@@ -263,7 +263,7 @@ impl RunCapabilities for FixedCapabilities {
     }
 
     fn has_tool(&self, tool: &str) -> bool {
-        tool == "memory"
+        matches!(tool, "memory" | "Bash")
     }
 
     fn model_ids(&self) -> Vec<String> {

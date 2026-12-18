@@ -82,6 +82,18 @@ pub enum SandboxFault {
 }
 
 impl SandboxFault {
+    /// Every cause.
+    #[cfg(test)]
+    const ALL: [Self; 7] = [
+        Self::SidecarUnreachable,
+        Self::SidecarError,
+        Self::RegistrationRefused,
+        Self::BadRequest,
+        Self::Protocol,
+        Self::LocalIo,
+        Self::BackendBuild,
+    ];
+
     /// The snake_case name of the cause.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -122,7 +134,9 @@ pub enum OpenOutcome {
     HostFault(SandboxFault, String),
 }
 
-/// The table of spec §5.4. `lease_lost` is `keeper.is_lost()` at the time of the error.
+/// The table of spec §5.4. `lease_lost` is `keeper.is_lost()` at the time of the error. The worker
+/// first handles a lost lease and a shutdown for every error, so `lease_lost` is true here only when
+/// the lease goes between that check and this call.
 #[must_use]
 pub fn open_outcome(e: &SandboxOpenError, lease_lost: bool) -> OpenOutcome {
     let fault = |fault: SandboxFault, text: String| OpenOutcome::HostFault(fault, text);
@@ -236,17 +250,15 @@ mod tests {
 
     #[test]
     fn every_fault_has_a_runbook_anchor() {
-        use SandboxFault as F;
-        let all = [F::SidecarUnreachable, F::SidecarError, F::RegistrationRefused, F::BadRequest, F::Protocol, F::LocalIo, F::BackendBuild];
-        for fault in all {
+        for fault in SandboxFault::ALL {
             let anchor = fault.runbook();
             assert!(anchor.starts_with("docs/ops/RUNBOOK-agent-host.md#sandbox-fault-"), "{anchor}");
             assert!(anchor.ends_with(fault.as_str()), "{anchor} {}", fault.as_str());
         }
-        let mut names: Vec<_> = all.iter().map(|f| f.as_str()).collect();
+        let mut names: Vec<_> = SandboxFault::ALL.iter().map(|f| f.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), all.len());
+        assert_eq!(names.len(), SandboxFault::ALL.len());
     }
 
     /// The GitHub slug of a heading: lower case, spaces to `-`, and every character that is not
@@ -264,12 +276,11 @@ mod tests {
     #[test]
     fn every_fault_anchor_is_a_runbook_heading() {
         use crate::adapters::sandbox::probe::{RUNBOOK_SANDBOX, STEP_DRY_BUILD, STEP_ROOTFS_CA_ROOTS, STEP_UNSUPPORTED_PLATFORM};
-        use SandboxFault as F;
         let runbook = include_str!("../../../../../../docs/ops/RUNBOOK-agent-host.md");
         let headings: Vec<String> = runbook.lines().filter(|l| l.starts_with('#')).map(|l| slug(l.trim_start_matches('#'))).collect();
         let has = |anchor: &str| headings.iter().any(|h| h == anchor);
         let page = "docs/ops/RUNBOOK-agent-host.md#";
-        for fault in [F::SidecarUnreachable, F::SidecarError, F::RegistrationRefused, F::BadRequest, F::Protocol, F::LocalIo, F::BackendBuild] {
+        for fault in SandboxFault::ALL {
             let anchor = fault.runbook().strip_prefix(page).expect("the runbook page");
             assert!(has(anchor), "no runbook heading has the slug {anchor}");
         }
