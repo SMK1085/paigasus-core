@@ -57,6 +57,7 @@ use uuid::Uuid;
 
 use self::catalog::{CatalogPlan, PlanStop, apply_plan, check_catalog_size, check_tool_limit, plan_delete, plan_import, plan_put, problems_to_stop, size_check_time, stored_next, stored_upserts};
 pub use self::fetch::CompiledTenant;
+use self::grants::GrantRegenerator;
 pub use self::held::HeldTarget;
 pub use self::mcp_servers::PutMcpOutcome;
 pub use self::recompile::{RECOMPILE_JOB_ACTOR, RECOMPILE_RESULT_LABELS, RecompileOutcome, RecompileRun, RecompileTasks, SetRecompile};
@@ -101,6 +102,8 @@ pub struct ToolPolicyServiceDeps<I, C> {
     pub outbox: Arc<dyn Outbox>,
     /// The lock that lets one re-compile job run at a time across replicas (SMA-781).
     pub recompile_lock: Arc<dyn RecompileLock>,
+    /// The grant rule generator (SMA-917). Writers of the tenant set and the catalog call it.
+    pub grants: Arc<GrantRegenerator<I, C>>,
     pub limits: ToolPolicyLimits,
     pub ids: I,
     pub clock: C,
@@ -854,6 +857,7 @@ fn set_detail(set: &str, version: Option<&ToolPolicyVersion>, catalog_revision: 
 
 #[cfg(test)]
 mod tests {
+    use super::grants::GrantLimits;
     use super::*;
     use crate::application::fakes::{
         ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryAgentPolicies, InMemoryMcpServers, InMemoryOrgs,
@@ -953,6 +957,16 @@ mod tests {
             audit: Arc::new(audit.clone()),
             outbox: Arc::new(outbox.clone()),
             recompile_lock: Arc::new(lock.clone()),
+            grants: Arc::new(GrantRegenerator::new(
+                Arc::new(crate::application::fakes::FakeToolGrants::default()),
+                Arc::new(outbox.clone()),
+                GrantLimits {
+                    max_grant_bytes: 524_288,
+                    max_names: 500,
+                },
+                SeqIds::default(),
+                clock.clone(),
+            )),
             limits: ToolPolicyLimits {
                 catalog: CatalogLimits::default(),
                 max_source_bytes: MAX_SOURCE,

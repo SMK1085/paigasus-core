@@ -69,7 +69,7 @@ use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::{
     PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMcpServerRepository, PgMembershipRepository,
     PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler,
-    PgSystemRowRetirer, PgTeamRepository, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
+    PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -92,6 +92,7 @@ use crate::application::service_accounts::{ServiceAccountService, ServiceAccount
 use crate::application::system_retirement::{SystemRetirementDeps, SystemRetirementService};
 use crate::application::teams::{TeamService, TeamServiceDeps};
 use crate::application::tenancy_nodes::TenancyNodes;
+use crate::application::tool_policies::grants::{GrantLimits, GrantRegenerator};
 use crate::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps};
 use crate::application::user_directory::{UserDirectoryDeps, UserDirectoryService};
 use crate::application::user_identities::{UserIdentityDeps, UserIdentityService};
@@ -301,6 +302,9 @@ pub struct AppState {
     /// The outbox that `with_tool_policies` gives the tool policy service, so that a new live
     /// version and its event commit together.
     tool_policy_outbox: Arc<dyn Outbox>,
+    /// The grant rule generator (SMA-917). It exists also when the tool policy feature is off,
+    /// because `CreateProject` runs it through the `ToolGrantsHook`.
+    grant_regenerator: Arc<GrantRegenerator<KernelIdGenerator, SystemClock>>,
     /// The `Generations` handle of `AppState::new`, kept for services built after it.
     gens: Generations,
     /// The persistent audit-log sink (`PgAuditLog`) the denial-audit [`DenialAuditDrain`]
@@ -344,6 +348,13 @@ impl AppState {
         self.denial_drain.lock().expect("denial-drain slot mutex not poisoned").take()
     }
 
+    /// The grant rule generator (SMA-917). The `CreateProject` hook and the tool policy service
+    /// share it.
+    #[must_use]
+    pub fn grant_regenerator(&self) -> Arc<GrantRegenerator<KernelIdGenerator, SystemClock>> {
+        self.grant_regenerator.clone()
+    }
+
     /// Turns the tool policy feature on or leaves it off (SMA-774, spec section 6.2). `compiler`
     /// is the result of the boot probe, and `main` calls the probe only when the toggle is on. The
     /// feature is on only when `cfg.enabled` AND `compiler` is `Some`. Then `ToolPolicyService`
@@ -368,6 +379,7 @@ impl AppState {
             audit: self.audit_log.clone(),
             outbox: self.tool_policy_outbox.clone(),
             recompile_lock: Arc::new(PgRecompileLock::new(self.db.clone())),
+            grants: self.grant_regenerator.clone(),
             limits: ToolPolicyLimits {
                 catalog: CatalogLimits {
                     max_tools: cfg.max_tools,
@@ -501,6 +513,17 @@ impl AppState {
             ids: KernelIdGenerator,
             clock: SystemClock,
         });
+        let tool_policy_outbox: Arc<dyn Outbox> = Arc::new(PgOutbox::new(cfg.outbox.wake_on_commit));
+        let grant_regenerator = Arc::new(GrantRegenerator::new(
+            Arc::new(PgToolGrants::new(db.clone())),
+            tool_policy_outbox.clone(),
+            GrantLimits {
+                max_grant_bytes: cfg.tool_policies.max_grant_bytes,
+                max_names: cfg.tool_policies.max_tools,
+            },
+            KernelIdGenerator,
+            SystemClock,
+        ));
         let projects = ProjectService::new(ProjectServiceDeps {
             projects: PgProjectRepository::new(db.clone(), gens.clone()),
             teams: PgTeamRepository::new(db.clone(), gens.clone()),
@@ -508,6 +531,7 @@ impl AppState {
             outbox: tenancy_outbox.clone(),
             audit: audit_log.clone(),
             gen_bumper: tenancy_gen_bumper.clone(),
+            grants_hook: grant_regenerator.clone(),
             ids: KernelIdGenerator,
             clock: SystemClock,
         });
@@ -979,7 +1003,8 @@ impl AppState {
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,
-            tool_policy_outbox: Arc::new(PgOutbox::new(cfg.outbox.wake_on_commit)),
+            tool_policy_outbox,
+            grant_regenerator,
             gens: gens.clone(),
             audit_log,
             denial_drain: Arc::new(Mutex::new(Some(denial_drain))),

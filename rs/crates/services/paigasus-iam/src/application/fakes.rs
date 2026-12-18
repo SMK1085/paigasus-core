@@ -3234,3 +3234,35 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
         Ok(self.0.lock().unwrap().first_seen.get(&org).cloned().unwrap_or_default())
     }
 }
+
+/// Records every `on_project_created` call as `(org, team, commits_at_call)`. `commits_at_call` is
+/// the commit count of the shared `FakeUnitOfWork` at call time, so a test can prove that the hook
+/// runs before the commit (SMA-917).
+pub struct RecordingGrantsHook {
+    uow: FakeUnitOfWork,
+    pub calls: Mutex<Vec<(Uuid, Uuid, usize)>>,
+}
+
+impl RecordingGrantsHook {
+    pub fn new(uow: FakeUnitOfWork) -> Self {
+        Self { uow, calls: Mutex::new(Vec::new()) }
+    }
+}
+
+#[async_trait]
+impl paigasus_iam_core::tool_grant::ToolGrantsHook for RecordingGrantsHook {
+    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        self.calls.lock().unwrap().push((org, team, self.uow.commits()));
+        Ok(())
+    }
+}
+
+/// A grants hook that always fails with the error of the function it holds.
+pub struct FailingGrantsHook(pub fn() -> paigasus_iam_core::tool_grant::GrantHookError);
+
+#[async_trait]
+impl paigasus_iam_core::tool_grant::ToolGrantsHook for FailingGrantsHook {
+    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        Err((self.0)())
+    }
+}

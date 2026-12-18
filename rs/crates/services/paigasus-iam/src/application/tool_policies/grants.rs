@@ -7,7 +7,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use paigasus_iam_core::tool_grant::{GrantOrigin, TOOL_GRANT_GENERATOR_REVISION, ToolGrantRepository, ToolGrantSetVersion, ToolGrantState, VERSION_PART_LIMIT, generate_grant_rules, served_version};
+use paigasus_iam_core::tool_grant::{
+    GrantHookError, GrantKey, GrantOrigin, SubjectKind, TOOL_GRANT_GENERATOR_REVISION, ToolGrantRepository, ToolGrantSetVersion, ToolGrantState, ToolGrantsHook, VERSION_PART_LIMIT,
+    generate_grant_rules, served_version,
+};
 use paigasus_iam_core::tool_policy::{CompiledOutput, SetKind, ToolEntry, catalog_names, check_compiled, tenant_schema_json};
 use paigasus_iam_core::{Clock, IdGenerator, Outbox, RepositoryError, Transaction};
 use paigasus_kernel::Prn;
@@ -54,7 +57,6 @@ impl From<RepositoryError> for RegenError {
 
 /// Generates, checks and stores the grant rules of one org. Every writer of a grants version
 /// calls [`Self::lock_in`] first, and [`Self::regenerate_in`] second, on one transaction.
-#[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
 pub struct GrantRegenerator<I, C> {
     repo: Arc<dyn ToolGrantRepository>,
     outbox: Arc<dyn Outbox>,
@@ -84,14 +86,12 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
 
     /// The grants lock. Every path that writes a grants version calls it before any read. The
     /// tenant `tool_policy_state` row is locked first when a path needs both.
-    #[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
     pub(crate) async fn lock_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<ToolGrantState, TenancyError> {
         Ok(self.repo.lock_state_in(tx, org).await?)
     }
 
     /// Precondition: [`Self::lock_in`] ran in `tx`. A text that is byte-identical to the live
     /// text (no live version counts as the empty text) writes nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
     pub(crate) async fn regenerate_in(&self, tx: &dyn Transaction, org: Uuid, catalog: &[ToolEntry], origin: GrantOrigin, author: &Author, corr: Uuid) -> Result<RegenOutcome, RegenError> {
         let model = self.repo.model_in(tx, org).await?;
         let names: BTreeSet<String> = catalog.iter().map(|e| e.name.name_key.clone()).collect();
@@ -146,9 +146,42 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
     }
 }
 
+/// The CreateProject hook (spec section 5.7). It takes the grants lock without a condition, so a
+/// project create and a grant write for the same org run one after the other. A team without a
+/// grant needs no regeneration. A team with a grant gets its rules rebuilt, because the new
+/// project joins the team scope.
+#[async_trait::async_trait]
+impl<I: IdGenerator + 'static, C: Clock + 'static> ToolGrantsHook for GrantRegenerator<I, C> {
+    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn) -> Result<(), GrantHookError> {
+        self.lock_in(tx, org).await.map_err(|err| backend_error(org, err))?;
+        let key = GrantKey {
+            org,
+            kind: SubjectKind::Team,
+            id: team,
+        };
+        if self.repo.grant_in(tx, &key).await?.is_none() {
+            return Ok(());
+        }
+        let (catalog, _revision) = self.repo.catalog_in(tx, org).await?;
+        let author = Author::of(Some(actor));
+        let corr = self.ids.new_correlation_id();
+        match self.regenerate_in(tx, org, &catalog, GrantOrigin::TenancyChange, &author, corr).await {
+            Ok(_) => Ok(()),
+            Err(RegenError::TooLarge { bytes, limit }) => Err(GrantHookError::SetTooLarge { bytes, limit }),
+            Err(RegenError::Invalid(reason)) => Err(GrantHookError::Invalid(reason)),
+            Err(RegenError::Tenancy(err)) => Err(backend_error(org, err)),
+        }
+    }
+}
+
+/// Maps a `TenancyError` of the regeneration to a logged backend error of the hook.
+fn backend_error(org: Uuid, err: TenancyError) -> GrantHookError {
+    tracing::error!(%org, error = ?err, "the tool grant regeneration failed in CreateProject");
+    GrantHookError::Repository(RepositoryError::Backend(Box::new(err)))
+}
+
 /// The strict-validation checks, as the probe runs them: the cedar checks IAM runs, then the
 /// kernel compiler the gateway runs.
-#[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
 fn validate_text(text: &str, catalog: &[ToolEntry]) -> Result<(), RegenError> {
     let output = CompiledOutput {
         cedar_policies: text.to_owned(),
@@ -333,6 +366,35 @@ mod tests {
         let after = r.grants.state(r.org).await.unwrap();
         assert_eq!(after.generator_revision, paigasus_iam_core::tool_grant::TOOL_GRANT_GENERATOR_REVISION);
         assert_eq!(after.live_version, 1);
+        assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
+    }
+
+    // --- The CreateProject hook (Task 14) ---------------------------------------------------
+
+    #[tokio::test]
+    async fn the_hook_locks_even_when_the_team_has_no_grant() {
+        let r = rig(524_288);
+        let tx = r.uow.begin().await.unwrap();
+        let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor).await.unwrap();
+        assert_eq!(r.grants.lock_calls(), 1);
+        assert_eq!(r.grants.state(r.org).await.unwrap().live_version, 0);
+        assert!(r.outbox.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_hook_regenerates_when_the_team_has_a_grant() {
+        let r = rig(524_288);
+        grant_team(&r).await;
+        r.grants.seed_catalog(r.org, catalog(), 1);
+        let project_prn = Prn::build("iam", "", None, "project", Uuid::from_u128(500)).unwrap().canonical();
+        r.grants.seed_team_projects(r.org, Uuid::from_u128(TEAM), vec![project_prn.clone()]);
+        let tx = r.uow.begin().await.unwrap();
+        let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor).await.unwrap();
+        let live = r.grants.live(r.org).await.unwrap().expect("a live version");
+        assert!(live.cedar.contains(&project_prn), "{}", live.cedar);
+        assert_eq!(live.origin, GrantOrigin::TenancyChange);
         assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
     }
 }

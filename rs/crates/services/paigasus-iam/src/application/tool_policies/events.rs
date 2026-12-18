@@ -35,7 +35,6 @@ pub(crate) fn set_published(ids: &impl IdGenerator, corr: Uuid, author: &Author,
 /// `iam.policy.tool_set.published` for a new tool grant version. `served` is the served version
 /// `(tenant << 32) | grants`, the number a gateway sees.
 #[expect(clippy::too_many_arguments, reason = "the event fields; every other builder here takes the same shape")]
-#[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
 pub(crate) fn grants_published(ids: &impl IdGenerator, corr: Uuid, author: &Author, org_prn: &Prn, org: Uuid, served: u64, origin: GrantOrigin, now: DateTime<Utc>) -> DomainEvent {
     DomainEvent {
         id: ids.new_event_id(),
