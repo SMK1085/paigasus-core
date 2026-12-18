@@ -71,6 +71,8 @@ pub enum AdminError {
     CredentialChanged,
     /// The sealer cannot be reached. The client can retry.
     VaultUnavailable,
+    /// The agent lists `Bash`, and the host has no `[sandbox]` section.
+    SandboxNotConfigured,
 }
 
 impl From<AuthError> for AdminError {

@@ -516,3 +516,41 @@ tests:
       - eval_time: 8m
         alertname: AgentHostEgressSuspended
         exp_alerts: []
+
+  # AgentHostSandboxUnavailable: 0 for 5m. Quiet at 3m (inside for), fires at 6m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_sandbox_available{job="agent-host",instance="a"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentHostSandboxUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AgentHostSandboxUnavailable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "The Bash tool sandbox is not available"
+              description: "The sandbox of the Bash tool failed its boot probe on at least one agent host. Every run on that host gets the refused Bash tool. See RUNBOOK-agent-host.md, section AgentHostSandboxUnavailable."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostsandboxunavailable"
+
+  # AgentHostSandboxUnavailable: a gauge at 1 stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_sandbox_available{job="agent-host",instance="a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostSandboxUnavailable
+        exp_alerts: []
+
+  # AgentHostSandboxUnavailable: a probe that passed after a restart (0 0, then 1) stays quiet at 8m.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_sandbox_available{job="agent-host",instance="a"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AgentHostSandboxUnavailable
+        exp_alerts: []

@@ -377,6 +377,15 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   the database and mounts the key from a named volume that uid 65533 owns. `assert_uid` takes the
   expected uid. The `images.yml` path filter does not list the sidecar crate: start the workflow by
   hand for a sidecar-only change.
+- The Bash tool sandbox (SMA-925) has a root file system image, `images/agent-sandbox/Dockerfile`. It
+  is not a service image: no release chain, no SBOM. `ci/images/run.sh build-sandbox-rootfs
+  [--target test]`, `export-sandbox-rootfs` and `smoke-sandbox-rootfs` take it. The base digest and
+  the snapshot.debian.org date are pinned in the Dockerfile. `smoke agent-host-sandbox` runs two
+  rows of the release agent-host image: the shipped profile `ops/seccomp/agent-host-sandbox.json`
+  (gauge 1) and the Docker default (gauge 0). The rows need a Linux host. On Docker Desktop for
+  macOS the host bind mount of the exported root file system (a `fakeowner` mount) makes row 1 fail at
+  the step `check_exec` with `Permission denied`. The same rows pass with the root file system in
+  a Docker volume. `console-selftest.sh` W1 must list `agent-host-sandbox` as a cargo key.
 - The `pull_request` filter of `images.yml` lists the image build inputs. For `rs/` these are
   `rs/Dockerfile`, `rs/docker/**` (the chisel dpkg status generator, its self-test and its
   fixtures, SMA-665), `rs/Cargo.{lock,toml}`, `rs/rust-toolchain.toml` and `rs/.dockerignore`. For

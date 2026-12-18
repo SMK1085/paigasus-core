@@ -19,7 +19,9 @@ pub fn check_identity(uid: u32, worker_uid: u32, hostname: Option<&str>) -> Resu
     if uid == 0 {
         return Err(StartupError::RunsAsRoot);
     }
-    if uid == worker_uid {
+    // The test harness (SMA-925, D4) lets the sidecar share a container with the agent host, so both
+    // run as the worker uid. Uid 0 stays refused.
+    if !cfg!(feature = "test-harness") && uid == worker_uid {
         return Err(StartupError::RunsAsWorker);
     }
     match hostname {
@@ -47,9 +49,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "test-harness"))]
     fn the_worker_uid_is_refused() {
         assert_eq!(check_identity(65532, 65532, Some("pod-1")), Err(StartupError::RunsAsWorker));
         assert_eq!(check_identity(1000, 1000, Some("pod-1")), Err(StartupError::RunsAsWorker));
+    }
+
+    #[test]
+    #[cfg(feature = "test-harness")]
+    fn the_harness_allows_the_worker_uid_but_not_root() {
+        assert_eq!(check_identity(65532, 65532, Some("pod-1")), Ok(()));
+        assert_eq!(check_identity(1000, 1000, Some("pod-1")), Ok(()));
+        assert_eq!(check_identity(0, 65532, Some("pod-1")), Err(StartupError::RunsAsRoot));
+        assert_eq!(check_identity(0, 0, Some("pod-1")), Err(StartupError::RunsAsRoot));
+        assert_eq!(check_identity(65532, 65532, None), Err(StartupError::NoHostname));
+    }
+
+    #[test]
+    fn root_is_refused_with_or_without_the_feature() {
+        assert_eq!(check_identity(0, 65532, Some("pod-1")), Err(StartupError::RunsAsRoot));
     }
 
     #[test]

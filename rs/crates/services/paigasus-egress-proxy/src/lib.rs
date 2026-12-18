@@ -5,6 +5,11 @@
 //! bindings of each registered run, and serves the proxy of each run on its run socket. Only the
 //! worker uid may connect.
 
+// SMA-925 decision D4: the test harness relaxes the uid rule and the address policy. It must never
+// reach a release binary.
+#[cfg(all(feature = "test-harness", not(debug_assertions)))]
+compile_error!("the test-harness feature is for debug test builds only");
+
 pub mod audit;
 pub mod bindings;
 pub mod ca;

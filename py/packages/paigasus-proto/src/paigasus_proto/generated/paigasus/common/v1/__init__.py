@@ -1083,6 +1083,13 @@ class ErrorReason(betterproto2.Enum):
     FAILED_PRECONDITION.
     """
 
+    SANDBOX_NOT_CONFIGURED = 930
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "sandbox-not-configured" — the agent lists Bash, and the host has no [sandbox] section. HTTP
+    409, gRPC FAILED_PRECONDITION.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1222,6 +1229,7 @@ class ErrorReason(betterproto2.Enum):
             927: "ERROR_REASON_APPROVAL_FORBIDDEN",
             928: "ERROR_REASON_APPROVAL_EXPIRED",
             929: "ERROR_REASON_APPROVAL_CLOSED",
+            930: "ERROR_REASON_SANDBOX_NOT_CONFIGURED",
         }
 
     @classmethod
@@ -1363,6 +1371,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_APPROVAL_FORBIDDEN": 927,
             "ERROR_REASON_APPROVAL_EXPIRED": 928,
             "ERROR_REASON_APPROVAL_CLOSED": 929,
+            "ERROR_REASON_SANDBOX_NOT_CONFIGURED": 930,
         }
 
 

@@ -2,6 +2,7 @@
 
 //! The Helikon adapter: the only place where the agent host meets the agent runtime.
 
+pub mod bash_tool;
 pub mod cache;
 pub mod call_recorder;
 pub mod capabilities;
@@ -23,17 +24,21 @@ pub mod timer_tools;
 use std::sync::Arc;
 
 use paigasus_agent_host_core::agent::AgentDefinition;
+use paigasus_agent_host_core::compaction::FLUSH_REFUSAL;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::{OutboxWorkspace, SEND_MESSAGE_TOOL_NAME};
 use paigasus_helikon::core::{LlmAgent, ModelSettings, Tool};
 use tokio::sync::Mutex;
 
+use self::bash_tool::{RefusedBash, SandboxBashTool};
 use self::memory_tool::MemoryTool;
 use self::model_registry::SharedModel;
 use self::permissions::{DuplicateTool, RunCtx, TieredTool, ToolEntry, ToolTiers};
 use self::refused_tool::RefusedTool;
 use self::send_message_tool::SendMessageTool;
+use crate::adapters::sandbox::SandboxTooling;
 
+pub use crate::application::sandbox::BASH_TOOL_NAME;
 /// The tool name that gives an agent the `memory` tool. The core crate owns the value.
 pub use paigasus_agent_host_core::memory::MEMORY_TOOL_NAME;
 
@@ -61,7 +66,8 @@ fn add<T: Tool<RunCtx> + TieredTool + 'static>(tools: &mut Vec<Arc<dyn Tool<RunC
 /// The name and the instructions come from the definition: the system role carries only the
 /// instructions (spec §6.4). Each tool name of the definition maps to one tool, in the order of
 /// the definition: `memory` gives the `memory` tool over `ws`, and `send_message` gives the
-/// `send_message` tool over `outbox`. With the `test-model` feature,
+/// `send_message` tool over `outbox`, and `Bash` gives the sandbox tool over `sandbox`, or the
+/// refused tool when `sandbox` is `None`. With the `test-model` feature,
 /// `test_external_write` gives the test tool of `adapters::test_model`. No other tool name is
 /// mapped (timers are out of scope, spec N4). The caller resolves `model_id` through the model
 /// registry. With `Some(n)`, the model settings carry `max_output_tokens = n`; the provider sends
@@ -79,6 +85,7 @@ pub fn build_agent(
     history_len: usize,
     ws: Arc<Mutex<MemoryWorkspace>>,
     outbox: Arc<Mutex<OutboxWorkspace>>,
+    sandbox: Option<&SandboxTooling>,
 ) -> Result<BuiltAgent, DuplicateTool> {
     let mut settings = ModelSettings::default();
     settings.max_output_tokens = max_output_tokens;
@@ -89,6 +96,10 @@ pub fn build_agent(
         match name.as_str() {
             MEMORY_TOOL_NAME => add(&mut tools, &mut tiers, MemoryTool::new(Arc::clone(&ws)))?,
             SEND_MESSAGE_TOOL_NAME => add(&mut tools, &mut tiers, SendMessageTool::new(Arc::clone(&outbox)))?,
+            BASH_TOOL_NAME => match sandbox {
+                Some(tooling) => add(&mut tools, &mut tiers, SandboxBashTool::new(tooling))?,
+                None => add(&mut tools, &mut tiers, RefusedBash::new())?,
+            },
             #[cfg(feature = "test-model")]
             crate::adapters::test_model::TEST_EXTERNAL_TOOL_NAME => add(&mut tools, &mut tiers, crate::adapters::test_model::TestExternalTool)?,
             _ => {}
@@ -115,7 +126,7 @@ pub fn refuse_all_but_memory<Ctx: Send + Sync + 'static>(tools: Vec<Arc<dyn Tool
             if tool.name() == MEMORY_TOOL_NAME {
                 tool
             } else {
-                Arc::new(RefusedTool::like(tool.as_ref())) as Arc<dyn Tool<Ctx>>
+                Arc::new(RefusedTool::like(tool.as_ref(), FLUSH_REFUSAL)) as Arc<dyn Tool<Ctx>>
             }
         })
         .collect()
@@ -135,7 +146,7 @@ pub fn refuse_all_but_memory<Ctx: Send + Sync + 'static>(tools: Vec<Arc<dyn Tool
 pub fn build_flush_agent(def: &AgentDefinition, model: SharedModel, max_output_tokens: Option<u32>, history_len: usize, ws: Arc<Mutex<MemoryWorkspace>>) -> Result<BuiltAgent, DuplicateTool> {
     // A closed outbox: even a `send_message` stub that ran would queue nothing.
     let outbox = Arc::new(Mutex::new(OutboxWorkspace::closed()));
-    let (mut agent, tiers) = build_agent(def, model, max_output_tokens, history_len, ws, outbox)?;
+    let (mut agent, tiers) = build_agent(def, model, max_output_tokens, history_len, ws, outbox, None)?;
     agent.tools = refuse_all_but_memory(agent.tools);
     let memory_only: ToolTiers = tiers
         .iter()
@@ -167,7 +178,7 @@ mod tests {
     use super::cache::cache_hint;
     use super::capabilities::KNOWN_TOOLS;
     use super::model_registry::SharedModel;
-    use super::permissions::test_run_ctx;
+    use super::permissions::{RunCtx, ToolTiers, test_run_ctx};
     use super::scripted::ScriptedModel;
     use super::{build_agent, build_flush_agent, refuse_all_but_memory};
 
@@ -197,7 +208,7 @@ mod tests {
 
     #[test]
     fn build_agent_maps_the_name_and_the_instructions() {
-        let agent = build_agent(&def(&["t"]), model(), None, 0, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&def(&["t"]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names").0;
         assert_eq!(Agent::name(&agent), "triage");
         let ctx = RunContext::new(
             Arc::new(test_run_ctx(Arc::default())),
@@ -212,9 +223,9 @@ mod tests {
 
     #[test]
     fn build_agent_sets_the_output_limit() {
-        let agent = build_agent(&def(&[]), model(), Some(512), 0, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&def(&[]), model(), Some(512), 0, workspace(), outbox(), None).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.max_output_tokens, Some(512));
-        let agent = build_agent(&def(&[]), model(), None, 0, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&def(&[]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.max_output_tokens, None);
     }
 
@@ -222,7 +233,7 @@ mod tests {
     fn build_agent_sets_the_cache_hint_of_the_policy() {
         let mut d = def(&[]);
         d.context.prompt_cache = PromptCache::OneHour;
-        let agent = build_agent(&d, model(), None, 2, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&d, model(), None, 2, workspace(), outbox(), None).expect("the tools have distinct names").0;
         assert_eq!(agent.model_settings.cache, cache_hint(PromptCache::OneHour, true, 2));
         assert_eq!(agent.model_settings.cache.and_then(|h| h.breakpoints.after_message), Some(2));
     }
@@ -231,13 +242,13 @@ mod tests {
     fn build_agent_sets_no_hint_for_off() {
         let mut d = def(&[]);
         d.context.prompt_cache = PromptCache::Off;
-        let agent = build_agent(&d, model(), None, 2, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&d, model(), None, 2, workspace(), outbox(), None).expect("the tools have distinct names").0;
         assert!(agent.model_settings.cache.is_none());
     }
 
     #[test]
     fn the_memory_tool_name_adds_the_memory_tool() {
-        let agent = build_agent(&def(&["memory"]), model(), None, 0, workspace(), outbox()).expect("the tools have distinct names").0;
+        let agent = build_agent(&def(&["memory"]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names").0;
         let names: Vec<&str> = agent.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["memory"]);
     }
@@ -282,7 +293,7 @@ mod tests {
 
     #[test]
     fn the_flush_agent_keeps_the_memory_tool_and_the_tool_order() {
-        let run = build_agent(&def(&["memory"]), model(), None, 2, workspace(), outbox()).expect("the tools have distinct names").0;
+        let run = build_agent(&def(&["memory"]), model(), None, 2, workspace(), outbox(), None).expect("the tools have distinct names").0;
         let flush = build_flush_agent(&def(&["memory"]), model(), None, 2, workspace()).expect("the tools have distinct names").0;
         let names: Vec<&str> = flush.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["memory"]);
@@ -307,7 +318,7 @@ mod tests {
         for policy in [PromptCache::FiveMinutes, PromptCache::OneHour, PromptCache::Off] {
             let mut d = def(&["memory"]);
             d.context.prompt_cache = policy;
-            let run = build_agent(&d, model(), Some(100), 3, workspace(), outbox()).expect("the tools have distinct names").0;
+            let run = build_agent(&d, model(), Some(100), 3, workspace(), outbox(), None).expect("the tools have distinct names").0;
             let flush = build_flush_agent(&d, model(), Some(100), 3, workspace()).expect("the tools have distinct names").0;
             assert_eq!(flush.model_settings.cache, run.model_settings.cache, "{policy:?}");
             assert_eq!(flush.model_settings.max_output_tokens, Some(100));
@@ -318,7 +329,7 @@ mod tests {
 
     #[test]
     fn the_send_message_name_adds_the_tool() {
-        let (agent, tiers) = build_agent(&def(&["send_message"]), model(), None, 0, workspace(), outbox()).expect("the tools have distinct names");
+        let (agent, tiers) = build_agent(&def(&["send_message"]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names");
         let names: Vec<&str> = agent.tools.iter().map(|t| t.name()).collect();
         assert_eq!(names, ["send_message"]);
         assert_eq!(tiers["send_message"].tier, RiskTier::ExternalWrite);
@@ -326,7 +337,7 @@ mod tests {
 
     #[test]
     fn an_agent_without_send_message_cannot_send() {
-        let (agent, tiers) = build_agent(&def(&["memory"]), model(), None, 0, workspace(), outbox()).expect("the tools have distinct names");
+        let (agent, tiers) = build_agent(&def(&["memory"]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names");
         assert!(agent.tools.iter().all(|t| t.name() != "send_message"));
         assert!(!tiers.contains_key("send_message"));
     }
@@ -334,7 +345,7 @@ mod tests {
     #[test]
     fn the_flush_agent_refuses_send_message() {
         let d = def(&["memory", "send_message"]);
-        let run = build_agent(&d, model(), None, 1, workspace(), outbox()).expect("the tools have distinct names").0;
+        let run = build_agent(&d, model(), None, 1, workspace(), outbox(), None).expect("the tools have distinct names").0;
         let (flush, tiers) = build_flush_agent(&d, model(), None, 1, workspace()).expect("the tools have distinct names");
         assert_eq!(
             serde_json::to_vec(&defs(&run.tools)).expect("json"),
@@ -349,5 +360,68 @@ mod tests {
     #[test]
     fn known_tools_lists_send_message() {
         assert!(KNOWN_TOOLS.contains(&"send_message"));
+        assert!(KNOWN_TOOLS.contains(&"Bash"));
+    }
+
+    /// A backend that answers `ran` and a description for the tooling of a test.
+    struct OkBackend;
+
+    #[async_trait]
+    impl paigasus_helikon::tools::ExecutionBackend for OkBackend {
+        async fn run(&self, _req: paigasus_helikon::tools::ExecRequest) -> Result<paigasus_helikon::tools::ExecOutput, ToolError> {
+            Ok(paigasus_helikon::tools::ExecOutput::new("ran".to_owned(), String::new(), Some(0), false, false))
+        }
+        fn guarantees(&self) -> paigasus_helikon::tools::SandboxGuarantees {
+            paigasus_helikon::tools::SandboxGuarantees::new(
+                paigasus_helikon::tools::Isolation::OsKernel,
+                paigasus_helikon::tools::Isolation::Proxied,
+                paigasus_helikon::tools::Isolation::OsKernel,
+                "stub",
+            )
+        }
+    }
+
+    fn tooling() -> crate::adapters::sandbox::SandboxTooling {
+        crate::adapters::sandbox::SandboxTooling {
+            backend: Arc::new(OkBackend),
+            description: Arc::from("the run description"),
+        }
+    }
+
+    fn tool_ctx() -> ToolContext<RunCtx> {
+        ToolContext::new(Arc::new(test_run_ctx(Arc::new(ToolTiers::new()))), TracerHandle::default(), CancellationToken::new(), 0, 3)
+    }
+
+    #[tokio::test]
+    async fn bash_with_tooling_is_the_sandbox_tool() {
+        let t = tooling();
+        let (agent, tiers) = build_agent(&def(&["Bash"]), model(), None, 0, workspace(), outbox(), Some(&t)).expect("the tools have distinct names");
+        let names: Vec<&str> = agent.tools.iter().map(|t| t.name()).collect();
+        assert_eq!(names, ["Bash"]);
+        assert_eq!(tiers["Bash"].tier, RiskTier::Destructive);
+        assert_eq!(agent.tools[0].description(), "the run description");
+        let out = agent.tools[0].invoke(&tool_ctx(), json!({"command": "echo"})).await.expect("the call runs");
+        assert_eq!(out.content["stdout"], json!("ran"));
+    }
+
+    #[tokio::test]
+    async fn bash_without_tooling_is_the_refused_tool() {
+        let (agent, tiers) = build_agent(&def(&["Bash"]), model(), None, 0, workspace(), outbox(), None).expect("the tools have distinct names");
+        assert_eq!(tiers["Bash"].tier, RiskTier::Destructive);
+        let out = agent.tools[0].invoke(&tool_ctx(), json!({"command": "echo"})).await.expect("the refusal is an Ok answer");
+        assert_eq!(out.content, Value::String(super::bash_tool::SANDBOX_UNAVAILABLE.to_owned()));
+        assert_eq!(super::bash_tool::SANDBOX_UNAVAILABLE, "the sandbox is not available on this host");
+    }
+
+    #[tokio::test]
+    async fn the_flush_agent_refuses_bash() {
+        let d = def(&["memory", "Bash"]);
+        let (flush, tiers) = build_flush_agent(&d, model(), None, 1, workspace()).expect("the tools have distinct names");
+        let bash = flush.tools.iter().find(|t| t.name() == "Bash").expect("the Bash stub stays in the tool array");
+        let out = bash.invoke(&tool_ctx(), json!({"command": "echo"})).await.expect("the refusal is an Ok answer");
+        assert_eq!(out.content, Value::String(paigasus_agent_host_core::compaction::FLUSH_REFUSAL.to_owned()));
+        let mut names: Vec<&str> = tiers.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["memory"]);
     }
 }

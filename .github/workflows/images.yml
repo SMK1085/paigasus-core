@@ -13,6 +13,8 @@ on:
       - 'rs/**'
       - 'ts/**'
       - 'ci/images/**'
+      - 'images/agent-sandbox/**'
+      - 'ops/seccomp/**'
       - '.github/workflows/images.yml'
       - '.prototools'
       - '.proto/plugins/crane.toml'
@@ -69,6 +71,10 @@ on:
       - 'ts/apps/iam-console/app/*console*/orgs/page.tsx'
       - 'ts/apps/gateway-console/app/*console*/overview/page.tsx'
       - 'ci/images/**'
+      # SMA-925: the root file system of the Bash tool sandbox and the seccomp profile of the
+      # agent-host container. The sandbox smoke rows read both.
+      - 'images/agent-sandbox/**'
+      - 'ops/seccomp/**'
       - '.github/workflows/images.yml'
       - '.prototools'
       - '.proto/plugins/crane.toml'
@@ -153,6 +159,14 @@ jobs:
       - name: Chisel dpkg status generator self-test
         run: ci/images/run.sh chisel-self-test
 
+      # SMA-925 (spec 5.9): the root file system of the Bash tool sandbox. It is not a release key:
+      # it has no OCI archive and no SBOM floor. The smoke checks curl, git and the bind destinations.
+      # The sandbox rows below export it again.
+      - name: Build and smoke the agent-sandbox root filesystem
+        run: |
+          ci/images/run.sh build-sandbox-rootfs
+          ci/images/run.sh smoke-sandbox-rootfs
+
       # This step builds three images (iam, gateway, agent-host). The step name stays as it is,
       # because ci/images/console-selftest.sh W1 pins it.
       - name: Build both images as OCI archives
@@ -187,6 +201,17 @@ jobs:
         run: |
           ci/images/run.sh build egress-proxy
           ci/images/run.sh smoke egress-proxy
+
+      # SMA-925 (spec 5.12, D5): the boot probe of the Bash tool sandbox in the release image. A
+      # new user namespace needs this node setting on ubuntu-24.04 runners, as in ci.yml. The step
+      # runs two rows: the shipped seccomp profile (the gauge is 1) and the Docker default (the
+      # gauge is 0, and the error line names the runbook section). The step needs the agent-host
+      # image that "Load each archive" loaded and the root file system image built above.
+      - name: Allow unprivileged user namespaces (the Bash tool sandbox rows)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Smoke the agent host with the Bash tool sandbox
+        run: ci/images/run.sh smoke agent-host-sandbox
 
       - name: Rehearse the publish steps against local registries
         run: ci/images/run.sh rehearse "out/paigasus-gateway-${ARCH}.oci.tar"

@@ -36,6 +36,7 @@ use uuid::Uuid;
 pub use self::error::AdminError;
 use crate::adapters::iam::Iam;
 use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
+use crate::application::sandbox::BASH_TOOL_NAME;
 
 /// The most egress domains of one agent.
 const EGRESS_DOMAINS_MAX: usize = 64;
@@ -58,6 +59,8 @@ pub struct AgentAdmin {
     gateway: GatewayModels,
     /// The `[egress].allow_domains` limit. `None` when the host has no `[egress]` section.
     egress: Option<Vec<HostPattern>>,
+    /// `true` when the host has a `[sandbox]` section. Only the config counts, not the probe.
+    sandbox_configured: bool,
 }
 
 impl AgentAdmin {
@@ -72,7 +75,16 @@ impl AgentAdmin {
             ids,
             gateway,
             egress: None,
+            sandbox_configured: false,
         }
+    }
+
+    /// Tells the service whether the host has a `[sandbox]` section. Without it, a write that
+    /// lists the `Bash` tool is refused.
+    #[must_use]
+    pub fn with_sandbox(mut self, configured: bool) -> Self {
+        self.sandbox_configured = configured;
+        self
     }
 
     /// Sets the `[egress].allow_domains` limit. Without it, a write that names an egress domain
@@ -218,6 +230,10 @@ impl AgentAdmin {
         }
         if let Some(tool) = tool_names.iter().find(|t| !self.capabilities.has_tool(t)) {
             return Err(AdminError::UnknownTool(tool.clone()));
+        }
+        // On an update, `tool_names` is the full list, so this is the merged value.
+        if !self.sandbox_configured && tool_names.iter().any(|t| t == BASH_TOOL_NAME) {
+            return Err(AdminError::SandboxNotConfigured);
         }
         Ok(())
     }

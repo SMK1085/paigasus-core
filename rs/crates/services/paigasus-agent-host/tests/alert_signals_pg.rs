@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore, prime_inbox_metrics};
 use paigasus_agent_host::adapters::persistence::scheduler::{AfterInsertHook, PgScheduler, SchedulerSettings};
+use paigasus_agent_host::adapters::sandbox::probe::{ProbeVerdict, record as record_probe};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, record_sample};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, OutboxLoopSettings, prime_outbox_metrics};
 use paigasus_agent_host::application::scheduler_loop::{LoopSettings, run_scheduler_loop};
@@ -226,7 +227,7 @@ const SIDECAR_ALERTS: [&str; 4] = [
 fn rule_misses(rules_text: &str, render: &str) -> Vec<String> {
     let doc: serde_norway::Value = serde_norway::from_str(rules_text).expect("parse agent-host.rules.yml");
     let alerts = alert_exprs(&doc);
-    assert_eq!(alerts.len(), 9, "agent-host.rules.yml gave {} alerts, expected 5 agent host and 4 sidecar: {alerts:?}", alerts.len());
+    assert_eq!(alerts.len(), 10, "agent-host.rules.yml gave {} alerts, expected 6 agent host and 4 sidecar: {alerts:?}", alerts.len());
     let mut egress_only: Vec<&str> = alerts
         .iter()
         .filter(|(_, expr)| {
@@ -365,6 +366,13 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
 
     // Last: the alert expressions read series that the render holds. Render, run the upkeep and
     // render again, so a series that the exporter drops between two scrapes cannot pass.
+    // 5. The sandbox probe: a failed probe sets the gauge of `AgentHostSandboxUnavailable` to 0.
+    record_probe(&ProbeVerdict::Fail {
+        step: "dry_build".to_owned(),
+        errno: None,
+        detail: "not used".to_owned(),
+    });
+    assert_eq!(must(&handle.render(), "agent_host_sandbox_available", &[]), 0.0, "a failed probe renders 0");
     let _ = handle.render();
     handle.run_upkeep();
     let text = handle.render();

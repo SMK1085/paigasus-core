@@ -15,6 +15,12 @@ path = "src/main.rs"
 name = "paigasus_egress_proxy"
 path = "src/lib.rs"
 
+[features]
+# SMA-925 decision D4: the done-when test runs the sidecar and the agent host in one CI container.
+# The feature lets the sidecar run as the worker uid, and lets a test resolver map a name and skip the
+# address policy for it. It adds no dependency. A release build with it does not compile (`src/lib.rs`).
+test-harness = []
+
 [dependencies]
 # The key ring, the seal format and the control messages (SMA-919).
 paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }

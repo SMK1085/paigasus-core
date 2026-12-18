@@ -109,6 +109,7 @@ fn spec(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> RunSpec {
     RunSpec {
         defer: std::sync::Arc::new(paigasus_agent_host::adapters::approvals::gate::RunDeferGate::none()),
         resume: None,
+        sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
         agent: AgentDefinition {
             id: AgentId::new(Uuid::new_v4(), Uuid::new_v4()),

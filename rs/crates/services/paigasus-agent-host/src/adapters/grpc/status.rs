@@ -26,9 +26,12 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists | ErrorReason::CredentialConflict => Code::AlreadyExists,
         ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged => Code::Aborted,
-        ErrorReason::AgentArchived | ErrorReason::GatewayOrgTaken | ErrorReason::CapabilityDisabled | ErrorReason::DeliveryPreconditionFailed | ErrorReason::CredentialLimitReached => {
-            Code::FailedPrecondition
-        }
+        ErrorReason::AgentArchived
+        | ErrorReason::GatewayOrgTaken
+        | ErrorReason::CapabilityDisabled
+        | ErrorReason::DeliveryPreconditionFailed
+        | ErrorReason::CredentialLimitReached
+        | ErrorReason::SandboxNotConfigured => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
@@ -117,6 +120,7 @@ mod tests {
             AdminError::InvalidCredentialField("hosts"),
             AdminError::CredentialChanged,
             AdminError::VaultUnavailable,
+            AdminError::SandboxNotConfigured,
         ]
     }
 
@@ -164,6 +168,7 @@ mod tests {
             Code::InvalidArgument,
             Code::Aborted,
             Code::Unavailable,
+            Code::FailedPrecondition,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

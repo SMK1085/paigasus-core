@@ -11,6 +11,11 @@
 //! - `/gzip-echo`: as `/echo`, with `content-encoding: gzip` (the body is not compressed).
 //! - `/redirect`: 302 to `https://elsewhere.test/`.
 //! - `/token`: an OAuth token endpoint. Its answer follows `TokenMode` and `set_token_expires_in`.
+//! - `/repo.git/info/refs?service=git-upload-pack`: the ref advertisement of a git smart-HTTP
+//!   server (SMA-925). It uses the `require_header` rule of `/whoami`. The refs are fixed.
+//! - `/slow`: 200 after 100 ms. The server counts the `/slow` requests in flight and keeps the
+//!   peak (`slow_peak`), so a test can see how many connections a client held at once (SMA-925).
+//!   With `hold_slow_until(n)`, a request waits first until the peak is `n` (at most 5 s).
 //! - `/ws`: an HTTP/1.1 `Upgrade: websocket` gets 101, then every byte is echoed back.
 //!
 //! A new route or token mode goes into `route` and `TokenMode`; nothing else changes.
@@ -85,6 +90,11 @@ struct State {
     unauthorized_barrier: Mutex<Option<usize>>,
     /// While set, `/token` waits for a release before it answers.
     token_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// The `/slow` requests in flight now, and the most at one time.
+    slow_inflight: AtomicUsize,
+    slow_peak: AtomicUsize,
+    /// A `/slow` request waits until the peak is this value (at most 5 s).
+    slow_barrier: Mutex<Option<usize>>,
 }
 
 /// A running HTTPS test server. It stops when dropped.
@@ -131,6 +141,9 @@ impl HttpsServer {
             challenge: Mutex::new(None),
             unauthorized_barrier: Mutex::new(None),
             token_gate: Mutex::new(None),
+            slow_inflight: AtomicUsize::new(0),
+            slow_peak: AtomicUsize::new(0),
+            slow_barrier: Mutex::new(None),
         });
         let task = tokio::spawn(accept_loop(listener, acceptor, Arc::clone(&state)));
         HttpsServer { addr, ca_pem, state, task }
@@ -183,6 +196,17 @@ impl HttpsServer {
     /// The `WWW-Authenticate` value of a 401 from `/whoami`; `None` sends none.
     pub fn set_unauthorized_challenge(&self, value: Option<&str>) {
         *self.state.challenge.lock().expect("challenge") = value.map(|v| HeaderValue::from_str(v).expect("a header value"));
+    }
+
+    /// A `/slow` request is held until `n` requests to `/slow` were in flight at one time, or for
+    /// at most 5 s. So concurrent requests overlap also when one of them starts late.
+    pub fn hold_slow_until(&self, n: usize) {
+        *self.state.slow_barrier.lock().expect("slow barrier") = Some(n);
+    }
+
+    /// The most `/slow` requests that were in flight at one time.
+    pub fn slow_peak(&self) -> usize {
+        self.state.slow_peak.load(Ordering::SeqCst)
     }
 
     /// The calls to `/token` so far.
@@ -299,9 +323,36 @@ async fn route(parts: &http::request::Parts, body: Bytes, state: &State, on_upgr
             response
         }
         "/token" => token(state).await,
+        "/slow" => slow(state).await,
+        "/repo.git/info/refs" if parts.uri.query() == Some("service=git-upload-pack") => git_advertisement(parts, state),
         "/ws" => websocket(parts, on_upgrade),
         _ => answer(StatusCode::NOT_FOUND, "not found"),
     }
+}
+
+/// The ref advertisement of `git-upload-pack`: a service line, a flush, the refs, a flush. The
+/// answer is 401 when the `require_header` rule fails. The server records the request before.
+fn git_advertisement(parts: &http::request::Parts, state: &State) -> Response<Full<Bytes>> {
+    let required = state.required_header.lock().expect("required header").clone();
+    if let Some((name, value)) = required
+        && parts.headers.get(&name) != Some(&value)
+    {
+        return answer(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let object_id = "0123456789abcdef0123456789abcdef01234567";
+    let mut body = pkt_line("# service=git-upload-pack\n");
+    body.push_str("0000");
+    body.push_str(&pkt_line(&format!("{object_id} HEAD\0side-band-64k\n")));
+    body.push_str(&pkt_line(&format!("{object_id} refs/heads/main\n")));
+    body.push_str("0000");
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/x-git-upload-pack-advertisement"));
+    response
+}
+
+/// One pkt-line: four hex digits of the length (the digits included), then the text.
+fn pkt_line(text: &str) -> String {
+    format!("{:04x}{text}", text.len() + 4)
 }
 
 async fn token(state: &State) -> Response<Full<Bytes>> {
@@ -336,6 +387,28 @@ async fn token(state: &State) -> Response<Full<Bytes>> {
         answer["expires_in"] = serde_json::json!(expires_in);
     }
     json(StatusCode::OK, answer)
+}
+
+/// 200 after 100 ms. The in-flight count goes down also when the connection drops the request.
+async fn slow(state: &State) -> Response<Full<Bytes>> {
+    struct InFlight<'a>(&'a AtomicUsize);
+    impl Drop for InFlight<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let now = state.slow_inflight.fetch_add(1, Ordering::SeqCst) + 1;
+    let _inflight = InFlight(&state.slow_inflight);
+    state.slow_peak.fetch_max(now, Ordering::SeqCst);
+    let barrier = *state.slow_barrier.lock().expect("slow barrier");
+    if let Some(n) = barrier {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while state.slow_peak.load(Ordering::SeqCst) < n && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    answer(StatusCode::OK, "slow")
 }
 
 /// 101 for an HTTP/1.1 `Upgrade: websocket`, then an echo of every byte. Anything else gets 400.

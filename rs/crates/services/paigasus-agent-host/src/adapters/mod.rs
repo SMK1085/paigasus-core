@@ -16,6 +16,7 @@ pub mod nats;
 pub mod outbox;
 pub mod permissions;
 pub mod persistence;
+pub mod sandbox;
 pub mod screen;
 pub mod telemetry;
 #[cfg(feature = "test-model")]

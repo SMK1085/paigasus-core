@@ -182,6 +182,15 @@ async fn serve_screen_health(status: Arc<AtomicU16>) -> (std::net::SocketAddr, t
     (addr, task)
 }
 
+/// The fixture `name` of `tests/fixtures/agent_policies/`: one `GetCompiledAgentPolicies` answer.
+/// `bash` permits the `Bash` tool (tier `destructive`), attended and unattended (SMA-925).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn agent_policy_fixture(name: &str) -> serde_json::Value {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent_policies").join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
+}
+
 /// The deadline of one decision in the in-process tests: the default of `decision_timeout_ms`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const TEST_DECISION_TIMEOUT: Duration = Duration::from_millis(5000);

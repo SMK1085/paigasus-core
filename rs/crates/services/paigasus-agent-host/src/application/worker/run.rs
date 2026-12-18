@@ -40,6 +40,7 @@ use super::resolution::{ResolutionRequest, ResolutionStep, ResumeCall, classify}
 use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
 use crate::adapters::helikon::resume::InvokeLog;
 use crate::application::lease_keeper::{KeeperTiming, LeaseKeeper};
+use crate::application::sandbox::{BASH_TOOL_NAME, OpenOutcome, SandboxOpen, SandboxOpenError, SandboxProvider, open_outcome};
 
 /// The longest delay of a host fault, `retry_after` included.
 pub const HOST_FAULT_DELAY_CAP: Duration = Duration::from_secs(86_400);
@@ -95,6 +96,9 @@ pub struct WorkerPorts {
     /// The resolution step of a deferred thread at claim time (spec §6.11). Every replica has it,
     /// also with no `[approvals]`: a thread that deferred on another replica still resolves here.
     pub resolutions: Arc<dyn ResolutionStore>,
+    /// The sandbox port of the Bash tool (SMA-925, spec §5.5). `Some` only when `[sandbox]` is set
+    /// and the probe passed. The worker opens a sandbox run only for an agent with `Bash`.
+    pub sandbox: Option<Arc<dyn SandboxProvider>>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -469,16 +473,44 @@ impl RunWorker {
         if shutdown.is_cancelled() {
             count_run("shutdown");
             // The marker commit does not watch the shutdown token, so a shutdown can come after
-            // it. The approved calls did not start: put their rows back to `decided`, so the next
-            // claim runs them. If this write fails, the marker stays and the next claim gives
-            // "outcome unknown".
-            if resume.iter().flatten().any(|c| c.resolution == ResumeResolution::Approved)
-                && let Err(e) = keeper.release_markers(p.resolutions.as_ref(), &claim.run, claim.lease_token, claim.thread).await
-            {
-                tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the markers of the approved calls were not released at shutdown; the next claim gives outcome unknown");
-            }
+            // it. The approved calls did not start: put their rows back to `decided`.
+            self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
             return Step::Shutdown;
         }
+
+        // The sandbox run of the Bash tool (SMA-925, spec §5.5): one more run-start read, raced
+        // against a lost lease and a shutdown. Every end before the model call releases the
+        // markers of a resuming run, so an approved call that never ran is not "outcome unknown".
+        let sandbox = match &p.sandbox {
+            Some(provider) if agent.definition.tool_names.iter().any(|t| t == BASH_TOOL_NAME) => {
+                let req = SandboxOpen {
+                    run: claim.run.clone(),
+                    inbox: inbox.clone(),
+                    lease_token: claim.lease_token,
+                    deadline: run_deadline(self.settings.limits.timeout),
+                    org: agent.definition.id.org(),
+                    principal: agent.principal.clone(),
+                    agent: agent.definition.id.clone(),
+                };
+                let opened = match guarded(keeper, shutdown, provider.open(&req)).await {
+                    Ok(Ok(opened)) => opened,
+                    Ok(Err(e)) => return self.open_failed(keeper, claim, inbox, &passed, &resume, &e, run_started).await,
+                    Err(why) => {
+                        self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                        return interrupted_run(why);
+                    }
+                };
+                // The open can end at the same time as the lease or a shutdown.
+                let lost = keeper.is_lost();
+                if lost || shutdown.is_cancelled() {
+                    opened.close().await;
+                    self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                    return interrupted_run(if lost { Interrupted::LeaseLost } else { Interrupted::Shutdown });
+                }
+                Some(opened)
+            }
+            _ => None,
+        };
 
         let cancel = keeper.cancellation();
         // What the compaction after a full commit needs. The run takes the definition.
@@ -503,6 +535,7 @@ impl RunWorker {
                 resolutions: calls.iter().map(|c| (c.deferral_id.clone(), c.resolution)).collect(),
                 log: Arc::clone(&invokes),
             }),
+            sandbox: sandbox.as_ref().map(|s| s.tooling()),
         };
         // The run token is a child of the keeper token, and a shutdown cancels it too. A select
         // keeps the same run future, so the run ends in its own way after the cancel.
@@ -516,6 +549,11 @@ impl RunWorker {
                 run.await
             }
         };
+        // Close the sandbox run before every end below: the lease loss, the shutdown, the back-offs
+        // and the commits (spec §5.5).
+        if let Some(opened) = sandbox {
+            opened.close().await;
+        }
         p.faults.reach(FaultStage::AfterRun).await;
 
         // A cancel can give any end (runtime-tokio 0.1.26), so the lease and the shutdown token
@@ -637,6 +675,43 @@ impl RunWorker {
                 None => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
             },
             Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
+        }
+    }
+
+    /// Put the rows of the approved calls of a resuming run back to `decided`, so the next claim
+    /// runs them. The run ended before the model call, so the calls did not start. A lost lease
+    /// writes nothing: the markers then stay, and the next claim gives "outcome unknown". If the
+    /// write fails, the same happens.
+    async fn release_markers_if_approved(&self, keeper: &LeaseKeeper, claim: &Claim, inbox: &InboxId, resume: &Option<Vec<ResumeCall>>) {
+        if keeper.is_lost() || !resume.iter().flatten().any(|c| c.resolution == ResumeResolution::Approved) {
+            return;
+        }
+        if let Err(e) = keeper.release_markers(self.ports.resolutions.as_ref(), &claim.run, claim.lease_token, claim.thread).await {
+            tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), error = %e, "the markers of the approved calls were not released before the model call; the next claim gives outcome unknown");
+        }
+    }
+
+    /// The end of a run whose sandbox open failed (spec §5.4). No sandbox error is deterministic.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one failed run start")]
+    async fn open_failed(&self, keeper: &LeaseKeeper, claim: &Claim, inbox: &InboxId, passed: &[InboxEvent], resume: &Option<Vec<ResumeCall>>, e: &SandboxOpenError, run_started: Instant) -> Step {
+        match open_outcome(e, keeper.is_lost()) {
+            OpenOutcome::Drop => {
+                count_run("discarded");
+                Step::Drop
+            }
+            OpenOutcome::Transient(error) => {
+                self.release_markers_if_approved(keeper, claim, inbox, resume).await;
+                self.transient(keeper, claim, passed, error, None, None).await
+            }
+            OpenOutcome::HostFault(fault, cause) => {
+                // The Helikon detail of a failed build can hold host paths: a debug line only.
+                if let Some(detail) = e.detail() {
+                    tracing::debug!(run = %claim.run.uuid(), inbox = %inbox.uuid(), detail, "the detail of the failed sandbox backend build");
+                }
+                tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), cause = fault.as_str(), runbook = fault.runbook(), error = %cause, "the sandbox of the run did not open");
+                self.release_markers_if_approved(keeper, claim, inbox, resume).await;
+                self.host_fault(keeper, claim, passed, cause, None, run_started, None).await
+            }
         }
     }
 
@@ -873,6 +948,15 @@ fn interrupted_run(why: Interrupted) -> Step {
     }
 }
 
+/// The deadline of a sandbox run: now plus the run timeout.
+fn run_deadline(timeout: Duration) -> chrono::DateTime<chrono::Utc> {
+    let now = chrono::Utc::now();
+    chrono::TimeDelta::from_std(timeout)
+        .ok()
+        .and_then(|d| now.checked_add_signed(d))
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
+}
+
 /// Count the end of a run, and record its class on the current span: the run span (spec §7.3).
 /// A failed class sets the status `Error` with the class as the description. `completed`,
 /// `screened`, `stopped` and `shutdown` leave the status unset.
@@ -1038,8 +1122,8 @@ mod tests {
     use crate::application::worker::breaker::HostFaultSettings;
     use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, RunApprovals, RunEnd, RunLimits, RunOutput, SummaryEnd};
     use crate::application::worker::test_fakes::{
-        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolutions, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer,
-        TestMemoryStore, counter, empty_tail, resolved_agent,
+        CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolutions, FakeResolver, FakeRunner, FakeSandbox, FakeScreen, FakeSessionReader,
+        FakeSummarizer, TestMemoryStore, counter, empty_tail, resolved_agent,
     };
 
     const NONCE: &str = "N1";
@@ -1171,6 +1255,10 @@ mod tests {
         approvals: Option<RunApprovals>,
         resolutions: FakeResolutions,
         faults: Arc<dyn paigasus_agent_host_core::fault::FaultPoint>,
+        /// The sandbox port. `None`: no `[sandbox]`.
+        sandbox: Option<Arc<FakeSandbox>>,
+        /// The keeper timing. `None`: the timing of `settings`.
+        timing: Option<KeeperTiming>,
     }
 
     impl Default for Parts {
@@ -1191,6 +1279,8 @@ mod tests {
                 approvals: None,
                 resolutions: FakeResolutions::default(),
                 faults: Arc::new(NoFaults),
+                sandbox: None,
+                timing: None,
             }
         }
     }
@@ -1223,7 +1313,9 @@ mod tests {
             capabilities: Arc::new(FakeCapabilities(parts.limits)),
             compacted_row,
             principals: principals.clone(),
+            sandbox: parts.sandbox.map(|s| s as Arc<dyn crate::application::sandbox::SandboxProvider>),
         };
+        let base = settings(parts.max_runs_per_lease);
         Rig {
             principals,
             sessions,
@@ -1236,7 +1328,8 @@ mod tests {
                 ports,
                 WorkerSettings {
                     caps: parts.caps,
-                    ..settings(parts.max_runs_per_lease)
+                    timing: parts.timing.unwrap_or(base.timing),
+                    ..base
                 },
             ),
         }
@@ -3221,5 +3314,452 @@ mod tests {
         assert_eq!(r.resolutions.facts_reads(), 1);
         assert!(r.resolutions.calls().is_empty());
         assert_eq!(r.runner.calls(), 1);
+    }
+
+    /// The sandbox run of a run with the Bash tool (SMA-925, spec §5.4 and §5.5).
+    mod sandbox {
+        use std::sync::Mutex as StdMutex;
+
+        use paigasus_agent_host_core::agent::ResolvedAgent;
+        use paigasus_egress_core::ControlErrorCode;
+
+        use super::*;
+        use crate::application::sandbox::{OpenOutcome, SandboxOpenError, open_outcome};
+        use crate::application::worker::test_fakes::CallLog;
+
+        /// An agent with the Bash tool.
+        fn bash_agent() -> ResolvedAgent {
+            let mut agent = resolved_agent(agent(), principal());
+            agent.definition.tool_names = vec!["Bash".to_owned()];
+            agent
+        }
+
+        /// A rig whose agent has Bash and whose worker has the sandbox port.
+        fn sandboxed(sandbox: &Arc<FakeSandbox>, parts: Parts) -> Rig {
+            rig(Parts {
+                resolver: Ok(bash_agent()),
+                sandbox: Some(sandbox.clone()),
+                ..parts
+            })
+        }
+
+        /// The parts of a resuming run with one approved call.
+        fn resuming() -> Parts {
+            Parts {
+                claims: vec![live_claim(vec![decision_event(1)])],
+                resolutions: FakeResolutions::answering(Ok(ResolutionStep::Resume {
+                    calls: vec![resume_call(1, ResumeResolution::Approved)],
+                })),
+                ..Parts::default()
+            }
+        }
+
+        fn call_log() -> CallLog {
+            Arc::new(StdMutex::new(Vec::new()))
+        }
+
+        /// Serve, and start a shutdown as soon as the sandbox open started.
+        async fn shutdown_during_the_open(r: &Rig, sandbox: &FakeSandbox) -> LeaseEnd {
+            let shutdown = CancellationToken::new();
+            let stop = async {
+                while sandbox.opens() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                shutdown.cancel();
+            };
+            let (end, ()) = bounded(async { tokio::join!(r.worker.serve(handle(), &shutdown), stop) }).await;
+            end
+        }
+
+        /// A short keeper timing in real time: the first heartbeat is at 1 s.
+        fn short_timing() -> KeeperTiming {
+            KeeperTiming::new(Duration::from_secs(3), Duration::from_secs(1)).expect("timing")
+        }
+
+        /// The hook of an open that returns only after the keeper lost the lease. It blocks the
+        /// thread of the worker, so the race of the open cannot see the loss: the heartbeat task
+        /// runs on another thread and finds the lease lost at 1 s.
+        fn wait_for_the_lost_lease() {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_bash_agent_opens_the_sandbox_and_closes_it_after_the_run() {
+            let sandbox = Arc::new(FakeSandbox::ok());
+            let r = sandboxed(&sandbox, Parts::default());
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            let requests = sandbox.requests();
+            assert_eq!(requests.len(), 1, "one open for the run");
+            let req = &requests[0];
+            let claim = two_events();
+            assert_eq!(req.run, claim.run);
+            assert_eq!(req.inbox, inbox());
+            assert_eq!(req.lease_token, claim.lease_token);
+            assert_eq!(req.org, agent().org());
+            assert_eq!(req.principal, principal());
+            assert_eq!(req.agent, agent());
+            let left = req.deadline - chrono::Utc::now();
+            assert!(
+                left > chrono::TimeDelta::seconds(290) && left <= chrono::TimeDelta::seconds(300),
+                "the deadline is the run start plus the run timeout: {left:?}"
+            );
+            assert_eq!(r.runner.sandboxes(), vec![true], "the runner got the tooling");
+            assert_eq!(sandbox.closes(), 1);
+            assert_eq!(r.committer.commits().len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_agent_without_bash_opens_no_sandbox() {
+            let sandbox = Arc::new(FakeSandbox::ok());
+            let r = rig(Parts {
+                sandbox: Some(sandbox.clone()),
+                ..Parts::default()
+            });
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(sandbox.opens(), 0);
+            assert_eq!(sandbox.closes(), 0);
+            assert_eq!(r.runner.sandboxes(), vec![false]);
+            assert_eq!(r.committer.commits().len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn no_sandbox_port_gives_the_runner_no_tooling() {
+            let r = rig(Parts {
+                resolver: Ok(bash_agent()),
+                ..Parts::default()
+            });
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(r.runner.sandboxes(), vec![false], "no tooling: the tool is the refused tool");
+            assert_eq!(r.committer.commits().len(), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_sandbox_closes_before_the_commit() {
+            let log = call_log();
+            let sandbox = Arc::new(FakeSandbox::ok().with_log(log.clone()));
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    committer: FakeCommitter::with_log(log.clone()),
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(*log.lock().expect("log"), vec!["close", "commit"]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn every_end_closes_the_sandbox_once() {
+            let ends: Vec<(RunEnd, &str)> = vec![
+                (completed(), "commit"),
+                (
+                    RunEnd::Stopped {
+                        output: "half".into(),
+                        reason: "max turns".into(),
+                        usage: RunUsage::default(),
+                    },
+                    "commit",
+                ),
+                (deferred_end(&["c1"]), "commit"),
+                (
+                    RunEnd::Deterministic {
+                        error: "bad".into(),
+                        close_thread: false,
+                    },
+                    "commit",
+                ),
+                (
+                    RunEnd::Transient {
+                        error: "slow".into(),
+                        retry_after: None,
+                    },
+                    "back_off",
+                ),
+                (
+                    RunEnd::HostFault {
+                        error: "gateway down".into(),
+                        retry_after: None,
+                    },
+                    "host_fault",
+                ),
+                (RunEnd::Cancelled, "back_off"),
+            ];
+            for (end, write) in ends {
+                let log = call_log();
+                let sandbox = Arc::new(FakeSandbox::ok().with_log(log.clone()));
+                let r = sandboxed(
+                    &sandbox,
+                    Parts {
+                        runner: FakeRunner::ending(end.clone()),
+                        committer: FakeCommitter::with_log(log.clone()),
+                        ..Parts::default()
+                    },
+                );
+                assert_eq!(r.serve().await, LeaseEnd::Released, "{end:?}");
+                assert_eq!(r.runner.calls(), 1, "{end:?}");
+                assert_eq!(sandbox.closes(), 1, "{end:?}");
+                assert_eq!(*log.lock().expect("log"), vec!["close", write], "{end:?}");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_lease_loss_during_the_run_closes_the_sandbox_once() {
+            let mut runner = FakeRunner::ending(RunEnd::Cancelled);
+            runner.wait_for_cancel = true;
+            let sandbox = Arc::new(FakeSandbox::ok());
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    heartbeat: Err(HeartbeatError::LeaseLost),
+                    runner,
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+            assert_eq!(r.runner.calls(), 1);
+            assert_eq!(sandbox.closes(), 1);
+            assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_shutdown_during_the_run_closes_the_sandbox_once() {
+            let mut runner = FakeRunner::ending(RunEnd::Cancelled);
+            runner.wait_for_cancel = true;
+            let sandbox = Arc::new(FakeSandbox::ok());
+            let r = sandboxed(&sandbox, Parts { runner, ..Parts::default() });
+            let shutdown = CancellationToken::new();
+            let stop = async {
+                while r.runner.calls() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                shutdown.cancel();
+            };
+            let (end, ()) = bounded(async { tokio::join!(r.worker.serve(handle(), &shutdown), stop) }).await;
+            assert_eq!(end, LeaseEnd::Shutdown);
+            assert_eq!(sandbox.closes(), 1);
+            assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+        }
+
+        /// Every row of spec §5.4 that gives a host fault, with the lease held.
+        #[tokio::test(start_paused = true)]
+        async fn an_open_host_fault_ends_the_run_before_the_model() {
+            let detail = "OS sandbox configuration: rootfs_dir must be a directory: /opt/paigasus/rootfs";
+            let errors = vec![
+                SandboxOpenError::Unreachable,
+                SandboxOpenError::Sidecar(ControlErrorCode::Capacity),
+                SandboxOpenError::Sidecar(ControlErrorCode::StoreUnavailable),
+                SandboxOpenError::Sidecar(ControlErrorCode::Internal),
+                SandboxOpenError::Sidecar(ControlErrorCode::SealFailed),
+                SandboxOpenError::Refused,
+                SandboxOpenError::Sidecar(ControlErrorCode::Refused),
+                SandboxOpenError::BadRequest,
+                SandboxOpenError::Sidecar(ControlErrorCode::BadRequest),
+                SandboxOpenError::Protocol,
+                SandboxOpenError::LocalIo("disk full".into()),
+                SandboxOpenError::Build(detail.into()),
+            ];
+            for e in errors {
+                let OpenOutcome::HostFault(fault, cause) = open_outcome(&e, false) else {
+                    panic!("{e:?} is not a host fault");
+                };
+                let recorder = DebuggingRecorder::new();
+                let _metrics = metrics::set_default_local_recorder(&recorder);
+                let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::DEBUG);
+                let sandbox = Arc::new(FakeSandbox::failing(e.clone()));
+                let r = sandboxed(&sandbox, Parts::default());
+                assert_eq!(r.serve().await, LeaseEnd::Released, "{e:?}");
+                assert_eq!(r.runner.calls(), 0, "{e:?}: no model call");
+                assert_eq!(sandbox.opens(), 1, "{e:?}");
+                assert_eq!(sandbox.closes(), 0, "{e:?}: nothing opened, nothing to close");
+                let faults = r.committer.host_faults();
+                assert_eq!(faults.len(), 1, "{e:?}: {:?}", r.committer.calls());
+                assert_eq!(faults[0].error, cause, "{e:?}");
+                assert_eq!(faults[0].retry.len(), 2, "{e:?}: every passed event backs off");
+                assert!(r.committer.commits().is_empty() && r.committer.back_offs().is_empty(), "{e:?}");
+                assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 1, "{e:?}");
+                let text = logs.text();
+                let lines: Vec<&str> = text.lines().filter(|l| l.contains(" ERROR ") && l.contains(fault.runbook())).collect();
+                assert_eq!(lines.len(), 1, "{e:?}: one error line with the runbook link: {text}");
+                assert!(lines[0].contains(fault.as_str()), "{e:?}: {}", lines[0]);
+                // A Helikon detail goes to a debug line only, never to an error line.
+                if let Some(detail) = e.detail() {
+                    assert!(text.lines().any(|l| l.contains(" DEBUG ") && l.contains(detail)), "{text}");
+                    assert!(!text.lines().any(|l| l.contains(" ERROR ") && l.contains(detail)), "{text}");
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_description_read_error_is_transient() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let sandbox = Arc::new(FakeSandbox::failing(SandboxOpenError::DescriptionRead("pg down".into())));
+            let r = sandboxed(&sandbox, Parts::default());
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(r.runner.calls(), 0);
+            let backs = r.committer.back_offs();
+            assert_eq!(backs.len(), 1, "{:?}", r.committer.calls());
+            assert_eq!(backs[0].error, "pg down");
+            assert_eq!(backs[0].retry.len(), 2);
+            assert!(r.committer.host_faults().is_empty());
+            assert_eq!(sandbox.closes(), 0);
+            assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "transient"))), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_shutdown_during_the_open_ends_as_shutdown() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let (sandbox, _gate) = FakeSandbox::gated();
+            let sandbox = Arc::new(sandbox);
+            let r = sandboxed(&sandbox, Parts::default());
+            assert_eq!(shutdown_during_the_open(&r, &sandbox).await, LeaseEnd::Shutdown);
+            assert_eq!(r.runner.calls(), 0, "no model call after the shutdown");
+            assert_eq!(sandbox.opens(), 1);
+            assert_eq!(sandbox.closes(), 0, "the open did not finish");
+            assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+            assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "shutdown"))), 1);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_shutdown_after_the_open_closes_and_ends_as_shutdown() {
+            let shutdown = CancellationToken::new();
+            let stop = shutdown.clone();
+            let sandbox = Arc::new(FakeSandbox::ok().on_open(move || stop.cancel()));
+            let r = sandboxed(&sandbox, Parts::default());
+            assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
+            assert_eq!(r.runner.calls(), 0, "no model call after the shutdown");
+            assert_eq!(sandbox.closes(), 1);
+            assert_eq!(r.committer.calls(), vec![CommitterCall::ReleaseAfterShutdown]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_lease_loss_during_the_open_drops() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let (sandbox, _gate) = FakeSandbox::gated();
+            let sandbox = Arc::new(sandbox);
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    heartbeat: Err(HeartbeatError::LeaseLost),
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+            assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
+            assert_eq!(sandbox.opens(), 1);
+            assert_eq!(sandbox.closes(), 0, "the open did not finish");
+            assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+            assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+        }
+
+        /// Real time on two threads: the open returns after the heartbeat found the lease lost.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_lease_loss_after_the_open_closes_and_drops() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let sandbox = Arc::new(FakeSandbox::ok().on_open(wait_for_the_lost_lease));
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    heartbeat: Err(HeartbeatError::LeaseLost),
+                    timing: Some(short_timing()),
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+            assert_eq!(r.runner.calls(), 0, "no model call on a lost lease");
+            assert_eq!(sandbox.closes(), 1);
+            assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+            assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+        }
+
+        /// Real time on two threads: `refused` comes back after the keeper lost the lease. That is
+        /// a lease loss, not a host fault.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_refused_open_with_a_lost_lease_drops_the_claim() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let sandbox = Arc::new(FakeSandbox::failing(SandboxOpenError::Refused).on_open(wait_for_the_lost_lease));
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    heartbeat: Err(HeartbeatError::LeaseLost),
+                    timing: Some(short_timing()),
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+            assert_eq!(r.runner.calls(), 0);
+            assert_eq!(sandbox.closes(), 0);
+            assert!(r.committer.calls().is_empty(), "no commit and no back-off: {:?}", r.committer.calls());
+            let runs = Counters::take(&recorder);
+            assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+            assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 0);
+        }
+
+        /// Each end of the open of a resuming run puts the approved rows back to `decided`, so the
+        /// approved Bash call that never ran is not "outcome unknown".
+        #[tokio::test(start_paused = true)]
+        async fn an_open_end_of_a_resuming_run_releases_the_markers() {
+            let run = live_claim(vec![decision_event(1)]).run;
+            // An open host fault, and an open transient error.
+            for e in [SandboxOpenError::Unreachable, SandboxOpenError::DescriptionRead("pg down".into())] {
+                let recorder = DebuggingRecorder::new();
+                let _guard = metrics::set_default_local_recorder(&recorder);
+                let sandbox = Arc::new(FakeSandbox::failing(e.clone()));
+                let r = sandboxed(&sandbox, resuming());
+                assert_eq!(r.serve().await, LeaseEnd::Released, "{e:?}");
+                assert_eq!(r.runner.calls(), 0, "{e:?}");
+                assert_eq!(r.resolutions.released(), vec![run.clone()], "{e:?}");
+                assert_eq!(counter(&recorder, names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, None), 0, "{e:?}");
+            }
+            // A shutdown during the open.
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let (sandbox, _gate) = FakeSandbox::gated();
+            let sandbox = Arc::new(sandbox);
+            let r = sandboxed(&sandbox, resuming());
+            assert_eq!(shutdown_during_the_open(&r, &sandbox).await, LeaseEnd::Shutdown);
+            assert_eq!(r.runner.calls(), 0);
+            assert_eq!(r.resolutions.released(), vec![run.clone()]);
+            assert_eq!(counter(&recorder, names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, None), 0);
+            // A shutdown after the open.
+            let shutdown = CancellationToken::new();
+            let stop = shutdown.clone();
+            let sandbox = Arc::new(FakeSandbox::ok().on_open(move || stop.cancel()));
+            let r = sandboxed(&sandbox, resuming());
+            assert_eq!(bounded(r.worker.serve(handle(), &shutdown)).await, LeaseEnd::Shutdown);
+            assert_eq!(r.runner.calls(), 0);
+            assert_eq!(sandbox.closes(), 1);
+            assert_eq!(r.resolutions.released(), vec![run]);
+        }
+
+        /// A lease loss after the open of a resuming run. Nothing can be written under a lost
+        /// lease, so the markers stay: the keeper refuses the release with no store call. The
+        /// worker drops the claim and counts no "outcome unknown".
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_lease_loss_after_the_open_of_a_resuming_run_writes_nothing() {
+            let recorder = DebuggingRecorder::new();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            let sandbox = Arc::new(FakeSandbox::ok().on_open(wait_for_the_lost_lease));
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    heartbeat: Err(HeartbeatError::LeaseLost),
+                    timing: Some(short_timing()),
+                    ..resuming()
+                },
+            );
+            assert_eq!(bounded(r.serve()).await, LeaseEnd::Dropped);
+            assert_eq!(r.runner.calls(), 0);
+            assert_eq!(sandbox.closes(), 1);
+            assert!(r.resolutions.released().is_empty(), "no store call under a lost lease");
+            assert!(r.committer.calls().is_empty(), "{:?}", r.committer.calls());
+            let runs = Counters::take(&recorder);
+            assert_eq!(runs.get(names::AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL, None), 0);
+            assert_eq!(runs.get(names::AGENT_HOST_RUNS_TOTAL, Some(("class", "discarded"))), 1);
+        }
     }
 }
