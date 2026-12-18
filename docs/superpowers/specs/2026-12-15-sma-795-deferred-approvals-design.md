@@ -1377,7 +1377,8 @@ it):
   of §10: (a) the egress proxy refuses the agent host's own origins, and the IdP token endpoint,
   as egress hosts and as credential hosts; (b) the reply endpoint requires that the OIDC token
   was issued to the console client, checked through the `azp` (client id) claim in an IAM
-  introspection field. Option (b) is an IAM contract change.
+  introspection field. Option (b) is an IAM contract change. SMA-954 builds option (b) and closes
+  the cookie path. See `2026-12-17-sma-954-approval-client-binding-design.md`.
 - R10. The parked events keep a `not_before` in the future. A thread whose timer is lost and
   whose events are all parked ends only when a parked event comes due at the earliest
   `expires_at` (§6.11, Parking item 5). This is the TTL, so the delay is bounded.

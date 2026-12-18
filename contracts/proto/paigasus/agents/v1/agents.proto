@@ -658,6 +658,12 @@ message DecideApprovalResponse {
 
 // The reply endpoint of a deferred tool call. The token names the approval.
 service ApprovalService {
+  // Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+  // `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+  // `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
   rpc GetApproval(GetApprovalRequest) returns (GetApprovalResponse);
+  // Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+  // `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+  // `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
   rpc DecideApproval(DecideApprovalRequest) returns (DecideApprovalResponse);
 }

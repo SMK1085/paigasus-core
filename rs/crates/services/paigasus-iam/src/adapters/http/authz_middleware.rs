@@ -205,6 +205,7 @@ mod tests {
                 issuer: Issuer::parse("https://idp.example.com/").unwrap(),
                 subject: "test-subject".to_string(),
                 expires_at: Utc::now(),
+                authorized_party: None,
             },
         }
     }

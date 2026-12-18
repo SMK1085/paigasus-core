@@ -34,7 +34,9 @@ use serde_json::Value;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::fake_iam::{FakeIam, serve_grpc};
+use paigasus_agent_host::application::approver_clients::ApproverClients;
+
+use super::fake_iam::{APPROVER_CLIENT, FAKE_ISSUER, FakeIam, serve_grpc};
 
 /// The token key of the tests.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -73,6 +75,12 @@ pub const OWNER_KEY: &str = "sk-owner-key";
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub fn principal_prn(id: Uuid) -> String {
     PrincipalId::from_uuid(id).as_prn().canonical()
+}
+
+/// The approver clients of the desk in the tests: the pair that `FakeIam::add_oidc_user` reports.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn approver_clients() -> ApproverClients {
+    ApproverClients::new(vec![(FAKE_ISSUER.to_owned(), APPROVER_CLIENT.to_owned())]).expect("a valid approver list")
 }
 
 /// A fake IAM on a loopback port with the four callers above, and an IAM client of it.

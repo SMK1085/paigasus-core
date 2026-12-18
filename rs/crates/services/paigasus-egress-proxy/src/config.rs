@@ -118,6 +118,8 @@ pub enum ConfigError {
     EgressDomainsNeed443,
     #[error("strip_headers entry {0} is not a valid header name")]
     InvalidStripHeader(usize),
+    #[error("strip_headers entry {0} names paigasus-agent-egress, which the sidecar always sets")]
+    StripHeaderIsMarker(usize),
     #[error("max_runs must be between 1 and 4096")]
     MaxRunsRange,
     #[error("max_connections_per_run must be between 1 and 1024")]
@@ -231,6 +233,9 @@ impl Config {
         for (i, name) in self.strip_headers.iter().enumerate() {
             if HeaderName::from_bytes(name.as_bytes()).is_err() {
                 return Err(ConfigError::InvalidStripHeader(i));
+            }
+            if name.eq_ignore_ascii_case(paigasus_egress_core::AGENT_EGRESS_HEADER) {
+                return Err(ConfigError::StripHeaderIsMarker(i));
             }
         }
         if !(1..=4096).contains(&self.max_runs) {
@@ -528,6 +533,16 @@ mod tests {
             assert_eq!(Config::load()?.validate(), Err(ConfigError::InvalidStripHeader(0)));
             jail.set_env("EGRESS_PROXY_STRIP_HEADERS", r#"["x-ok"]"#);
             assert_eq!(Config::load()?.validate(), Ok(()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_strip_header_that_names_the_marker_is_refused() {
+        figment::Jail::expect_with(|jail| {
+            set_required(jail);
+            jail.set_env("EGRESS_PROXY_STRIP_HEADERS", r#"["x-ok", "Paigasus-Agent-Egress"]"#);
+            assert_eq!(Config::load()?.validate(), Err(ConfigError::StripHeaderIsMarker(1)));
             Ok(())
         });
     }

@@ -444,7 +444,11 @@ fn user() -> Caller {
     Caller {
         principal: PrincipalId::from_uuid(caller_id()),
         credential: CallerCredential::Bearer(TOKEN.to_owned()),
-        kind: CallerKind::Oidc { member_orgs: vec![org()] },
+        kind: CallerKind::Oidc {
+            member_orgs: vec![org()],
+            issuer: String::new(),
+            authorized_party: None,
+        },
     }
 }
 

@@ -686,6 +686,9 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
+A request with the header `paigasus-agent-egress` cannot create or update an agent, or write a
+credential (SMA-954). It gets 403 on REST and `PERMISSION_DENIED` on gRPC. Reads stay open.
+
 A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
 can bind itself when it is an active member of the org of the agent. The caller can bind a service
 account only when the account belongs to the org of the agent and the caller passes every D15 check
@@ -1114,6 +1117,9 @@ audit fields. No answer holds the secret, a sealed blob or a key. The binding is
 API cannot open a seal. `UpdateCredential` never moves a credential out of `needs_reauthorization`
 or `unreadable`. Only `ReplaceCredentialSecret` does. An unknown credential id and a credential
 that the caller may not use give the same answer, `PermissionDenied`.
+
+A request with the header `paigasus-agent-egress` cannot write a credential (SMA-954). The four
+writes get `PERMISSION_DENIED` before any IAM call. Get and list stay open.
 
 A request that holds a secret must reach the agent host over TLS. The service does not terminate
 TLS. Put a mesh or an ingress with TLS in front of `CredentialService` before you expose it outside
@@ -1686,17 +1692,55 @@ event, resolves the rows, and resumes the run. Only two things need `[approvals]
 turns a new Defer into a pause, and the reply routes. If an operator removes the section, the
 open calls still end by a decision or by the expiry.
 
-### Residual risk: self-approval
+### The approver clients (SMA-954)
 
-The reply route accepts only an OIDC user. It refuses an API key. But an inbox principal can store
-an identity-provider refresh token of its own account in the credential vault. An agent with an
-egress tool to the token endpoint could then get an OIDC token of the principal. It could call the
-reply route as that user and approve its own call. The host has no code against this. Do not store
-a refresh token of an approver in the vault.
+A read or a decision of an approval needs an access token that IAM issued to an approver client.
+Step 2a of the reply checks this directly after the check that the caller is an OIDC user, and
+before the token check. IAM reports the issuer and the authorized party of the token. The pair
+must equal one entry of `approvals.approver_clients` (exact, case-sensitive). If not, the answer
+is 403 `approval-forbidden` (gRPC `PERMISSION_DENIED`). The key is required: 1 to 16 entries, each
+with an `https` issuer and a `client_id`. A boot without it fails and names
+`approvals.approver_clients`.
+
+A refusal writes one `warn` line (at most one each minute), `approval refused: the token is not
+from an approver client`, with the principal, the issuer and the client id (or `none`). The
+counter `agent_host_approval_refusals_total{reason="client"}` counts each refusal.
+
+Step 0 runs before all of this. A request that carries the header `paigasus-agent-egress` came
+through the egress sidecar, so an agent drove it. The host refuses it with the same 403 (gRPC
+`PERMISSION_DENIED`) before any IAM call. Any value counts, the empty value too, and a repeated
+header counts. A refusal increments `agent_host_approval_refusals_total{reason="agent_marker"}` and
+writes the `warn` line `approval refused: the request came through the egress sidecar` (at most
+one each minute). After a deploy, check the public approval route: `curl -H 'paigasus-agent-egress: 1'`
+must answer 403, and the same request without the header must not answer 403 for the marker.
+
+The check is only as strong as these identity-provider settings:
+
+| # | Precondition | Checked by the product? |
+|---|---|---|
+| I1 | Every approver client is confidential. Its secret is only in the console BFF. | No |
+| I2 | No other client can exchange a token into an approver client (token exchange, impersonation). | No |
+| I3 | The ID tokens of the approver issuer are not access tokens to IAM. | Yes, fail closed: IAM names the authorized party only for an access token. |
+| I4 | The allow-list names the issuer of each client. | Yes: the shape of the config. |
+| I5 | **Required.** No inbox principal has identity-provider admin or impersonation rights. No login can be finished by one header or by a link alone, without a second factor. | No. This is the real control. |
+| I6 | Every hop between the sidecar and the agent host or a console forwards `paigasus-agent-egress`. | No. Check each deployment after the deploy. |
+
+Upgrade order: deploy IAM first. Until then, IAM names no authorized party, and every approval
+read and decision is 403. Then deploy the agent host with `approver_clients` in the same roll.
+Rollback: remove `approver_clients` from the config before the older binary starts, because the
+section refuses an unknown key.
+
+Troubleshooting: "every approval is 403 after the upgrade". Check the IAM version first. Then
+compare the issuer and the client id in the `warn` line with `approver_clients`.
+
+Residual risks. R3: a principal with identity-provider admin or impersonation rights can still
+get a token of an approver client (I5). A refresh token of an approver client in the credential vault
+is a way around the check only if the marker refusal or the client check fails. Do not store one. R11: a login that one header or one link can
+finish is a way around the check (I5).
 
 ### Metrics
 
-`agent_host_approval_requests_total`, `agent_host_approval_replies_total{result}`,
+`agent_host_approval_requests_total`, `agent_host_approval_replies_total{result}`, `agent_host_approval_refusals_total{reason}`,
 `agent_host_approval_resolutions_total{outcome}`, `agent_host_approval_wait_seconds`,
 `agent_host_approvals_open` and `agent_host_approval_oldest_open_seconds`. The host sets each
 series of the counters to 0 at boot. The two gauges come from the outbox housekeeping pass, so
@@ -1705,7 +1749,8 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 
 ### Deploy order
 
-1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record.
+1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
+   must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
@@ -1728,7 +1773,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
    page cannot reach the host. Fix that before step 4. Without the page, each approval link opens a missing page, and the deferred
    call waits for the full `approvals.ttl_secs`.
 4. Make the key Secret. Add `[approvals]` and `timers.enabled = true` to the configuration.
-   Roll every replica. From then on a Defer pauses the run.
+   `[approvals]` must hold `approver_clients`: 1 to 16 entries, each `{ issuer, client_id }`. The
+   issuer must equal the issuer that IAM reports, byte for byte. A host without `approver_clients`
+   does not boot. Roll every replica. From then on a Defer pauses the run.
 
 The key is the whole file, a trailing newline included. Make the file with a command that writes
 no newline:

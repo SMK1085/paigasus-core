@@ -447,6 +447,52 @@ mod tests {
         assert_eq!(result.skipped, vec![(Uuid::from_u128(45), 1, Skip::InvalidBinding)]);
     }
 
+    fn sealed_header_result(header: &str) -> BindResult {
+        let ring = ring_of(9);
+        let kind = CredentialKind::StaticHeader {
+            header: header.into(),
+            format: HeaderFormat::Raw,
+        };
+        let r = row_with(
+            &ring,
+            aad_for(46, 1),
+            46,
+            1,
+            CredentialState::Active,
+            &plaintext(kind, binding(&["api.test:443"], false)),
+            &["api.test:443"],
+        );
+        bind_credentials(&ctx(), vec![r], &ring, &limits())
+    }
+
+    fn assert_invalid_binding(header: &str) {
+        let result = sealed_header_result(header);
+        assert!(result.usable.is_empty(), "{header}");
+        assert_eq!(result.skipped, vec![(Uuid::from_u128(46), 1, Skip::InvalidBinding)], "{header}");
+        assert!(result.blocked.contains(&pat("api.test:443")), "{header}");
+        let b = run_bindings(result, &[]);
+        assert_eq!(route_name(&b.route("api.test", 443)), "unusable", "{header}");
+    }
+
+    #[test]
+    fn a_sealed_cookie_header_is_an_invalid_binding() {
+        for h in ["cookie", "Cookie"] {
+            assert_invalid_binding(h);
+        }
+    }
+
+    #[test]
+    fn a_sealed_forwarded_header_is_an_invalid_binding() {
+        for h in ["proxy-x", "x-forwarded-for"] {
+            assert_invalid_binding(h);
+        }
+    }
+
+    #[test]
+    fn another_static_header_is_still_usable() {
+        assert_eq!(sealed_header_result("x-api-key").usable.len(), 1);
+    }
+
     #[test]
     fn an_unknown_key_and_a_newer_seal_version_skip_without_a_write() {
         let ring = ring_of(9);

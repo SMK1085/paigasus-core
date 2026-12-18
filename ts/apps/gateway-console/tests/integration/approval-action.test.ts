@@ -195,6 +195,15 @@ describe('decideApprovalAction', () => {
     expect(agents.calls).toEqual([]);
   });
 
+  it('a marked request returns relogin and calls nothing', async () => {
+    setRequestHeaders({ 'paigasus-agent-egress': '1' });
+
+    const state = await decideApprovalAction(null, form(T, 'approve'));
+
+    expect(state).toEqual({ kind: 'failure', failure: 'relogin', correlationId: null });
+    expect(agents.calls).toEqual([]);
+  });
+
   it('a bad decision value is refused before any call', async () => {
     expect(await decideApprovalAction(null, form(T, 'maybe'))).toMatchObject({ kind: 'failure', failure: 'invalid-input' });
     expect(agents.calls).toEqual([]);

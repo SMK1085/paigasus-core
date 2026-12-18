@@ -379,6 +379,62 @@ async fn a_non_root_caller_is_permission_denied() {
     server.abort();
 }
 
+/// SMA-954 §6.9: a `RetireSystemPolicy` that carries the agent marker (an empty value counts) is
+/// `PERMISSION_DENIED` for a `platform_admin` and writes nothing; the unmarked call retires.
+#[tokio::test]
+async fn a_marked_retirement_is_permission_denied() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let seed_db = db.clone();
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("grpc-retire-marked-admin", Some("grpc-retire-marked-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &token).await;
+    seed_orphan_chain(&seed_db, "legacy_auditor").await;
+    let (addr, server) = spawn_server(state).await;
+    let mut client = AuthorizationServiceClient::new(channel(addr).await);
+
+    let mut marked = authed(retire_req("legacy_auditor", false), &token);
+    marked.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(""));
+    let err = client.retire_system_policy(marked).await.unwrap_err();
+    assert_eq!((err.code(), support::reason_of(&err).as_str()), (Code::PermissionDenied, "forbidden"), "{err:?}");
+    assert!(policy_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
+    assert!(role_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
+
+    let resp = client.retire_system_policy(authed(retire_req("legacy_auditor", false), &token)).await.unwrap().into_inner();
+    assert!(matches!(resp.outcome, Some(Outcome::Retired(_))), "{resp:?}");
+
+    server.abort();
+}
+
+/// SMA-954 §6.9, the REST half (no REST-only retirement suite exists, and this file has the
+/// seeders): `POST /v1/authz/system-policies/{id}/retire` with the agent marker is 403 and
+/// writes nothing; the unmarked request retires.
+#[tokio::test]
+async fn a_marked_retirement_is_forbidden() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let seed_db = db.clone();
+    let state = AppState::new(db, &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("rest-retire-marked-admin", Some("rest-retire-marked-admin@example.com"), "paigasus", 3600);
+    support::provision_platform_admin(&state, &token).await;
+    seed_orphan_chain(&seed_db, "legacy_auditor").await;
+    let app = paigasus_iam::adapters::http::router(state);
+    let uri = "/v1/authz/system-policies/legacy_auditor/retire";
+
+    let (status, body) = support::send_marked(&app, "POST", uri, None, Some(token.as_str()), "1").await;
+    assert_eq!((status, body["error"]["code"].as_str()), (axum::http::StatusCode::FORBIDDEN, Some("forbidden")), "{body}");
+    assert!(policy_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
+    assert!(role_row(&seed_db, "legacy_auditor").await.is_some(), "a marked retirement must write nothing");
+
+    let (status, body) = support::send(&app, "POST", uri, None, Some(token.as_str())).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert!(policy_row(&seed_db, "legacy_auditor").await.is_none(), "the unmarked retirement must retire");
+}
+
 /// 6. `AuthorizationService` carries no `is_exempt` allowlist entry, so an unauthenticated
 /// caller gets `Unauthenticated` before ever reaching the handler.
 #[tokio::test]

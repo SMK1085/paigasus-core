@@ -104,6 +104,7 @@ impl Iam for FakeIam {
                 node_prn: ORG_PRN.to_owned(),
                 ..Default::default()
             }],
+            authorized_party: String::new(),
             role_grants: Vec::new(),
         })
     }

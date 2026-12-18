@@ -14,8 +14,11 @@
 //! `adapters::http::authz::is_authorized` and `adapters::grpc::authz::AuthzGrpc::is_authorized`
 //! (SMA-444 Task 18/19) call it exclusively, so the two transports can never diverge.
 
+use crate::application::agent_egress;
 use crate::application::error::TenancyError;
-use paigasus_iam_core::{AccessRequest, Action, Authorizer, AuthzError, Decision, Effect, RequestContext};
+use chrono::Utc;
+use paigasus_iam_core::authz::model::AuthzDecisionEvent;
+use paigasus_iam_core::{AccessRequest, Action, AuditSink, Authorizer, AuthzError, Decision, Effect, RequestContext};
 use paigasus_kernel::Prn;
 use std::sync::Arc;
 
@@ -26,12 +29,22 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Authorize {
     authorizer: Arc<dyn Authorizer>,
+    /// Where `check` records an agent-egress refusal (SMA-954 §6.9). `None` records nothing.
+    egress_audit: Option<Arc<dyn AuditSink>>,
 }
 
 impl Authorize {
     #[must_use]
     pub fn new(authorizer: Arc<dyn Authorizer>) -> Self {
-        Self { authorizer }
+        Self { authorizer, egress_audit: None }
+    }
+
+    /// Records every agent-egress refusal of [`Authorize::check`] in `sink` (SMA-954 §6.9).
+    /// The composition root passes the sink that the Cedar authorizer records its decisions in,
+    /// so the refusal is audited like any other deny.
+    #[must_use]
+    pub fn with_egress_audit(self, sink: Arc<dyn AuditSink>) -> Self {
+        Self { egress_audit: Some(sink), ..self }
     }
 
     /// Builds an `AccessRequest` with an empty `RequestContext` (no Task 17 use case needs
@@ -40,7 +53,26 @@ impl Authorize {
     /// backend failure, not a denial) propagates via `?`/`From<AuthzError>` as
     /// `TenancyError::Internal` — never as `Forbidden`, so callers can't mistake "the policy
     /// engine broke" for "the policy engine said no."
+    ///
+    /// SMA-954 §6.9: this is the one site that refuses a request with the agent marker. When
+    /// [`agent_egress::is_marked`] is `true` and `action` is in
+    /// `Action::REFUSED_FOR_AGENT_EGRESS`, `check` records a deny with the reason
+    /// `agent_egress` and returns `TenancyError::Forbidden` before the authorizer is asked.
     pub async fn check(&self, actor: &Prn, action: Action, resource: &Prn) -> Result<(), TenancyError> {
+        if agent_egress::is_marked() && action.refused_for_agent_egress() {
+            if let Some(sink) = &self.egress_audit {
+                let event = AuthzDecisionEvent {
+                    principal_prn: actor.canonical(),
+                    action: action.as_wire().to_owned(),
+                    resource_prn: resource.canonical(),
+                    effect: Effect::Deny,
+                    determining_policies: vec!["agent_egress".to_owned()],
+                    at: Utc::now(),
+                };
+                sink.record(&event).await;
+            }
+            return Err(TenancyError::Forbidden);
+        }
         let req = AccessRequest {
             principal: actor.clone(),
             action,
@@ -57,12 +89,16 @@ impl Authorize {
     /// Passthrough for callers that need the raw `Decision`, not collapsed into a
     /// `Result<(), _>`. `decide_gated` is what the `IsAuthorized` query handlers actually
     /// call; this stays public for `decide_gated`'s own self-query path and for tests.
+    ///
+    /// Does not read the agent-egress flag; a policy write must authorize through `check`.
     pub async fn decide(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
         self.authorizer.is_authorized(req).await
     }
 
     /// Like [`Authorize::decide`], but the adapter writes no audit event (SMA-802). The
     /// `AuthorizeAudited` handler records the decision itself.
+    ///
+    /// Does not read the agent-egress flag; a policy write must authorize through `check`.
     pub async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
         self.authorizer.decide_unaudited(req).await
     }
@@ -70,6 +106,8 @@ impl Authorize {
     /// Like [`Authorize::decide_unaudited`], and the decision cache is neither read nor written.
     /// For a filter that only shapes an answer (the MCP server list of the compiled-policy
     /// fetch), so that it cannot hide the audit event of a later enforced call.
+    ///
+    /// Does not read the agent-egress flag; a policy write must authorize through `check`.
     pub async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
         self.authorizer.decide_uncached_unaudited(req).await
     }
@@ -85,6 +123,8 @@ impl Authorize {
     /// `adapters::http::authz::is_authorized` and `adapters::grpc::authz::AuthzGrpc::
     /// is_authorized` both call ONLY this (never `decide` directly) to decide a wire
     /// `IsAuthorized` request.
+    ///
+    /// Does not read the agent-egress flag; a policy write must authorize through `check`.
     pub async fn decide_gated(&self, actor: &Prn, req: &AccessRequest) -> Result<Decision, TenancyError> {
         if req.principal.canonical() != actor.canonical() {
             self.check(actor, Action::ListRoleGrants, &req.resource).await?;
@@ -96,12 +136,74 @@ impl Authorize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::agent_egress;
     use crate::application::fakes::FakeAuthorizer;
     use paigasus_iam_core::authz::model::root_prn;
     use uuid::Uuid;
 
     fn principal(n: u128) -> Prn {
         Prn::build("iam", "", None, "principal", Uuid::from_u128(n)).unwrap()
+    }
+
+    /// Records every audit event, for the agent-egress refusal tests.
+    #[derive(Default)]
+    struct RecordingSink(std::sync::Mutex<Vec<AuthzDecisionEvent>>);
+
+    #[async_trait::async_trait]
+    impl AuditSink for RecordingSink {
+        async fn record(&self, ev: &AuthzDecisionEvent) {
+            self.0.lock().unwrap().push(ev.clone());
+        }
+    }
+
+    /// An authorizer that allows every action at the root, a recording sink, and the check.
+    fn allow_all_with_sink() -> (Authorize, Arc<RecordingSink>) {
+        let fake = FakeAuthorizer::default();
+        for a in Action::ALL {
+            fake.allow(*a, &root_prn());
+        }
+        let sink = Arc::new(RecordingSink::default());
+        let authorize = Authorize::new(Arc::new(fake)).with_egress_audit(sink.clone() as Arc<dyn AuditSink>);
+        (authorize, sink)
+    }
+
+    /// SMA-954 §6.9: a marked request is refused for every listed action before the authorizer
+    /// is asked, and each refusal is audited as a deny with the reason `agent_egress`.
+    #[tokio::test]
+    async fn a_marked_check_refuses_every_listed_action_and_audits_it() {
+        let (authorize, sink) = allow_all_with_sink();
+        let actor = principal(1);
+        let resource = root_prn();
+        agent_egress::scope(true, async {
+            for a in Action::REFUSED_FOR_AGENT_EGRESS {
+                assert_eq!(authorize.check(&actor, *a, &resource).await.unwrap_err(), TenancyError::Forbidden, "{a:?}");
+            }
+            assert!(authorize.check(&actor, Action::ReadToolPolicies, &resource).await.is_ok());
+        })
+        .await;
+        let events = sink.0.lock().unwrap().clone();
+        assert_eq!(events.len(), Action::REFUSED_FOR_AGENT_EGRESS.len());
+        for (ev, a) in events.iter().zip(Action::REFUSED_FOR_AGENT_EGRESS) {
+            assert_eq!(ev.action, a.as_wire());
+            assert_eq!(ev.principal_prn, actor.canonical());
+            assert_eq!(ev.resource_prn, resource.canonical());
+            assert_eq!(ev.effect, Effect::Deny);
+            assert_eq!(ev.determining_policies, vec!["agent_egress".to_owned()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unmarked_check_is_unchanged() {
+        let (authorize, sink) = allow_all_with_sink();
+        let actor = principal(1);
+        let resource = root_prn();
+        agent_egress::scope(false, async {
+            for a in Action::REFUSED_FOR_AGENT_EGRESS {
+                assert!(authorize.check(&actor, *a, &resource).await.is_ok(), "{a:?}");
+            }
+        })
+        .await;
+        assert!(sink.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

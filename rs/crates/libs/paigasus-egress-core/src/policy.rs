@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 use crate::credential::{CredentialKind, CredentialSecret, HeaderFormat};
 use crate::host::{HostError, check_dns_name};
+use crate::marker::AGENT_EGRESS_HEADER;
+use crate::validate::check_credential_header;
 
 /// Why the target of a `CONNECT` is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -205,6 +207,7 @@ impl Injection {
         let raw: &[u8] = &secret.value;
         let (name, value) = match kind {
             CredentialKind::StaticHeader { header, format } => {
+                check_credential_header(header).map_err(|_| InjectionError::InvalidName)?;
                 let name = HeaderName::from_bytes(header.as_bytes()).map_err(|_| InjectionError::InvalidName)?;
                 let value = match format {
                     HeaderFormat::Bearer => bearer_bytes(raw),
@@ -319,6 +322,9 @@ impl HeaderPolicy {
             parts.headers.insert(injection.name.clone(), injection.value.clone());
             parts.headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
         }
+        // Last step, and no setting: the agent cannot set, change or remove the marker.
+        parts.headers.remove(AGENT_EGRESS_HEADER);
+        parts.headers.insert(AGENT_EGRESS_HEADER, HeaderValue::from_static("1"));
         Ok(())
     }
 }
@@ -506,7 +512,7 @@ mod tests {
         policy.prepare(&mut p, &api(), Some(&bearer_inj())).unwrap();
         let mut left = names(&p);
         left.sort();
-        assert_eq!(left, ["accept-encoding", "authorization", "x-keep"]);
+        assert_eq!(left, ["accept-encoding", "authorization", "paigasus-agent-egress", "x-keep"]);
         let all: Vec<_> = p.headers.get_all("authorization").iter().collect();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0], "Bearer tok-123");
@@ -577,6 +583,56 @@ mod tests {
         let mut q = parts(Request::builder().uri("https://api.test/a/b?c=d"));
         HeaderPolicy::default().prepare(&mut q, &api(), None).unwrap();
         assert_eq!(q.uri.to_string(), "https://api.test:443/a/b?c=d");
+    }
+
+    fn marker_values(p: &http::request::Parts) -> Vec<String> {
+        p.headers.get_all(AGENT_EGRESS_HEADER).iter().map(|v| v.to_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn for_static_refuses_the_shared_rule() {
+        for n in ["cookie", "Cookie", "proxy-x", "x-forwarded-for"] {
+            assert!(matches!(Injection::for_static(&raw_kind(n), &secret("s3cret-value")), Err(InjectionError::InvalidName)), "{n}");
+        }
+    }
+
+    #[test]
+    fn prepare_marks_every_request() {
+        let policy = HeaderPolicy::default();
+        let mut a = agent_request();
+        policy.prepare(&mut a, &api(), Some(&bearer_inj())).unwrap();
+        let mut b = agent_request();
+        policy.prepare(&mut b, &api(), None).unwrap();
+        let mut ws = parts(
+            Request::builder()
+                .uri("/ws")
+                .header("connection", "Upgrade")
+                .header("upgrade", "WebSocket")
+                .header("sec-websocket-key", "abc")
+                .header("host", "api.test"),
+        );
+        policy.prepare(&mut ws, &api(), Some(&bearer_inj())).unwrap();
+        let mut h2 = parts(Request::builder().uri("/").version(Version::HTTP_2));
+        policy.prepare(&mut h2, &api(), None).unwrap();
+        for p in [&a, &b, &ws, &h2] {
+            assert_eq!(marker_values(p), ["1"]);
+        }
+    }
+
+    #[test]
+    fn the_agent_cannot_set_or_remove_the_marker() {
+        let policy = HeaderPolicy::default();
+        let cases = [
+            parts(Request::builder().uri("/").header("paigasus-agent-egress", "0")),
+            parts(Request::builder().uri("/").header("paigasus-agent-egress", "")),
+            parts(Request::builder().uri("/").header("paigasus-agent-egress", "0").header("paigasus-agent-egress", "2")),
+            parts(Request::builder().uri("/").header("Paigasus-Agent-Egress", "0")),
+            parts(Request::builder().uri("/").header("Connection", "paigasus-agent-egress").header("paigasus-agent-egress", "0")),
+        ];
+        for mut p in cases {
+            policy.prepare(&mut p, &api(), None).unwrap();
+            assert_eq!(marker_values(&p), ["1"]);
+        }
     }
 
     #[test]

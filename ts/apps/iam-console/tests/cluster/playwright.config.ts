@@ -48,7 +48,7 @@ export default defineConfig({
   projects: [
     { name: 'phase-a', testDir: './phase-a', use: { ...devices['Desktop Chrome'] } },
     { name: 'phase-b', testDir: './phase-b', use: { ...devices['Desktop Chrome'] } },
-    // SMA-514: exactly two tests (AC 3); `run.sh specs journeys` fails on any other count. The name
+    // SMA-514: exactly three tests (AC 3, SMA-954); `run.sh specs journeys` fails on any other count. The name
     // avoids a clash with the app's tests/e2e tier and with phase-a/cross-zone.spec.ts.
     { name: 'journeys', testDir: './journeys', use: { ...devices['Desktop Chrome'] } },
   ],

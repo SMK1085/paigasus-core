@@ -27,6 +27,7 @@ use crate::adapters::nats::channels::filters_overlap;
 use crate::adapters::nats::{DURABLE_NAME, STREAM_NAME};
 use crate::adapters::persistence::delivery_queue::QueueSettings;
 use crate::adapters::persistence::scheduler::SchedulerSettings;
+use crate::application::approver_clients::{ApproverClients, ApproverClientsError};
 use crate::application::inbox_sampler::SamplerSettings;
 use crate::application::lease_keeper::{KeeperTiming, KeeperTimingError};
 use crate::application::outbox_loop::{OutboxLoopSettings, RECORD_TIMEOUT};
@@ -376,6 +377,18 @@ pub struct ApprovalsConfig {
     /// A development flag: allow an `http` link. Default `false`.
     #[serde(default)]
     pub allow_plaintext_link: bool,
+    /// The OAuth clients whose access tokens can read and decide an approval (SMA-954). Required:
+    /// 1 to 16 entries. The issuer must equal the issuer that IAM reports, byte for byte.
+    #[serde(default)]
+    pub approver_clients: Vec<ApproverClientConfig>,
+}
+
+/// One approver client: an issuer and a client id (spec 6.3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproverClientConfig {
+    pub issuer: String,
+    pub client_id: String,
 }
 
 fn default_approvals_ttl_secs() -> u32 {
@@ -401,8 +414,17 @@ impl ApprovalsConfig {
         }
     }
 
+    /// The validated approver clients.
+    ///
+    /// # Errors
+    /// An [`ApproverClientsError`] when the list breaks a rule of spec 6.3.
+    pub fn approver_clients(&self) -> Result<ApproverClients, ApproverClientsError> {
+        ApproverClients::new(self.approver_clients.iter().map(|c| (c.issuer.clone(), c.client_id.clone())).collect())
+    }
+
     /// The checks of the section alone. The key files are read last.
     fn validate(&self) -> Result<(), ConfigError> {
+        self.approver_clients().map_err(ConfigError::ApproverClients)?;
         for (key, value, min, max) in [
             ("approvals.ttl_secs", u64::from(self.ttl_secs), 300, 2_592_000),
             ("approvals.display_args_max_bytes", self.display_args_max_bytes as u64, 256, 16_384),
@@ -1316,6 +1338,8 @@ fn policy_name(policy: &MidRunPolicy) -> &'static str {
 /// A configuration value that is not valid.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("approvals.approver_clients: {0}")]
+    ApproverClients(ApproverClientsError),
     #[error("metrics.addr must use a different port than http_addr")]
     MetricsPortClash,
     #[error("migration.lock_wait_secs must be between 1 and 3600 (got {0})")]
@@ -4562,6 +4586,10 @@ mod tests {
             display_args_max_bytes: 4096,
             max_open_per_inbox: 20,
             allow_plaintext_link: false,
+            approver_clients: vec![ApproverClientConfig {
+                issuer: "https://idp.test/realms/paigasus".to_owned(),
+                client_id: "paigasus-console".to_owned(),
+            }],
         });
         cfg
     }
@@ -4601,6 +4629,64 @@ mod tests {
                 "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\nprevious_token_keyfile = \"/o\"\n",
             )?;
             assert!(Config::figment().extract::<Config>().is_err());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn approvals_needs_approver_clients() {
+        with_approvals(|_, cfg| {
+            let c = set(&cfg, |a| a.approver_clients = vec![]);
+            let err = c.validate().unwrap_err();
+            assert_eq!(err, ConfigError::ApproverClients(ApproverClientsError::Empty));
+            assert!(err.to_string().starts_with("approvals.approver_clients"), "{err}");
+        });
+        // The key absent from the file: the default is the empty list.
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\n")?;
+            let a = raw_url().approvals.expect("approvals");
+            assert_eq!(a.approver_clients(), Err(ApproverClientsError::Empty));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_bad_approver_clients() {
+        with_approvals(|_, cfg| {
+            let entry = |issuer: &str, client_id: &str| ApproverClientConfig {
+                issuer: issuer.to_owned(),
+                client_id: client_id.to_owned(),
+            };
+            let ok = entry("https://idp.test/realms/paigasus", "paigasus-console");
+            for list in [
+                vec![ok.clone(), ok.clone()],
+                vec![entry("http://idp.test/r", "c")],
+                vec![entry("HTTPS://idp.test/r", "c")],
+                vec![entry("https://idp.test/r\n", "c")],
+                vec![entry(" https://idp.test/r", "c")],
+                vec![entry("https://idp.test/r\t", "c")],
+                vec![entry("https://idp.test/a b", "c")],
+                vec![entry("https://idp.test/r", " c")],
+                (0..17).map(|i| entry("https://idp.test/r", &format!("c{i}"))).collect(),
+            ] {
+                let err = set(&cfg, |a| a.approver_clients = list).validate().unwrap_err();
+                assert!(matches!(err, ConfigError::ApproverClients(_)), "{err:?}");
+                assert!(err.to_string().starts_with("approvals.approver_clients"), "{err}");
+            }
+        });
+    }
+
+    #[test]
+    fn approvals_refuses_an_unknown_approver_client_member() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file(
+                "agent-host.toml",
+                "[approvals]\ntoken_key_file = \"/k\"\nlink_base_url = \"https://c.test/a\"\napprover_clients = [{ issuer = \"https://i.test/r\", client_id = \"c\", audience = \"x\" }]\n",
+            )?;
+            let err = Config::figment().extract::<Config>().unwrap_err();
+            assert!(err.to_string().contains("approver_clients"), "{err}");
             Ok(())
         });
     }

@@ -4774,7 +4774,6 @@ pub mod user_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
         pub async fn change_user_email(
             &mut self,
             request: impl tonic::IntoRequest<super::ChangeUserEmailRequest>,
@@ -4925,7 +4924,6 @@ pub mod user_service_server {
             tonic::Response<super::UnlinkExternalIdentityResponse>,
             tonic::Status,
         >;
-        ///
         async fn change_user_email(
             &self,
             request: tonic::Request<super::ChangeUserEmailRequest>,

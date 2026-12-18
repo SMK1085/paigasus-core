@@ -10,6 +10,20 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ## [Unreleased]
 
+### Added
+
+- `IntrospectResponse.authorized_party` (REST: `authorized_party`, absent when empty) (SMA-954).
+  It holds the OAuth client of a proved access token: `azp`, then `client_id`. A token with `act`
+  gives an empty value.
+
+### Changed
+
+- A request with the header `paigasus-agent-egress` is refused (403 / `PERMISSION_DENIED`) for
+  `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies`,
+  `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog` and
+  `ManageCredentials`. The deny audit
+  names `agent_egress` (SMA-954).
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

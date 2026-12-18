@@ -295,6 +295,8 @@ async fn keycloak_end_to_end_config_only_oidc() {
     assert_eq!(first["issuer"], issuer, "introspect issuer must equal the configured Keycloak issuer");
     let subject = first["subject"].as_str().expect("subject").to_string();
     assert!(!subject.is_empty(), "keycloak sub must be present on the token: {first}");
+    // SMA-954: the pinned Keycloak sends `azp` and `typ`, so IAM names the client of the token.
+    assert_eq!(first["authorized_party"], "paigasus-cli", "the password-grant token names its client: {first}");
 
     // The email-derived user was actually persisted: exactly one `user` row for alice's email,
     // whose principal_id is the very principal introspect resolved.
@@ -314,6 +316,11 @@ async fn keycloak_end_to_end_config_only_oidc() {
     assert_eq!(second["principal_prn"], principal_prn, "principal_prn must be stable across introspect calls");
     assert_eq!(second["issuer"], issuer);
     assert_eq!(second["subject"], subject);
+
+    // SMA-954: the refresh-grant access token names the same client.
+    let (status, refreshed) = send(&app, "POST", "/v1/authn/introspect", Some(json!({ "token": refreshed_access })), None).await;
+    assert_eq!(status, StatusCode::OK, "{refreshed}");
+    assert_eq!(refreshed["authorized_party"], "paigasus-cli", "the refresh-grant token names its client: {refreshed}");
 
     // SMA-700 AC 1 with a real Keycloak token: alice is provisioned now (above). The same bound
     // token and a NEW proof for the gateway URL pass Introspect with a DPoP context. The Bearer

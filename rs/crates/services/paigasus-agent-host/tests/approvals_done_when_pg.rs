@@ -225,7 +225,12 @@ async fn rig() -> Option<Rig> {
     insert_inbox(&db, ORG, inbox, agent, OWNER).await;
     insert_channel(&db, ORG, OWNER, "webhook", true).await;
     let (_fake, iam, task) = fake_iam().await;
-    let desk = Arc::new(ApprovalDesk::new(Arc::new(PgApprovalStore::new(db.clone())), Arc::new(TokenKeys::from_bytes(KEY, None)), iam));
+    let desk = Arc::new(ApprovalDesk::new(
+        Arc::new(PgApprovalStore::new(db.clone())),
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        iam,
+        support::approvals::approver_clients(),
+    ));
     let app = app_router(
         AppState {
             db: db.clone(),

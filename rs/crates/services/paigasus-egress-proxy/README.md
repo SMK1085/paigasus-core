@@ -117,6 +117,14 @@ ALPN `h2` and `http/1.1`. For each request in the tunnel the sidecar does these 
   other headers of the agent. It builds the upstream URI from the `CONNECT` target only.
 - It injects the credential. The injected value overwrites a header of the agent. It does not
   merge the two values.
+- It removes every agent copy of `paigasus-agent-egress` and sets `paigasus-agent-egress: 1` on
+  every request that it forwards. No setting turns this off. A WebSocket handshake gets the
+  header. The bytes after `101` do not. A service that must refuse an agent-driven request reads
+  this header.
+- A `StaticHeader` credential with a `cookie` header is refused when it is written. A credential
+  that was sealed earlier is `invalid_binding` at run time. The sidecar does not inject it, and the
+  agent gets 403 for that host (`credential_unusable`). The row stays `active`. The operator signal is the
+  `invalid_binding` skip label.
 - It sets `Accept-Encoding: identity` and masks the injected value in the response.
 
 An upstream error gives 502 (`upstream_error`). An address that the address rule refuses gives
@@ -191,7 +199,7 @@ host.
 
 ## Residual risks
 
-These risks are accepted. The spec names more risks. The main ones are R1, R3, R4, R5 and R8.
+These risks are accepted. The spec names more risks. The main ones are R1, R3, R4, R5, R8 and R10.
 
 - **R1, use without reading.** An attacker in the worker can write a `run` row and a lease for any
   inbox and register that run. The attacker can then use the credentials of that inbox towards
@@ -216,6 +224,11 @@ These risks are accepted. The spec names more risks. The main ones are R1, R3, R
 - **R8, egress domains are an exfiltration path.** An agent can send run data to any host in its
   egress domains that accepts writes. Interception stops domain fronting but not a write to an
   allowed host. Keep `allow_domains` short.
+- **R10, every outside host sees the marker.** `paigasus-agent-egress: 1` goes to every host that
+  the sidecar forwards to, with or without an injection. It holds no run id, agent id or org. The
+  marker does not cover the sidecar's own `token_url` calls, a relay that the agent drives, or the
+  bytes after a WebSocket `101`. An operator can also refuse the header at the IdP ingress for the
+  login, impersonation and admin endpoints.
 
 Other limits of this version:
 
@@ -268,7 +281,7 @@ another name, or set `enableServiceLinks: false` in the pod spec.
 | `allowed_ports` | `[443]` | The upstream ports that a request may reach. Not empty, 1 to 65535, no repeat. |
 | `allow_private_cidrs` | `[]` | The private ranges that a credential may reach. A sealed range must be inside one of these. |
 | `deny_cidrs` | `[]` | The ranges that no request may reach, whatever a credential says. |
-| `strip_headers` | `[]` | More header names that the sidecar removes from a request that carries an injected credential. The fixed list stays. A request to an egress domain keeps the agent headers, except the hop-by-hop headers. |
+| `strip_headers` | `[]` | More header names that the sidecar removes from a request that carries an injected credential. The fixed list stays. A request to an egress domain keeps the agent headers, except the hop-by-hop headers. The name `paigasus-agent-egress` is refused: the sidecar always sets it. |
 | `max_runs` | `256` | The runs that the sidecar serves at one time (1 to 4096). |
 | `max_connections_per_run` | `64` | The open `CONNECT` tunnels of one run (1 to 1024). |
 

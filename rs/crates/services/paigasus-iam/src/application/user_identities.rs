@@ -302,6 +302,7 @@ mod tests {
             issuer: iss(issuer),
             subject: subject.to_string(),
             expires_at: at(1_800_000_000),
+            authorized_party: None,
         }
     }
 

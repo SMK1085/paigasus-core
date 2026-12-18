@@ -132,6 +132,7 @@ impl Iam for FakeIam {
                 subject: "console-user".to_owned(),
                 expires_at: None,
                 memberships: Vec::new(),
+                authorized_party: String::new(),
                 role_grants: Vec::new(),
             }),
             // SMA-504: `require_authenticated` now narrows to `ErrorInfo`'s

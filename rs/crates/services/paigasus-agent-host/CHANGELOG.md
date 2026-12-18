@@ -12,6 +12,10 @@ manifest sets `publish = false`.
 
 ### Added
 
+- Deferred tool call approvals (SMA-795): the `[approvals]` section, the gRPC `ApprovalService`,
+  the reply routes and the approval metrics.
+- `approvals.approver_clients` (required), step 2a of the reply, and the counter
+  `agent_host_approval_refusals_total` (SMA-954). See "The approver clients" in the README.
 - The credential vault (SMA-919). The gRPC service `CredentialService` makes, reads, lists,
   updates, re-seals and deletes credentials. It needs `[iam]` and the new `[egress]` section. The
   migration `m0012_create_credential` adds the tables `credential` and `credential_token` and the
@@ -23,6 +27,12 @@ manifest sets `publish = false`.
   to a sealed blob. It maps another `ok` answer to `Unavailable`. It maps the new codes `capacity`,
   `refused` and `store_unavailable` to a refusal with the code text, like the existing codes.
 - The IAM actions `ManageCredentials` and `ReadCredentials`. The starter policy revision is 13.
+
+### Changed
+
+- A request with the header `paigasus-agent-egress` cannot create or update an agent, or write a
+  credential (SMA-954). REST gives 403 and gRPC gives `PERMISSION_DENIED`.
+- A reply from a token of another client is 403 `approval-forbidden`. IAM must be upgraded first.
 
 ## [0.5.0] - 2026-12-11
 

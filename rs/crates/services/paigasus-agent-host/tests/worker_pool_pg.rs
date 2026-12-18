@@ -362,7 +362,11 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
     let caller = Caller {
         principal: PrincipalId::from_uuid(principal),
         credential: CallerCredential::Bearer(support::stub_iam::TOKEN.to_owned()),
-        kind: CallerKind::Oidc { member_orgs: vec![org] },
+        kind: CallerKind::Oidc {
+            member_orgs: vec![org],
+            issuer: String::new(),
+            authorized_party: None,
+        },
     };
     let fields = AgentWrite {
         name: "late".to_owned(),

@@ -5,8 +5,9 @@
 // request context to read cookies from or to redirect within.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { cookiesMock, redirectMock } = vi.hoisted(() => ({
+const { cookiesMock, headersMock, redirectMock } = vi.hoisted(() => ({
   cookiesMock: vi.fn(),
+  headersMock: vi.fn(),
   // Mirrors Next's own redirect(): it never returns, it throws a sentinel the framework's
   // rendering pipeline catches. Asserting on the thrown message is how these tests observe both
   // WHETHER redirect() was called and with WHAT url, from a single `rejects.toThrow` assertion.
@@ -15,7 +16,7 @@ const { cookiesMock, redirectMock } = vi.hoisted(() => ({
   }),
 }));
 
-vi.mock('next/headers', () => ({ cookies: cookiesMock }));
+vi.mock('next/headers', () => ({ cookies: cookiesMock, headers: headersMock }));
 vi.mock('next/navigation', () => ({ redirect: redirectMock }));
 
 import { getSession, requireSession } from '../../src/next/get-session.js';
@@ -127,10 +128,23 @@ function liveRecord(): SessionRecord {
 
 beforeEach(() => {
   cookiesMock.mockReset();
+  headersMock.mockReset();
+  headersMock.mockResolvedValue(new Headers());
   redirectMock.mockClear();
 });
 
 describe('getSession', () => {
+  it.each(['1', ''])('returns null for a marked request (value %j) with a valid session cookie, and reads no session', async (value) => {
+    const store = new MemorySessionStore();
+    await store.set('sid-live', liveRecord(), 60_000, null);
+    const getSpy = vi.spyOn(store, 'get');
+    cookiesMock.mockResolvedValue(cookieJar('sid-live'));
+    headersMock.mockResolvedValue(new Headers({ 'paigasus-agent-egress': value }));
+
+    await expect(getSession(baseRuntime(store))).resolves.toBeNull();
+    expect(getSpy).not.toHaveBeenCalled();
+  });
+
   it('returns null when no cookie is present, and never redirects', async () => {
     cookiesMock.mockResolvedValue(cookieJar());
     const runtime = baseRuntime(new MemorySessionStore());
