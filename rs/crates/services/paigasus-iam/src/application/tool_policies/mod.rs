@@ -31,6 +31,7 @@ pub mod agent_sets;
 pub mod catalog;
 mod events;
 mod fetch;
+pub mod grants;
 mod held;
 pub mod mcp_servers;
 mod recompile;
@@ -181,15 +182,15 @@ impl<I, C> Clone for ToolPolicyService<I, C> {
 /// Who writes (plan H15): the principal of the call, or nobody for the boot run of the
 /// re-compile job. Audit entries and events carry `actor_prn`; a new row carries `created_by`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Author {
-    actor_prn: Option<String>,
-    created_by: String,
+pub(crate) struct Author {
+    pub(crate) actor_prn: Option<String>,
+    pub(crate) created_by: String,
 }
 
 impl Author {
     /// `None` is the boot run of the re-compile job: no actor, and `created_by` is
     /// [`RECOMPILE_JOB_ACTOR`].
-    fn of(actor: Option<&Prn>) -> Self {
+    pub(crate) fn of(actor: Option<&Prn>) -> Self {
         match actor {
             Some(actor) => Self {
                 actor_prn: Some(actor.canonical()),

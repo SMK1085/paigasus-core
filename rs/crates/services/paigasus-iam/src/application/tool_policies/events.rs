@@ -8,6 +8,7 @@
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::AgentPolicyVersion;
 use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::tool_grant::GrantOrigin;
 use paigasus_iam_core::tool_policy::{ToolPolicySettings, ToolPolicyVersion};
 use paigasus_iam_core::{DomainEvent, EventType, IdGenerator};
 use paigasus_kernel::Prn;
@@ -27,6 +28,23 @@ pub(crate) fn set_published(ids: &impl IdGenerator, corr: Uuid, author: &Author,
         actor_prn: author.actor_prn.clone(),
         occurred_at: now,
         payload: json!({"org_id": org.to_string(), "version": v.version, "origin": origin_str(v.origin)}),
+        correlation_id: Some(corr),
+    }
+}
+
+/// `iam.policy.tool_set.published` for a new tool grant version. `served` is the served version
+/// `(tenant << 32) | grants`, the number a gateway sees.
+#[expect(clippy::too_many_arguments, reason = "the event fields; every other builder here takes the same shape")]
+#[cfg_attr(not(test), expect(dead_code, reason = "SMA-917: wired by the CreateProject hook in Task 14"))]
+pub(crate) fn grants_published(ids: &impl IdGenerator, corr: Uuid, author: &Author, org_prn: &Prn, org: Uuid, served: u64, origin: GrantOrigin, now: DateTime<Utc>) -> DomainEvent {
+    DomainEvent {
+        id: ids.new_event_id(),
+        event_type: EventType::ToolPolicySetPublished,
+        schema_version: 1,
+        aggregate_prn: org_prn.canonical(),
+        actor_prn: author.actor_prn.clone(),
+        occurred_at: now,
+        payload: json!({"org_id": org.to_string(), "version": served, "origin": origin.as_str()}),
         correlation_id: Some(corr),
     }
 }
