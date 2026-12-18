@@ -112,7 +112,7 @@ fn answer(result: Result<ApprovalView, ReplyError>) -> Response {
 }
 
 async fn get_approval(State(desk): State<Arc<ApprovalDesk>>, headers: HeaderMap, uri: Uri) -> Response {
-    answer(desk.get(bearer_of(&headers).as_deref(), token_of(&uri)).await)
+    answer(desk.get(bearer_of(&headers).as_deref(), token_of(&uri), paigasus_egress_core::is_marked(&headers)).await)
 }
 
 /// The body is read here, but it is judged only at step 5, after the checks of the caller and
@@ -123,7 +123,7 @@ async fn post_decision(State(desk): State<Arc<ApprovalDesk>>, headers: HeaderMap
         .ok()
         .and_then(|bytes| serde_json::from_slice::<DecideBody>(&bytes).ok())
         .map(|b| b.decision);
-    answer(desk.decide(bearer_of(&headers).as_deref(), token_of(&uri), decision).await)
+    answer(desk.decide(bearer_of(&headers).as_deref(), token_of(&uri), decision, paigasus_egress_core::is_marked(&headers)).await)
 }
 
 #[cfg(test)]

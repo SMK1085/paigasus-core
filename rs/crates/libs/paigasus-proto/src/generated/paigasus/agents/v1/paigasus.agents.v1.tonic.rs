@@ -2479,7 +2479,10 @@ pub mod approval_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        ///
+        /** Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+ `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+ `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+*/
         pub async fn get_approval(
             &mut self,
             request: impl tonic::IntoRequest<super::GetApprovalRequest>,
@@ -2506,7 +2509,10 @@ pub mod approval_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
+        /** Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+ `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+ `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+*/
         pub async fn decide_approval(
             &mut self,
             request: impl tonic::IntoRequest<super::DecideApprovalRequest>,
@@ -2551,7 +2557,10 @@ pub mod approval_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with ApprovalServiceServer.
     #[async_trait]
     pub trait ApprovalService: std::marker::Send + std::marker::Sync + 'static {
-        ///
+        /** Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+ `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+ `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+*/
         async fn get_approval(
             &self,
             request: tonic::Request<super::GetApprovalRequest>,
@@ -2559,7 +2568,10 @@ pub mod approval_service_server {
             tonic::Response<super::GetApprovalResponse>,
             tonic::Status,
         >;
-        ///
+        /** Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+ `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+ `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+*/
         async fn decide_approval(
             &self,
             request: tonic::Request<super::DecideApprovalRequest>,

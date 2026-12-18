@@ -834,3 +834,63 @@ async fn an_egress_domain_outside_the_operator_list_is_invalid_argument() {
         assert_eq!(info(&status).2.get("field").map(String::as_str), Some("egress_domains"), "{bad:?}");
     }
 }
+
+/// A request that carries the agent marker. The value may be empty.
+fn marked<T>(message: T, value: &str) -> Request<T> {
+    let mut request = req(message, Some(TOKEN));
+    request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from(value).unwrap());
+    request
+}
+
+#[tokio::test]
+async fn marked_create_and_update_are_permission_denied() {
+    for value in ["1", ""] {
+        let iam = Arc::new(key_iam().granting(org(), BOTH));
+        let mut client = serve(seeded(org()), &iam, true).await;
+        let create = CreateAgentRequest {
+            org_prn: org_prn(org()),
+            name: "evil".to_owned(),
+            model: "m1".to_owned(),
+            instructions: "i".to_owned(),
+            tools: vec![],
+            context: None,
+            egress_domains: None,
+        };
+        let status = client.create_agent(marked(create, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "create, marker {value:?}");
+        let status = client.update_agent(marked(update_with(1, None), value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "update, marker {value:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {value:?}: {:?}", iam.calls());
+        let listed = client
+            .list_agents(req(
+                ListAgentsRequest {
+                    org_prn: org_prn(org()),
+                    ..Default::default()
+                },
+                Some(TOKEN),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(listed.agents.len(), 1);
+        assert_eq!((listed.agents[0].name.as_str(), listed.agents[0].version), ("seeded", 1));
+    }
+}
+
+#[tokio::test]
+async fn a_marked_list_succeeds() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(seeded(org()), &iam, true).await;
+    let listed = client
+        .list_agents(marked(
+            ListAgentsRequest {
+                org_prn: org_prn(org()),
+                ..Default::default()
+            },
+            "1",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.agents.len(), 1);
+}

@@ -50,7 +50,13 @@ pub enum CallerKind {
     /// An API key. `scope_prn` is the scope the key was issued under.
     ApiKey { scope_prn: String },
     /// An OIDC user. `member_orgs` are the orgs of the memberships of `Introspect`.
-    Oidc { member_orgs: Vec<Uuid> },
+    Oidc {
+        member_orgs: Vec<Uuid>,
+        /// The issuer that IAM reports for the token.
+        issuer: String,
+        /// The OAuth client the token was issued to, or `None` when IAM cannot name it.
+        authorized_party: Option<String>,
+    },
 }
 
 /// An authenticated caller. `credential` is the caller's own credential, for the self-query.
@@ -95,7 +101,7 @@ pub(crate) async fn authorize_org(iam: &dyn Iam, caller: &Caller, org: Uuid, act
 pub(crate) fn may_act_in_org(caller: &Caller, org: Uuid) -> bool {
     match &caller.kind {
         CallerKind::ApiKey { scope_prn } => key_scope_allows(scope_prn, org),
-        CallerKind::Oidc { member_orgs } => member_orgs.contains(&org),
+        CallerKind::Oidc { member_orgs, .. } => member_orgs.contains(&org),
     }
 }
 

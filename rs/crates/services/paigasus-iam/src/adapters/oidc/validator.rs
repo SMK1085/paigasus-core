@@ -317,6 +317,21 @@ struct WireClaims {
     typ: Option<serde_json::Value>,
     events: Option<serde_json::Value>,
     cnf: Option<serde_json::Value>,
+    // SMA-954: untyped like `typ`, so a wrong-typed value never makes a token `Malformed`.
+    // A JSON `null` member is PRESENT here (`Some(Value::Null)`), unlike `typ` and `cnf`: a null
+    // `azp` is invalid with no fallback, and a null `act` is still a delegation (spec 6.2).
+    #[serde(default, deserialize_with = "keep_member")]
+    azp: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "keep_member")]
+    client_id: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "keep_member")]
+    act: Option<serde_json::Value>,
+}
+
+/// Reads a member that is present as `Some`, a JSON `null` included. An absent member stays `None`
+/// through `#[serde(default)]`.
+fn keep_member<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// The verified payload for an issuer with configured marker claims (SMA-703 D3): every top-level
@@ -445,6 +460,44 @@ fn sender_constraint_marker(claims: &WireClaims) -> Option<&'static str> {
     SENDER_CONSTRAINED_TYPES.iter().any(|marker| typ.eq_ignore_ascii_case(marker)).then_some("typ DPoP")
 }
 
+/// The longest authorized party IAM accepts, in bytes (SMA-954).
+const MAX_AUTHORIZED_PARTY_BYTES: usize = 256;
+
+/// A client id is valid when it is a string of 1 to `MAX_AUTHORIZED_PARTY_BYTES` bytes with no
+/// control character.
+fn valid_client(value: &serde_json::Value) -> Option<&str> {
+    let text = value.as_str()?;
+    (!text.is_empty() && text.len() <= MAX_AUTHORIZED_PARTY_BYTES && !text.chars().any(char::is_control)).then_some(text)
+}
+
+/// The OAuth client of a signature-verified token (SMA-954 spec 6.2), or `None`. Rules, in order:
+/// 1. the token is a proved access token: its `typ` is `Bearer` or `DPoP` (ASCII case-insensitive),
+///    or its issuer has a marker or required claim list;
+/// 2. a token with an `act` member (RFC 8693 delegation) gives `None`;
+/// 3. a valid `azp` alone, a valid `client_id` alone, or two valid equal values give that value.
+///    Any other case gives `None`, with no fallback from an invalid `azp` to `client_id`;
+/// 4. `aud` is never read.
+fn authorized_party(claims: &WireClaims, rules: &ClaimRules) -> Option<String> {
+    let typed = matches!(&claims.typ, Some(serde_json::Value::String(typ))
+        if typ.eq_ignore_ascii_case("Bearer") || typ.eq_ignore_ascii_case("DPoP"));
+    if !typed && !rules.needs_strict_decode() {
+        return None;
+    }
+    if claims.act.is_some() {
+        return None;
+    }
+    // A member that is present counts, a JSON `null` included: `valid_client` refuses it.
+    match (claims.azp.as_ref(), claims.client_id.as_ref()) {
+        (Some(azp), None) => valid_client(azp).map(str::to_owned),
+        (None, Some(client)) => valid_client(client).map(str::to_owned),
+        (Some(azp), Some(client)) => match (valid_client(azp), valid_client(client)) {
+            (Some(a), Some(c)) if a == c => Some(a.to_owned()),
+            _ => None,
+        },
+        (None, None) => None,
+    }
+}
+
 /// The `cnf.jkt` of a signature-verified token on the DPoP scheme (SMA-700 § 4.3), or `None` when
 /// the token is not bound to exactly one key: `cnf` must be a JSON object with a `jkt` member that
 /// is a non-empty string, and no `x5t#S256` member (an mTLS binding stays refused, D4).
@@ -548,6 +601,8 @@ impl<F: JwksFetcher, K: JwksCache, C: Clock> Authenticator for OidcAuthenticator
             .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0))
             .ok_or_else(|| invalid(TokenDefect::Malformed))?;
 
+        let authorized_party = authorized_party(&claims, &issuer_config.claim_rules);
+
         Ok(ValidatedClaims {
             issuer,
             subject: claims.sub,
@@ -560,6 +615,7 @@ impl<F: JwksFetcher, K: JwksCache, C: Clock> Authenticator for OidcAuthenticator
             locale: claims.locale,
             zoneinfo: claims.zoneinfo,
             key_binding,
+            authorized_party,
         })
     }
 }
@@ -2197,5 +2253,119 @@ mod tests {
             assert_eq!(rules.refusal(&members(value)), want, "{name}");
         }
         assert_eq!(claim_rules(&[], &[]).refusal(&members(serde_json::json!({ "at_hash": "x" }))), None, "no rules, no refusal");
+    }
+
+    // ---- SMA-954: the authorized party ----------------------------------------------------
+
+    async fn party(extra: serde_json::Value) -> Option<String> {
+        authenticate_json(&claims_with(extra)).await.expect("the token must be accepted").authorized_party
+    }
+
+    #[tokio::test]
+    async fn a_bearer_token_names_its_azp() {
+        for typ in ["Bearer", "bearer"] {
+            assert_eq!(
+                party(serde_json::json!({ "typ": typ, "azp": "paigasus-console" })).await.as_deref(),
+                Some("paigasus-console"),
+                "typ {typ}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dpop_token_names_its_azp() {
+        let claims = claims_with(serde_json::json!({ "typ": "DPoP", "cnf": { "jkt": JKT }, "azp": "paigasus-console" }));
+        let validated = authenticate_json_as(&claims, TokenScheme::Dpop).await.expect("a bound DPoP token is accepted");
+        assert_eq!(validated.authorized_party.as_deref(), Some("paigasus-console"));
+    }
+
+    #[tokio::test]
+    async fn a_zitadel_access_token_names_its_client_id_only_with_a_defence_list() {
+        let token = zitadel_human_access_token("jti-1");
+        let with_list = authenticate_zitadel(&ZITADEL_MARKERS, &token).await.expect("accepted with a defence list");
+        assert_eq!(with_list.authorized_party.as_deref(), Some(ZITADEL_CLIENT_ID));
+        let without_list = authenticate_zitadel(&[], &token).await.expect("accepted with no defence list");
+        assert_eq!(without_list.authorized_party, None);
+    }
+
+    #[tokio::test]
+    async fn aud_is_never_read() {
+        let aud = serde_json::json!(["aud", "paigasus-console"]);
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "aud": aud, "azp": "paigasus-cli" })).await.as_deref(), Some("paigasus-cli"));
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "aud": aud })).await, None);
+    }
+
+    #[tokio::test]
+    async fn equal_azp_and_client_id_give_the_value_and_different_ones_give_none() {
+        let same = serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "client_id": "paigasus-console" });
+        assert_eq!(party(same).await.as_deref(), Some("paigasus-console"));
+        let different = serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "client_id": "paigasus-cli" });
+        assert_eq!(party(different).await, None);
+        let only_client = serde_json::json!({ "typ": "Bearer", "client_id": "paigasus-cli" });
+        assert_eq!(party(only_client).await.as_deref(), Some("paigasus-cli"));
+    }
+
+    #[tokio::test]
+    async fn an_invalid_azp_gives_none_with_no_fallback() {
+        for azp in [serde_json::json!(7), serde_json::json!(""), serde_json::json!("a".repeat(257)), serde_json::json!("a\u{7}b")] {
+            let extra = serde_json::json!({ "typ": "Bearer", "azp": azp, "client_id": "paigasus-console" });
+            assert_eq!(party(extra).await, None, "azp {azp}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_256_byte_azp_is_valid() {
+        let azp = "a".repeat(256);
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": azp })).await, Some(azp));
+    }
+
+    #[tokio::test]
+    async fn a_delegated_token_gives_none() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "act": { "sub": "x" } })).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_null_azp_gives_none_with_no_fallback() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": null, "client_id": "paigasus-console" })).await, None);
+        // The strict decode path gives the same answer.
+        let strict = authenticate_raw(&["at_hash"], r#""typ":"Bearer","azp":null,"client_id":"paigasus-console""#).await.unwrap();
+        assert_eq!(strict.authorized_party, None);
+    }
+
+    #[tokio::test]
+    async fn a_null_act_gives_none() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer", "azp": "paigasus-console", "act": null })).await, None);
+        let strict = authenticate_raw(&["at_hash"], r#""typ":"Bearer","azp":"paigasus-console","act":null"#).await.unwrap();
+        assert_eq!(strict.authorized_party, None);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_client_id_alone_gives_none() {
+        for client_id in [serde_json::json!(7), serde_json::json!(""), serde_json::json!(null)] {
+            assert_eq!(party(serde_json::json!({ "typ": "Bearer", "client_id": client_id })).await, None, "client_id {client_id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lower_case_dpop_typ_counts_as_proof() {
+        let claims = claims_with(serde_json::json!({ "typ": "dpop", "cnf": { "jkt": JKT }, "azp": "paigasus-console" }));
+        let validated = authenticate_json_as(&claims, TokenScheme::Dpop).await.unwrap();
+        assert_eq!(validated.authorized_party.as_deref(), Some("paigasus-console"));
+    }
+
+    #[tokio::test]
+    async fn no_client_claim_gives_none() {
+        assert_eq!(party(serde_json::json!({ "typ": "Bearer" })).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_azp_is_malformed_on_the_strict_path() {
+        let err = authenticate_raw(&["at_hash"], r#""azp":"a","azp":"b""#).await.unwrap_err();
+        assert!(matches!(err, AuthnError::InvalidToken(TokenDefect::Malformed)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn an_untyped_token_on_an_issuer_with_no_lists_gives_none() {
+        assert_eq!(party(serde_json::json!({ "azp": "paigasus-console" })).await, None);
     }
 }

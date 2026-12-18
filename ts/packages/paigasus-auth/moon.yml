@@ -17,6 +17,8 @@ tasks:
       - 'package.json'
       - '/ts/eslint.config.js'
       - '/ts/pnpm-lock.yaml'
+      # SMA-954: tests/core/agent-egress.test.ts reads the Rust marker constant as text.
+      - '/rs/crates/libs/paigasus-egress-core/src/marker.rs'
 
   # Container-backed tests. A task whose ONLY purpose is container tests has no reason to skip:
   # if Docker is unreachable this FAILS. That is why there is no PAIGASUS_SKIP_DOCKER-style hatch

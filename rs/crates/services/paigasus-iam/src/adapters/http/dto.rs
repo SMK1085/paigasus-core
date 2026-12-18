@@ -396,6 +396,9 @@ pub struct IntrospectResponseDto {
     pub expires_at: DateTime<Utc>,
     pub memberships: Vec<MembershipDto>,
     pub role_grants: Vec<RoleGrantRefDto>,
+    /// The OAuth client of the token (SMA-954). Absent when IAM could not prove one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorized_party: Option<String>,
 }
 
 impl From<PrincipalContext> for IntrospectResponseDto {
@@ -404,11 +407,16 @@ impl From<PrincipalContext> for IntrospectResponseDto {
         // Token introspection only ever validates a JWT (`AuthenticateToken::introspect`
         // always resolves via the OIDC authenticator), so `ApiKey` is unreachable here —
         // Task 19 adds a dedicated api-key introspection path rather than extending this one.
-        let (issuer, subject, expires_at) = match principal.credential {
-            Credential::Oidc { issuer, subject, expires_at } => (issuer.as_str().to_string(), subject, expires_at),
+        let (issuer, subject, expires_at, authorized_party) = match principal.credential {
+            Credential::Oidc {
+                issuer,
+                subject,
+                expires_at,
+                authorized_party,
+            } => (issuer.as_str().to_string(), subject, expires_at, authorized_party.filter(|party| !party.is_empty())),
             Credential::ApiKey { .. } => {
                 debug_assert!(false, "token introspection resolved an ApiKey credential; only Oidc is reachable here");
-                (String::new(), String::new(), Utc::now())
+                (String::new(), String::new(), Utc::now(), None)
             }
         };
         IntrospectResponseDto {
@@ -419,6 +427,7 @@ impl From<PrincipalContext> for IntrospectResponseDto {
             expires_at,
             memberships: ctx.memberships.into_iter().map(MembershipDto::from).collect(),
             role_grants: ctx.role_grants.into_iter().map(RoleGrantRefDto::from).collect(),
+            authorized_party,
         }
     }
 }
@@ -1094,11 +1103,24 @@ mod tests {
                     issuer: Issuer::parse("https://idp.example.com").unwrap(),
                     subject: "subject-51".to_string(),
                     expires_at,
+                    authorized_party: None,
                 },
             },
             memberships: Vec::new(),
             role_grants: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_introspect_dto_carries_the_authorized_party() {
+        let mut ctx = oidc_context(Utc::now());
+        if let Credential::Oidc { authorized_party, .. } = &mut ctx.principal.credential {
+            *authorized_party = Some("paigasus-console".to_string());
+        }
+        let json = serde_json::to_value(IntrospectResponseDto::from(ctx)).unwrap();
+        assert_eq!(json["authorized_party"], "paigasus-console");
+        let json = serde_json::to_value(IntrospectResponseDto::from(oidc_context(Utc::now()))).unwrap();
+        assert!(json.get("authorized_party").is_none(), "an absent party is omitted: {json}");
     }
 
     /// SMA-666: before this test, no test covered the `Credential::Oidc` arm of

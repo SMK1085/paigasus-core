@@ -2026,6 +2026,11 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "GetApprovalResponse":
+        """
+        Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+        `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+        `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+        """
 
         return await self._unary_unary(
             "/paigasus.agents.v1.ApprovalService/GetApproval",
@@ -2044,6 +2049,11 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "DecideApprovalResponse":
+        """
+        Only an OIDC access token of the inbox principal, issued to a client in the agent host's
+        `approvals.approver_clients`, is accepted (SMA-954). A request with the header
+        `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
+        """
 
         return await self._unary_unary(
             "/paigasus.agents.v1.ApprovalService/DecideApproval",

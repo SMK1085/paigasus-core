@@ -262,6 +262,11 @@ fn get2(host: &str, path: &str) -> Request<Full<Bytes>> {
     Request::get(format!("https://{host}{path}")).body(Full::new(Bytes::new())).unwrap()
 }
 
+/// The upstream saw exactly one `paigasus-agent-egress` header, with the value `1`.
+fn assert_marked(recorded: &support::https_server::Recorded) {
+    assert_eq!(recorded.headers.get_all("paigasus-agent-egress").iter().collect::<Vec<_>>(), [&"1"]);
+}
+
 #[tokio::test]
 async fn injection_works_over_http1_and_http2() {
     let Some(mut h) = harness(Case::default()).await else { return };
@@ -282,6 +287,7 @@ async fn injection_works_over_http1_and_http2() {
         let (response, _) = sandbox::send_h2(&mut h.h2(host).await, get2(host, "/whoami")).await;
         assert_eq!(response.status(), StatusCode::OK, "{host} over h2");
         assert_eq!(response.version(), Version::HTTP_2);
+        assert_marked(&h.server.requests().pop().expect("an h2 request upstream"));
     }
     // The control: the server refuses a request without the credential.
     h.server.require_header("authorization", "Bearer something-else");
@@ -312,6 +318,7 @@ async fn the_agent_authorization_is_replaced() {
     // speaks h2 here, so the authority is `:authority`).
     assert_eq!(recorded.version, Version::HTTP_2);
     assert_eq!(recorded.authority.as_deref(), Some("api.test"));
+    assert_marked(&recorded);
 }
 
 #[tokio::test]
@@ -448,8 +455,20 @@ async fn an_egress_domain_passes_without_injection() {
     let values: Vec<_> = recorded.headers.get_all("authorization").iter().collect();
     assert_eq!(values, [&HeaderValue::from_static("Bearer agent-own-key")], "the agent's own header, unchanged");
     assert_eq!(recorded.sni.as_deref(), Some("pass.test"));
+    assert_marked(&recorded);
     assert!(h.logged("passed"));
     assert!(!h.logged("injected"));
+}
+
+#[tokio::test]
+async fn an_agent_marker_is_replaced() {
+    let Some(mut h) = harness(Case::default()).await else { return };
+    h.register().await;
+    let mut request = get1("pass.test", "/whoami");
+    request.headers_mut().insert("paigasus-agent-egress", HeaderValue::from_static("0"));
+    let (response, _) = sandbox::send_h1(&mut h.h1("pass.test").await, request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_marked(&h.server.requests().pop().unwrap());
 }
 
 #[tokio::test]
@@ -495,6 +514,7 @@ async fn a_websocket_handshake_gets_the_credential() {
     let recorded = h.server.requests().pop().unwrap();
     assert_eq!(recorded.path, "/ws");
     assert_eq!(recorded.headers["authorization"], BEARER);
+    assert_marked(&recorded);
     let upgraded = hyper::upgrade::on(&mut response).await.expect("an upgraded stream");
     let mut io = hyper_util::rt::TokioIo::new(upgraded);
     io.write_all(b"ping").await.unwrap();

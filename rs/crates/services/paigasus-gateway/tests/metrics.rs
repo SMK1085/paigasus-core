@@ -112,6 +112,7 @@ impl Iam for AllowedIam {
             subject: "console-user".to_owned(),
             expires_at: None,
             memberships: Vec::new(),
+            authorized_party: String::new(),
             role_grants: Vec::new(),
         })
     }
@@ -279,6 +280,7 @@ impl Iam for UserIam {
                 node_prn: USER_ORG_PRN.to_owned(),
                 ..Default::default()
             }],
+            authorized_party: String::new(),
             role_grants: Vec::new(),
         })
     }

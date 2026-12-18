@@ -17,6 +17,7 @@
 // `defineRuntimeConfig`), `readinessResponse` (the console readiness probe, SMA-705), and every
 // port and adapter.
 import 'server-only';
+import { isAgentEgress } from './core/agent-egress';
 import { CallbackRejected } from './core/errors';
 import { AUTH_ROUTE_SUFFIXES } from './http/route-table';
 import { createAuthRoutes, type AuthRoutes } from './http/routes';
@@ -27,6 +28,8 @@ export type { AuthRuntime, ComposedConfig, CreateAuthRuntimeDeps } from './runti
 
 export { createAuthRoutes };
 export type { AuthRoutes };
+
+export { AGENT_EGRESS_HEADER } from './core/agent-egress';
 
 export { getSession, requireSession } from './next/get-session';
 export type { RequireSessionOptions } from './next/get-session';
@@ -112,6 +115,8 @@ export function createAuthRouteHandler(runtime: AuthRuntime): AuthRoutes['handle
   const redirectTo = (path: string): Response => new Response(null, { status: 302, headers: new Headers({ Location: path }) });
 
   return async function handle(req: Request): Promise<Response> {
+    // SMA-954: an agent request never logs in. Refuse it before any IdP call.
+    if (isAgentEgress(req.headers)) return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } });
     try {
       return await routes.handle(withUrl(req, publicRequestUrl(runtime, routePaths, req.url)));
     } catch (err) {

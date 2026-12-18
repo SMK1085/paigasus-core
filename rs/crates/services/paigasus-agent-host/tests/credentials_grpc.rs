@@ -323,3 +323,65 @@ async fn the_service_is_mounted_with_an_egress_section() {
     let status = client.get_credential(req(pb::GetCredentialRequest { credential_id: u(1).to_string() })).await.unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
 }
+
+/// A request that carries the agent marker. The value may be empty.
+fn marked<T>(message: T, value: &str) -> Request<T> {
+    let mut request = req(message);
+    request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from(value).unwrap());
+    request
+}
+
+#[tokio::test]
+async fn marked_credential_writes_are_permission_denied() {
+    let Some(mut s) = serve(admin_iam()).await else { return };
+    let c = s.client.create_credential(req(create(CALLER, "gh", "api.example.com"))).await.unwrap().into_inner().credential.unwrap();
+    for value in ["1", ""] {
+        let status = s.client.create_credential(marked(create(CALLER, "evil", "evil.example.com"), value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "create, marker {value:?}");
+        let update = pb::UpdateCredentialRequest {
+            credential_id: c.credential_id.clone(),
+            ..Default::default()
+        };
+        let status = s.client.update_credential(marked(update, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "update, marker {value:?}");
+        let replace = pb::ReplaceCredentialSecretRequest {
+            credential_id: c.credential_id.clone(),
+            kind: Some(kind()),
+            binding: Some(binding("api.example.com", false)),
+            secret: Some(secret()),
+        };
+        let status = s.client.replace_credential_secret(marked(replace, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "replace, marker {value:?}");
+        let delete = pb::DeleteCredentialRequest {
+            credential_id: c.credential_id.clone(),
+        };
+        let status = s.client.delete_credential(marked(delete, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "delete, marker {value:?}");
+    }
+    // Nothing was written: one credential, generation 1, still readable.
+    let listed = s
+        .client
+        .list_credentials(req(pb::ListCredentialsRequest { org_prn: org(), ..Default::default() }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.credentials.len(), 1);
+    assert_eq!((listed.credentials[0].name.as_str(), listed.credentials[0].generation), ("gh", 1));
+}
+
+#[tokio::test]
+async fn marked_credential_reads_succeed() {
+    let Some(mut s) = serve(admin_iam()).await else { return };
+    let c = s.client.create_credential(req(create(CALLER, "gh", "api.example.com"))).await.unwrap().into_inner().credential.unwrap();
+    s.client
+        .get_credential(marked(pb::GetCredentialRequest { credential_id: c.credential_id }, "1"))
+        .await
+        .expect("marked get");
+    let listed = s
+        .client
+        .list_credentials(marked(pb::ListCredentialsRequest { org_prn: org(), ..Default::default() }, "1"))
+        .await
+        .expect("marked list")
+        .into_inner();
+    assert_eq!(listed.credentials.len(), 1);
+}

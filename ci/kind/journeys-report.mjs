@@ -8,7 +8,7 @@
 //
 // `sources` asserts that each spec file calls test.step with exactly the titles below, in order.
 // `report` reads the JSON report and asserts: 0 skipped, 0 unexpected, 0 flaky, no top-level
-// error, exactly 2 tests, both in project `journeys`, each with expectedStatus "passed", a last
+// error, exactly 3 tests, all in project `journeys`, each with expectedStatus "passed", a last
 // result "passed", and every one of its step titles. The counters alone are not enough (measured
 // on Playwright 1.63): a test marked test.fail() that fails counts as `expected`, and a test that
 // returns early passes every counter with a shorter step list.
@@ -33,7 +33,7 @@ export const RC_OK = 0;
 export const RC_INFRA = 2;
 export const RC_ASSERT = 3;
 
-/** The two journeys files and their test.step titles, in order. The spec files must match. */
+/** The three journeys files and their test.step titles, in order. The spec files must match. */
 export const EXPECTED_STEPS = Object.freeze({
   'auth-roundtrip.spec.ts': Object.freeze([
     'cold visit: /iam/orgs goes through /iam/auth/login to the IdP form',
@@ -52,6 +52,13 @@ export const EXPECTED_STEPS = Object.freeze({
     'IAM to gateway: a hard navigation with the same session',
     'gateway to IAM: a hard navigation with the same session',
     'no RSC request leaves its zone',
+  ]),
+  'agent-marker.spec.ts': Object.freeze([
+    'log in at /iam/orgs',
+    'a marked /gateway/auth/login is 403 with an empty body and no-store',
+    'the same login without the marker is the login redirect',
+    'a marked approval page with a session is 403',
+    'a marked IAM console page with a session is 403',
   ]),
 });
 
@@ -120,7 +127,7 @@ export function checkReport(doc) {
     problems.push(`the report holds ${String(doc.errors.length)} top-level error(s): ${doc.errors.map((e) => String(e?.message ?? e)).join(' | ')}`);
   }
   const tests = collectSpecs(doc.suites, []).flatMap((spec) => spec.tests.map((t) => ({ spec, test: t })));
-  if (tests.length !== 2) problems.push(`the report holds ${String(tests.length)} test(s), want exactly 2 (SMA-514 AC 3)`);
+  if (tests.length !== 3) problems.push(`the report holds ${String(tests.length)} test(s), want exactly 3 (SMA-514 AC 3, SMA-954)`);
   const seen = new Set();
   for (const { spec, test } of tests) {
     const file = basename(String(spec.file ?? ''));
@@ -223,7 +230,7 @@ export function main(argv) {
     for (const problem of problems) console.log(`FAIL [journeys ${mode}] ${problem}`);
     return RC_ASSERT;
   }
-  console.log(mode === 'report' ? '  ok [journeys report]: 2 tests passed, 0 skipped, 0 flaky, every step ran' : '  ok [journeys sources]: both spec files hold the expected step titles');
+  console.log(mode === 'report' ? '  ok [journeys report]: 3 tests passed, 0 skipped, 0 flaky, every step ran' : '  ok [journeys sources]: all three spec files hold the expected step titles');
   if (mode === 'report') {
     for (const { file, title, annotation } of collectAnnotations(doc)) {
       // JSON.stringify both fields (not string interpolation): a description holding a newline or

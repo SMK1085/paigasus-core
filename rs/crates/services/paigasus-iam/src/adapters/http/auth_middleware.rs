@@ -23,7 +23,8 @@ use paigasus_iam_core::{AuthnError, Credential, TokenDefect};
 
 use super::AppState;
 use super::authn::AuthnApiError;
-use crate::adapters::auth::{AuthContext, bearer_from_headers};
+use crate::adapters::auth::{AuthContext, bearer_from_headers, is_agent_egress};
+use crate::application::agent_egress;
 use crate::application::authenticate_token::Provisioning;
 
 /// Enforces a valid bearer token on the request before it reaches a protected handler
@@ -31,49 +32,55 @@ use crate::application::authenticate_token::Provisioning;
 /// exercises it too). Applied only to the tenancy sub-router; `/healthz`, `/readyz`, and
 /// `POST /v1/authn/introspect` stay outside it (spec §7.4).
 pub async fn require_bearer(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let header_present = request.headers().contains_key(header::AUTHORIZATION);
-    let Some(token) = bearer_from_headers(request.headers()) else {
-        // Absent or unusable credentials get the SAME 401 status and `invalid-token` body
-        // (the error contract stays uniform, D12); only the challenge header distinguishes
-        // a client that sent NO credentials at all (bare `Bearer`, RFC 6750 §3.1 — no error
-        // attribute when the request lacks authentication information) from one whose
-        // header or token was present but rejected (`Bearer error="invalid_token"`).
-        let mut response = AuthnApiError(AuthnError::InvalidToken(TokenDefect::Malformed)).into_response();
-        if !header_present {
-            response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
-        return response;
-    };
-
-    // Credential router (SMA-445 Task 19): a token carrying the configured API-key prefix
-    // resolves through the API-key authenticator; everything else is treated as an OIDC
-    // bearer, exactly as before this task.
-    let resolved = if token.starts_with(&state.api_key_prefix) {
-        state.api_key_auth.resolve(&token).await
-    } else {
-        state.authn.resolve(&token, Provisioning::Enabled).await
-    };
-
-    match resolved {
-        Ok(principal) => {
-            // Cold-start bootstrap-admin seeding (SMA-444 Task 21b, D9/M4): only ever a
-            // no-op HashSet lookup for a non-bootstrap identity. Runs on the `Enabled`
-            // (JIT-provisioning) path only — never `introspect`'s `Disabled` path (D10).
-            // KEPT INSIDE THE OIDC ARM ONLY (SMA-445 Task 19): an `ApiKey`-credentialed
-            // principal (a service account) has no (issuer, subject) pair to seed against
-            // and must never be JIT-granted platform_admin — a service account is never a
-            // bootstrap admin.
-            if let Credential::Oidc { issuer, subject, .. } = &principal.credential {
-                state.bootstrap_seeder.ensure_platform_admin(&principal.principal_id, issuer, subject).await;
+    // SMA-954 §6.9: read the agent marker first, then run the whole request inside the scope,
+    // so `Authorize::check` (the one refusal site) sees the flag for every handler below.
+    let marked = is_agent_egress(request.headers());
+    agent_egress::scope(marked, async move {
+        let header_present = request.headers().contains_key(header::AUTHORIZATION);
+        let Some(token) = bearer_from_headers(request.headers()) else {
+            // Absent or unusable credentials get the SAME 401 status and `invalid-token` body
+            // (the error contract stays uniform, D12); only the challenge header distinguishes
+            // a client that sent NO credentials at all (bare `Bearer`, RFC 6750 §3.1 — no error
+            // attribute when the request lacks authentication information) from one whose
+            // header or token was present but rejected (`Bearer error="invalid_token"`).
+            let mut response = AuthnApiError(AuthnError::InvalidToken(TokenDefect::Malformed)).into_response();
+            if !header_present {
+                response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
-            request.extensions_mut().insert(AuthContext {
-                principal_id: principal.principal_id,
-                kind: principal.kind,
-                status: principal.status,
-                credential: principal.credential,
-            });
-            next.run(request).await
+            return response;
+        };
+
+        // Credential router (SMA-445 Task 19): a token carrying the configured API-key prefix
+        // resolves through the API-key authenticator; everything else is treated as an OIDC
+        // bearer, exactly as before this task.
+        let resolved = if token.starts_with(&state.api_key_prefix) {
+            state.api_key_auth.resolve(&token).await
+        } else {
+            state.authn.resolve(&token, Provisioning::Enabled).await
+        };
+
+        match resolved {
+            Ok(principal) => {
+                // Cold-start bootstrap-admin seeding (SMA-444 Task 21b, D9/M4): only ever a
+                // no-op HashSet lookup for a non-bootstrap identity. Runs on the `Enabled`
+                // (JIT-provisioning) path only — never `introspect`'s `Disabled` path (D10).
+                // KEPT INSIDE THE OIDC ARM ONLY (SMA-445 Task 19): an `ApiKey`-credentialed
+                // principal (a service account) has no (issuer, subject) pair to seed against
+                // and must never be JIT-granted platform_admin — a service account is never a
+                // bootstrap admin.
+                if let Credential::Oidc { issuer, subject, .. } = &principal.credential {
+                    state.bootstrap_seeder.ensure_platform_admin(&principal.principal_id, issuer, subject).await;
+                }
+                request.extensions_mut().insert(AuthContext {
+                    principal_id: principal.principal_id,
+                    kind: principal.kind,
+                    status: principal.status,
+                    credential: principal.credential,
+                });
+                next.run(request).await
+            }
+            Err(err) => AuthnApiError(err).into_response(),
         }
-        Err(err) => AuthnApiError(err).into_response(),
-    }
+    })
+    .await
 }

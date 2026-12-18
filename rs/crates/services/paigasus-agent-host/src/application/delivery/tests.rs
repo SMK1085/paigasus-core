@@ -50,7 +50,11 @@ fn oidc(principal: &PrincipalId, orgs: &[Uuid]) -> Caller {
     Caller {
         principal: principal.clone(),
         credential: CallerCredential::Bearer("token".to_owned()),
-        kind: CallerKind::Oidc { member_orgs: orgs.to_vec() },
+        kind: CallerKind::Oidc {
+            member_orgs: orgs.to_vec(),
+            issuer: String::new(),
+            authorized_party: None,
+        },
     }
 }
 

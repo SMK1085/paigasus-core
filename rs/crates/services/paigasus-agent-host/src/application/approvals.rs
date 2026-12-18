@@ -6,7 +6,8 @@
 //!
 //! The order of the checks:
 //! 1. The bearer credential is present and IAM accepts it (1a: IAM cannot be reached).
-//! 2. The caller is an OIDC user. An API key is refused (C13).
+//! 2. The caller is an OIDC user. An API key is refused (C13). Step 2a (SMA-954): the token was
+//!    issued to an approver client.
 //! 3. The token parses, the row exists and the MAC verifies. Every failure gives the same
 //!    [`ReplyError::NotFound`], so the endpoint is no oracle for row ids.
 //! 4. The caller is the inbox principal, and the org of the inbox is one of the caller's orgs
@@ -16,7 +17,9 @@
 //!
 //! No log line, error text or `Debug` output here holds the token, the prompt or the display copy.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -25,12 +28,13 @@ use paigasus_agent_host_core::ids::{CallId, DeferralId, InboxId, PendingCallId, 
 use paigasus_agent_host_core::ports::StoreError;
 use uuid::Uuid;
 
-use crate::adapters::approvals::metrics::{ReplyResult, count_reply, record_wait};
+use crate::adapters::approvals::metrics::{RefusalReason, ReplyResult, count_refusal, count_reply, record_wait};
 use crate::adapters::approvals::token::{MacFields, TokenKeys, parse, verify};
 use crate::adapters::helikon::permissions::log_tool_name;
 use crate::adapters::http::auth::authenticate;
 use crate::adapters::http::error::ApiError;
 use crate::adapters::iam::Iam;
+use crate::application::approver_clients::ApproverClients;
 use crate::application::auth::CallerKind;
 
 /// A refusal of the reply endpoint. Each transport maps a variant to one answer. A variant holds
@@ -220,6 +224,31 @@ pub struct ApprovalDesk {
     store: Arc<dyn ApprovalStore>,
     keys: Arc<TokenKeys>,
     iam: Arc<dyn Iam>,
+    approvers: ApproverClients,
+    warnings: RefusalWarnings,
+}
+
+/// The least time between two `warn` lines of one refusal reason.
+const REFUSAL_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
+/// A rate limit for the refusal `warn` lines: one line for each reason in each interval.
+#[derive(Debug, Default)]
+pub(crate) struct RefusalWarnings {
+    last: Mutex<HashMap<RefusalReason, Instant>>,
+}
+
+impl RefusalWarnings {
+    /// Whether a line for `reason` may be written at `now`. A `true` starts a new interval.
+    fn should_warn(&self, reason: RefusalReason, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match last.get(&reason) {
+            Some(prev) if now.saturating_duration_since(*prev) < REFUSAL_WARN_INTERVAL => false,
+            _ => {
+                last.insert(reason, now);
+                true
+            }
+        }
+    }
 }
 
 /// The approver of an authorized request: the canonical PRN of the caller, and the row.
@@ -230,8 +259,14 @@ struct Authorized {
 
 impl ApprovalDesk {
     #[must_use]
-    pub fn new(store: Arc<dyn ApprovalStore>, keys: Arc<TokenKeys>, iam: Arc<dyn Iam>) -> Self {
-        Self { store, keys, iam }
+    pub fn new(store: Arc<dyn ApprovalStore>, keys: Arc<TokenKeys>, iam: Arc<dyn Iam>, approvers: ApproverClients) -> Self {
+        Self {
+            store,
+            keys,
+            iam,
+            approvers,
+            warnings: RefusalWarnings::default(),
+        }
     }
 
     /// The IAM link that authenticates the caller.
@@ -240,12 +275,12 @@ impl ApprovalDesk {
         &self.iam
     }
 
-    /// Steps 1 to 4a, then the approval.
+    /// Steps 0 to 4a, then the approval. `marked` is true when the request carries the agent marker.
     ///
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
-    pub async fn get(&self, bearer: Option<&str>, token: &str) -> Result<ApprovalView, ReplyError> {
-        let auth = self.authorize(bearer, token).await?;
+    pub async fn get(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<ApprovalView, ReplyError> {
+        let auth = self.authorize(bearer, token, marked).await?;
         Ok(ApprovalView::of(&auth.stored.row, &auth.stored.agent_name))
     }
 
@@ -255,10 +290,10 @@ impl ApprovalDesk {
     ///
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
-    pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<ApprovalView, ReplyError> {
+    pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<ApprovalView, ReplyError> {
         // The replies counter holds the six answers of spec 6.15. A refusal that no result names
         // (no credential, IAM down, a bad body, a store fault) is not counted.
-        match self.decide_inner(bearer, token, decision).await {
+        match self.decide_inner(bearer, token, decision, marked).await {
             Ok((view, result)) => {
                 count_reply(result);
                 Ok(view)
@@ -280,8 +315,8 @@ impl ApprovalDesk {
     }
 
     /// Steps 1 to 6, with the result label of a reply that the store answered.
-    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>) -> Result<(ApprovalView, ReplyResult), ReplyError> {
-        let auth = self.authorize(bearer, token).await?;
+    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<(ApprovalView, ReplyResult), ReplyError> {
+        let auth = self.authorize(bearer, token, marked).await?;
         let decision = decision.ok_or(ReplyError::BadRequest)?;
         let id = auth.stored.row.id;
         let result = self.store.decide(id, decision, &auth.approver_prn).await.map_err(|e| {
@@ -325,8 +360,16 @@ impl ApprovalDesk {
         }
     }
 
-    /// Steps 1 to 4a.
-    async fn authorize(&self, bearer: Option<&str>, token: &str) -> Result<Authorized, ReplyError> {
+    /// Steps 0 to 4a.
+    async fn authorize(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<Authorized, ReplyError> {
+        // 0. A request through the egress sidecar is never an approval (SMA-954, §6.7).
+        if marked {
+            count_refusal(RefusalReason::AgentMarker);
+            if self.warnings.should_warn(RefusalReason::AgentMarker, Instant::now()) {
+                tracing::warn!(reason = "agent_marker", "approval refused: the request came through the egress sidecar");
+            }
+            return Err(ReplyError::Forbidden);
+        }
         // 1. The bearer credential, and IAM (1a).
         let bearer = bearer.ok_or(ReplyError::Unauthenticated)?;
         let caller = authenticate(self.iam.as_ref(), bearer).await.map_err(|e| match e {
@@ -335,9 +378,29 @@ impl ApprovalDesk {
             _ => ReplyError::Internal,
         })?;
         // 2. Only an OIDC user decides (C13).
-        let CallerKind::Oidc { member_orgs } = &caller.kind else {
+        let CallerKind::Oidc {
+            member_orgs,
+            issuer,
+            authorized_party,
+        } = &caller.kind
+        else {
             return Err(ReplyError::Forbidden);
         };
+        // 2a. The token was issued to an approver client (SMA-954). Before the token check, so a
+        // wrong client learns nothing about the token, the row or the MAC.
+        let party = authorized_party.as_deref();
+        if !party.is_some_and(|c| self.approvers.allows(issuer, c)) {
+            count_refusal(RefusalReason::Client);
+            if self.warnings.should_warn(RefusalReason::Client, Instant::now()) {
+                tracing::warn!(
+                    principal = %caller.principal.as_prn().canonical(),
+                    issuer = %issuer,
+                    client_id = %party.unwrap_or("none"),
+                    "approval refused: the token is not from an approver client"
+                );
+            }
+            return Err(ReplyError::Forbidden);
+        }
         // 3. The token, the row and the MAC. Each failure is the same `NotFound`.
         let parsed = parse(token).ok_or(ReplyError::NotFound)?;
         let stored = self
@@ -393,6 +456,15 @@ mod tests {
             decided_at: None,
             decided_by: None,
         }
+    }
+
+    #[test]
+    fn refusal_warnings_limit_one_line_per_reason_per_interval() {
+        let warnings = RefusalWarnings::default();
+        let t0 = Instant::now();
+        assert!(warnings.should_warn(RefusalReason::Client, t0));
+        assert!(!warnings.should_warn(RefusalReason::Client, t0 + Duration::from_secs(59)));
+        assert!(warnings.should_warn(RefusalReason::Client, t0 + Duration::from_secs(60)));
     }
 
     #[test]

@@ -19,6 +19,7 @@
 // middleware decide who is authenticated — is the bug class this file exists to avoid.
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { isAgentEgress } from './core/agent-egress';
 import { SESSION_COOKIE } from './http/cookies';
 import { AUTH_ROUTE_SUFFIXES } from './http/route-table';
 
@@ -108,6 +109,9 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
 
   return function authMiddleware(req: NextRequest): NextResponse {
     // basePath-RELATIVE: Next removes the zone's basePath from `nextUrl.pathname` (see publicPaths).
+    // SMA-954: first check, before any path rule. A marked request is refused on every path.
+    if (isAgentEgress(req.headers)) return new NextResponse(null, { status: 403, headers: { 'cache-control': 'no-store' } });
+
     const { pathname, basePath, search } = req.nextUrl;
 
     assertBasePathRelative(basePath, 'loginPath', [options.loginPath]);

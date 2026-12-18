@@ -1114,3 +1114,80 @@ async fn the_first_enable_commits_two_outbox_rows() {
         assert_eq!(payload["org_id"], org_uuid, "{event_type}");
     }
 }
+
+/// Adds the agent marker `paigasus-agent-egress` with `value` to a gRPC request (SMA-954).
+fn marked<T>(mut req: tonic::Request<T>, value: &'static str) -> tonic::Request<T> {
+    req.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(value));
+    req
+}
+
+/// SMA-954 §6.9: the three tool policy writes with the agent marker are `PERMISSION_DENIED`
+/// (reason `forbidden`) for a `platform_admin`, and write nothing. The unmarked write with the
+/// same `expected_version` then succeeds, which proves that the marked write stored no version.
+#[tokio::test]
+async fn marked_tool_policy_writes_are_permission_denied() {
+    let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
+    let mut c = env.client();
+
+    // PutToolPolicySet (ManageToolPolicies).
+    let status = c
+        .put_tool_policy_set(marked(authed(put_set(&env.org_prn, STARTER_TOOL_POLICY_SOURCE, 0), &env.admin), "1"))
+        .await
+        .unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let saved = c
+        .put_tool_policy_set(authed(put_set(&env.org_prn, STARTER_TOOL_POLICY_SOURCE, 0), &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    let Some(put_tool_policy_set_response::Result::Accepted(version)) = saved.result else {
+        panic!("expected accepted, got {saved:?}")
+    };
+    assert_eq!(version.version, 1, "a marked put must store no version");
+
+    // PutToolPolicySettings (ManageToolPolicySettings).
+    let status = c
+        .put_tool_policy_settings(marked(authed(put_settings(&env.org_prn, ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed), &env.admin), ""))
+        .await
+        .unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let read = c
+        .get_tool_policy_settings(authed(GetToolPolicySettingsRequest { org_prn: env.org_prn.clone() }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(read.settings.expect("settings").mode, ToolPolicyMode::Off as i32, "a marked settings write must change nothing");
+    c.put_tool_policy_settings(authed(put_settings(&env.org_prn, ToolPolicyMode::LogOnly, ToolPolicyFailMode::Closed), &env.admin))
+        .await
+        .expect("the unmarked settings write");
+
+    // PutFloorPolicySet (ManageToolPolicyFloor).
+    set_compiler_result(env.dir.path(), &floor_accepted());
+    let floor = PutFloorPolicySetRequest {
+        source: FLOOR_DENY.to_string(),
+        expected_version: 0,
+    };
+    let status = c.put_floor_policy_set(marked(authed(floor.clone(), &env.admin), "1")).await.unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let written = c.put_floor_policy_set(authed(floor, &env.admin)).await.unwrap().into_inner();
+    let Some(put_floor_policy_set_response::Result::Accepted(version)) = written.result else {
+        panic!("expected accepted, got {written:?}")
+    };
+    assert_eq!(version.version, 1, "a marked floor put must store no version");
+}
+
+/// SMA-954 §6.9: `PutTool` with the agent marker is `PERMISSION_DENIED` (reason `forbidden`) for a
+/// `platform_admin`, and writes nothing. The unmarked write with revision 0 then succeeds, which
+/// proves that the marked write did not move the catalog revision.
+#[tokio::test]
+async fn a_marked_put_tool_is_permission_denied() {
+    let Some(env) = setup(true, true, &tenant_accepted()).await else { return };
+    let mut c = env.client();
+    let status = c.put_tool(marked(authed(put_tool(&env.org_prn, "search", 0), &env.admin), "")).await.unwrap_err();
+    assert_status(&status, Code::PermissionDenied, "forbidden");
+    let saved = c.put_tool(authed(put_tool(&env.org_prn, "search", 0), &env.admin)).await.expect("the unmarked PutTool").into_inner();
+    let Some(put_tool_response::Result::Accepted(accepted)) = saved.result else {
+        panic!("expected accepted, got {saved:?}")
+    };
+    assert_eq!(accepted.catalog_revision, 1, "a marked PutTool must write nothing");
+}

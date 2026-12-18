@@ -276,6 +276,16 @@ list into the one issuer entry of `IAM_AUTHN__ISSUERS` in `templates/backend-dep
 `M8 reuse-values-nil-guard`. A sixth row counter checks them. `tests/refusals.sh` holds one row for each refusal and one valid render. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
+**The authorized party (SMA-954).** IAM returns the OAuth client of a proved access token in
+`IntrospectResponse.authorized_party`. A token is proved when its `typ` is `Bearer` or `DPoP`, or
+when the issuer has a marker or required claim list. The check ignores letter case. A token with
+an `act` member, `null` included, gives an empty value. IAM uses `azp` if it is present. It uses
+`client_id` only if `azp` is absent. A valid value is a string of 1 to 256 bytes with no control
+character. If both are present, both must be valid and equal. IAM does not fall back from an
+invalid `azp`. IAM never reads `aud`. Any other case gives an empty field, and the agent host then
+refuses every approval. IAM does not check the vendor. Keycloak tokens have `typ` and `azp`.
+Zitadel tokens have no `typ`, so a Zitadel issuer needs a defence list.
+
 ## The required access-token claims (`oidc.accessTokenRequiredClaims`)
 
 IAM can refuse a token that does not carry a claim which the IdP puts into every access token
@@ -421,6 +431,33 @@ write the mounted paths in `configToml`. Every replica mounts the same Secret, s
 has the same keys. The key is the whole file, so make it with no trailing newline. Rotate it in two
 phases: put the new key in the previous-key entry, bump `agentHost.secretsVersion`, then swap the two
 keys and bump again. The steps and the rollout order are in `docs/ops/RUNBOOK-agent-host.md`.
+
+`[approvals]` also needs `approver_clients` (SMA-954). It lists 1 to 16 entries of `issuer` and
+`client_id`. Write the gateway-console client and its issuer, byte for byte as IAM reports the
+issuer. A token of another client gets 403. For example:
+`approver_clients = [{ issuer = "https://idp.example.com/realms/paigasus", client_id = "paigasus-console" }]`.
+
+Upgrade order for SMA-954:
+
+1. IAM. A new agent host with an older IAM gets an empty `authorized_party`. Every approval is then 403.
+2. The agent host, with `approver_clients` in `configToml` in the same roll.
+3. The egress sidecar. It sends the marker `paigasus-agent-egress: 1` on every agent request.
+4. The consoles, in any order.
+
+Rollback of the agent host: remove `approver_clients` from `configToml` before the older binary
+starts, because the section refuses an unknown key. A rollback of a console removes the marker refusal at that
+console. A rollback of the sidecar stops the marking, so it reopens both the console path and the
+agent host path. A rollback of IAM removes the policy write refusal and `authorized_party`;
+approvals then fail closed. No rollback gives a signal.
+
+Post-deploy check. Send `curl -H 'paigasus-agent-egress: 1'` to `<console-origin>/<base-path>/auth/login`
+of each console, and to `GET <agent-host>/v1/approvals/<id>`. Expect 403. Send the same request without the header. Expect no 403. This check covers the
+public endpoint path only. Before you enable sandbox egress, do the acceptance check from a
+sandbox (spec 6.8, the SMA-924 acceptance row).
+
+IAM needs no chart value for this. IAM returns `authorized_party` for a proved access token, as
+the comment in `iam.toml.example` describes. IAM also refuses a marked request on the policy, tool
+catalog and credential write routes. The `CHANGELOG.md` of `paigasus-iam` lists both changes.
 
 `agentHost.grpcPort` (SMA-795) is optional and off by default. It opens the gRPC listener of the
 agent host, for `ApprovalService` and the approval page of gateway-console. The chart then adds the
