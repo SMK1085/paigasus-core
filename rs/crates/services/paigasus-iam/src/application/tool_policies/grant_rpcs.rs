@@ -3,9 +3,9 @@
 //! The tool grant use cases (SMA-917 spec sections 5.3, 5.4 and 5.8): `get_tool_grant`,
 //! `put_tool_grant` and `delete_tool_grant`.
 //!
-//! **Authorization.** A write checks `ManageToolGrants` at the PRN of the person's level, top
-//! down: the org, then the team, then the project. The first allow gives the level that the grant
-//! stores as `set_at_level`. A read checks `ReadToolGrants` at the subject's own PRN. A subject
+//! **Authorization.** A write checks `ManageToolGrants` once, audited, at the PRN of the
+//! subject's parent. Unaudited probes at the org, then the team, then the project find the level
+//! that the grant stores as `set_at_level`: the first allow gives it. A read checks `ReadToolGrants` at the subject's own PRN. A subject
 //! that does not resolve is still authorized at its org first, so a caller with no access to the
 //! org learns nothing about it.
 //!
@@ -138,10 +138,12 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         Ok(resolved)
     }
 
-    /// Step 2: the level of the person who saves. The probes run top down on the uncached,
-    /// unaudited path (an allow cached by a probe would hide the audited check that follows),
-    /// and the first allow wins. Then ONE audited check runs: at the PRN of the chosen level, or
-    /// at `parent_prn` when every probe denies (`Forbidden`).
+    /// Step 2: the authorization and the level of the person who saves. The ONE audited check
+    /// always runs at `parent_prn` (spec section 5.4), so a `forbid` that an operator writes on
+    /// `ManageToolGrants` for a subtree applies. The probes only find `set_at_level`: they run top
+    /// down on the uncached, unaudited path (an allow cached by a probe would hide the audited
+    /// check), and the first allow gives the level. The write is allowed only when the audited
+    /// check allows and a probe allowed; otherwise it is `Forbidden`.
     async fn manage_level(&self, actor: &Prn, subject: &ResolvedSubject) -> Result<GrantLevel, TenancyError> {
         let mut probes: Vec<(GrantLevel, &Prn)> = vec![(GrantLevel::Org, &subject.org_prn)];
         if let Some(team) = &subject.team_prn {
@@ -150,7 +152,8 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         if !probes.iter().any(|(_, prn)| prn.canonical() == subject.parent_prn.canonical()) {
             probes.push((GrantLevel::Project, &subject.parent_prn));
         }
-        for (level, prn) in probes {
+        let mut level = None;
+        for (candidate, prn) in probes {
             let req = AccessRequest {
                 principal: actor.clone(),
                 action: Action::ManageToolGrants,
@@ -158,12 +161,12 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
                 context: RequestContext::empty(),
             };
             if self.authorize.decide_uncached_unaudited(&req).await?.effect == Effect::Allow {
-                self.authorize.check(actor, Action::ManageToolGrants, prn).await?;
-                return Ok(level);
+                level = Some(candidate);
+                break;
             }
         }
         self.authorize.check(actor, Action::ManageToolGrants, &subject.parent_prn).await?;
-        Err(TenancyError::Forbidden)
+        level.ok_or(TenancyError::Forbidden)
     }
 
     /// The grant of every ancestor, nearest first, read on `tx`.
@@ -480,8 +483,13 @@ mod tests {
         subject
     }
 
+    /// An org admin: the starter role permits `resource in ?resource`, so the allow at the org
+    /// also holds at its team and project (`starter_policy_table` rows 205 to 207). The fake
+    /// authorizer matches exact PRNs, so the allow is set at each node.
     fn allow_manage_at_org(h: &Harness) {
         h.authz.allow(Action::ManageToolGrants, &h.org_prn);
+        h.authz.allow(Action::ManageToolGrants, &team_prn(h));
+        h.authz.allow(Action::ManageToolGrants, &project_prn(h));
     }
 
     fn names(list: &[&str]) -> Vec<String> {
@@ -729,17 +737,31 @@ mod tests {
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
         let manage = |prn: Prn| (Action::ManageToolGrants, prn.canonical());
         assert_eq!(h.authz.checks(), vec![manage(h.org_prn.clone()), manage(team_prn(&h)), manage(team_prn(&h))]);
-        // One audited decision only, at the level that allowed: no false deny at the org.
+        // One audited decision only, at the parent (the team): no false deny at the org.
         assert_eq!(h.authz.audited_checks(), vec![manage(team_prn(&h))]);
         // The probes use the uncached path, so a cached allow cannot hide the audited check.
         assert_eq!(h.authz.uncached_checks(), vec![manage(h.org_prn.clone()), manage(team_prn(&h))]);
 
+        // An org admin saves a project grant: the probe allows at the org, and the one audited
+        // check is at the parent (the team), not at the org.
         let h = harness();
         seeded(&h);
         allow_manage_at_org(&h);
         let subject = project_subject(&h);
         accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
-        assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, h.org_prn.canonical())]);
+        assert_eq!(h.authz.uncached_checks(), vec![manage(h.org_prn.clone())]);
+        assert_eq!(h.authz.audited_checks(), vec![manage(team_prn(&h))]);
+        let stored = h.grants.grant(&key_of(&h, SubjectKind::Project, PROJECT)).await.unwrap().unwrap();
+        assert_eq!(stored.set_at_level, GrantLevel::Org);
+
+        // An org admin saves a key grant: the audited check is at the key's project.
+        let h = harness();
+        seeded(&h);
+        allow_manage_at_org(&h);
+        let subject = key_subject(&h, false);
+        accepted(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
+        assert_eq!(h.authz.uncached_checks(), vec![manage(h.org_prn.clone())]);
+        assert_eq!(h.authz.audited_checks(), vec![manage(project_prn(&h))]);
 
         // A project-scoped key probes the org, the team, then the project. All deny: one audited check at the parent.
         let h = harness();
@@ -756,6 +778,31 @@ mod tests {
             ]
         );
         assert_eq!(h.authz.audited_checks(), vec![(Action::ManageToolGrants, project_prn(&h).canonical())]);
+    }
+
+    /// An operator `forbid` on `ManageToolGrants` at a team: the org admin's probe allows at the
+    /// org, but the audited check at the parent (the team) denies, so the project save fails.
+    /// The fake models the forbid as an allow at the org and the project with no allow at the
+    /// team.
+    #[tokio::test]
+    async fn a_forbid_at_the_parent_blocks_an_org_admin() {
+        let h = harness();
+        seeded(&h);
+        h.authz.allow(Action::ManageToolGrants, &h.org_prn);
+        h.authz.allow(Action::ManageToolGrants, &project_prn(&h));
+        let subject = project_subject(&h);
+        assert_eq!(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await.unwrap_err(), TenancyError::Forbidden);
+        let manage = |prn: Prn| (Action::ManageToolGrants, prn.canonical());
+        assert_eq!(h.authz.uncached_checks(), vec![manage(h.org_prn.clone())]);
+        assert_eq!(h.authz.audited_checks(), vec![manage(team_prn(&h))]);
+        assert!(h.grants.grant(&key_of(&h, SubjectKind::Project, PROJECT)).await.unwrap().is_none());
+        assert!(h.audit.0.lock().unwrap().is_empty());
+        assert_eq!(h.uow.commits(), 0);
+
+        // The same for a delete.
+        store_grant(&h, SubjectKind::Project, PROJECT, &[SEARCH], 1).await;
+        assert_eq!(h.svc.delete_tool_grant(&h.actor, &subject, 1).await.unwrap_err(), TenancyError::Forbidden);
+        assert!(h.grants.grant(&key_of(&h, SubjectKind::Project, PROJECT)).await.unwrap().is_some());
     }
 
     #[tokio::test]

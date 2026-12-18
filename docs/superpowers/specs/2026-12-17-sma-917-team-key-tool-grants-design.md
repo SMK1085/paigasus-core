@@ -168,8 +168,9 @@ The save is rejected (a `WriteResult::Rejected`, as tool policy saves are today)
   (`tool-grant-exceeds-parent`). The rejection lists the names;
 - the subject is a revoked key, or a key, team or project that does not exist or is in another
   org (`tool-grant-subject-invalid`);
-- the subject is an archived team or project, or a key whose scope node is archived
-  (`tool-grant-subject-archived`);
+- the subject is an archived team or project (`tool-grant-subject-archived`). A key whose scope
+  node is archived gets `PermissionDenied` first: the check at the parent (the scope node) meets
+  `forbid-archived-writes` (§5.4);
 - the `expected_revision` does not match (a conflict);
 - the number of names exceeds the configured `limits.max_tools`;
 - the generated set would exceed the size budget (§5.6, `tool-grant-set-too-large`).
@@ -203,6 +204,10 @@ grant saved at a higher level is not locked to that level.
 
 `ReadToolGrants` is checked at the subject's own PRN (the key's scope PRN for a key), so a team
 admin can see the team's own grant.
+
+The one audited check always runs at the parent PRN. Unaudited probes at the org, the team and
+the project find only `set_at_level` (the first allow). So an operator `forbid` on
+`ManageToolGrants` at the parent applies to an org admin too.
 
 The `forbid-archived-writes` rule tests the checked resource, which is the parent. So it does not
 cover the subject itself. The application checks the subject (§5.3, `tool-grant-subject-archived`).

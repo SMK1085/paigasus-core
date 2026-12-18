@@ -1380,6 +1380,27 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Allow,
             },
+            Case {
+                name: "org_admin at an org allows ManageToolGrants at a team of that org (the parent PRN of a project subject, SMA-917)",
+                grants: vec![grant(206, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin at an org allows ManageToolGrants at a project of that org (the parent PRN of a key subject, SMA-917)",
+                grants: vec![grant(207, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin at a team allows ManageToolGrants at its own team (the parent PRN of a project subject, SMA-917)",
+                grants: vec![grant(208, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ManageToolGrants,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
         ];
 
         for case in cases {

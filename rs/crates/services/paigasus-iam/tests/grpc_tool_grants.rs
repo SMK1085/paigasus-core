@@ -596,7 +596,9 @@ async fn an_archived_subject_and_a_revoked_key_are_rejected() {
     env.prepare().await;
     let team = env.team("platform").await;
     let project = env.project(&team, "api").await;
-    let (key_id, _) = env.key("ci-bot", &project).await;
+    let (archived_key, _) = env.key("old-bot", &project).await;
+    let live = env.project(&team, "web").await;
+    let (key_id, _) = env.key("ci-bot", &live).await;
 
     env.tenancy()
         .archive_project(authed(ArchiveProjectRequest { prn: project.clone() }, &env.admin))
@@ -604,6 +606,9 @@ async fn an_archived_subject_and_a_revoked_key_are_rejected() {
         .expect("archive the project");
     let reasons = rejected_reasons(env.put_grant(&env.admin, node(&project), &["a"], 0).await.expect("the put answers"));
     assert_eq!(reasons, ["tool-grant-subject-archived"]);
+    // A key's parent is its scope node. The one audited check runs there, so
+    // `forbid-archived-writes` denies a key of the archived project before the application check.
+    assert_denied(env.put_grant(&env.admin, key_subject(&archived_key), &["a"], 0).await);
 
     let revoked = ServiceAccountServiceClient::new(env.ch.clone())
         .revoke_api_key(authed(RevokeApiKeyRequest { id: key_id.clone() }, &env.admin))
