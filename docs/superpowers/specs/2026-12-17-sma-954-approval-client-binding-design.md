@@ -378,33 +378,35 @@ inside `Authorize::check`, after token authentication and the organization looku
 gets 401, with or without the marker. A marked request for an unknown organization gets 404, not
 403. Neither case leaks data, and neither case writes.
 
-**IAM.** One shared site refuses a marked caller for these actions, on REST and gRPC:
-`PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies` (tool policy sets and the
-agent policy sets, `PutAgentPolicySet`), `ManageToolPolicyFloor`, `ManageToolPolicySettings`,
-`ManageCredentials`, `ManageToolCatalog` and `ManageMcpServers`. The last one was added in the
-sweep for R13. The last one was added in the final review. A catalog
-write (`PutTool`, `DeleteTool`, `ImportTools`) recompiles the live tenant set and can store a new
-live version, so it can change whether a tool call defers. The list is a constant next to `Action` (for example
+**IAM.** One shared site refuses a marked caller for these actions, on REST and gRPC: `PutPolicy`,
+`DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies` (tool policy sets and the agent policy
+sets, `PutAgentPolicySet`), `ManageToolPolicyFloor`, `ManageToolPolicySettings`,
+`ManageCredentials`, `ManageToolCatalog` and `ManageMcpServers`. `ManageMcpServers` was added in the
+sweep for R13. `ManageToolCatalog` was added in the final review. A catalog write (`PutTool`,
+`DeleteTool`, `ImportTools`) recompiles the live tenant set and can store a new live version, so it
+can change whether a tool call defers. The list is a constant next to `Action` (for example
 `Action::REFUSED_FOR_AGENT_EGRESS`) with a doc comment that says why. The bearer enforcement layer
-(`auth_middleware.rs` for REST, the gRPC interceptor for gRPC) reads the header and puts a
-`marked` flag in the request context; the authorization step refuses an action in the list when
-the flag is set. The builder picks the exact site, but there is exactly one, so that a new route
-with one of these actions cannot skip it. The refusal is audited like any other authz deny, with
-the reason `agent_egress`.
+(`auth_middleware.rs` for REST, the gRPC interceptor for gRPC) reads the header and puts a `marked`
+flag in the request context; the authorization step refuses an action in the list when the flag is
+set. The builder picks the exact site, but there is exactly one, so that a new route with one of
+these actions cannot skip it. The refusal is audited like any other authz deny, with the reason
+`agent_egress`.
 
-**Agent host.** The same refusal on `CreateAgent`, `UpdateAgent` and the credential writes
-(`CreateCredential`, `UpdateCredential`, `ReplaceCredentialSecret`, `DeleteCredential`), on HTTP and
-gRPC. `UpdateAgent` can change `egress_domains`; the credential writes change what the sidecar
-injects. Reads stay open.
+**Agent host (first version, replaced by the sweep below).** The same refusal on `CreateAgent`,
+`UpdateAgent` and the credential writes (`CreateCredential`, `UpdateCredential`,
+`ReplaceCredentialSecret`, `DeleteCredential`), on HTTP and gRPC. `UpdateAgent` can change
+`egress_domains`; the credential writes change what the sidecar injects. Reads stay open.
 
 *Sweep (R13 closed).* The deny-list is replaced by a read allowlist, so a new write is refused by
-default. On REST, a marked request is refused unless its method is `GET` or `HEAD`. The check runs
-in the authentication middleware of the agent routes and of the delivery routes, before
-authentication. On gRPC, a marked call is refused unless the method is `GetAgent`, `ListAgents`,
-`GetInbox`, `ListInboxes`, `GetCredential`, `ListCredentials`, `GetDeliverySettings` or
-`ListDeadDeliveries`. The inbox event route and the approval routes keep their own rules. In IAM,
-`ManageMcpServers` is added to the list: a registration chooses which server a tool call reaches.
-Role grants stay outside the list (decision K12).
+default on the agent and delivery routers and on every gRPC service that uses `GrpcSlot::call`. A
+new router or a service with its own path must add the check. On REST, a marked request is refused
+unless its method is `GET` or `HEAD`. The check runs in the authentication middleware of the agent
+routes and of the delivery routes, before authentication. On gRPC, a marked call is refused unless
+the method is `GetAgent`, `ListAgents`, `GetInbox`, `ListInboxes`, `GetCredential`,
+`ListCredentials`, `GetDeliverySettings` or `ListDeadDeliveries`. The inbox event route accepts a
+marked request. The approval routes refuse it (§6.7). In IAM, `ManageMcpServers` is added to the
+list: a registration chooses which server a tool call reaches. Role grants stay outside the list
+(decision K12).
 
 Coordinator's call: `ManageCredentials` and the agent host credential writes are in the list,
 because a credential write widens the agent's own egress power in the same way. Role grants are
@@ -495,13 +497,13 @@ required check. I6 is proved for Traefik 3.7 and the consoles only.
   No kind journey decides an approval through the real console (D6), so CI does not see it first.
   `keycloak_e2e.rs` covers the Keycloak token format. A full journey needs IAM and the agent host
   in kind; it goes into the next follow-up sweep, if Sven wants it.
-- R13. **Closed by the follow-up sweep.** History: the first version of §6.9 refused only the
-  agent and credential writes. `ArchiveAgent`, `CreateInbox`, the delivery settings and channels,
+- R13. **Closed by the follow-up sweep.** History: the first version of §6.9 refused only the agent
+  and credential writes. `ArchiveAgent`, `CreateInbox`, the delivery settings and channels,
   `RotateWebhookSecret`, `RedriveDelivery` and the IAM action `ManageMcpServers` were outside it.
-  None of them opens self-approval. A marked agent could still archive an agent, change a
-  delivery or change an MCP server registration. Now a marked request makes no agent host write
-  (read allowlist, §6.9) and does no `ManageMcpServers` in IAM. Role grants stay outside the list
-  by decision K12.
+  None of them opens self-approval. A marked agent could still archive an agent, change a delivery
+  or change an MCP server registration. Now a marked request makes no agent host admin write (read
+  allowlist, §6.9). Event ingress stays open. A marked request also does no `ManageMcpServers` in
+  IAM. Role grants stay outside the list by decision K12.
 
 ## 10. Order of work
 
@@ -608,8 +610,8 @@ Policy routes (§6.9):
   `PERMISSION_DENIED` and writes nothing; the same request without the marker succeeds. A marked
   read (`ReadToolPolicies`) succeeds.
 - A test pins the action list, so that a new policy-writing action must be classified.
-- Agent host, HTTP and gRPC: marked `CreateAgent`, `UpdateAgent` and the four credential writes get
-  403 and write nothing; marked reads succeed.
+- Agent host, HTTP and gRPC: every marked admin write (agents, inboxes, credentials, delivery) gets
+  403 and writes nothing; marked reads succeed.
 - Mutation proof: remove the check at the IAM site and at the agent host; tests must fail.
 
 Kind (§6.10): the four J3 steps, run with `bash ci/kind/run.sh specs journeys`.
