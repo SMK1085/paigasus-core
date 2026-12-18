@@ -1,0 +1,70 @@
+/feature-pipeline SMA-799
+
+---
+
+<task-notification>
+<task-id>a3bf10ecfb3875a55</task-id>
+<tool-use-id>toolu_012YV9WmMqEKFb3RCeisQP3y</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-smaschek-dev-paigasus-paigasus-core/e3d3d565-b82c-4071-80de-27fd23143a97/tasks/a3bf10ecfb3875a55.output</output-file>
+<status>completed</status>
+<summary>Agent "Map agent-host backend APIs" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>Short answer: only agents list/detail and inbox read exist as APIs. Runs, inbox events, timers, memory, dreaming and approvals have no read or write API.
+
+## 1. Agent host API surface
+
+The service is `rs/crates/services/paigasus-agent-host`, with domain code in `rs/crates/libs/paigasus-agent-host-core`. The contract is `contracts/proto/paigasus/agents/v1/agents.proto`. There are no other agent protos. The router is `src/adapters/http/mod.rs:75-84`, and the routes are listed in README.md:584-604.
+
+| Surface | Routes / RPCs | Source |
+|---|---|---|
+| HTTP, agents | `POST/GET /v1/agents`, `GET/PATCH/DELETE /v1/agents/{agent}`, `POST/GET /v1/agents/{agent}/inboxes`, `GET /v1/inboxes/{inbox}` | `src/adapters/http/agents/mod.rs:41-45` |
+| gRPC `AgentService` | CreateAgent, GetAgent, ListAgents, UpdateAgent, ArchiveAgent, CreateInbox, GetInbox, ListInboxes | `agents.proto:93-101` |
+| HTTP, ingress | `POST /v1/inboxes/{inbox}/events` (write-only CloudEvent), `GET /v1/service-info` | `http/mod.rs:59,64` |
+| HTTP, delivery settings (outbox) | `GET/PUT /v1/…/delivery`, `PUT/DELETE …/channels/{kind}`, `POST …/channels/webhook/rotate-secret`, `GET …/dead`, `POST …/dead/{delivery}/redrive` | `http/delivery/mod.rs:45-50` |
+| gRPC `DeliverySettingsService` | Get/PutDeliverySettings, PutChannel, DeleteChannel, RotateWebhookSecret, ListDeadDeliveries, RedriveDelivery | `agents.proto:263-270` |
+| gRPC `CredentialService` | Create/Get/List/Update/ReplaceSecret/Delete credential | `agents.proto:406-413`; mounted only when `[egress]` is set |
+| Probes | `/healthz`, `/readyz`, `/metrics` | `http/mod.rs:85` |
+
+The gRPC server is built in `src/main.rs:273-281`.
+
+## 2. Per-feature status
+
+| Feature | Status | Evidence |
+|---|---|---|
+| Agents list/detail (definition) | EXISTS | `ListAgents` / `GetAgent`, or `GET /v1/agents?org=` and `GET /v1/agents/{agent}`. |
+| Linked principal | EXISTS | `Inbox.principal_prn` via `GetInbox` / `ListInboxes` (`agents.proto:162-169`). The principal's display data would come from the IAM `UserService` or `ServiceAccountService`. |
+| Recent runs with outcome | MISSING | There is no run list RPC or route. Run state exists only as host-core types (`run.rs`) and persistence (`adapters/persistence/session_reader.rs`, `run_commit`). Run outcomes are `completed`, `deferred`, `stopped` and `failed` (README:1261). A trace-tree test exists (`tests/trace_tree_pg.rs`), but that is not an API. |
+| Inbox pending/dead events | MISSING | Only the write route `POST …/events`. There is no list or read of inbox events, and no dead-event concept in the agent host. |
+| Replay a dead event | MISSING | Nothing exists. The `redrive` route is for dead outbox deliveries (outbound messages), not inbox events. |
+| Dead-letter feature | EXISTS, but IAM and outbound only | IAM dead letters: `rs/crates/services/paigasus-iam/src/adapters/grpc/dead_letters.rs`, and `ts/apps/iam-console/app/(console)/dead-letters/*`. Agent-host dead outbound deliveries: `ListDeadDeliveries` / `RedriveDelivery`. |
+| Timers: list, pause, cancel | MISSING | Table `timer` and a scheduler loop exist (README:1184-1262). The only access is agent tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`), which are not even registered for runs yet. `TimerKind`/`TimerFired` appear in `agents.proto:54-77` as event types, with no RPC. There is no "paused" status (active/done/cancelled/failed only), so pause needs a backend change. |
+| Memory files view/edit | MISSING | Host-core `memory/` (workspace, commands, caps) and a postgres or S3 backend exist, with no API. The agent reaches memory through tools only. |
+| Dreaming changelog | MISSING | `grep -i dream` over `rs/` finds no matches. `memory/change.rs` is the nearest thing, a per-run change set. |
+| Deferred tool calls / approvals | MISSING | `PendingToolCall` with states Open/Approved/Denied/Expired/Superseded/Resolved is in host-core `deferral.rs:14,60`. Approval requests go out via the outbox (README:1324). There is no list, approve or deny RPC. |
+
+## 3. Console structure
+
+| Topic | Finding |
+|---|---|
+| Existing apps | `ts/apps/iam-console` (basePath `/iam`) and `ts/apps/gateway-console` (basePath `/gateway`). Next.js, workspace is `pnpm-workspace.yaml` (`packages/*`, `apps/*`). |
+| Shared packages | `@paigasus/app-shell` (header, nav, console switcher), `@paigasus/auth` (OIDC and Redis session), `@paigasus/console-core` (server-only IAM clients, principal resolver, scopes, logger), `@paigasus/discovery` (service capability states), `@paigasus/next-config` (`createNextConfig`, runtime zone check), `@paigasus/sdk` (Connect-ES clients), `@paigasus/proto`, `@paigasus/ui` (Tailwind and Radix), `@paigasus/kernel`. |
+| Backend access | There is no browser-to-backend BFF layer. Server components and server actions call gRPC through `@paigasus/sdk`. Examples are `iam-console/…/dead-letters/{load,actions}.ts` and `gateway-console/app/(console)/*/load.ts`. Route handlers exist for auth (`app/auth/[...auth]/route.ts`), the chat stream (`lib/chat-route.ts`) and the decision trace (`lib/decision-trace-route.ts`). |
+| SDK gap | `ts/packages/paigasus-sdk/src` has only `iam.ts` and `chat.ts`, with no agents client. `@paigasus/proto` already exports `./agents` (`package.json:14`, `src/agents.ts`), so a `createAgentsClient` would be new. |
+| Zone composition | There are no Next.js `rewrites` anywhere. Zones are composed at the ingress: the Helm chart `charts/paigasus/values.yaml` has one `zones:` map (`iam`, `gateway`) that drives Ingress and HTTPRoute path rules (`templates/httproute.yaml`), `PAIGASUS_ZONES`, `PAIGASUS_SERVICES` and the Deployments. Each image compiles in its own `basePath`. |
+| Adding a zone | The zone id must be in `SERVICE_SLUGS` (`ts/packages/paigasus-discovery/src/core/state.ts:21`), which derives from proto capability keys. The agent host's service-info slug is `agents`, so that slug is already plausible. A new `zones.agents` entry is needed in the chart values and `nav.ts` in every console (see `gateway-console/lib/nav.ts`). |
+
+## 4. Existing frontends
+
+| Question | Answer |
+|---|---|
+| Any UI for agent runs? | No. |
+| Any UI for dead letters? | Yes, but IAM-only: `iam-console/app/(console)/dead-letters/` (`dead-letter-table.tsx`, `actions.ts`). It is a good pattern to copy for the table and replay action. |
+| Gateway-console | It has a playground, a decision-trace viewer, and org and service-account settings. It has no runs or agents views. |
+
+**Implication for SMA-799:** only agents list/detail and inbox lookup can be built on existing APIs. The new agent-host endpoints needed are runs, inbox events with dead replay, timers with pause, memory files and dreaming, and pending-call approvals. The SDK also needs an agents client, and the chart needs a new zone.</result>
+<usage><subagent_tokens>80113</subagent_tokens><tool_uses>10</tool_uses><duration_ms>49810</duration_ms></usage>
+</task-notification>
+
+---
+
+pull it
