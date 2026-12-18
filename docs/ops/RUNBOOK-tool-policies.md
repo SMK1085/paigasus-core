@@ -1855,3 +1855,83 @@ renumbers the errors. It is not compatible with the phase 1 design, so its suppo
 issue. Until then, a client of that version that sends its own request first gets 400 with the
 gateway envelope. The MCP clients then fall back to `initialize` with `2025-11-25`. When a client
 sends `initialize` with `2026-07-28`, the gateway lowers the version to `2025-11-25`.
+
+## 15. Tool grants (SMA-917)
+
+IAM stores a tool grant per team, per project and per API key. It generates Cedar `forbid`
+rules and serves them with the tenant rules. The tenant side is in section 8 of the tenant guide.
+The design is in `docs/superpowers/specs/2026-12-17-sma-917-team-key-tool-grants-design.md`.
+
+### The size budget
+
+`[tool_policies] max_grant_bytes` is the largest grant text of one organization. The default is
+524288 (512 KiB). The environment variable is `IAM_TOOL_POLICIES__MAX_GRANT_BYTES`. A grant save
+over it gets `tool-grant-set-too-large`.
+
+IAM checks at start-up that `max_result_bytes` + `max_grant_bytes` + 262144 (256 KiB margin) is
+below 4194304. This is the 4 MiB decode limit of tonic. The defaults are 3145728 + 524288 +
+262144. If you raise `max_result_bytes`, lower `max_grant_bytes` or the start fails.
+
+A `CreateProject` or a catalog write can also push the text over the budget. Those calls then
+return `tool-grant-set-too-large` as an error.
+
+### The served version
+
+The served version is `(tenant << 32) | grants`. Each part must stay below 2^32. IAM refuses to
+write a part at or above the limit and logs an error. With no live tenant set, the answer is
+version 0 and no grant rules.
+
+At rollout, the served version of each organization changes once, because the grants part is 0.
+Each gateway then compiles each organization once. This is a one-time cost.
+
+### The generator revision sweep
+
+`TOOL_GRANT_GENERATOR_REVISION` is the revision of the rule generator. IAM runs a sweep at boot.
+It runs also when the tool policy feature is off. The sweep regenerates each organization whose
+stored revision differs, in one transaction for each organization. An organization that fails is
+logged and skipped, and its old rules stay. The other organizations go on. A text that does not
+change writes no new version.
+
+### The gateway kernel prefilter
+
+A set with many grant rules was too slow. The kernel now filters the grant rules for each scope
+and key.
+
+- The kernel filters only rules with an `@id` that starts with `grant/` and that have the exact
+  generated form. The check is structural. The `when` reads only `context.request.scope` or
+  `context.request.key`. The `unless` reads only `action` against `Pgs::Gateway::Action`
+  literals.
+- The kernel always evaluates all other rules. A tenant policy is never filtered. A `grant/` rule
+  of a different form is never filtered.
+- The cache holds at most 4096 pairs of scope and key for each compiled set. At the bound, the
+  kernel clears the cache.
+- Operator note on memory. The kernel shares a slice between pairs that have the same live rules.
+  When many different key grant lists exist, the number of slices can reach the bound. The
+  worst case is the bound times 2 copies of the base policy set. Watch the gateway memory if
+  your organizations have thousands of keys with different grants.
+
+### Measured limits
+
+Machine: Apple M5 Max, release build, 500 tools, 200 grant rules.
+
+| Case | Limit | Before the kernel fix | After the kernel fix |
+|---|---|---|---|
+| First load and compile | 50 ms | 121 to 135 ms | 39 to 46 ms |
+| p99 of a decision | 15 ms | about 15 ms (14.6 to 15.5) | 1.2 to 1.4 ms |
+| `tools/list` with 500 decisions | 20 ms, and at most 1.25 times the 2-rule time plus 1 ms | 67 ms | 15.0 to 15.5 ms (2 rules: 14.4 to 15.1 ms) |
+
+With 0 grant rules the baseline is p99 1.242 ms and first load 6.693 ms. The first load limit has
+a small margin: one run measured 46.1 ms. These numbers are from one machine. Measure again on
+your hardware.
+
+### Rollback
+
+An older IAM binary ignores the grant tables, because it never reads them. It serves the tenant
+version alone. The served version then goes down. The gateway token changes, and the gateway
+loads the tenant-only set.
+
+**Grants stop being enforced after a rollback, and nothing reports it.** Before you roll back,
+tell the organizations that API keys lose their grant limits.
+
+The `down` step of the migration `m0021_tool_grants` drops the five grant tables. This deletes
+all grants and all generated rule versions. A roll forward does not bring them back.
