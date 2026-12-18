@@ -88,6 +88,11 @@ render_one "agent-host" -f "$HERE/agent-host/values.yaml" \
 # SMA-795. A byte pin of the gRPC port and PAIGASUS_AGENTS_GRPC_URL.
 render_one "agent-host-grpc" -f "$HERE/agent-host/values.yaml" --set agentHost.grpcPort=9096 \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
+# SMA-799. A byte pin of every zone on: iam, gateway and agents, with the agent host and its gRPC
+# port. The agents zone has no backend, so its service entry is the agent-host Service.
+render_one "all-zones" -f "$HERE/agent-host/values.yaml" --set zones.gateway.enabled=true \
+  --set zones.agents.enabled=true --set agentHost.grpcPort=9096 \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart render OK =="; fi
 exit "$ec"

@@ -132,8 +132,20 @@ in BOTH consoles. The TypeScript already rejects it; the chart should never rend
 {{- $_ := set $seenPaths ($z.basePath | toString) $id -}}
 {{- end -}}
 {{- end -}}
+{{- /* The agents zone has no backend: the agent host serves it (SMA-799). */ -}}
+{{- if has "agents" $enabled -}}
+{{- if not (has "iam" $enabled) -}}
+{{- fail "the agents zone requires the iam zone (zones.iam.enabled): agents-console's PAIGASUS_SERVICES schema refuses to construct without an \"iam\" entry, so its pods would crash-loop" -}}
+{{- end -}}
+{{- if not (include "paigasus.agentHostEnabled" .) -}}
+{{- fail "the agents zone requires agentHost.enabled: the agents console reads the agent host, and PAIGASUS_SERVICES.agents is the address of its Service" -}}
+{{- end -}}
+{{- if not (include "paigasus.agentHostGrpcPort" .) -}}
+{{- fail "the agents zone requires agentHost.grpcPort: the agents console calls the agent host over gRPC, and PAIGASUS_AGENTS_GRPC_URL is rendered only when the port is set" -}}
+{{- end -}}
+{{- end -}}
 {{- range $id, $z := .Values.zones -}}
-{{- if and $z.enabled (not $z.backend.deploy) (not $z.backend.url) -}}
+{{- if and $z.enabled (ne $id "agents") (not $z.backend.deploy) (not $z.backend.url) -}}
 {{- fail (printf "zones.%s.backend.url is required when zones.%s.backend.deploy is false" $id $id) -}}
 {{- end -}}
 {{- end -}}
@@ -165,7 +177,10 @@ in BOTH consoles. The TypeScript already rejects it; the chart should never rend
 {{- $root := . -}}
 {{- range $id, $z := .Values.zones -}}
 {{- if $z.enabled -}}
-{{- if $z.backend.deploy -}}
+{{- if eq $id "agents" -}}
+{{- /* No backend. The address is the HTTP port of the agent-host Service (SMA-799). */ -}}
+{{- $_ := set $m $id (printf "http://%s:%s" (include "paigasus.agentHostName" $root) (include "paigasus.agentHostHttpPort" $root)) -}}
+{{- else if $z.backend.deploy -}}
 {{- $svcName := include "paigasus.name" (list $root (printf "%s-backend" $id)) -}}
 {{- $_ := set $m $id (printf "http://%s:%d" $svcName (int $z.backend.httpPort)) -}}
 {{- else -}}

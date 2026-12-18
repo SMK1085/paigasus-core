@@ -128,6 +128,25 @@ zones:
       # REQUIRED whenever the gateway zone is enabled (deploy is false and stays false; see
       # above). The full base URL of an existing gateway backend, e.g. "http://gateway.internal:8088".
       url: ""
+  # The agents console (SMA-799). OFF by default. Turn it on only after the pinned iam-console and
+  # gateway-console images know the slug `agents`: an older console throws at its first request when
+  # PAIGASUS_SERVICES holds a key that it does not know. It needs zones.iam.enabled, agentHost.enabled
+  # and agentHost.grpcPort (the render fails without them). Add the redirect URI
+  # https://<ingress.host>/agents/auth/callback and the logout URI https://<ingress.host>/agents/* to
+  # the OIDC client. This zone has no backend of its own: the agent host (the agentHost block below)
+  # serves it, and PAIGASUS_SERVICES.agents is the HTTP address of the agent-host Service.
+  agents:
+    enabled: false
+    basePath: /agents
+    console:
+      image:
+        repository: ghcr.io/smk1085/paigasus-agents-console
+        # Pinned to the image version in ts/apps/agents-console/package.json (SMA-688).
+        # repo:helm-render row 8a fails when the two differ.
+        tag: "0.4.0"
+      replicas: 2
+    backend:
+      deploy: false
 
 ingress:
   enabled: true          # false: the chart renders no Ingress. Then set httpRoute.enabled for the

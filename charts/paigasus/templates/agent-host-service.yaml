@@ -15,7 +15,7 @@ spec:
     {{- include "paigasus.agentHostLabels" . | nindent 4 }}
   ports:
     - name: http
-      port: 8086
+      port: {{ include "paigasus.agentHostHttpPort" . }}
       targetPort: http
 {{- with include "paigasus.agentHostGrpcPort" . }}
     # agentHost.grpcPort is set (SMA-795). The consoles reach ApprovalService here.

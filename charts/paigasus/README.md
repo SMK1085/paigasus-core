@@ -507,6 +507,41 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
 
 R1 to R10 apply only when `agentHost.enabled` is true.
 
+## The agents zone (`zones.agents`)
+
+The agents console shows the agents and the inboxes of the agent host (SMA-799). The zone is OFF by
+default: `zones.agents.enabled` is `false`.
+
+**Keep the zone off until the pinned `iam-console` and `gateway-console` images know the slug
+`agents`.** Every console reads `PAIGASUS_SERVICES`. An older console throws at its first request
+when that map holds a key that it does not know. Turn the zone on only after both images in
+`values.yaml` carry a version that knows the slug.
+
+The zone has no backend of its own. `zones.agents.backend.deploy` is `false`, and there is no
+`backend.url`. The agent host serves the zone. `PAIGASUS_SERVICES.agents` is the HTTP address of
+the agent-host Service, `http://<release>-paigasus-agent-host:8086`. The port comes from
+`paigasus.agentHostHttpPort`, the same helper that the Service uses. `PAIGASUS_ZONES.agents` is
+`/agents`. `PAIGASUS_AGENTS_GRPC_URL` is the entry that gateway-console uses for approvals. Both
+consoles read it.
+
+The render fails when one of these three values is missing. Each message names the value:
+
+- The iam zone (`zones.iam.enabled`).
+- `agentHost.enabled`.
+- `agentHost.grpcPort`.
+
+Add two URIs to the OIDC client of the console before you turn the zone on:
+
+- Redirect URI: `https://<ingress.host>/agents/auth/callback`
+- Logout URI: `https://<ingress.host>/agents/*`
+
+A release from before this zone has no `zones.agents` key under `--reuse-values`. The chart reads
+the zone only through the `zones` map, so it renders and the zone stays off.
+
+The chart has no NetworkPolicy. If your cluster adds one, it must let the console pods reach the
+agent host on port 8086 and on the gRPC port, and reach IAM on both of its ports. With the zone on,
+all three consoles read the service map and probe the agent host on port 8086.
+
 ## The default image tags
 
 Each `image.tag` in `values.yaml` is pinned to the published version of that image. The version
@@ -540,8 +575,10 @@ a silent regeneration.
 `tests/golden/agent-host-grpc.yaml` pins the gRPC port and `PAIGASUS_AGENTS_GRPC_URL` (SMA-795). It
 adds `agentHost.grpcPort=9096` and the config `tests/agent-host/agent-host-grpc.toml`. Only the render
 reads that config.
+`tests/golden/all-zones.yaml` pins every zone on: iam, gateway and agents, with the agent host and
+its gRPC port (SMA-799).
 
-`tests/render.sh --update` re-baselines all six files from the current chart. This is a deliberate
+`tests/render.sh --update` re-baselines all the files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A
 golden-file change is the reviewable artifact of a chart change: read the diff before committing
 it.
