@@ -94,6 +94,26 @@ tasks:
     # The Postgres tests start containers. They share a runner with the console e2e tasks.
     options:
       mutex: 'heavy-integration'
+  sandbox-e2e:
+    # SMA-925 §5.11: the "done when" test of the Bash tool. Linux only; the script prints SKIP elsewhere.
+    script: 'bash ../../../../ci/sandbox-e2e/run.sh'
+    inputs:
+      - '@group(sources)'
+      - 'Cargo.toml'
+      - 'tests/**/*'
+      - '@group(upstreams)'
+      - '/rs/crates/services/paigasus-egress-proxy/**/*'
+      - '/rs/Cargo.lock'
+      - '/rs/Cargo.toml'
+      - '/rs/.cargo/config.toml'
+      - '/rs/rust-toolchain.toml'
+      - '/rs/.config/nextest.toml'
+      - '/images/agent-sandbox/**/*'
+      - '/ci/sandbox-e2e/**/*'
+      - '/ci/images/run.sh'
+    options:
+      mutex: 'heavy-integration'
+      cache: false
   dev:
     command: 'bash scripts/dev.sh'
     deps: ['^:build']
