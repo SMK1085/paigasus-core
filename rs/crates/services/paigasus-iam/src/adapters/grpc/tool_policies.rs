@@ -223,6 +223,17 @@ fn single_rejection(rejection: ToolPolicyRejection) -> pb::ToolPolicyRejections 
 
 #[tonic::async_trait]
 impl ToolPolicyService for ToolPolicyGrpc {
+    // SMA-917 stub: a later task of the plan serves the tool grant rpcs.
+    async fn get_tool_grant(&self, _request: Request<pb::GetToolGrantRequest>) -> Result<Response<pb::GetToolGrantResponse>, Status> {
+        Err(Status::unimplemented("SMA-917: Task 19"))
+    }
+    async fn put_tool_grant(&self, _request: Request<pb::PutToolGrantRequest>) -> Result<Response<pb::PutToolGrantResponse>, Status> {
+        Err(Status::unimplemented("SMA-917: Task 19"))
+    }
+    async fn delete_tool_grant(&self, _request: Request<pb::DeleteToolGrantRequest>) -> Result<Response<pb::DeleteToolGrantResponse>, Status> {
+        Err(Status::unimplemented("SMA-917: Task 19"))
+    }
+
     async fn put_agent_policy_set(&self, request: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
         let started = Instant::now();
         let result: Result<Response<pb::PutAgentPolicySetResponse>, Status> = async {
