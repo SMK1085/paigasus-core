@@ -303,8 +303,9 @@ enum ErrorReason {
   // organization segment is not the organization of the node), or is a revoked API key. A subject
   // in another organization gets PermissionDenied, not this reason.
   ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID = 73;
-  // "tool-grant-subject-archived" — rejection: the subject (a team or a project) is archived. A key
-  // whose scope node is archived gets PermissionDenied: the check at the parent denies the write.
+  // "tool-grant-subject-archived" — rejection: the subject (a team or a project) is itself archived
+  // and its parent is live. A key whose scope node is archived, and any subject whose parent is
+  // archived, get PermissionDenied: the check at the parent denies the write.
   ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED = 74;
   // "tool-grant-set-too-large" — the generated tool grant rules exceed tool_policies.max_grant_bytes,
   // or a grant names more tools than tool_policies.max_tools. A rejection on a grant save; gRPC

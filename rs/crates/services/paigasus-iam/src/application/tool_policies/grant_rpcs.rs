@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// An org admin: the starter role permits `resource in ?resource`, so the allow at the org
-    /// also holds at its team and project (`starter_policy_table` rows 205 to 207). The fake
+    /// also holds at its team and project (`starter_policy_table` rows 206 to 208). The fake
     /// authorizer matches exact PRNs, so the allow is set at each node.
     fn allow_manage_at_org(h: &Harness) {
         h.authz.allow(Action::ManageToolGrants, &h.org_prn);

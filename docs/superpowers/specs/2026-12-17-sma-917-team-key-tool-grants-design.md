@@ -168,9 +168,10 @@ The save is rejected (a `WriteResult::Rejected`, as tool policy saves are today)
   (`tool-grant-exceeds-parent`). The rejection lists the names;
 - the subject is a revoked key, or a key, team or project that does not exist or is in another
   org (`tool-grant-subject-invalid`);
-- the subject is an archived team or project (`tool-grant-subject-archived`). A key whose scope
-  node is archived gets `PermissionDenied` first: the check at the parent (the scope node) meets
-  `forbid-archived-writes` (§5.4);
+- the subject is a team or project that is itself archived, and its parent is live
+  (`tool-grant-subject-archived`). A key whose scope node is archived gets `PermissionDenied`.
+  A subject whose parent is archived gets `PermissionDenied` too. The audited check at the parent
+  runs first, and `forbid-archived-writes` denies there (§5.4). Archived is the effective status;
 - the `expected_revision` does not match (a conflict);
 - the number of names exceeds the configured `limits.max_tools`;
 - the generated set would exceed the size budget (§5.6, `tool-grant-set-too-large`).
@@ -353,8 +354,8 @@ New RPCs on `ToolPolicyService`:
   level, or not in the catalog), the revision, `set_by`, `set_at_level`, and the **parent's
   effective names**, each with a flag "new, not selected". It does not return the whole catalog,
   so `ReadToolCatalog` is not needed. For a team subject the parent is the org. The answer then
-  holds the catalog names that the tenant set allows. The members of the team can already call
-  these tools. The reader sees no tool that the team cannot use.
+  holds the catalog names. The list reflects the parent grant chain and the catalog. A tenant
+  policy can still deny a listed tool.
 - `PutToolGrant(subject, names, expected_revision)` → `WriteResult` with the rejection codes of
   §5.3.
 - `DeleteToolGrant(subject, expected_revision)` → the subject inherits again.
@@ -451,8 +452,7 @@ when a tool is replaced.
 - A key grant is checked at the key's scope PRN.
 - Grants are not served without a live tenant set.
 - `GetToolGrant` returns the parent's effective names, not the catalog; `ReadToolCatalog` does
-  not change. For a team subject these are the catalog names that the tenant set allows. The team
-  can already use them.
+  not change. For a team subject these are the catalog names. A tenant policy can still deny a listed tool.
 - The served-version encoding `(tenant << 32) | grants`.
 - A non-grant trigger over the size budget fails instead of keeping the old grants version.
 - Revoke does not regenerate.

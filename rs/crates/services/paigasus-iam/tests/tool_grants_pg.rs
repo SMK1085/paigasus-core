@@ -771,7 +771,8 @@ async fn a_held_tenant_version_at_the_limit_is_refused() {
     repo.insert_held_in(&*tx, &held_version_row(key, 4_294_967_295)).await.unwrap();
     tx.commit().await.unwrap();
 
-    set_tenant_counters(&db, org, 4_294_967_295).await;
+    let st = repo.state(&key).await.unwrap();
+    assert_eq!((st.last_version, st.live_version), (4_294_967_295, 4_294_967_294), "the held insert moves only last_version");
     let tx = uow.begin().await.unwrap();
     repo.lock_state_in(&*tx, &key).await.unwrap();
     assert_limit_refusal(repo.insert_held_in(&*tx, &held_version_row(key, 4_294_967_296)).await.expect_err("2^32 must be refused"));
@@ -1032,5 +1033,6 @@ async fn the_sweep_writes_no_version_for_identical_text() {
 
     assert_eq!(regen.sweep_generator_revision(&uow).await.unwrap(), 1, "processed, text unchanged");
     assert_eq!(repo.live(org).await.unwrap().expect("live").version, 1, "no version 2");
+    assert!(repo.version(org, 2).await.unwrap().is_none(), "version 2 was not stored");
     assert_eq!(repo.state(org).await.unwrap().generator_revision, TOOL_GRANT_GENERATOR_REVISION);
 }

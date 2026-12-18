@@ -679,8 +679,9 @@ class ErrorReason(betterproto2.Enum):
 
     TOOL_GRANT_SUBJECT_ARCHIVED = 74
     """
-    "tool-grant-subject-archived" — rejection: the subject (a team or a project) is archived. A key
-    whose scope node is archived gets PermissionDenied: the check at the parent denies the write.
+    "tool-grant-subject-archived" — rejection: the subject (a team or a project) is itself archived
+    and its parent is live. A key whose scope node is archived, and any subject whose parent is
+    archived, get PermissionDenied: the check at the parent denies the write.
     """
 
     TOOL_GRANT_SET_TOO_LARGE = 75

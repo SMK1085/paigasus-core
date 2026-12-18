@@ -199,7 +199,7 @@ export const putToolGrantForm = z.object({ grant: toolGrantSubjectForm, expected
 export const deleteToolGrantForm = z.object({ grant: toolGrantSubjectForm, expectedRevision: revisionField });
 export type PutToolGrantInput = z.infer<typeof putToolGrantForm>;
 export type DeleteToolGrantInput = z.infer<typeof deleteToolGrantForm>;
-/** Builds the zod input from a form: subjectKind, subject, expectedRevision (formFields) and every `name` (formValues). */
+/** Builds the zod input from a form: subjectKind, subject, expectedRevision (formFields) and every `names` field (formValues). */
 export function toolGrantFormInput(form: FormData, withNames: boolean): unknown;
 /** The rejection with the highest priority, as a PaigasusError that never repeats IAM's message to the user. */
 export function toolGrantRejection(rejections: readonly { readonly reason: string; readonly message: string }[]): PaigasusError;
@@ -319,7 +319,7 @@ Error copy rows (`FORM_REASON_COPY`, both apps the same words):
 - `TOOL_GRANT_EXCEEDS_PARENT`: 'The level above no longer allows some of the tools you added. Reload the page and try again.'
 - `TOOL_GRANT_UNKNOWN_TOOL`: 'Some of the tools you added are no longer in the tool catalog. Reload the page and try again.'
 - `TOOL_GRANT_SUBJECT_INVALID`: 'This item does not exist any more, or the API key is revoked.'
-- `TOOL_GRANT_SUBJECT_ARCHIVED`: 'This item, or the item above it, is archived. Restore it before you change its tools.'
+- `TOOL_GRANT_SUBJECT_ARCHIVED`: 'This item is archived. Restore it before you change its tools.'
 - `TOOL_GRANT_SET_TOO_LARGE`: 'The tool grants of this organization are too large. Select fewer tools, or ask an operator to raise the limit.'
 
 Panel behaviour: always shows `apiKeysOnly`, then the notice when `enforcement !== 'enforced'`. Not restricted: the `inherits` sentence, the parent list read-only through `ChecklistPicker` (`readOnly`, all checked), and — when `canManage` and hydrated — a "Restrict tools" button that switches to edit mode with every parent name selected. Restricted: `setBy` line; a picker whose items are the parent names (marks `newMark` when `newNotSelected`) plus the stored names that are not effective in the group `unavailableGroup` (note `blockedAt(..)` or `notInCatalog`), checked by default; "Save tools" and a two-step "Inherit all" (`ConfirmButton`). The save form holds hidden `subjectKind`, `subject`, `expectedRevision` and the picker's `name="names"` inputs. `emptyWarning` shows while nothing is selected. Without `canManage`: `readOnly` copy, picker read-only, no buttons. Each form uses `useActionState`; `FormError` shows a failure; a success shows `saved` / `inherited`. The panel is keyed by `revision` by its parent, so a revalidated success starts a fresh panel.

@@ -286,7 +286,8 @@
 #                                  # Measured (release compiler): a 2 MiB catalog gives a compile
 #                                  # result of up to 2.2 MB, below max_result_bytes. A 3 MiB catalog
 #                                  # gives 3.3 MB, over it. Raise max_result_bytes with this value.
-# max_grant_bytes        = 524288  # default shown (512 KiB); the largest tool grant set of one subject.
+# max_grant_bytes        = 524288  # default shown (512 KiB); the largest generated Cedar text of all tool grants of one
+#                                  # organization.
 #                                  # A save over it is tool-grant-set-too-large. Must be >= 1, and
 #                                  # max_result_bytes + max_grant_bytes + 262144 must be below
 #                                  # 4194304 (the 4 MiB default decode limit of tonic).

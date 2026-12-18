@@ -599,7 +599,7 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `tool-grant-unknown-tool` | rejection | - | A name that the save adds is not in the tool catalog (reason 71). |
 | `tool-grant-exceeds-parent` | rejection | - | A name that the save adds is not allowed by the grants above the subject (reason 72). |
 | `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team, project or key of another organization gets `PermissionDenied`, because the caller has no rights there. |
-| `tool-grant-subject-archived` | rejection | - | The subject, or the scope node of the key, is archived (reason 74). |
+| `tool-grant-subject-archived` | rejection | - | A team or project is archived, and its parent is live (reason 74). A key whose scope node is archived, or a subject whose parent is archived, gets `PermissionDenied`. |
 | `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
 
 ## 7. MCP servers (SMA-756)
@@ -852,7 +852,7 @@ your tenant policies. The gateway code does not change.
 - A save that adds a tool which the level above does not allow gets `tool-grant-exceeds-parent`.
 - A save that removes a tool always works. A stored name that a level above now blocks does not
   cause a rejection.
-- A save with a name that is not in the catalog gets `tool-grant-unknown-tool`.
+- A save that adds a name that is not in the catalog gets `tool-grant-unknown-tool`.
 
 ### Who edits which grant
 
@@ -877,7 +877,11 @@ An org admin who saves a project grant shows `org`.
 
 When an admin reads a grant, the answer lists the catalog tools that the parent levels allow. For a team, this is the full catalog.
 
-A save of a grant for an archived subject gets `tool-grant-subject-archived`. A save for a
+A save of a grant for a team or project that is itself archived gets `tool-grant-subject-archived`.
+This holds only when its parent is live. A save for a key whose scope node is archived gets
+`PermissionDenied`. A save for any subject whose parent is archived gets `PermissionDenied` too.
+The audited check at the parent node runs first, and `forbid-archived-writes` denies there.
+Archived status is the effective status. A save for a
 revoked key gets `tool-grant-subject-invalid`. A key id that does not exist gets
 `PermissionDenied`, not a subject error. So a caller cannot probe key ids.
 
