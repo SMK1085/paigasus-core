@@ -138,7 +138,8 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         Ok(resolved)
     }
 
-    /// Step 2: the level of the person who saves. The probes run top down on the uncached, unaudited path (an allow cached by a probe would hide the audited check that follows),
+    /// Step 2: the level of the person who saves. The probes run top down on the uncached,
+    /// unaudited path (an allow cached by a probe would hide the audited check that follows),
     /// and the first allow wins. Then ONE audited check runs: at the PRN of the chosen level, or
     /// at `parent_prn` when every probe denies (`Forbidden`).
     async fn manage_level(&self, actor: &Prn, subject: &ResolvedSubject) -> Result<GrantLevel, TenancyError> {
@@ -730,6 +731,8 @@ mod tests {
         assert_eq!(h.authz.checks(), vec![manage(h.org_prn.clone()), manage(team_prn(&h)), manage(team_prn(&h))]);
         // One audited decision only, at the level that allowed: no false deny at the org.
         assert_eq!(h.authz.audited_checks(), vec![manage(team_prn(&h))]);
+        // The probes use the uncached path, so a cached allow cannot hide the audited check.
+        assert_eq!(h.authz.uncached_checks(), vec![manage(h.org_prn.clone()), manage(team_prn(&h))]);
 
         let h = harness();
         seeded(&h);

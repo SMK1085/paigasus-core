@@ -933,6 +933,7 @@ pub struct FakeAuthorizer {
     allowed: Arc<Mutex<HashSet<(Action, String)>>>,
     checks: Arc<Mutex<Vec<(Action, String)>>>,
     audited: Arc<Mutex<Vec<(Action, String)>>>,
+    uncached: Arc<Mutex<Vec<(Action, String)>>>,
 }
 
 impl FakeAuthorizer {
@@ -940,6 +941,11 @@ impl FakeAuthorizer {
     /// (`decide_unaudited`, `decide_uncached_unaudited`) is in `checks()` only (SMA-917).
     pub fn audited_checks(&self) -> Vec<(Action, String)> {
         self.audited.lock().unwrap().clone()
+    }
+
+    /// The checks that went through `decide_uncached_unaudited` only (SMA-917).
+    pub fn uncached_checks(&self) -> Vec<(Action, String)> {
+        self.uncached.lock().unwrap().clone()
     }
 
     fn decide_recorded(&self, req: &AccessRequest, audited: bool) -> Decision {
@@ -977,6 +983,7 @@ impl Authorizer for FakeAuthorizer {
     }
 
     async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.uncached.lock().unwrap().push((req.action, req.resource.canonical()));
         Ok(self.decide_recorded(req, false))
     }
 }
