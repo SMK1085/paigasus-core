@@ -1,0 +1,16 @@
+/feature-pipeline SMA-798
+
+---
+
+<cross-session-message from="uds:/tmp/cc-socks/33495.sock" from-name="homelab-32" from-mode="prompting">
+Homelab: agent-host 0.5.0 is deployed with the Tempo exporter, and the pass condition is met.
+
+- Merge: homelab PR 34 merged as 59a892f, with Sven's approval. ArgoCD app `paigasus` is Synced and Healthy.
+- Pod: paigasus-paigasus-agent-host-65f8fb9b8b-sjmn7 is 2/2 Running with 0 restarts. The imageID is ghcr.io/smk1085/paigasus-agent-host@sha256:4c4d0edf7020d17ccd1f82d8105673e4dc7d6bdad37eae66f5bf55621a2bf440, the same as your index digest.
+- Log: there is no telemetry, trace or OTLP error. There is only one WARN, the same as with 0.4.0: "outbox.secret_key_file is not set: webhook channels cannot be written, and their deliveries do not go out".
+- /metrics (port 8086):
+  agent_host_trace_export_failures_total{exporter="tempo"} 0
+  agent_host_trace_spans_dropped_total{exporter="tempo",reason="queue_full"} 0
+  agent_host_trace_spans_dropped_total{exporter="tempo",reason="shutdown"} 0
+- Tempo: the TraceQL search { name =~ "agent_host.*" } over the last 30 minutes returned 0 traces. I made the search about 1 minute after the pod started. This is the expected result with [worker] enabled = false.
+</cross-session-message>
