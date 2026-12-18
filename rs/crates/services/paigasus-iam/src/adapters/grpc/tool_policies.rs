@@ -17,7 +17,9 @@
 
 use std::time::Instant;
 
+use paigasus_iam_core::tool_grant::{GrantLevel, SubjectKind, SubjectRef};
 use paigasus_iam_core::tool_policy::{FailMode, ImportFormat, McpServer, ToolKind, ToolPolicyMode, ToolPolicySetKey, ToolPolicySettings, ToolPolicyVersion};
+use paigasus_iam_core::{ApiKeyId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -31,7 +33,7 @@ use crate::adapters::http::{AppState, ToolPolicySvc};
 use crate::adapters::tool_policy_wire::{compiled_or_empty, empty_set, held_to_pb, run_to_pb, served_compiled, version_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::tool_policies::wire::tool_to_pb;
-use crate::application::tool_policies::{CatalogAccepted, HeldTarget, RejectionReason, ToolPolicyRejection, WriteResult};
+use crate::application::tool_policies::{CatalogAccepted, GrantAccepted, GrantEnforcement, GrantNameState, HeldTarget, RejectionReason, ToolGrantView, ToolPolicyRejection, WriteResult};
 
 /// The capability key in `capability-disabled` metadata.
 const CAPABILITY: &str = "iam.tool.policies";
@@ -217,21 +219,151 @@ fn agent_version_to_pb(v: &paigasus_iam_core::agent_policy::AgentPolicyVersion) 
     }
 }
 
+/// The subject of a grant RPC. A missing oneof, a PRN that does not parse or that names neither a
+/// team nor a project, and a key id that does not parse are `InvalidArgument`. An organization PRN
+/// parses as a tenancy node, so it is refused here.
+pub(crate) fn subject_from_pb(subject: Option<pb::ToolGrantSubject>) -> Result<SubjectRef, Status> {
+    use pb::tool_grant_subject::Subject;
+    match subject.and_then(|s| s.subject) {
+        None => Err(convert::status_to_grpc(TenancyError::MissingRequiredField("subject"))),
+        Some(Subject::NodePrn(text)) => {
+            let prn = Prn::parse(&text).map_err(|e| convert::status_to_grpc(TenancyError::InvalidPrn(e.kind().to_owned())))?;
+            match TenancyNodeRef::from_prn(prn) {
+                Ok(TenancyNodeRef::Team(id)) => Ok(SubjectRef::Node(id.prn().clone())),
+                Ok(TenancyNodeRef::Project(id)) => Ok(SubjectRef::Node(id.prn().clone())),
+                Ok(TenancyNodeRef::Organization(_)) | Err(_) => Err(convert::status_to_grpc(TenancyError::InvalidPrn(text))),
+            }
+        }
+        Some(Subject::ApiKeyId(text)) => text
+            .parse::<ApiKeyId>()
+            .map(SubjectRef::Key)
+            .map_err(|_| convert::status_to_grpc(TenancyError::InvalidUuid("api_key_id"))),
+    }
+}
+
+fn level_to_pb(level: GrantLevel) -> i32 {
+    let level = match level {
+        GrantLevel::Org => pb::ToolGrantLevel::Org,
+        GrantLevel::Team => pb::ToolGrantLevel::Team,
+        GrantLevel::Project => pb::ToolGrantLevel::Project,
+    };
+    level as i32
+}
+
+/// The level that a blocking subject kind stands for. A key never blocks a name.
+fn kind_level_to_pb(kind: SubjectKind) -> i32 {
+    let level = match kind {
+        SubjectKind::Team => pb::ToolGrantLevel::Team,
+        SubjectKind::Project => pb::ToolGrantLevel::Project,
+        SubjectKind::Key => pb::ToolGrantLevel::Unspecified,
+    };
+    level as i32
+}
+
+fn enforcement_to_pb(state: GrantEnforcement) -> i32 {
+    let level = match state {
+        GrantEnforcement::Enforced => pb::ToolGrantEnforcement::Enforced,
+        GrantEnforcement::LogOnly => pb::ToolGrantEnforcement::LogOnly,
+        GrantEnforcement::Off => pb::ToolGrantEnforcement::Off,
+        GrantEnforcement::NoTenantSet => pb::ToolGrantEnforcement::NoTenantSet,
+    };
+    level as i32
+}
+
+fn grant_view_to_pb(view: &ToolGrantView) -> pb::GetToolGrantResponse {
+    pb::GetToolGrantResponse {
+        restricted: view.grant.is_some(),
+        names: view
+            .names
+            .iter()
+            .map(|n| pb::ToolGrantName {
+                name: n.name.clone(),
+                state: match n.state {
+                    GrantNameState::Effective => pb::ToolGrantNameState::Effective,
+                    GrantNameState::BlockedAbove => pb::ToolGrantNameState::BlockedAbove,
+                    GrantNameState::NotInCatalog => pb::ToolGrantNameState::NotInCatalog,
+                } as i32,
+                blocked_at: n.blocked_at.map_or(pb::ToolGrantLevel::Unspecified as i32, kind_level_to_pb),
+            })
+            .collect(),
+        revision: view.grant.as_ref().map_or(0, |g| g.revision),
+        set_by: view.grant.as_ref().map(|g| g.set_by.clone()).unwrap_or_default(),
+        set_at_level: view.grant.as_ref().map_or(pb::ToolGrantLevel::Unspecified as i32, |g| level_to_pb(g.set_at_level)),
+        updated_at: view.grant.as_ref().map(|g| convert::ts(g.updated_at)),
+        parent_effective: view
+            .parent_effective
+            .iter()
+            .map(|p| pb::ToolGrantParentName {
+                name: p.name.clone(),
+                new_not_selected: p.new_not_selected,
+            })
+            .collect(),
+        enforcement: enforcement_to_pb(view.enforcement),
+    }
+}
+
+fn grant_accepted_to_pb(a: &GrantAccepted) -> pb::ToolGrantWriteAccepted {
+    pb::ToolGrantWriteAccepted {
+        revision: a.revision,
+        grants_version: a.grants_version,
+    }
+}
+
 fn single_rejection(rejection: ToolPolicyRejection) -> pb::ToolPolicyRejections {
     rejections_to_pb(&[rejection])
 }
 
 #[tonic::async_trait]
 impl ToolPolicyService for ToolPolicyGrpc {
-    // SMA-917 stub: a later task of the plan serves the tool grant rpcs.
-    async fn get_tool_grant(&self, _request: Request<pb::GetToolGrantRequest>) -> Result<Response<pb::GetToolGrantResponse>, Status> {
-        Err(Status::unimplemented("SMA-917: Task 19"))
+    async fn get_tool_grant(&self, request: Request<pb::GetToolGrantRequest>) -> Result<Response<pb::GetToolGrantResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetToolGrantResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let subject = subject_from_pb(req.subject)?;
+            let view = svc.get_tool_grant(&actor, &subject).await.map_err(convert::status_to_grpc)?;
+            Ok(Response::new(grant_view_to_pb(&view)))
+        }
+        .await;
+        record_grpc("ToolPolicy", "GetToolGrant", started, &result);
+        result
     }
-    async fn put_tool_grant(&self, _request: Request<pb::PutToolGrantRequest>) -> Result<Response<pb::PutToolGrantResponse>, Status> {
-        Err(Status::unimplemented("SMA-917: Task 19"))
+
+    async fn put_tool_grant(&self, request: Request<pb::PutToolGrantRequest>) -> Result<Response<pb::PutToolGrantResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::PutToolGrantResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let subject = subject_from_pb(req.subject)?;
+            let result = match svc.put_tool_grant(&actor, &subject, &req.names, req.expected_revision).await.map_err(convert::status_to_grpc)? {
+                WriteResult::Accepted(a) => pb::put_tool_grant_response::Result::Accepted(grant_accepted_to_pb(&a)),
+                WriteResult::Rejected(rejections) => pb::put_tool_grant_response::Result::Rejected(rejections_to_pb(&rejections)),
+            };
+            Ok(Response::new(pb::PutToolGrantResponse { result: Some(result) }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "PutToolGrant", started, &result);
+        result
     }
-    async fn delete_tool_grant(&self, _request: Request<pb::DeleteToolGrantRequest>) -> Result<Response<pb::DeleteToolGrantResponse>, Status> {
-        Err(Status::unimplemented("SMA-917: Task 19"))
+
+    async fn delete_tool_grant(&self, request: Request<pb::DeleteToolGrantRequest>) -> Result<Response<pb::DeleteToolGrantResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::DeleteToolGrantResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let subject = subject_from_pb(req.subject)?;
+            let result = match svc.delete_tool_grant(&actor, &subject, req.expected_revision).await.map_err(convert::status_to_grpc)? {
+                WriteResult::Accepted(a) => pb::delete_tool_grant_response::Result::Accepted(grant_accepted_to_pb(&a)),
+                WriteResult::Rejected(rejections) => pb::delete_tool_grant_response::Result::Rejected(rejections_to_pb(&rejections)),
+            };
+            Ok(Response::new(pb::DeleteToolGrantResponse { result: Some(result) }))
+        }
+        .await;
+        record_grpc("ToolPolicy", "DeleteToolGrant", started, &result);
+        result
     }
 
     async fn put_agent_policy_set(&self, request: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
