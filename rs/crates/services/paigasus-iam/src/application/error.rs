@@ -221,6 +221,9 @@ pub enum TenancyError {
     /// SMA-781. The held tool policy version has no compile output, so an admin cannot accept it.
     #[error("the held tool policy version has no compile output and cannot be accepted")]
     ToolPolicyHeldNotAcceptable,
+    /// The tool grant set of a subject is larger than `limits.max_grant_bytes`.
+    #[error("the tool grant set is too large")]
+    ToolGrantSetTooLarge,
     /// SMA-856. The webhook opt-in list holds more than 16 distinct names, or a name does not
     /// match `[a-z0-9_]{1,64}`.
     #[error("webhooks must hold at most 16 distinct names, and each name must match [a-z0-9_]{{1,64}}")]
@@ -299,6 +302,7 @@ impl TenancyError {
             Self::ToolPolicyVersionNotFound => "tool-policy-version-not-found",
             Self::ToolPolicyModeTransitionInvalid => "tool-policy-mode-transition-invalid",
             Self::ToolPolicyHeldNotAcceptable => "tool-policy-held-not-acceptable",
+            Self::ToolGrantSetTooLarge => "tool-grant-set-too-large",
             Self::InvalidWebhookOptIn => "invalid-webhook-opt-in",
             Self::McpServerLabelInvalid => "mcp-server-label-invalid",
             Self::McpServerUrlInvalid { .. } => "mcp-server-url-invalid",
@@ -358,6 +362,7 @@ impl TenancyError {
             | Self::ToolPolicyRecompilePending
             | Self::ToolPolicyHeldNotAcceptable
             | Self::ToolPolicyModeTransitionInvalid
+            | Self::ToolGrantSetTooLarge
             | Self::McpServerLimitExceeded
             | Self::LastAdmin => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
@@ -438,6 +443,7 @@ impl TenancyError {
             | Self::ToolPolicyVersionNotFound
             | Self::ToolPolicyModeTransitionInvalid
             | Self::ToolPolicyHeldNotAcceptable
+            | Self::ToolGrantSetTooLarge
             | Self::McpServerLimitExceeded
             | Self::McpServerDuplicateLabel
             | Self::LastAdmin
@@ -570,6 +576,7 @@ mod tests {
             (TenancyError::ToolPolicyVersionNotFound, "tool-policy-version-not-found", ErrorClass::NotFound),
             (TenancyError::ToolPolicyModeTransitionInvalid, "tool-policy-mode-transition-invalid", ErrorClass::Precondition),
             (TenancyError::ToolPolicyHeldNotAcceptable, "tool-policy-held-not-acceptable", ErrorClass::Precondition),
+            (TenancyError::ToolGrantSetTooLarge, "tool-grant-set-too-large", ErrorClass::Precondition),
         ] {
             assert_eq!(err.code(), code);
             assert_eq!(err.class(), class, "{code}");

@@ -25,6 +25,16 @@ pub enum RejectionReason {
     /// IAM only, temporary: the compiled set has a history condition, and the gateway cannot
     /// enforce one yet. SMA-753 removes this reason with the check in `sets.rs`.
     HistoryUnsupported,
+    /// IAM only: a tool grant names a tool that the catalog does not hold.
+    GrantUnknownTool,
+    /// IAM only: a tool grant allows a tool that its parent does not allow.
+    GrantExceedsParent,
+    /// IAM only: a tool grant names a subject that does not exist or is not valid.
+    GrantSubjectInvalid,
+    /// IAM only: a tool grant names a subject that is archived.
+    GrantSubjectArchived,
+    /// IAM only: the tool grant set is larger than `limits.max_grant_bytes`.
+    GrantSetTooLarge,
 }
 
 impl RejectionReason {
@@ -40,6 +50,11 @@ impl RejectionReason {
             Self::CatalogBreaksPolicy => "tool-catalog-breaks-policy",
             Self::CatalogInvalid => "tool-catalog-invalid",
             Self::HistoryUnsupported => "tool-policy-history-unsupported",
+            Self::GrantUnknownTool => "tool-grant-unknown-tool",
+            Self::GrantExceedsParent => "tool-grant-exceeds-parent",
+            Self::GrantSubjectInvalid => "tool-grant-subject-invalid",
+            Self::GrantSubjectArchived => "tool-grant-subject-archived",
+            Self::GrantSetTooLarge => "tool-grant-set-too-large",
         }
     }
 
@@ -114,7 +129,7 @@ mod tests {
             );
             seen += 1;
         }
-        assert_eq!(seen, 9);
+        assert_eq!(seen, 14);
     }
 
     #[test]

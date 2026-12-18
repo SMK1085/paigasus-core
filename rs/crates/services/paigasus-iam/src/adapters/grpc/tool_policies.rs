@@ -671,7 +671,7 @@ mod tests {
     #[test]
     fn every_rejection_reason_converts_with_its_code() {
         let reasons: Vec<RejectionReason> = RejectionReason::iter().collect();
-        assert_eq!(reasons.len(), 9);
+        assert_eq!(reasons.len(), 14);
         for reason in reasons {
             let wire = rejection_to_pb(&ToolPolicyRejection::new(reason, "m"));
             assert_eq!(wire.reason, reason.code());
