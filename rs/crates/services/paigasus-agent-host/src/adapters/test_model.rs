@@ -34,6 +34,9 @@ pub const BARRIER_STAGE_ENV: &str = "PAIGASUS_TEST_BARRIER_STAGE";
 pub const BARRIER_FILE_ENV: &str = "PAIGASUS_TEST_BARRIER_FILE";
 /// The model name that [`register`] uses.
 pub const MODEL_NAME: &str = "scripted";
+/// `NAME=value`: one more fixed variable of every sandbox env (SMA-925 spec §5.11, the positive
+/// control of the leak scan). The agent host reads it once at start.
+pub const SANDBOX_LEAK_ENV: &str = "PAIGASUS_TEST_SANDBOX_LEAK_ENV";
 
 /// Read the turns of a script file.
 ///
@@ -58,6 +61,25 @@ pub fn register(models: &mut ModelRegistry) -> anyhow::Result<()> {
     let turns = read_script(Path::new(&path))?;
     models.register(MODEL_NAME, SharedModel::new(ScriptedModel::new(turns)));
     Ok(())
+}
+
+/// The variable of [`SANDBOX_LEAK_ENV`] as `(name, value)`, or `None` when it is not set. See
+/// [`parse_leak_env`].
+#[must_use]
+pub fn sandbox_leak_env() -> Option<(String, String)> {
+    let value = std::env::var(SANDBOX_LEAK_ENV).ok()?;
+    let parsed = parse_leak_env(&value);
+    if parsed.is_none() {
+        tracing::warn!(set = SANDBOX_LEAK_ENV, "the test leak variable has no NAME=value form; it is ignored");
+    }
+    parsed
+}
+
+/// `NAME=value` split at the first `=`. `None` when there is no `=` or the name is empty.
+#[must_use]
+pub fn parse_leak_env(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once('=')?;
+    (!name.is_empty()).then(|| (name.to_owned(), value.to_owned()))
 }
 
 /// The stage that a [`BARRIER_STAGE_ENV`] value names, or `None` for an unknown value.
@@ -208,6 +230,14 @@ mod tests {
         let result = read_script(&path);
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn the_leak_env_parses_name_and_value() {
+        assert_eq!(parse_leak_env("LEAK=a=b+c/d"), Some(("LEAK".to_owned(), "a=b+c/d".to_owned())), "the first = splits");
+        assert_eq!(parse_leak_env("LEAK="), Some(("LEAK".to_owned(), String::new())));
+        assert_eq!(parse_leak_env("LEAK"), None, "no =");
+        assert_eq!(parse_leak_env("=value"), None, "an empty name");
     }
 
     #[test]

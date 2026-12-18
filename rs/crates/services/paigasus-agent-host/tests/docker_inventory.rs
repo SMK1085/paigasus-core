@@ -43,9 +43,18 @@ const NON_DOCKER: &[&str] = &[
     "trace_log_stack",
     // The `.enter()` ban reads the source files of `src/`.
     "no_span_enter",
+    // The scanner proof runs in memory.
+    "leak_scan",
     // This file.
     "docker_inventory",
 ];
+
+/// Docker-backed test files with a nextest profile of their own. Each one is left out of both
+/// sides of the comparison, and it must not be in the general block.
+///
+/// `sandbox_done_when_pg` is Docker-backed, but it runs only in the `sandbox-e2e` profile of
+/// `ci/sandbox-e2e/run.sh`, with no retry. It must stay out of the general agent-host block.
+const OWN_PROFILE: &[&str] = &["sandbox_done_when_pg"];
 
 /// The `binary(...)` names in the agent-host block of `nextest.toml` that lists Postgres binaries.
 fn nextest_agent_host_binaries(nextest: &str) -> BTreeSet<String> {
@@ -71,8 +80,18 @@ fn every_docker_test_binary_is_in_the_nextest_agent_host_block() {
     let nextest_path = manifest.join("../../../.config/nextest.toml");
     let nextest = std::fs::read_to_string(&nextest_path).unwrap_or_else(|e| panic!("read {}: {e}", nextest_path.display()));
 
-    let listed = nextest_agent_host_binaries(&nextest);
-    let docker: BTreeSet<String> = test_files(&manifest.join("tests")).into_iter().filter(|n| !NON_DOCKER.contains(&n.as_str())).collect();
+    let mut listed = nextest_agent_host_binaries(&nextest);
+    for name in OWN_PROFILE {
+        assert!(
+            !listed.contains(*name),
+            "{name} has a nextest profile of its own; it must not be in the general agent-host block (a retry would hide an intermittent leak)"
+        );
+        listed.remove(*name);
+    }
+    let docker: BTreeSet<String> = test_files(&manifest.join("tests"))
+        .into_iter()
+        .filter(|n| !NON_DOCKER.contains(&n.as_str()) && !OWN_PROFILE.contains(&n.as_str()))
+        .collect();
 
     let not_listed: Vec<_> = docker.difference(&listed).collect();
     let no_file: Vec<_> = listed.difference(&docker).collect();

@@ -686,9 +686,21 @@ fn sandbox_provider(config: &Config, db: &DatabaseConnection, roots: Option<Arc<
         rootfs_dir: cfg.rootfs_dir.clone(),
         limits: SandboxLimits::from_config(cfg),
         control_limit,
-        extra_env: Vec::new(),
+        extra_env: test_leak_env(),
     };
     Some(Arc::new(SidecarSandboxProvider::new(registrar, description, Arc::new(NamespaceBackendFactory), roots, settings)))
+}
+
+/// The one extra sandbox variable of the test model (SMA-925 spec §5.11, the positive control). A
+/// build without `test-model` has none.
+#[cfg(feature = "test-model")]
+fn test_leak_env() -> Vec<(String, String)> {
+    paigasus_agent_host::adapters::test_model::sandbox_leak_env().into_iter().collect()
+}
+
+#[cfg(not(feature = "test-model"))]
+fn test_leak_env() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 /// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred

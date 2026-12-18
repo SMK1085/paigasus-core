@@ -136,6 +136,28 @@ async fn git_ls_remote_route_advertises_refs() {
     assert_eq!(server.requests().len(), 2, "both requests are recorded");
 }
 
+/// SMA-925: `/slow` answers 200 and counts its requests in flight. Three concurrent requests on
+/// three connections give a peak of 3; one later request does not raise it.
+#[tokio::test]
+async fn the_slow_route_counts_its_peak_in_flight() {
+    let server = HttpsServer::start(&["api.test"]).await;
+    let uri = format!("https://api.test:{}/slow", server.port());
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        // One pool per request, so each request has its own connection.
+        let client = UpstreamPool::default().client(PoolKey::Egress, || loopback_connector(&server, H1));
+        let uri = uri.clone();
+        tasks.push(tokio::spawn(async move { get(&client, &uri).await.expect("an answer").status() }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.expect("the request task"), StatusCode::OK);
+    }
+    assert_eq!(server.slow_peak(), 3, "three requests were in flight at once");
+    let client = UpstreamPool::default().client(PoolKey::Egress, || loopback_connector(&server, H1));
+    assert_eq!(get(&client, &uri).await.expect("an answer").status(), StatusCode::OK);
+    assert_eq!(server.slow_peak(), 3, "one request alone does not raise the peak");
+}
+
 #[tokio::test]
 async fn the_extra_ca_is_trusted_and_the_name_is_verified() {
     let server = HttpsServer::start(&["api.test"]).await;

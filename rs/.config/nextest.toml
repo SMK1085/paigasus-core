@@ -291,3 +291,15 @@ path = 'junit.xml'
 
 [profile.agent-host.junit]
 path = 'junit.xml'
+
+# SMA-925: the "done when" test of the Bash tool. No retry: an intermittent leak must fail.
+# Only `ci/sandbox-e2e/run.sh` selects this profile. Its target dir is `rs/target/sandbox-e2e`, so
+# the report lands at `rs/target/sandbox-e2e/nextest/sandbox-e2e/junit.xml`. One test at a time:
+# each test starts its own Postgres, NATS, sidecar and agent host.
+[profile.sandbox-e2e]
+retries = 0
+test-threads = 1
+slow-timeout = { period = "120s", terminate-after = 10 }
+
+[profile.sandbox-e2e.junit]
+path = 'junit.xml'
