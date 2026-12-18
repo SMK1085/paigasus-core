@@ -30,10 +30,11 @@ manifest sets `publish = false`.
 
 ### Changed
 
-- A request with the header `paigasus-agent-egress` can only read (SMA-954). It cannot make any
-  agent host write: agents, inboxes, credentials, delivery settings, channels, webhook secrets or
-  redrives. REST gives 403 for a method other than `GET` or `HEAD`. gRPC gives `PERMISSION_DENIED`
-  for a method that is not on the read allowlist.
+- A request with the header `paigasus-agent-egress` cannot make an admin write (SMA-954). The admin
+  writes change agents, inboxes, credentials, delivery settings, channels and webhook secrets, or
+  redrive a delivery. REST gives 403 for a method other than `GET` or `HEAD`. gRPC gives
+  `PERMISSION_DENIED` for a method that is not on the read allowlist. The event route
+  `POST /v1/inboxes/{inbox}/events` still accepts such a request.
 - A reply from a token of another client is 403 `approval-forbidden`. IAM must be upgraded first.
 
 ## [0.5.0] - 2026-12-11

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The one gRPC slot of the agent host services. It holds the admin of a service once boot
-//! installs it, and it owns the common path of an RPC: the slot, the authentication, then the
-//! handler. `AgentService` and `DeliverySettingsService` share this one path, so the
-//! authentication cannot differ between them.
+//! installs it, and it owns the common path of an RPC: the slot, the agent marker check, the
+//! authentication, then the handler. `AgentService`, `DeliverySettingsService` and
+//! `CredentialService` share this one path, so these checks cannot differ between them. A service
+//! that does not use `GrpcSlot::call`, as the approval service, must check the marker itself.
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};

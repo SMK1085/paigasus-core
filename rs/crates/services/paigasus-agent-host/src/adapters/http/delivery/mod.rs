@@ -4,7 +4,8 @@
 //! `DeliveryAdmin`, which owns the authorization and the rules. This module authenticates the
 //! caller (the code of ingress, not a copy) and maps the request and the answer.
 //!
-//! The order of a call: authentication (a middleware, before any store read), the path
+//! The order of a call: the agent marker check and the authentication (a middleware, before any
+//! store read), the path
 //! segments, the body, then `DeliveryAdmin`. A webhook target is never logged here.
 
 pub mod dto;

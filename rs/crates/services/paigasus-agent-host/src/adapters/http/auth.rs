@@ -79,8 +79,10 @@ pub async fn authenticate_request(iam: &dyn Iam, mut req: axum::extract::Request
 }
 
 /// `true` when the request carries the agent egress marker and its method is not a read. A request
-/// from the agent sidecar may only read: a future write route is refused by default (SMA-954 spec
-/// §6.9). A method other than GET or HEAD, an unknown one included, is not a read.
+/// from the agent sidecar may only read on a router whose middleware calls this function (SMA-954
+/// spec §6.9). There, a future route with a write method is refused by default. A new admin router
+/// must call it too. A GET route must not write, because this check lets it through. A method other
+/// than GET or HEAD, an unknown one included, is not a read.
 pub fn refuses_marked_write(req: &axum::extract::Request) -> bool {
     paigasus_egress_core::is_marked(req.headers()) && !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD)
 }

@@ -686,12 +686,14 @@ the grant. An API key must have the scope Root or the organization of the agent.
 id of another organization, a key of another organization and a missing right all give the same
 403 answer.
 
-A request with the header `paigasus-agent-egress` can only read (SMA-954). It cannot create,
-update or archive an agent, create an inbox, or write a credential or a delivery setting. It gets
-403 on REST and `PERMISSION_DENIED` on gRPC, before authentication. On REST, only `GET` and `HEAD`
+A request with the header `paigasus-agent-egress` cannot make an admin write (SMA-954). It cannot
+create, update or archive an agent, create an inbox, or write a credential or a delivery setting.
+It gets 403 on REST and `PERMISSION_DENIED` on gRPC, before authentication. On REST, only `GET` and `HEAD`
 pass. On gRPC, only these methods pass: `GetAgent`, `ListAgents`, `GetInbox`, `ListInboxes`,
-`GetCredential`, `ListCredentials`, `GetDeliverySettings` and `ListDeadDeliveries`. So a new write
-is refused by default. The inbox event route and the approval routes have their own rules.
+`GetCredential`, `ListCredentials`, `GetDeliverySettings` and `ListDeadDeliveries`. So a new
+write on these routes and services is refused by default. Two other routes do not use this rule.
+The event route `POST /v1/inboxes/{inbox}/events` accepts a request with the header. The approval
+routes refuse it, for a read too.
 
 A bind checks the principal with the credential of the caller (IAM `CheckPrincipalBind`). The caller
 can bind itself when it is an active member of the org of the agent. The caller can bind a service

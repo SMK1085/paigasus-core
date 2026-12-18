@@ -96,13 +96,21 @@ pub async fn seed_dead_delivery(f: &Fixture) -> Seeded {
     Seeded { delivery }
 }
 
-/// The rows that a delivery write would change: the `delivery_settings` rows, the channels with
-/// their `enabled` flag and `updated_at`-free identity, and the state of the dead delivery.
+/// What a delivery write would change: the row counts and the enabled count, the state and the
+/// attempts of the dead delivery, and a hash over every column of the settings and channel rows.
+/// The hash covers the time zone, the target, the rate limit and the sealed secret.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub async fn snapshot(f: &Fixture, seeded: &Seeded) -> (i64, i64, i64, String, i32) {
+pub async fn snapshot(f: &Fixture, seeded: &Seeded) -> (i64, i64, i64, String, i32, i64) {
     let settings = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_settings").await;
     let channels = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_channel").await;
     let enabled = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_channel WHERE enabled").await;
+    let hash = super::scalar_i64(
+        &f.db,
+        "SELECT hashtextextended(\
+           COALESCE((SELECT string_agg(s::text, '|' ORDER BY s::text) FROM delivery_settings s), '') || '#' || \
+           COALESCE((SELECT string_agg(c::text, '|' ORDER BY c::text) FROM delivery_channel c), ''), 0) AS n",
+    )
+    .await;
     let row = super::outbox::delivery_state(&f.db, seeded.delivery).await;
-    (settings, channels, enabled, row.state, row.attempts)
+    (settings, channels, enabled, row.state, row.attempts, hash)
 }
