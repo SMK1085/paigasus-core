@@ -36,7 +36,7 @@ describe('no zone hand-rolls the session cookie name', () => {
   });
 
   it('checked exactly the files of lib/ and proxy.ts', () => {
-    expect(files.sort()).toEqual(['lib/agents.ts', 'lib/auth.ts', 'lib/config.ts', 'lib/console.ts', 'lib/nav.ts', 'proxy.ts'].sort());
+    expect(files.sort()).toEqual(['lib/agent-prn.ts', 'lib/agents.ts', 'lib/auth.ts', 'lib/config.ts', 'lib/console.ts', 'lib/nav.ts', 'lib/page-token.ts', 'proxy.ts'].sort());
     // Sanity: APP_ROOT resolves, so the relative reads above are actually reading this app's own
     // files and not silently matching nothing.
     expect(APP_ROOT.endsWith('agents-console/')).toBe(true);

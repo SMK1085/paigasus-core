@@ -5,8 +5,8 @@ standalone server, beside the other zones of a multi-zone deployment. People use
 always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
-Today it has the sign-in, the console shell and the overview. The overview shows the state of the
-agent host and a link for each of your organizations.
+Today it has the sign-in, the console shell, the overview and the agent list of an organization. The
+overview shows the state of the agent host and a link for each of your organizations.
 
 ## Rules that the code depends on
 
@@ -62,7 +62,8 @@ No task needs Docker or a live service.
 
 ## Known limits
 
-- An organization link on the overview opens `/agents/orgs/<org>`. That page does not exist yet, so the link answers 404.
+- An organization link on the overview opens `/agents/orgs/<org>`, the agent list. A row links to `/agents/orgs/<org>/agents/<agent>`. That page does not exist yet, so the link answers 404.
+- The agent list pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.
 - The state `absent` of the agent host does not occur in a deployment: `lib/config.ts` refuses a service map with no `agents` entry.
