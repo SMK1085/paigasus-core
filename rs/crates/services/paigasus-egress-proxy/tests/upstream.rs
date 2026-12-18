@@ -142,6 +142,9 @@ async fn git_ls_remote_route_advertises_refs() {
 async fn the_slow_route_counts_its_peak_in_flight() {
     let server = HttpsServer::start(&["api.test"]).await;
     let uri = format!("https://api.test:{}/slow", server.port());
+    // A late third request must still overlap the first two: the server holds each answer until
+    // three requests are in flight (or 5 s pass, and the peak assertion fails).
+    server.hold_slow_until(3);
     let mut tasks = Vec::new();
     for _ in 0..3 {
         // One pool per request, so each request has its own connection.

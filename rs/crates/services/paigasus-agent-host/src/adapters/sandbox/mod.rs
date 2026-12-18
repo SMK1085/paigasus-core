@@ -77,14 +77,14 @@ impl SidecarSandboxProvider {
     }
 
     /// Steps 2 to 7 of `open`. The guard of the caller cleans up after an error.
-    async fn prepare(&self, req: &SandboxOpen, ca_pem: String, connector: &RunSocketConnector) -> Result<SandboxTooling, SandboxOpenError> {
+    async fn prepare(&self, req: &SandboxOpen, ca_pem: String, connector: &RunSocketConnector, setup: &SetupLock) -> Result<SandboxTooling, SandboxOpenError> {
         let run_id = req.run.uuid();
         let workspace_dir = self.settings.workspace_dir.clone();
-        let run_dir = blocking(move || fs::make_run_dir(&workspace_dir, run_id))
+        let run_dir = setup_step(setup, move || fs::make_run_dir(&workspace_dir, run_id))
             .await
             .map_err(|e| SandboxOpenError::LocalIo(format!("the run directory: {e}")))?;
         let (root, roots) = (run_dir.root.clone(), Arc::clone(&self.roots));
-        blocking(move || fs::write_bundle(&root, &ca_pem, &roots))
+        setup_step(setup, move || fs::write_bundle(&root, &ca_pem, &roots))
             .await
             .map_err(|e| SandboxOpenError::LocalIo(format!("the CA bundle: {e}")))?;
         let data = self.description.read(req.org, req.principal.uuid(), &req.agent).await.map_err(SandboxOpenError::DescriptionRead)?;
@@ -113,6 +113,21 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> std::io::Result<T> + Se
     tokio::task::spawn_blocking(f)
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(format!("the blocking task did not end: {e}"))))
+}
+
+/// The lock of the file system steps of `open`. A step holds it until the step ends, also when the
+/// future of `open` is dropped. The guard takes it before it deletes the run directory, so a
+/// detached step cannot make the directory again after the delete (anti-goal A7).
+type SetupLock = Arc<tokio::sync::Mutex<()>>;
+
+/// Run one file system step of `open` on the blocking pool, under the setup lock.
+async fn setup_step<T: Send + 'static>(setup: &SetupLock, f: impl FnOnce() -> std::io::Result<T> + Send + 'static) -> std::io::Result<T> {
+    let held = Arc::clone(setup).lock_owned().await;
+    blocking(move || {
+        let _held = held;
+        f()
+    })
+    .await
 }
 
 /// The open error of a failed `RegisterRun` (ruling R14).
@@ -144,16 +159,18 @@ impl SandboxProvider for SidecarSandboxProvider {
         // Step 1 ends here. The guard exists before the next `await`.
         let root = self.settings.workspace_dir.join(reg.run_id.to_string());
         let connector = RunSocketConnector::new(Arc::clone(&self.registrar), reg, PathBuf::from(reply.socket_path), root.clone(), Arc::clone(&self.roots));
+        let setup = SetupLock::default();
         let guard = RunGuard {
             armed: Some(Armed {
                 connector: connector.clone(),
+                setup: Arc::clone(&setup),
                 registrar: Arc::clone(&self.registrar),
                 run_id: req.run.uuid(),
                 root,
                 control_limit: limit,
             }),
         };
-        match self.prepare(req, reply.ca_pem, &connector).await {
+        match self.prepare(req, reply.ca_pem, &connector, &setup).await {
             Ok(tooling) => Ok(Box::new(SidecarSandboxRun { tooling, guard })),
             Err(e) => {
                 // Close the half-open run with the code of `close`, then return the error.
@@ -186,6 +203,8 @@ impl SandboxRun for SidecarSandboxRun {
 /// What the guard must clean up.
 struct Armed {
     connector: RunSocketConnector,
+    /// The lock of the file system steps of `open`.
+    setup: SetupLock,
     registrar: Arc<dyn RunRegistrar>,
     run_id: Uuid,
     /// `<workspace_dir>/<run_id>`.
@@ -206,6 +225,7 @@ impl RunGuard {
             a.connector.close();
             // No re-registration can register the run again or write a bundle after this.
             a.connector.settle().await;
+            drop(a.setup.lock().await);
             if let Err(e) = a.registrar.unregister(a.run_id, a.control_limit).await {
                 tracing::warn!(run = %a.run_id, error = ?e, "the sandbox could not unregister the run. The sidecar removes it when the lease is gone");
             }
@@ -229,19 +249,24 @@ impl Drop for RunGuard {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             // No runtime: delete on a thread of its own. The unregister needs a runtime, so it
             // does not run. The sidecar removes the run when the lease is gone.
-            let root = a.root;
-            std::thread::spawn(move || remove_or_warn(&root, run_id));
+            let (root, setup) = (a.root, a.setup);
+            std::thread::spawn(move || {
+                drop(setup.blocking_lock());
+                remove_or_warn(&root, run_id);
+            });
             return;
         };
-        if a.connector.is_settled() {
+        if a.connector.is_settled() && a.setup.try_lock().is_ok() {
             let root = a.root.clone();
             drop(handle.spawn_blocking(move || remove_or_warn(&root, run_id)));
             handle.spawn(async move { unregister_or_warn(&a).await });
         } else {
-            // A re-registration runs now. Wait for its end, so that it cannot write a bundle
-            // after the delete or register the run after the unregister.
+            // A re-registration or a file system step of `open` runs now. Wait for its end, so
+            // that it cannot make the directory or write a bundle after the delete, or register
+            // the run after the unregister.
             handle.spawn(async move {
                 a.connector.settle().await;
+                drop(a.setup.lock().await);
                 let root = a.root.clone();
                 let _ = tokio::task::spawn_blocking(move || remove_or_warn(&root, run_id)).await;
                 unregister_or_warn(&a).await;
@@ -662,6 +687,44 @@ mod tests {
         let registrar = Arc::clone(&f.registrar);
         eventually("the guard unregister", || registrar.unregisters() == 1).await;
         assert_eq!(guard_lines(&logs.text()), 1, "{}", logs.text());
+    }
+
+    /// A dropped open future detaches its `spawn_blocking` step. If the guard drops while that
+    /// step runs, the guard deletes only after the step ends, so the step cannot make the run
+    /// directory again after the delete (anti-goal A7).
+    #[tokio::test]
+    async fn the_guard_waits_for_a_running_setup_step() {
+        let ws = tempfile::tempdir().unwrap();
+        let root = ws.path().join(request().run.uuid().to_string());
+        let registrar = Arc::new(FakeRegistrar::new());
+        let setup = SetupLock::default();
+        // The step of `open` holds the lock and has not made the directory yet.
+        let step = Arc::clone(&setup).lock_owned().await;
+        let connector = RunSocketConnector::new(
+            Arc::clone(&registrar) as Arc<dyn RunRegistrar>,
+            super::connector::fake::registration(),
+            PathBuf::from(SOCKET),
+            root.clone(),
+            Arc::from(ROOTS),
+        );
+        drop(RunGuard {
+            armed: Some(Armed {
+                connector,
+                setup: Arc::clone(&setup),
+                registrar: Arc::clone(&registrar) as Arc<dyn RunRegistrar>,
+                run_id: request().run.uuid(),
+                root: root.clone(),
+                control_limit: Duration::from_secs(1),
+            }),
+        });
+        // Give a guard that does not wait the time to delete.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The step makes the directory late, then ends.
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        drop(step);
+        eventually("the guard delete after the step", || !root.exists()).await;
+        let seen = Arc::clone(&registrar);
+        eventually("the guard unregister", || seen.unregisters() == 1).await;
     }
 
     /// With no runtime, the guard deletes the directory on a thread of its own and makes no

@@ -1188,7 +1188,7 @@ smoke_iam() {
   # is ready, and wait_healthy on IAM would then burn its own 60s budget reporting a probe
   # failure that was really "postgres wasn't up yet".
   docker run -d --name "$PG_NAME" --network "$NET" \
-    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U postgres' --health-interval=1s \
     -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=iam "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
   wait_healthy "$PG_NAME"
   # `$PG_NAME`, never 127.0.0.1: this is what exercises glibc name resolution inside the
@@ -1214,7 +1214,7 @@ smoke_iam() {
 smoke_agent_host() {
   echo "== agent-host: with postgres, reached BY HOSTNAME =="
   docker run -d --name "$AH_PG_NAME" --network "$NET" \
-    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U postgres' --health-interval=1s \
     -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
   wait_healthy "$AH_PG_NAME"
   # SMA-793: the worker needs [permissions], and [permissions] needs IAM, the gateway and NATS.
@@ -1327,7 +1327,7 @@ smoke_agent_host() {
 smoke_egress_proxy() {
   echo "== egress-proxy: empty database, then the agent-host migration, then the uid refusal =="
   docker run -d --name "$EP_PG_NAME" --network "$NET" \
-    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U postgres' --health-interval=1s \
     -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
   wait_healthy "$EP_PG_NAME"
   local ep_key_id
@@ -1524,7 +1524,7 @@ smoke_agent_host_sandbox() {
   local metrics log
   echo "== agent-host with the Bash tool sandbox: shipped seccomp profile, then Docker default =="
   docker run -d --name "$SB_AH_PG_NAME" --network "$NET" \
-    --health-cmd 'pg_isready -U postgres' --health-interval=1s \
+    --health-cmd 'pg_isready -h 127.0.0.1 -U postgres' --health-interval=1s \
     -e POSTGRES_PASSWORD=smoke -e POSTGRES_DB=agent_host "$POSTGRES_16_ALPINE_DIGEST" >/dev/null
   wait_healthy "$SB_AH_PG_NAME"
   SB_ROOTFS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-sb-rootfs.XXXXXX")"

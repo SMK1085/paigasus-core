@@ -99,6 +99,9 @@ tasks:
   sandbox-e2e:
     # SMA-925 §5.11: the "done when" test of the Bash tool. Linux only; the script prints SKIP elsewhere.
     script: 'bash ../../../../ci/sandbox-e2e/run.sh'
+    # The script compiles paigasus-proto's generated tree, which contracts:generate rewrites. The
+    # task has no `^:build`, so this dep orders it after the generator (as paigasus-proto-rs:lint).
+    deps: ['contracts:generate']
     inputs:
       - '@group(sources)'
       - 'Cargo.toml'

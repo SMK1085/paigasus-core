@@ -396,6 +396,7 @@ remove_tree(path):
 
 remove_dir_at(parent_fd, name):
   fd = openat(parent_fd, name, O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+  // On EACCES (mode 000): fchmodat(parent_fd, name, 0o700, AT_SYMLINK_NOFOLLOW), then openat again.
   fchmod(fd, 0o700)                       // before any read or unlink
   for entry in Dir::from_fd(dup(fd)) (skip "." and ".."):
       st = fstatat(fd, entry, AT_SYMLINK_NOFOLLOW)
@@ -1179,7 +1180,7 @@ The real run is CI. If a Linux host with the sysctl is available, run `bash ci/s
 - Modify: `rs/crates/services/paigasus-agent-host/src/application/sandbox.rs` (a test), `moon.yml` (`test` inputs get `/docs/ops/RUNBOOK-agent-host.md`)
 - Check: `rs/crates/services/paigasus-agent-host/README.md:1174` (the P§10.4 rule)
 
-- [ ] **Step 1: Write the failing test** `every_fault_anchor_is_a_runbook_heading` in `application/sandbox.rs`: read the runbook with `include_str!("../../../../../docs/ops/RUNBOOK-agent-host.md")`, make the GitHub slug of each heading (lower case, spaces to `-`, drop every character that is not alphanumeric, `-` or `_`), and assert that each `SandboxFault::runbook()` anchor and `RUNBOOK_SANDBOX` are slugs. Also assert each probe step constant of Task 9 has an entry (`#### Probe step: <step>`).
+- [ ] **Step 1: Write the failing test** `every_fault_anchor_is_a_runbook_heading` in `application/sandbox.rs`: read the runbook with `include_str!("../../../../../../docs/ops/RUNBOOK-agent-host.md")`, make the GitHub slug of each heading (lower case, spaces to `-`, drop every character that is not alphanumeric, `-` or `_`), and assert that each `SandboxFault::runbook()` anchor and `RUNBOOK_SANDBOX` are slugs. Also assert each probe step constant of Task 9 has an entry (`#### Probe step: <step>`).
 - [ ] **Step 2: Run it to see it fail.**
 - [ ] **Step 3: Write section 7.** It holds (spec §5.10): the content of P§10.2 (the containers, the volumes, the pod fields, the seccomp profile `ops/seccomp/agent-host-sandbox.json` and its install, `apparmor: Unconfined` or a profile that permits userns, the node settings, the platform table); the `workspace_dir` rules (one per process, an `emptyDir` with `sizeLimit` or an ephemeral-storage limit); a writable `/tmp` for the probe; how to make `rootfs_dir` from `images/agent-sandbox` (an image volume, or an init container that copies into an `emptyDir`); the policy permit for `Bash` with an example; the credential guidance and the key rotation; the incident procedure of P§12.3; one `#### Sandbox fault: <cause>` entry for each `SandboxFault` and one `#### Probe step: <step>` entry for each step an operator can fix (`unsupported_platform`, `rootfs_ca_roots`, `dry_build`, `user_namespace`, `id_map`, `hostname`, `mount_propagation`, `root_bind`, `proc`, `landlock`, `seccomp`, `listener`; group the rest in one entry). The `registration_refused` entry names `HOSTNAME` and `setHostnameAsFQDN`. Add the link to section 7 in `### AgentHostSandboxUnavailable`.
 - [ ] **Step 4: Check the README rule** at `README.md:1174`: it must cover MCP clients. If it does, leave it. If it does not, stop and ask.

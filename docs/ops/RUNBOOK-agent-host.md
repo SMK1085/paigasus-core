@@ -1351,9 +1351,16 @@ Make `rootfs_dir` in one of two ways:
 
 - **An image volume.** Mount the image as a read-only volume at `rootfs_dir`, if your cluster
   supports image volumes.
-- **An init container.** Run an init container with the image. It copies the root filesystem into
-  an `emptyDir`, for example with `cp -a / /target` for the directories of the image. Mount the
-  `emptyDir` read-only in `agent-host` at `rootfs_dir`.
+- **An init container.** Run an init container with the image. It copies the directories of the
+  image into an `emptyDir` that it mounts at `/target`. Mount the `emptyDir` read-only in
+  `agent-host` at `rootfs_dir`. Do not copy `/` itself: `/target` is inside `/`, and `/proc`,
+  `/sys` and `/dev` are mounts of the container. This command copies the image directories and
+  makes the empty mount points:
+
+  ```
+  cd / && cp -a bin etc home lib* opt root sbin srv tmp usr var workspace /target/ \
+    && mkdir /target/dev /target/proc
+  ```
 
 `rootfs_dir` must not be inside `workspace_dir`, and `workspace_dir` must not be inside
 `rootfs_dir`.

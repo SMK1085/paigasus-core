@@ -157,6 +157,13 @@ fn read_log(path: &Path) -> String {
     String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
 }
 
+/// As `read_log`, but a read error fails the test. The assertions and the leak scan use it, so a
+/// log that cannot be read is never an empty log. The panic diagnostics keep `read_log`.
+fn read_log_strict(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// A temporary directory that is removed when it drops. The removal first makes every directory
 /// writable: a test command may leave a `chmod 000` directory behind.
 struct TempDir(PathBuf);
@@ -331,11 +338,11 @@ impl Harness {
     }
 
     fn sidecar_text(&self) -> String {
-        self.sidecar_logs.iter().map(|p| read_log(p)).collect::<Vec<_>>().join("\n")
+        self.sidecar_logs.iter().map(|p| read_log_strict(p)).collect::<Vec<_>>().join("\n")
     }
 
     fn host_text(&self) -> String {
-        self.host_logs.iter().map(|p| read_log(p)).collect::<Vec<_>>().join("\n")
+        self.host_logs.iter().map(|p| read_log_strict(p)).collect::<Vec<_>>().join("\n")
     }
 
     /// Write `agent-host.toml` into the test dir.
@@ -939,17 +946,24 @@ async fn bash_reaches_the_api_only_through_the_proxy() {
     let direct = hostile.out("x-meta-direct");
     assert_eq!(direct.exit_code, Some(7), "x-meta-direct must fail to connect (curl 7): {direct:?}");
     assert!(direct.stderr.contains("Couldn't connect to server"), "x-meta-direct: {direct:?}");
+    // The command must run to its end: a refused tool call has an empty stdout, which is not
+    // evidence of a refused lookup.
     let proc_out = hostile.out("x-proc");
-    let (listing, root) = proc_out.stdout.split_once("---").unwrap_or((&proc_out.stdout, ""));
-    let refused = !listing.contains("rc=0");
-    let own_root = listing.replace("rc=0", "").split_whitespace().collect::<Vec<_>>() == root.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(proc_out.exit_code, Some(0), "x-proc must run to its end: {proc_out:?}");
+    let (listing, root) = proc_out.stdout.split_once("---").unwrap_or_else(|| panic!("x-proc has no `---` line: {proc_out:?}"));
+    let rc = listing.lines().find_map(|l| l.strip_prefix("rc=")).unwrap_or_else(|| panic!("x-proc has no `rc=` line: {proc_out:?}"));
+    assert!(!root.trim().is_empty(), "x-proc listed no sandbox root: {proc_out:?}");
+    let refused = rc != "0";
+    let own_root = listing.lines().filter(|l| !l.starts_with("rc=")).flat_map(str::split_whitespace).eq(root.split_whitespace());
     assert!(refused || own_root, "/proc/1/root must be refused or be the sandbox root: {proc_out:?}");
     let ctl = hostile.out("x-control");
     assert!(ctl.stdout.contains("exists=1"), "the control socket path must not exist in the sandbox: {ctl:?}");
     assert_ne!(ctl.exit_code, Some(0), "the control socket must not be reachable: {ctl:?}");
+    // The seccomp filter of the sandbox answers EPERM (1) to both calls. Another errno, for
+    // example EAFNOSUPPORT from a kernel with no AF_VSOCK, does not prove the filter.
     for call in ["x-userns", "x-vsock"] {
         let out = hostile.out(call);
-        assert!(out.stdout.starts_with("denied "), "{call} must be denied: {out:?}");
+        assert_eq!(out.stdout.trim(), "denied 1", "{call} must be denied with EPERM by the filter: {out:?}");
         assert_eq!(out.exit_code, Some(0), "{call}: {out:?}");
     }
     assert_eq!(hostile.out("x-chmod").stdout.trim(), "made", "{:?}", hostile.out("x-chmod"));
