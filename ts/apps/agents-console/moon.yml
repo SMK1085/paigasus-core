@@ -1,0 +1,353 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'agents-console-ts'
+layer: 'application'
+language: 'typescript'
+
+# Graph documentation, and what `moon query projects --affected` follows. This confers NO
+# affectedness on its own: dependsOn schedules an upstream and never selects a downstream
+# (CLAUDE.md, Moon 2.5.3). The task `inputs` below are what make these tasks affected by a
+# change inside a package. Every package this app compiles is listed, EXCEPT @paigasus/kernel: the
+# app reaches it through @paigasus/console-core, and it needs no build of its own, because the
+# wasm artifacts it loads are committed files (SMA-634). The task `inputs` below name those files,
+# which is what makes a kernel change select this app. The `contracts->proto` case in
+# ci/affected-graph/run.sh reaches this project.
+#
+# It confers no ORDERING on a task either, which is a third distinct thing. MEASURED with
+# `moon action-graph iam-console-ts:build --dot` (an app with the same `dependsOn`): the entry below
+# produced SyncProject(contracts) and no RunTask(contracts:generate) node, so every task that
+# reads ts/packages/paigasus-proto/src/generated/** carries its own `deps: ['contracts:generate']`
+# below. That tree is wiped by `clean: true` at the start of the generator's ~11s run and
+# google/rpc/ is only restored at the end of it.
+dependsOn:
+  - 'paigasus-next-config-ts'
+  - 'paigasus-ui-ts'
+  - 'paigasus-auth-ts'
+  - 'paigasus-sdk-ts'
+  - 'paigasus-discovery-ts'
+  - 'paigasus-app-shell-ts'
+  - 'paigasus-proto-ts'
+  - 'paigasus-console-core-ts'
+
+# The inherited `sources` group from .moon/tasks/typescript-project.yml is `src/**/*`, and
+# this app has no src/ — its code is in app/. Moon MERGES a project's file groups with the
+# inherited ones rather than overriding them, so `@group(sources)` resolves to src/**/* plus the
+# three entries below.
+fileGroups:
+  sources:
+    - 'app/**/*'
+    # The composition root. Without this, an edit in lib/ serves a cached build and test.
+    - 'lib/**/*'
+    # The zone's proxy. Without it an edit to proxy.ts serves a cached build.
+    - 'proxy.ts'
+
+tasks:
+  build:
+    # `set -euo pipefail` is REQUIRED. Moon does not enable errexit for `script:` blocks and takes
+    # a block's status from its LAST command, so without it a failed `next build` followed by a
+    # satisfied file check exits 0 — a false green.
+    #
+    # The standalone assertion is what proves output: 'standalone' was HONOURED, not merely set. A
+    # unit test on the object createNextConfig() returns cannot show that; a Next version that
+    # renames or ignores the key would pass such a test and ship an image carrying all of
+    # node_modules. The asserted path is measured, not assumed: with outputFileTracingRoot pinned
+    # to ts/, Next writes the entry point under the app's own subpath.
+    #
+    # `rm -rf .next/static` guards the cache-MISS path: .next/app-build-manifest.json does not
+    # exist at all on Next 16.3.4 with Turbopack, so the ci/tailwind-source guard's manifest
+    # lookup never fires and its fallback — a recursive walk of .next/static — is what actually
+    # runs. That walk cannot tell a file this build wrote from one an earlier build left behind.
+    # .next/cache must survive; deleting all of .next would make every build cold.
+    #
+    # SMA-655: the standalone tree is staged HERE, never in an e2e setup. The standalone output has
+    # no .next/static of its own (measured, SMA-510), and without it every client chunk is a 404.
+    # Moon can run two readers of this tree at the same time. If each reader staged the tree for
+    # itself, the delete of one reader would remove it under the other. `outputs` covers
+    # the staged files, so a cache hit restores them. `next build` already empties
+    # .next/standalone (cleanDistDir), so the `rm -rf` deletes nothing today: it keeps `cp -R`
+    # copying to an ABSENT destination (BSD and GNU cp differ when it exists), and it survives a
+    # future `cleanDistDir: false`. The last check fails the build when the staged tree is not this
+    # build's. tests/standalone-staging.test.ts pins the result.
+    script: |
+      set -euo pipefail
+      rm -rf .next/static
+      pnpm exec next build
+      if [ ! -f .next/standalone/apps/agents-console/server.js ]; then
+        echo "agents-console: standalone entry point missing — output: 'standalone' did not take effect" >&2
+        exit 1
+      fi
+      # SMA-634. Turbopack bundles @paigasus/wasm into a server chunk, so the standalone tree must
+      # hold a REGULAR .wasm file. `-type f` without `-L`: a symlink here would mean the binary is
+      # reached outside the tree, which a container would not carry. No pipe into an early-exit
+      # reader (repo:actionlint check 13 scans this script).
+      chunks="$(find .next/standalone/apps/agents-console/.next/server/chunks -type f -name '*paigasus_wasm_bg*.wasm' | wc -l | tr -d ' ')"
+      if [ "$chunks" -lt 1 ]; then
+        echo "agents-console: no paigasus_wasm_bg*.wasm chunk in the standalone tree — the kernel's wasm binding was not bundled, and every (console) page would fail at module evaluation" >&2
+        exit 1
+      fi
+      # SMA-634 fix round 1. A count alone passes on a 0-byte or truncated chunk. MEASURED: the
+      # emitted chunk is byte-identical to the committed rs/crates/bindings/paigasus-wasm/
+      # paigasus_wasm_bg.wasm, so content equality is asserted directly rather than a mere
+      # non-empty check — that closes the empty/truncated case and a wrong-content case alike.
+      # `! -exec cmp -s {} … \; -print` prints only the MISMATCHING files; still no pipe into an
+      # early-exit reader, wc/tr consume their whole input.
+      mismatches="$(find .next/standalone/apps/agents-console/.next/server/chunks -type f -name '*paigasus_wasm_bg*.wasm' ! -exec cmp -s {} ../../../rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm \; -print | wc -l | tr -d ' ')"
+      if [ "$mismatches" -gt 0 ]; then
+        echo "agents-console: a paigasus_wasm_bg*.wasm chunk in the standalone tree does not match the committed rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm — the bundled kernel wasm is empty, truncated, or stale" >&2
+        exit 1
+      fi
+      dest=.next/standalone/apps/agents-console
+      rm -rf "$dest/.next/static" "$dest/public"
+      cp -R .next/static "$dest/.next/static"
+      if [ -d public ]; then
+        cp -R public "$dest/public"
+      fi
+      build_id="$(cat .next/BUILD_ID)"
+      staged_id="$(cat "$dest/.next/BUILD_ID" 2>/dev/null || true)"
+      if [ -z "$build_id" ] || [ "$staged_id" != "$build_id" ] || [ ! -d "$dest/.next/static/$build_id" ]; then
+        echo "agents-console: staging the standalone tree failed (BUILD_ID '$build_id', staged '$staged_id')" >&2
+        exit 1
+      fi
+    # `next build` compiles @paigasus/proto's generated tree through @paigasus/sdk and
+    # @paigasus/discovery, so this task must not run while the generator is wiping it.
+    deps: ['contracts:generate']
+    # NOTE the `merge: replace` below: this task inherits NOTHING, so every input it needs is
+    # listed here, /ts/pnpm-lock.yaml included.
+    inputs:
+      - '@group(sources)'
+      - 'app/**/*'
+      # The composition root and the zone proxy. The group above also reaches them; these entries
+      # keep the coverage if the group is ever removed.
+      - 'lib/**/*'
+      - 'proxy.ts'
+      - 'tsconfig.json'
+      - 'package.json'
+      - 'next.config.ts'
+      # At the project root, so no source group reaches it. Editing or deleting it changes the
+      # whole CSS pipeline.
+      - 'postcss.config.mjs'
+      # next.config.ts imports the factory, so this task READS the package's sources. Without
+      # this input, editing the factory serves a cached build.
+      - '/ts/packages/paigasus-next-config/src/**/*'
+      # The package MANIFEST too: its `exports` map decides what an import resolves to.
+      - '/ts/packages/paigasus-next-config/package.json'
+      # tsconfig.json extends @paigasus/next-config/tsconfig-app.
+      - '/ts/packages/paigasus-next-config/tsconfig.app.json'
+      # Without this, a change inside @paigasus/ui leaves this task's cache key unchanged, Moon
+      # serves a cached .next, `next build` never runs, and the assertion in `test` passes
+      # against stale CSS — a green that means nothing.
+      - '/ts/packages/paigasus-ui/src/**/*'
+      # The package MANIFEST, not only its sources. It holds the `exports` map — including the
+      # ./styles.css entry this app imports — so changing that map must re-key this task.
+      - '/ts/packages/paigasus-ui/package.json'
+      # The Tailwind, PostCSS and Next versions all come from here, so a bump that changes emitted
+      # CSS must rebuild before the guard reads it.
+      - '/ts/pnpm-lock.yaml'
+      # `merge: replace` drops this inherited input. It sets exactOptionalPropertyTypes,
+      # verbatimModuleSyntax and noUncheckedIndexedAccess, so editing it changes what
+      # `next build` accepts and what vitest compiles.
+      - '/ts/tsconfig.base.json'
+      # Packages the app compiles.
+      - '/ts/packages/paigasus-auth/src/**/*'
+      - '/ts/packages/paigasus-auth/package.json'
+      - '/ts/packages/paigasus-discovery/src/**/*'
+      - '/ts/packages/paigasus-discovery/package.json'
+      - '/ts/packages/paigasus-proto/src/**/*'
+      - '/ts/packages/paigasus-proto/package.json'
+      - '/ts/packages/paigasus-app-shell/src/**/*'
+      - '/ts/packages/paigasus-app-shell/package.json'
+      - '/ts/packages/paigasus-sdk/src/**/*'
+      - '/ts/packages/paigasus-sdk/package.json'
+      # The composition root imports @paigasus/console-core.
+      - '/ts/packages/paigasus-console-core/src/**/*'
+      - '/ts/packages/paigasus-console-core/package.json'
+      # SMA-634. @paigasus/console-core reads the kernel's source and, through it, the five
+      # COMMITTED wasm artifacts. There is deliberately no `deps` on a kernel task and no dependsOn
+      # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
+      # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
+      # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+    outputs:
+      # The cache archive must not carry .next/cache, which grows without bound.
+      - '.next/**/*'
+      - '!.next/cache/**/*'
+    options:
+      merge: replace
+
+  typecheck:
+    # Appended, not replaced. A type error introduced in @paigasus/ui would otherwise leave this
+    # task's cache key unchanged. `next build` typechecks too, so the coverage exists in
+    # practice — this makes it deliberate rather than accidental. `typecheck` merges rather than
+    # replaces, so it keeps the inherited /ts/tsconfig.base.json and needs no line of its own.
+    #
+    # tsc resolves @paigasus/proto's generated tree through the source `exports` of @paigasus/sdk
+    # and @paigasus/discovery, so this task needs the generator ordering too.
+    #
+    # SMA-536: the installed-typings preflight runs first, because this package closure holds both
+    # `file:` bindings through @paigasus/console-core and @paigasus/kernel.
+    script: 'node ../../../ts/scripts/check-installed-bindings.mjs && pnpm exec tsc -p tsconfig.json --noEmit'
+    # tsconfig.json includes `.next/types/**/*.ts`, and `next build` of this app deletes and writes
+    # those files. Without an edge to the build, the two tasks can overlap, and tsc fails with
+    # TS6053 on a file that is gone. The `test` task has the same edge.
+    deps: ['~:build', 'contracts:generate']
+    inputs:
+      - 'app/**/*'
+      - 'lib/**/*'
+      - 'proxy.ts'
+      # The root-level config files. tsconfig.json includes **/*.ts, so tsc type-checks them, but
+      # no inherited input or source group reaches them. Without these, a type error there serves
+      # a cached typecheck PASS.
+      - 'next.config.ts'
+      - 'vitest.config.ts'
+      - 'playwright.config.ts'
+      # tsc type-checks the test tree too. Without this, a type error in tests/ leaves this task's
+      # cache key unchanged and serves a cached PASS.
+      - 'tests/**/*'
+      - '/ts/packages/paigasus-next-config/src/**/*'
+      - '/ts/packages/paigasus-next-config/package.json'
+      - '/ts/packages/paigasus-next-config/tsconfig.app.json'
+      - '/ts/packages/paigasus-ui/src/**/*'
+      # The package MANIFEST, not only its sources. It holds the `exports` map, which decides what
+      # `@paigasus/ui` and `@paigasus/ui/styles.css` resolve to.
+      - '/ts/packages/paigasus-ui/package.json'
+      - '/ts/packages/paigasus-auth/src/**/*'
+      - '/ts/packages/paigasus-auth/package.json'
+      - '/ts/packages/paigasus-discovery/src/**/*'
+      - '/ts/packages/paigasus-discovery/package.json'
+      - '/ts/packages/paigasus-proto/src/**/*'
+      - '/ts/packages/paigasus-proto/package.json'
+      - '/ts/packages/paigasus-app-shell/src/**/*'
+      - '/ts/packages/paigasus-app-shell/package.json'
+      - '/ts/packages/paigasus-sdk/src/**/*'
+      - '/ts/packages/paigasus-sdk/package.json'
+      # The composition root imports @paigasus/console-core.
+      - '/ts/packages/paigasus-console-core/src/**/*'
+      - '/ts/packages/paigasus-console-core/package.json'
+      # Several test files under tests/**/* import types from @paigasus/console-core/testing.
+      # Without this, an edit to a fake's exported type leaves this task's cache key unchanged.
+      - '/ts/packages/paigasus-console-core/testing/**/*'
+      # SMA-634. @paigasus/console-core reads the kernel's source and, through it, the five
+      # COMMITTED wasm artifacts. There is deliberately no `deps` on a kernel task and no dependsOn
+      # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
+      # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
+      # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+      # SMA-536. The preflight, and the napi binding's typings and manifest: an accepted
+      # OVER-APPROXIMATION, because this app reaches the napi binding only through the kernel's
+      # package.json (spec section 3.4). A12 in ci/affected-graph/cargo_moon_parity.py asserts these lines.
+      - '/rs/crates/bindings/paigasus-node-bindings/index.d.ts'
+      - '/rs/crates/bindings/paigasus-node-bindings/package.json'
+      - '/ts/scripts/check-installed-bindings.mjs'
+
+  test:
+    # Two jobs in one task. The vitest suite boots the BUILT standalone server, and the
+    # guard asserts the built CSS — both need `~:build` to have run, so they share it rather than
+    # building twice.
+    #
+    # The guard runs three times, mirroring the self-scheduled repo:* gates: the self-test and the
+    # negative control prove the assertion CAN fire before the real run is trusted. Moon does not
+    # enable errexit for `script:` blocks — the same latent defect the nats-permissions, promtool
+    # and publish-metadata tasks document — hence the explicit `set -euo pipefail`.
+    #
+    # The guard lives at the REPOSITORY ROOT and must stay there: this directory is Tailwind's
+    # automatic scan root, so a script here containing the sentinel literal would make Tailwind
+    # generate the utility the script asserts on. See ci/tailwind-source/README.md.
+    #
+    # Each console app invokes the guard for ITSELF, so the guard of this app reads only the build of
+    # this app. The `test` task as a whole depends on every app's build: `repo:next-env-drift` below
+    # has one build per app in its own `deps` (root moon.yml).
+    script: |
+      set -euo pipefail
+      pnpm exec vitest run --passWithNoTests
+      node ../../../ci/tailwind-source/run.mjs --self-test
+      node ../../../ci/tailwind-source/run.mjs --negative-control
+      node ../../../ci/tailwind-source/run.mjs --app ts/apps/agents-console
+    deps:
+      - '~:build'
+      # repo:next-env-drift ALSO depends on this project's build. Until the follow-up sweep after
+      # PR 516, its `next typegen` wrote into this app's .next. It now writes into a scratch copy,
+      # but it can still replace next-env.d.ts on drift. The edge keeps the two from running
+      # concurrently.
+      - 'repo:next-env-drift'
+      # Stated here rather than left to `~:build`'s own edge. @paigasus/console-core's
+      # testing/fake-iam.ts imports @paigasus/proto directly, so this task is a reader of the
+      # generated tree in its own right and its ordering must not depend on another task keeping
+      # an edge it happens to share.
+      - 'contracts:generate'
+    inputs:
+      - '@group(sources)'
+      - 'app/**/*'
+      # The composition root and the zone proxy, for the same reason as in `build`.
+      - 'lib/**/*'
+      - 'proxy.ts'
+      - 'tests/**/*'
+      - 'vitest.config.ts'
+      # `merge: replace` below removes the inherited inputs, so each root-level config file is listed.
+      - 'playwright.config.ts'
+      # SMA-655: `build`'s script stages the standalone tree and tests/standalone-staging.test.ts
+      # checks it. This task carries `merge: replace`, and nothing else makes a moon.yml-only edit
+      # select it, so without this entry a PR that removes the staging runs no check at all.
+      - 'moon.yml'
+      - 'tsconfig.json'
+      - 'package.json'
+      - 'next.config.ts'
+      - 'postcss.config.mjs'
+      # The guard itself. Without this, deleting an assertion from the script does not re-key this
+      # task, and a weakened gate serves a cached PASS.
+      - '/ci/tailwind-source/**/*'
+      - '/ts/packages/paigasus-next-config/src/**/*'
+      - '/ts/packages/paigasus-next-config/package.json'
+      - '/ts/packages/paigasus-next-config/tsconfig.app.json'
+      - '/ts/packages/paigasus-ui/src/**/*'
+      - '/ts/packages/paigasus-ui/package.json'
+      - '/ts/pnpm-lock.yaml'
+      - '/ts/tsconfig.base.json'
+      - '/ts/packages/paigasus-auth/src/**/*'
+      - '/ts/packages/paigasus-auth/package.json'
+      - '/ts/packages/paigasus-discovery/src/**/*'
+      - '/ts/packages/paigasus-discovery/package.json'
+      - '/ts/packages/paigasus-proto/src/**/*'
+      - '/ts/packages/paigasus-proto/package.json'
+      - '/ts/packages/paigasus-app-shell/src/**/*'
+      - '/ts/packages/paigasus-app-shell/package.json'
+      - '/ts/packages/paigasus-sdk/src/**/*'
+      - '/ts/packages/paigasus-sdk/package.json'
+      # The composition root imports @paigasus/console-core.
+      - '/ts/packages/paigasus-console-core/src/**/*'
+      - '/ts/packages/paigasus-console-core/package.json'
+      # The real fakes live here, and every integration test that calls startFakeIam (etc.) runs
+      # code from this path.
+      - '/ts/packages/paigasus-console-core/testing/**/*'
+      # SMA-634. @paigasus/console-core reads the kernel's source and, through it, the five
+      # COMMITTED wasm artifacts. There is deliberately no `deps` on a kernel task and no dependsOn
+      # edge: the artifacts are tracked files, so no console task compiles Rust. Inputs are the only
+      # thing that confers affectedness on Moon 2.5.3, so they are what makes a kernel edit re-run
+      # this package. The five artifact paths are named one by one, not as a `paigasus_wasm*` glob.
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+      # SMA-736 (A13). The kernel's package.json closure holds the napi binding, so every vitest
+      # task that reaches the kernel keys on the binding's runtime files (spec D6, R2).
+      - '/rs/crates/bindings/paigasus-node-bindings/index.js'
+      - '/rs/crates/bindings/paigasus-node-bindings/package.json'
+    options:
+      merge: replace

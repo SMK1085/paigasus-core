@@ -2288,6 +2288,7 @@ REQUIRED_TSC_TASKS = (
     "paigasus-console-core-ts:typecheck",
     "iam-console-ts:typecheck",
     "gateway-console-ts:typecheck",
+    "agents-console-ts:typecheck",
 )
 REQUIRED_TS_CLOSURE = {
     "@paigasus/kernel": {"@paigasus/node-bindings", "@paigasus/wasm"},
@@ -3060,6 +3061,7 @@ REQUIRED_VITEST_TASKS = (
     "paigasus-console-core-ts:test",
     "iam-console-ts:test",
     "gateway-console-ts:test",
+    "agents-console-ts:test",
     "paigasus-auth-ts:test-e2e",
 )
 REQUIRED_VITEST_ALIASES = {"paigasus-kernel-ts:test": {"@paigasus/node-bindings", "@paigasus/wasm"}}
@@ -6521,6 +6523,10 @@ def self_test():
     # that alters what it finds in a real config reds here, and so does a new config file: add it to
     # the table on purpose. Spec R1.
     a13_corpus = (
+        ("ts/apps/agents-console/vitest.config.ts", (
+            ("next/headers", "ts/apps/agents-console/tests/support/next-headers.ts"),
+            ("server-only", "ts/apps/agents-console/tests/support/server-only-stub.ts"),
+        ), True),
         ("ts/apps/gateway-console/vitest.config.ts", (
             ("next/cache", "ts/apps/gateway-console/tests/support/next-cache.ts"),
             ("next/headers", "ts/apps/gateway-console/tests/support/next-headers.ts"),

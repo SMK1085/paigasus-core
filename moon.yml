@@ -161,6 +161,7 @@ tasks:
     deps:
       - 'iam-console-ts:build'
       - 'gateway-console-ts:build'
+      - 'agents-console-ts:build'
     # Narrow inputs — `repo` owns the whole tree, so without these the gate runs on every change.
     # 'ts/pnpm-lock.yaml' is the IMPORTANT one and is the entire reason this drift went unseen:
     # the Next VERSION is what drives this file's content, and the lockfile is absent from

@@ -830,7 +830,7 @@ SELF_SCHEDULED_COVERAGE_EXEMPT = {}
 # `_expected_tailwind_lines` below, so there is nowhere left to write the wrong one: naming an app
 # here means "this app's guard invocation must match `_expected_tailwind_lines(<name>)`," full
 # stop.
-TAILWIND_GUARD_INVOCATIONS = {"gateway-console", "iam-console"}
+TAILWIND_GUARD_INVOCATIONS = {"agents-console", "gateway-console", "iam-console"}
 
 
 def _expected_tailwind_lines(app):
@@ -1464,7 +1464,7 @@ NEXT_PUBLIC_FREE_SH_CALL_SITES = (
     "check)    check_prefix; check_factory ;;",
     "negctl)   negative_control ;;",
     "CORPUS_FLOOR=48",
-    "APP_CONFIG_FLOOR=2",
+    "APP_CONFIG_FLOOR=3",
     "APP_CONFIG_GLOB='ts/apps/*/next.config.[tjmc][sj]*'",
     '( cd "$tmp" && check_prefix "$tmp" ) >/dev/null 2>&1 || negctl_rc=$?',
     'if [ "$negctl_rc" != 1 ]; then',

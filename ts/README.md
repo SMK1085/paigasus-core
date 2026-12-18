@@ -23,6 +23,7 @@ TypeScript workspace for paigasus-core, managed with [pnpm](https://pnpm.io/) an
 - `apps/*` — deployables, one Next.js app per console zone (id `<name>-ts`):
   - `iam-console` (`@paigasus/iam-console`) — Next.js 16 (App Router) console zone for IAM, mounted at `/iam`; see its [README](apps/iam-console/README.md) for the environment and the test tiers
   - `gateway-console` (`@paigasus/gateway-console`) — Next.js 16 (App Router) console zone for the AI Gateway, mounted at `/gateway`; see its [README](apps/gateway-console/README.md) for the environment and the test tiers
+  - `agents-console` (`@paigasus/agents-console`) — Next.js 16 (App Router) console zone for the always-on agents, mounted at `/agents`; see its [README](apps/agents-console/README.md) for the environment and the test tiers
 
 ## Commands
 
