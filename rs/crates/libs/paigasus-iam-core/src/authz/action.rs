@@ -201,8 +201,10 @@ impl Action {
     /// The actions that a request through the agent egress sidecar must not perform (SMA-954
     /// §6.9). These actions change what an agent may do or whether a tool call defers, so an
     /// agent could otherwise widen its own power or stop its own tool call from waiting for an
-    /// approval. Role grants are not here: a grant changes who may act, not whether a tool call
-    /// defers. `Authorize::check` in `paigasus-iam` refuses these actions for a marked request.
+    /// approval. `ManageMcpServers` is here for a related reason: an MCP server registration
+    /// chooses which server a tool call reaches. Role grants are not here: a grant changes who may
+    /// act, not whether a tool call defers. `Authorize::check` in `paigasus-iam` refuses these
+    /// actions for a marked request.
     pub const REFUSED_FOR_AGENT_EGRESS: &[Action] = &[
         Action::PutPolicy,
         Action::DeletePolicy,
@@ -212,6 +214,7 @@ impl Action {
         Action::ManageToolPolicySettings,
         Action::ManageCredentials,
         Action::ManageToolCatalog,
+        Action::ManageMcpServers,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -393,7 +396,8 @@ impl Action {
             | Action::ManageToolPolicyFloor
             | Action::ManageToolPolicySettings
             | Action::ManageToolCatalog
-            | Action::ManageCredentials => true,
+            | Action::ManageCredentials
+            | Action::ManageMcpServers => true,
             Action::GetOrganization
             | Action::ListOrganizations
             | Action::GetTeam
@@ -435,7 +439,6 @@ impl Action {
             | Action::ManageAgents
             | Action::ReadAgents
             | Action::InvokeMcpTool
-            | Action::ManageMcpServers
             | Action::ReadMcpServers
             | Action::CreateUser
             | Action::GetUser
@@ -495,6 +498,7 @@ mod tests {
                 Action::ManageToolPolicySettings,
                 Action::ManageCredentials,
                 Action::ManageToolCatalog,
+                Action::ManageMcpServers,
             ]
         );
         for a in Action::ALL {
