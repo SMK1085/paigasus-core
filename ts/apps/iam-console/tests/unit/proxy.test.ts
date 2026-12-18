@@ -37,10 +37,10 @@ function importsOf(relative: string): string[] {
   return [...new Set(ts.preProcessFile(source, true, true).importedFiles.map((file) => file.fileName))].sort();
 }
 
-function request(path: string, init: { cookie?: boolean; headers?: Record<string, string> } = {}): NextRequest {
+function request(path: string, init: { cookie?: boolean; method?: string; headers?: Record<string, string> } = {}): NextRequest {
   const headers = new Headers(init.headers);
   if (init.cookie === true) headers.set('cookie', `${SESSION_COOKIE}=opaque-session-id`);
-  return new NextRequest(`${ORIGIN}${path}`, { headers, nextConfig: { basePath: '/iam' } });
+  return new NextRequest(`${ORIGIN}${path}`, { method: init.method ?? 'GET', headers, nextConfig: { basePath: '/iam' } });
 }
 
 /** NextResponse.next({ request: { headers } }) carries each overridden request header as x-middleware-request-<name>. */
@@ -135,7 +135,7 @@ describe('the agent marker (SMA-954)', () => {
   });
 
   it('answers a marked POST with a next-action header and a cookie with 403', () => {
-    const res = proxy(request('/iam/orgs', { cookie: true, headers: { 'paigasus-agent-egress': '', 'next-action': 'x' } }));
+    const res = proxy(request('/iam/orgs', { cookie: true, method: 'POST', headers: { 'paigasus-agent-egress': '', 'next-action': 'x' } }));
     expect(res.status).toBe(403);
     expect(res.headers.has('x-middleware-next')).toBe(false);
   });
