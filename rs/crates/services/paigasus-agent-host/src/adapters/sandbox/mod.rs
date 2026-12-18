@@ -6,6 +6,12 @@
 //! directory, writes the CA bundle, reads the description data and builds the backend (spec §5.5).
 //! A guard exists from the moment the registration succeeds. So every later failure, a dropped
 //! future or a panic also unregisters the run and deletes its directory (anti-goal A7).
+//!
+//! A smaller guard covers the register call itself. If the result of the call is unknown (a time
+//! limit, a lost or broken answer, a dropped future), the sidecar can hold the registration. Then
+//! the guard starts one unregister in the background. `open` does not wait for it. If that
+//! unregister also fails, or the sidecar handles it before the register, the re-check of the
+//! sidecar removes the run when the lease is gone or the deadline passed.
 
 #[cfg(unix)]
 pub mod fs;
@@ -151,9 +157,20 @@ impl SandboxProvider for SidecarSandboxProvider {
             deadline: req.deadline,
         };
         let limit = self.settings.control_limit;
+        // From here to the disarm, the sidecar can hold a registration that `open` does not know of.
+        let mut pending = RegisterGuard {
+            armed: Some((Arc::clone(&self.registrar), reg.run_id, limit)),
+        };
         // The registrar applies the limit too. This bound holds also for a registrar that does not.
         let reply = match tokio::time::timeout(limit, self.registrar.register(&reg, limit)).await {
-            Ok(reply) => reply.map_err(register_error)?,
+            Ok(Ok(reply)) => reply,
+            Ok(Err(e)) => {
+                // A code is a definite refusal: the sidecar holds no registration.
+                if matches!(e, ControlCallError::Code(_)) {
+                    pending.disarm();
+                }
+                return Err(register_error(e));
+            }
             Err(_) => return Err(SandboxOpenError::Unreachable),
         };
         // Step 1 ends here. The guard exists before the next `await`.
@@ -170,6 +187,8 @@ impl SandboxProvider for SidecarSandboxProvider {
                 control_limit: limit,
             }),
         };
+        // `guard` owns the cleanup now. There is no `await` between the reply and this line.
+        pending.disarm();
         match self.prepare(req, reply.ca_pem, &connector, &setup).await {
             Ok(tooling) => Ok(Box::new(SidecarSandboxRun { tooling, guard })),
             Err(e) => {
@@ -178,6 +197,39 @@ impl SandboxProvider for SidecarSandboxProvider {
                 Err(e)
             }
         }
+    }
+}
+
+/// Covers the register call of `open`. If it drops while it is armed, the result of the call is
+/// unknown, and it starts one unregister in the background. A `run_id` is new for each claim, so a
+/// late unregister cannot remove the registration of a retry.
+struct RegisterGuard {
+    armed: Option<(Arc<dyn RunRegistrar>, Uuid, Duration)>,
+}
+
+impl RegisterGuard {
+    /// The result of the register call is known, or `RunGuard` owns the cleanup.
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+}
+
+impl Drop for RegisterGuard {
+    fn drop(&mut self) {
+        let Some((registrar, run_id, limit)) = self.armed.take() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(run = %run_id, "the sandbox sent no unregister after a register call with no known result, because there is no runtime. The sidecar removes the run when the lease is gone");
+            return;
+        };
+        handle.spawn(async move {
+            // The registrar applies the limit too. This bound holds also for one that does not.
+            let result = tokio::time::timeout(limit, registrar.unregister(run_id, limit)).await.unwrap_or(Err(ControlCallError::Unreachable));
+            if let Err(e) = result {
+                tracing::warn!(run = %run_id, error = ?e, "the sandbox could not unregister the run after a register call with no known result. The sidecar removes the run when the lease is gone");
+            }
+        });
     }
 }
 
@@ -574,26 +626,109 @@ mod tests {
         assert_eq!(guard_lines(&logs.text()), 0, "{}", logs.text());
     }
 
+    /// Step 3. The workspace path is so long that the run directory and `work/` fit in `PATH_MAX`,
+    /// but the temporary file of the bundle does not.
+    #[tokio::test]
+    async fn a_failed_bundle_write_unregisters_and_deletes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run_id = request().run.uuid().to_string();
+        // The length of `<workspace_dir>/<run_id>`.
+        let root_len = usize::try_from(nix::libc::PATH_MAX).unwrap() - 15;
+        let mut ws = tmp.path().canonicalize().unwrap();
+        loop {
+            let left = root_len - run_id.len() - 1 - ws.as_os_str().len();
+            if left == 0 {
+                break;
+            }
+            // One `/` and the name. No step leaves a rest of 1, which is too short for a name.
+            let name = if left <= 200 { left - 1 } else { 100 };
+            ws.push("d".repeat(name));
+        }
+        std::fs::create_dir_all(&ws).unwrap();
+        let registrar = Arc::new(FakeRegistrar::new().reply(registered(std::path::Path::new(SOCKET), CA)));
+        let description = Arc::new(FakeDescription::new());
+        let provider = SidecarSandboxProvider::new(
+            Arc::clone(&registrar) as Arc<dyn RunRegistrar>,
+            Arc::clone(&description) as Arc<dyn DescriptionSource>,
+            Arc::new(FakeFactory::default()),
+            Arc::from(ROOTS),
+            settings(&ws),
+        );
+        let Err(SandboxOpenError::LocalIo(text)) = provider.open(&request()).await else {
+            panic!("not a local I/O error");
+        };
+        assert!(text.contains("the CA bundle"), "{text}");
+        assert_eq!(registrar.unregisters(), 1);
+        assert_eq!(std::fs::read_dir(&ws).unwrap().count(), 0, "the run directory is gone");
+        assert_eq!(description.reads.load(Ordering::SeqCst), 0);
+    }
+
+    /// Let the spawned tasks run. The fake unregister has no wait, so a spawned unregister ends here.
+    async fn run_spawned_tasks() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// An unknown result (`Unreachable`, `Protocol`) gives one background unregister. A code is a
+    /// definite refusal and gives none.
     #[tokio::test]
     async fn the_register_errors_map_to_open_errors() {
         use ControlErrorCode as C;
+        let (logs, _guard) = capture_logs();
         let rows = [
-            (ControlCallError::Unreachable, SandboxOpenError::Unreachable),
-            (ControlCallError::Protocol, SandboxOpenError::Protocol),
-            (ControlCallError::Code(C::Refused), SandboxOpenError::Refused),
-            (ControlCallError::Code(C::BadRequest), SandboxOpenError::BadRequest),
-            (ControlCallError::Code(C::Capacity), SandboxOpenError::Sidecar(C::Capacity)),
-            (ControlCallError::Code(C::StoreUnavailable), SandboxOpenError::Sidecar(C::StoreUnavailable)),
-            (ControlCallError::Code(C::Internal), SandboxOpenError::Sidecar(C::Internal)),
+            (ControlCallError::Unreachable, SandboxOpenError::Unreachable, 1),
+            (ControlCallError::Protocol, SandboxOpenError::Protocol, 1),
+            (ControlCallError::Code(C::Refused), SandboxOpenError::Refused, 0),
+            (ControlCallError::Code(C::BadRequest), SandboxOpenError::BadRequest, 0),
+            (ControlCallError::Code(C::Capacity), SandboxOpenError::Sidecar(C::Capacity), 0),
+            (ControlCallError::Code(C::StoreUnavailable), SandboxOpenError::Sidecar(C::StoreUnavailable), 0),
+            (ControlCallError::Code(C::Internal), SandboxOpenError::Sidecar(C::Internal), 0),
         ];
-        for (reply, want) in rows {
+        for (reply, want, unregisters) in rows {
             let registrar = Arc::new(FakeRegistrar::new().reply(Err(reply)));
             let f = fixture_with(Arc::clone(&registrar) as Arc<dyn RunRegistrar>, FakeDescription::new(), FakeFactory::default());
             assert_eq!(open_err(&f).await, want);
-            // No registration: no guard, no unregister, no directory.
-            assert_eq!(registrar.unregisters(), 0);
+            run_spawned_tasks().await;
+            assert_eq!(registrar.unregisters(), unregisters, "{reply:?}");
             assert!(!f.run_root().exists());
         }
+        assert_eq!(guard_lines(&logs.text()), 0, "{}", logs.text());
+    }
+
+    #[tokio::test]
+    async fn a_failed_background_unregister_is_one_warn_line() {
+        let (logs, _guard) = capture_logs();
+        let registrar = Arc::new(FakeRegistrar::new().reply(Err(ControlCallError::Unreachable)).failing_unregister());
+        let f = fixture_with(Arc::clone(&registrar) as Arc<dyn RunRegistrar>, FakeDescription::new(), FakeFactory::default());
+        assert_eq!(open_err(&f).await, SandboxOpenError::Unreachable);
+        run_spawned_tasks().await;
+        assert_eq!(registrar.unregisters(), 1);
+        let text = logs.text();
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains(" WARN ") || l.contains(" ERROR ")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("WARN") && lines[0].contains("after a register call with no known result"), "{text}");
+        assert_eq!(guard_lines(&text), 0, "{text}");
+    }
+
+    /// A lost lease or a shutdown drops the `open` future while the register call is in flight.
+    #[tokio::test]
+    async fn a_dropped_open_during_the_register_unregisters_once() {
+        let (logs, _guard) = capture_logs();
+        let registrar = Arc::new(FakeRegistrar::new().silent());
+        let f = fixture_with(Arc::clone(&registrar) as Arc<dyn RunRegistrar>, FakeDescription::new(), FakeFactory::default());
+        let req = request();
+        let mut open = f.provider.open(&req);
+        assert!(futures::poll!(&mut open).is_pending());
+        assert_eq!(registrar.registers(), 1, "the register call is in flight");
+        run_spawned_tasks().await;
+        assert_eq!(registrar.unregisters(), 0, "no unregister before the drop");
+        drop(open);
+        run_spawned_tasks().await;
+        assert_eq!(registrar.unregisters(), 1);
+        assert_eq!(*registrar.calls.lock().unwrap(), vec!["register", "unregister"]);
+        assert!(!f.run_root().exists());
+        assert_eq!(guard_lines(&logs.text()), 0, "{}", logs.text());
     }
 
     #[tokio::test]
@@ -617,7 +752,20 @@ mod tests {
         let start = tokio::time::Instant::now();
         assert_eq!(open_err(&f).await, SandboxOpenError::Unreachable);
         assert!(start.elapsed() >= Duration::from_secs(1) && start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
-        assert_eq!(registrar.unregisters(), 0);
+        run_spawned_tasks().await;
+        assert_eq!(registrar.unregisters(), 1, "the sidecar can hold the registration");
+    }
+
+    /// The background unregister never answers. The failed open does not wait for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_open_does_not_wait_for_the_unregister() {
+        let registrar = Arc::new(FakeRegistrar::new().silent().silent_unregister());
+        let f = fixture_with(Arc::clone(&registrar) as Arc<dyn RunRegistrar>, FakeDescription::new(), FakeFactory::default());
+        let start = tokio::time::Instant::now();
+        assert_eq!(open_err(&f).await, SandboxOpenError::Unreachable);
+        assert!(start.elapsed() < Duration::from_millis(1100), "the register limit only: {:?}", start.elapsed());
+        run_spawned_tasks().await;
+        assert_eq!(registrar.unregisters(), 1, "the unregister started");
     }
 
     #[tokio::test]
@@ -627,6 +775,8 @@ mod tests {
         let run = f.provider.open(&request()).await.unwrap_or_else(|e| panic!("open: {e:?}"));
         std::fs::write(f.run_root().join("work").join("out.txt"), b"data").unwrap();
         run.close().await;
+        // A guard that is still armed after the success would unregister a second time.
+        run_spawned_tasks().await;
         assert_eq!(*f.registrar.calls.lock().unwrap(), vec!["register", "unregister"]);
         // The directory still existed at the unregister: the delete comes after it.
         assert_eq!(*f.registrar.saw_dir.lock().unwrap(), vec![true]);
