@@ -115,6 +115,7 @@ impl RunSocketConnector {
     }
 
     /// True after the sidecar answered `refused` to a re-registration.
+    #[cfg(test)]
     #[must_use]
     pub fn is_stopped(&self) -> bool {
         self.shared.stopped.load(Ordering::SeqCst)

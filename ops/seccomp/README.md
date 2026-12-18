@@ -24,7 +24,17 @@ a header would hold.
 | `pivot_root` | `init/mounts.rs:312` |
 | `mount_setattr` | `init/mounts.rs:379` |
 | `sethostname` | `init/stage2.rs:89` |
-| `clone` with the namespace flags | `init/checks.rs:232` |
+| `clone` (unconditional, no argument filter) | `init/checks.rs:232` |
+
+Why each widening is acceptable. All seven entries are unconditional. The `clone` entry has no
+argument filter, so with `unshare` it allows every namespace flag, `CLONE_NEWCGROUP` and
+`CLONE_NEWTIME` included. This is acceptable for these reasons:
+
+- The kernel checks the capability inside the new user namespace. A call that makes a new
+  namespace gives no capability in the host namespaces.
+- The container keeps the default capability set, so the entries add no capability.
+- Landlock and the Helikon seccomp filter still apply inside the sandbox. A sandboxed command
+  cannot use these calls to leave the sandbox.
 
 The moby default already allows these calls that the init uses: `landlock_create_ruleset`,
 `landlock_add_rule`, `landlock_restrict_self`, `pidfd_open`, `close_range`, `capset`, `prctl`,

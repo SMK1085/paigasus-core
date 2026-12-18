@@ -327,7 +327,14 @@ jobs:
       # namespace. Ubuntu 24.04 runners refuse such a namespace through AppArmor by default; this
       # sysctl allows it for the job. The test fails (it does not skip) if the namespace is refused.
       - name: Allow unprivileged user namespaces (the Bash tool sandbox test)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          set -euo pipefail
+          key=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$key" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "The runner has no AppArmor user namespace restriction. Nothing to change."
+          fi
 
       # SMA-601 — MUST stay BEFORE the `moon ci` step. Placement is the whole guarantee: an
       # unlocked cargo invocation inside the graph (measured: repo:deny and

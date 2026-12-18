@@ -1269,7 +1269,7 @@
         "clone"
       ],
       "action": "SCMP_ACT_ALLOW",
-      "comment": "SMA-925: Helikon 0.14.0 (paigasus-helikon-tools 0.6.0) crates/paigasus-helikon-tools/src/exec/ns/init/checks.rs:232, with the namespace flags CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWNET|CLONE_NEWIPC|CLONE_NEWUTS|CLONE_NEWPID"
+      "comment": "SMA-925: Helikon 0.14.0 (paigasus-helikon-tools 0.6.0) crates/paigasus-helikon-tools/src/exec/ns/init/checks.rs:232. The entry is unconditional and has no argument filter"
     }
   ]
 }

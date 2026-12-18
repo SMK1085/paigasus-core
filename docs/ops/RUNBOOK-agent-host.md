@@ -1194,7 +1194,10 @@ How to read this section:
 
 - **At boot.** The host makes `workspace_dir` if it is missing, with mode 0700. It takes an
   exclusive lock on `<workspace_dir>/.lock` and holds it while the process runs. If another
-  process holds the lock, the boot fails. Then the host deletes each directory in `workspace_dir`
+  process holds the lock, the boot fails. Any other I/O error of this step also stops the boot.
+  Then the pod restarts in a loop. No gauge 0 and no alert appear, because the probe does not run.
+  To see the cause, read the `error` line in the log of the previous container
+  (`kubectl logs <pod> --previous`). Then the host deletes each directory in `workspace_dir`
   whose name is a UUID. These are the run directories of a process that ended without cleanup. The
   host keeps every other entry and logs one `warn` line for each: `the sandbox workspace root holds
   an entry that is not a run directory; the startup wipe kept it`. Delete such an entry by hand.
@@ -1301,7 +1304,9 @@ The `runtime/default` AppArmor profile refuses `mount`. On a node with AppArmor,
 these:
 
 - an AppArmor profile that permits `mount` and user namespaces;
-- `appArmorProfile.type: Unconfined` for this container (as in the example).
+- `appArmorProfile.type: Unconfined` for this container (as in the example). This option removes
+  AppArmor confinement for the whole agent-host container, not for the host. Landlock and the
+  seccomp filter still apply to the sandbox.
 
 #### Node settings
 

@@ -225,16 +225,17 @@ impl Drop for RunGuard {
         };
         a.connector.close();
         tracing::warn!(run = %a.run_id, "{GUARD_WARNING}");
+        let run_id = a.run_id;
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             // No runtime: delete on a thread of its own. The unregister needs a runtime, so it
             // does not run. The sidecar removes the run when the lease is gone.
             let root = a.root;
-            std::thread::spawn(move || remove_or_warn(&root));
+            std::thread::spawn(move || remove_or_warn(&root, run_id));
             return;
         };
         if a.connector.is_settled() {
             let root = a.root.clone();
-            drop(handle.spawn_blocking(move || remove_or_warn(&root)));
+            drop(handle.spawn_blocking(move || remove_or_warn(&root, run_id)));
             handle.spawn(async move { unregister_or_warn(&a).await });
         } else {
             // A re-registration runs now. Wait for its end, so that it cannot write a bundle
@@ -242,16 +243,16 @@ impl Drop for RunGuard {
             handle.spawn(async move {
                 a.connector.settle().await;
                 let root = a.root.clone();
-                let _ = tokio::task::spawn_blocking(move || remove_or_warn(&root)).await;
+                let _ = tokio::task::spawn_blocking(move || remove_or_warn(&root, run_id)).await;
                 unregister_or_warn(&a).await;
             });
         }
     }
 }
 
-fn remove_or_warn(root: &std::path::Path) {
+fn remove_or_warn(root: &std::path::Path, run_id: Uuid) {
     if let Err(e) = fs::remove_tree(root) {
-        tracing::warn!(path = %root.display(), error = %e, "the sandbox guard could not delete the run directory");
+        tracing::warn!(run = %run_id, error = %e, "the sandbox guard could not delete the run directory");
     }
 }
 

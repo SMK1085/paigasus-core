@@ -158,7 +158,7 @@ if not problems:
             problems.append("ServiceMonitor endpoints %s" % sm["spec"]["endpoints"])
         if sm["metadata"].get("labels", {}).get("release") != "prom":
             problems.append("ServiceMonitor label release is not prom")
-    # 9. The PrometheusRule holds the alerts of the ops file (nine since SMA-921), and its annotations keep the
+    # 9. The PrometheusRule holds the alerts of the ops file (ten since SMA-925), and its annotations keep the
     # Prometheus templates as text (spec A3: no tpl on the rules file).
     prs = [d for d in docs if d.get("kind") == "PrometheusRule"]
     if len(prs) != 1:
