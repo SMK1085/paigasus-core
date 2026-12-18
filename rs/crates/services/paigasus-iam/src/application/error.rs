@@ -221,7 +221,9 @@ pub enum TenancyError {
     /// SMA-781. The held tool policy version has no compile output, so an admin cannot accept it.
     #[error("the held tool policy version has no compile output and cannot be accepted")]
     ToolPolicyHeldNotAcceptable,
-    /// The tool grant set of a subject is larger than `limits.max_grant_bytes`.
+    /// The tool grant set of a subject is larger than `tool_policies.max_grant_bytes`. This
+    /// variant is for CreateProject and catalog writes; a grant save reports
+    /// `RejectionReason::GrantSetTooLarge` instead. The catalog size cap is `tool_policies.max_tools`.
     #[error("the tool grant set is too large")]
     ToolGrantSetTooLarge,
     /// SMA-856. The webhook opt-in list holds more than 16 distinct names, or a name does not
