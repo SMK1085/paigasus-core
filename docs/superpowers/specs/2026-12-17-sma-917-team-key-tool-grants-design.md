@@ -1,6 +1,6 @@
 # SMA-917: Tool grants per team, project and key
 
-- **Linear:** SMA-917 (parent SMA-747, umbrella ADR-0027). Follow-up of SMA-756 (option B).
+- **Linear:** SMA-917 (umbrella ADR-0027). Follow-up of SMA-756 (option B).
 - **Status:** Approved by Sven on 2026-12-17 (Gate 1), after the adversarial challenge (§9).
 - **Workspaces:** `contracts/`, `rs/` (IAM, iam-core), `ts/` (iam-console, gateway-console,
   console-core, sdk, ui).
