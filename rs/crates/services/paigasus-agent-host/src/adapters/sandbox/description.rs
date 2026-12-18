@@ -74,12 +74,20 @@ impl DescriptionSource for PgDescriptionSource {
             })
             .collect();
         let record = self.agents.get(agent.uuid()).await.map_err(|e| e.to_string())?;
-        let egress_domains = record
-            .map(|r| r.egress_domains)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| parse_domain_pattern(d).is_ok_and(|p| covered_by(&p, &self.limit)))
-            .collect();
+        // The agent id comes from the claim, so a missing row or another org is not expected. Then the
+        // list is empty: the description never shows the domains of another org.
+        let domains = match record {
+            Some(r) if r.definition.id.org() == org => r.egress_domains,
+            Some(_) => {
+                tracing::debug!(agent = %agent.uuid(), "the agent of the sandbox description is in another org; the description lists no egress domain");
+                Vec::new()
+            }
+            None => {
+                tracing::debug!(agent = %agent.uuid(), "the agent of the sandbox description has no row; the description lists no egress domain");
+                Vec::new()
+            }
+        };
+        let egress_domains = domains.into_iter().filter(|d| parse_domain_pattern(d).is_ok_and(|p| covered_by(&p, &self.limit))).collect();
         Ok(DescriptionData { credentials, egress_domains })
     }
 }
@@ -185,8 +193,7 @@ mod tests {
         }
         for word in text.split_whitespace().filter(|w| w.contains('/')) {
             let w = word.trim_matches(|c: char| matches!(c, '`' | ',' | '.' | '(' | ')'));
-            let is_host = w.contains(':') || w.starts_with("*.") || w.contains('.') && !w.starts_with('/');
-            assert!(w.starts_with("/workspace") || is_host || w.contains("and/or"), "{w}");
+            assert_eq!(w, "/workspace", "{text}");
         }
     }
 }

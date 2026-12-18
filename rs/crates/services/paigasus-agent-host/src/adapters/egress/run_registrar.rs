@@ -77,8 +77,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
+    use futures::{SinkExt as _, StreamExt as _};
     use paigasus_egress_core::{ControlResponse, ControlResult, SealedBlob, SealedReply};
+    use tokio_util::bytes::Bytes;
+    use tokio_util::codec::Framed;
 
+    use super::super::control_client::codec;
     use super::super::control_client::test_sidecar::sidecar;
     use super::*;
 
@@ -165,6 +169,43 @@ mod tests {
             panic!("not an UnregisterRun request");
         };
         assert_eq!(run_id, Uuid::from_u128(11));
+    }
+
+    #[tokio::test]
+    async fn unregister_maps_another_reply_kind_to_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = sidecar(&dir, |request| {
+            Some(ControlResponse {
+                id: id_of(&request),
+                result: ControlResult::Ok(ControlOk::Registered(RegisteredReply {
+                    socket_path: "/r/run.sock".into(),
+                    ca_pem: "PEM".into(),
+                })),
+            })
+        });
+        let registrar = SidecarRunRegistrar::new(ControlClient::new(path, Duration::from_secs(10)));
+        assert_eq!(registrar.unregister(Uuid::from_u128(11), Duration::from_secs(5)).await, Err(ControlCallError::Protocol));
+    }
+
+    /// A whole frame that is not a control response.
+    #[tokio::test]
+    async fn an_unparsable_reply_is_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("bind");
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let mut framed = Framed::new(stream, codec());
+                framed.next().await.expect("a frame").expect("a good frame");
+                framed.send(Bytes::from_static(b"not json")).await.expect("send");
+                // Keep the stream open until the client has read.
+                let _ = framed.next().await;
+            }
+        });
+        let registrar = SidecarRunRegistrar::new(ControlClient::new(path, Duration::from_secs(10)));
+        assert_eq!(registrar.unregister(Uuid::from_u128(11), Duration::from_secs(5)).await, Err(ControlCallError::Protocol));
+        assert_eq!(registrar.register(&reg(), Duration::from_secs(5)).await, Err(ControlCallError::Protocol));
     }
 
     #[tokio::test]

@@ -47,25 +47,46 @@ fn dir_id(st: &FileStat) -> DirId {
     (st.st_dev as u64, st.st_ino as u64)
 }
 
-/// Open the directory `name` in `parent`, set its mode to 0700 and return the fd.
+/// The error of a failed identity check.
+fn changed() -> io::Error {
+    io::Error::other("a directory changed during the removal walk")
+}
+
+/// Open the directory `name` in `parent`, check that it is `expected`, set its mode to 0700 and
+/// return the fd. `None` means that `name` is gone.
 ///
-/// A directory with mode 000 cannot be opened. Then the function sets the mode by name
-/// with `fchmodat` and `AT_SYMLINK_NOFOLLOW`, and opens the directory again.
-fn open_dir_at(parent: &impl AsFd, name: &OsStr) -> io::Result<OwnedFd> {
-    let fd = match openat(parent, name, dir_flags(), Mode::empty()) {
+/// A directory with mode 000 cannot be opened. Then the function checks the identity by name, sets
+/// the mode by name with `fchmodat` and `AT_SYMLINK_NOFOLLOW`, and opens the directory again. A
+/// small window stays between that check and the `fchmodat`: a process of the run that did not end
+/// yet could put another entry of the same tree at `name`, and only the mode of that entry changes.
+fn open_dir_at(parent: &impl AsFd, name: &OsStr, expected: DirId) -> io::Result<Option<OwnedFd>> {
+    let mode = Mode::from_bits_truncate(0o700);
+    let opened = match openat(parent, name, dir_flags(), Mode::empty()) {
+        Err(Errno::EACCES) => match fstatat(parent, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(st) if dir_id(&st) != expected => return Err(changed()),
+            Ok(_) => fchmodat(parent, name, mode, FchmodatFlags::NoFollowSymlink).and_then(|()| openat(parent, name, dir_flags(), Mode::empty())),
+            Err(e) => Err(e),
+        },
+        other => other,
+    };
+    let fd = match opened {
         Ok(fd) => fd,
-        Err(Errno::EACCES) => {
-            let st = fstatat(parent, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW).map_err(io_err)?;
-            if !is_dir(&st) {
-                return Err(io_err(Errno::ENOTDIR));
-            }
-            fchmodat(parent, name, Mode::from_bits_truncate(0o700), FchmodatFlags::NoFollowSymlink).map_err(io_err)?;
-            openat(parent, name, dir_flags(), Mode::empty()).map_err(io_err)?
-        }
+        Err(Errno::ENOENT) => return Ok(None),
         Err(e) => return Err(io_err(e)),
     };
-    fchmod(&fd, Mode::from_bits_truncate(0o700)).map_err(io_err)?;
-    Ok(fd)
+    if dir_id(&fstat(&fd).map_err(io_err)?) != expected {
+        return Err(changed());
+    }
+    fchmod(&fd, mode).map_err(io_err)?;
+    Ok(Some(fd))
+}
+
+/// Remove `name` in `parent`. A name that is already gone is `Ok`.
+fn unlink_at(parent: &OwnedFd, name: &OsStr, flag: UnlinkatFlags) -> io::Result<()> {
+    match unlinkat(parent, name, flag) {
+        Ok(()) | Err(Errno::ENOENT) => Ok(()),
+        Err(e) => Err(io_err(e)),
+    }
 }
 
 /// The names in the directory `fd`, without `.` and `..`. The function reads all names
@@ -93,12 +114,13 @@ struct Level {
 ///
 /// The walk uses a stack and holds one open directory fd. To go up it opens `..` and checks
 /// the device and inode number. A tree that is deep does not use up the fd limit.
+///
+/// An entry that another process removed after the walk listed it is already gone, so the walk
+/// continues. A missing `..` is an error: the walk lost its place in the tree.
 fn remove_dir_at(parent_fd: &OwnedFd, name: &OsStr, expected: DirId) -> io::Result<()> {
-    let mut cur = open_dir_at(parent_fd, name)?;
-    let st = fstat(&cur).map_err(io_err)?;
-    if dir_id(&st) != expected {
-        return Err(io::Error::other("a directory changed during the removal walk"));
-    }
+    let Some(mut cur) = open_dir_at(parent_fd, name, expected)? else {
+        return Ok(());
+    };
     let mut stack = vec![Level {
         id: expected,
         name: name.to_os_string(),
@@ -113,37 +135,32 @@ fn remove_dir_at(parent_fd: &OwnedFd, name: &OsStr, expected: DirId) -> io::Resu
                 Err(e) => return Err(io_err(e)),
             };
             if is_dir(&st) {
-                let child = open_dir_at(&cur, entry.as_os_str())?;
-                let cst = fstat(&child).map_err(io_err)?;
-                if dir_id(&cst) != dir_id(&st) {
-                    return Err(io::Error::other("a directory changed during the removal walk"));
-                }
+                let Some(child) = open_dir_at(&cur, entry.as_os_str(), dir_id(&st))? else {
+                    continue;
+                };
                 let pending = list_dir(&child)?;
                 stack.push(Level {
-                    id: dir_id(&cst),
+                    id: dir_id(&st),
                     name: entry,
                     pending,
                 });
                 cur = child;
             } else {
                 // A symlink is a non-directory here: the call removes the link, never its target.
-                unlinkat(&cur, entry.as_os_str(), UnlinkatFlags::NoRemoveDir).map_err(io_err)?;
+                unlink_at(&cur, entry.as_os_str(), UnlinkatFlags::NoRemoveDir)?;
             }
         } else {
             let done = stack.pop().expect("the stack is not empty");
             match stack.last() {
-                None => {
-                    unlinkat(parent_fd, done.name.as_os_str(), UnlinkatFlags::RemoveDir).map_err(io_err)?;
-                    return Ok(());
-                }
+                None => return unlink_at(parent_fd, done.name.as_os_str(), UnlinkatFlags::RemoveDir),
                 Some(above) => {
                     let up = openat(&cur, "..", dir_flags(), Mode::empty()).map_err(io_err)?;
                     let ust = fstat(&up).map_err(io_err)?;
                     if dir_id(&ust) != above.id {
-                        return Err(io::Error::other("a directory changed during the removal walk"));
+                        return Err(changed());
                     }
                     cur = up;
-                    unlinkat(&cur, done.name.as_os_str(), UnlinkatFlags::RemoveDir).map_err(io_err)?;
+                    unlink_at(&cur, done.name.as_os_str(), UnlinkatFlags::RemoveDir)?;
                 }
             }
         }
@@ -170,10 +187,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         _ => Path::new("."),
     };
     let parent_fd = openat(nix::fcntl::AT_FDCWD, parent, dir_flags(), Mode::empty()).map_err(io_err)?;
-    match remove_dir_at(&parent_fd, name, (meta.dev(), meta.ino())) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
-    }
+    remove_dir_at(&parent_fd, name, (meta.dev(), meta.ino()))
 }
 
 /// The held lock of the workspace root. Dropping it releases the `flock`.
@@ -205,9 +219,16 @@ pub enum RootError {
     Io(#[from] io::Error),
 }
 
+/// True for the name that `make_run_dir` gives a run directory. `Uuid::parse_str` also accepts
+/// other forms (upper case, no hyphens, braces, `urn:uuid:`), and the host never writes them.
+fn is_run_dir_name(name: &str) -> bool {
+    Uuid::parse_str(name).is_ok_and(|id| id.to_string() == name)
+}
+
 /// Make `workspace_dir` (mode 0700) if it is missing, take an exclusive non-blocking `flock` on
 /// `<workspace_dir>/.lock`, then delete with `remove_tree` every direct child directory whose name
-/// parses as a UUID. Every other entry stays and is listed in `kept`.
+/// is a UUID in the form that `make_run_dir` writes (lower case, with hyphens). Every other entry
+/// stays and is listed in `kept`.
 pub fn prepare_workspace_root(workspace_dir: &Path) -> Result<(WorkspaceRootLock, WipeReport), RootError> {
     DirBuilder::new().recursive(true).mode(0o700).create(workspace_dir)?;
     let lock_path = workspace_dir.join(LOCK_NAME);
@@ -233,7 +254,7 @@ pub fn prepare_workspace_root(workspace_dir: &Path) -> Result<(WorkspaceRootLock
         }
         let name_text = name.to_string_lossy().into_owned();
         // `DirEntry::file_type` does not follow a symlink.
-        let is_run_dir = entry.file_type()?.is_dir() && name.to_str().is_some_and(|n| Uuid::parse_str(n).is_ok());
+        let is_run_dir = entry.file_type()?.is_dir() && name.to_str().is_some_and(is_run_dir_name);
         if is_run_dir {
             match remove_tree(&entry.path()) {
                 Ok(()) => report.removed.push(name_text),
@@ -278,8 +299,8 @@ pub fn make_run_dir(workspace_dir: &Path, run_id: Uuid) -> io::Result<RunDir> {
 }
 
 /// Write `ca_pem` then `roots` to `dir/ca-bundle.pem`: a temporary file
-/// `ca-bundle.pem.<16 hex random>.tmp` opened with O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY (mode 0644),
-/// `fsync`, `rename`. It never creates `dir`.
+/// `ca-bundle.pem.<16 hex random>.tmp` opened with O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY (mode 0644
+/// before the umask), `fsync`, `rename`. It never creates `dir`.
 pub fn write_bundle(dir: &Path, ca_pem: &str, roots: &[u8]) -> io::Result<()> {
     let tmp = dir.join(format!("{BUNDLE_NAME}.{:016x}.tmp", rand::random::<u64>()));
     let result = (|| {
@@ -376,6 +397,30 @@ mod tests {
     }
 
     #[test]
+    fn a_vanished_entry_is_gone_and_a_changed_one_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = openat(nix::fcntl::AT_FDCWD, tmp.path(), dir_flags(), Mode::empty()).unwrap();
+        let id = |name: &str| {
+            let meta = std::fs::symlink_metadata(tmp.path().join(name)).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        std::fs::create_dir(tmp.path().join("b")).unwrap();
+        // Gone between the list and the open or the unlink.
+        assert!(open_dir_at(&parent, OsStr::new("none"), id("a")).unwrap().is_none());
+        unlink_at(&parent, OsStr::new("none"), UnlinkatFlags::NoRemoveDir).unwrap();
+        unlink_at(&parent, OsStr::new("none"), UnlinkatFlags::RemoveDir).unwrap();
+        // Another directory at the name: an error, and its mode does not change. Mode 000 takes the
+        // path by name; as uid 0 the open succeeds and the check on the fd refuses.
+        for mode in [0o000, 0o500] {
+            chmod(&tmp.path().join("b"), mode);
+            assert!(open_dir_at(&parent, OsStr::new("b"), id("a")).is_err());
+            assert_eq!(std::fs::symlink_metadata(tmp.path().join("b")).unwrap().permissions().mode() & 0o777, mode);
+        }
+        assert!(open_dir_at(&parent, OsStr::new("b"), id("b")).unwrap().is_some());
+    }
+
+    #[test]
     fn the_walk_handles_a_deep_tree() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
@@ -415,6 +460,22 @@ mod tests {
         let mut kept = vec!["not-a-uuid".to_string(), id2.to_string()];
         kept.sort();
         assert_eq!(report.kept, kept);
+    }
+
+    #[test]
+    fn prepare_keeps_the_other_uuid_forms() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = Uuid::from_u128(0xabcd_ef00_1234_4abc_8def_0123_4567_89ab);
+        let mut kept = vec![id.to_string().to_uppercase(), id.simple().to_string(), id.braced().to_string(), id.urn().to_string()];
+        for name in &kept {
+            assert!(Uuid::parse_str(name).is_ok(), "{name}");
+            std::fs::create_dir(tmp.path().join(name)).unwrap();
+        }
+        let (_lock, report) = prepare_workspace_root(tmp.path()).unwrap();
+        kept.sort();
+        assert_eq!(report.kept, kept);
+        assert!(report.removed.is_empty(), "{report:?}");
+        assert!(is_run_dir_name(&id.to_string()));
     }
 
     /// A subtree with the user-immutable flag cannot be unlinked, even by its owner.
@@ -497,7 +558,10 @@ mod tests {
         write_bundle(tmp.path(), "CA\n", b"ROOTS\n").unwrap();
         let path = tmp.path().join("ca-bundle.pem");
         assert_eq!(std::fs::read(&path).unwrap(), b"CA\nROOTS\n");
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        // 0644 without the bits of the umask: the owner can read it, and only the owner can write it.
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & !0o644, 0, "{mode:o}");
+        assert_eq!(mode & 0o600, 0o600, "{mode:o}");
         write_bundle(tmp.path(), "CA2\n", b"R2\n").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"CA2\nR2\n");
         let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();

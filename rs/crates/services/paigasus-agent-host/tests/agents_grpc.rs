@@ -835,6 +835,28 @@ async fn an_egress_domain_outside_the_operator_list_is_invalid_argument() {
     }
 }
 
+/// The host of `serve` has no `[sandbox]`, so a create and an update with `Bash` are refused.
+#[tokio::test]
+async fn a_bash_agent_without_a_sandbox_is_failed_precondition() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(MemoryRegistry::default()), &iam, true).await;
+    let created = client.create_agent(req(create_with(None), Some(TOKEN))).await.unwrap().into_inner().agent.unwrap();
+    let mut create = create_with(None);
+    create.name = "shell".to_owned();
+    create.tools = vec!["Bash".to_owned()];
+    let mut update = update_with(created.version, None);
+    update.agent_prn = created.agent_prn;
+    update.tools = vec!["Bash".to_owned()];
+    let refused = [
+        client.create_agent(req(create, Some(TOKEN))).await.unwrap_err(),
+        client.update_agent(req(update, Some(TOKEN))).await.unwrap_err(),
+    ];
+    for status in refused {
+        assert_eq!(status.code(), Code::FailedPrecondition, "{status:?}");
+        assert_eq!(info(&status).0, reason(ErrorReason::SandboxNotConfigured));
+    }
+}
+
 /// A request that carries the agent marker. The value may be empty.
 fn marked<T>(message: T, value: &str) -> Request<T> {
     let mut request = req(message, Some(TOKEN));
