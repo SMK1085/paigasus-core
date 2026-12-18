@@ -39,6 +39,7 @@ requests that touch the build inputs (`rs/Cargo.lock`, `rs/Cargo.toml`, `rs/rust
 `ts/packages/paigasus-auth/src/core/session.ts`, `ts/apps/*/app/*console*/layout.tsx`,
 `ts/apps/iam-console/app/*console*/orgs/page.tsx`,
 `ts/apps/gateway-console/app/*console*/overview/page.tsx`,
+`ts/apps/agents-console/app/*console*/overview/page.tsx`,
 `ci/images/**`,
 `.github/workflows/images.yml`, `.prototools`, `.proto/plugins/crane.toml`,
 `.proto/plugins/syft.toml`). **The workflow is not a required check**, so a broken image build
@@ -65,12 +66,13 @@ generator's output.
 
 A second clause covers the image SMOKE (SMA-675). A file is also on the filter when the console
 smoke depends on it at runtime, so that a change to it can red the smoke while the ordinary build
-stays green. Four files are on the filter for this reason:
+stays green. These files are on the filter for this reason:
 `ts/packages/paigasus-auth/src/core/session.ts` (the smoke seeds a literal `SessionRecord`, which
-`isSessionRecord` must accept), the two `ts/apps/*/app/(console)/layout.tsx` files (they put the
-seeded session's nonce into the page), and the two probe pages
-`ts/apps/iam-console/app/(console)/orgs/page.tsx` and
-`ts/apps/gateway-console/app/(console)/overview/page.tsx`. A new probe path in
+`isSessionRecord` must accept), the `ts/apps/*/app/(console)/layout.tsx` files (they put the
+seeded session's nonce into the page), and the probe page of each console:
+`ts/apps/iam-console/app/(console)/orgs/page.tsx`,
+`ts/apps/gateway-console/app/(console)/overview/page.tsx` and
+`ts/apps/agents-console/app/(console)/overview/page.tsx`. A new probe path in
 `console_probe_path_for` must add its page to the filter. Nothing checks this. The route group
 directory is `(console)`, but the filter patterns use `*console*`: `repo:actionlint` does not pass
 `(` or `)` to git. The `*` form matches the same files, and the gate still reds a pattern that
@@ -358,7 +360,7 @@ build itself — they bite the first operator who deploys without reading this s
 
 ## 6. Conventions the console images follow
 
-`ts/Dockerfile` builds one image for both console zones. The `APP` build arg selects the zone. The
+`ts/Dockerfile` builds one image for each console zone. The `APP` build arg selects the zone. The
 image has the same shape as the Rust service images:
 
 - **The runtime stage uses a distroless base.** The base is
@@ -478,16 +480,17 @@ image has the same shape as the Rust service images:
   So `smoke_consoles` in `ci/images/run.sh` checks for a **served chunk**. A staged-tree parity
   check keeps the two staging sites in agreement.
 - **The zone row of `smoke_consoles` proves only that a basePath is in effect.** It checks that
-  the zone's chunk returns 404 under the other zone's prefix. The chunk also returns 404 under an
+  the zone's chunk returns 404 under the prefix of each other zone. The chunk also returns 404 under an
   unknown prefix and under no prefix (measured on `iam-console:dev`). So the row alone does not
-  prove that the assets of the two zones do not collide. Acceptance criterion 3 of SMA-513 has two
+  prove that the assets of the zones do not collide. Acceptance criterion 3 of SMA-513 has two
   halves. The container smoke test (steps 2 to 4 of `smoke_consoles`) proves the per-image half
   (SMA-513 spec D4): each zone emits its asset URLs under its own basePath and serves them there.
   Kind row R2 (`ts/apps/iam-console/tests/cluster/phase-a/cross-zone.spec.ts`) proves the
-  one-origin half: both zones hydrate through one Traefik ingress.
+  one-origin half for the iam and gateway zones: both hydrate through one Traefik ingress. The kind
+  job does not install the agents zone, so nothing proves that half for it.
 - **The kernel rows of `smoke_consoles` prove that the image loads the kernel (SMA-675).**
   - The kernel route row seeds a session record in Redis and sends its cookie to the zone's
-    `(console)` route (`/iam/orgs`, `/gateway/overview`). The `(console)` layout imports the
+    `(console)` route (`/iam/orgs`, `/gateway/overview`, `/agents/overview`). The `(console)` layout imports the
     kernel at module scope. The row passes only on 200 with a per-run nonce from the seeded
     record in the body. The brand label is not a marker: every page holds it in `<title>`.
   - The kernel control row starts a second container from the same image and the same arguments,
@@ -522,7 +525,7 @@ Two more facts about the staged-tree parity check are important:
 - **The check gates in `images.yml` (SMA-671).** It compares the staged `.next/static` of the
   image with a host build at `ts/apps/<app>/.next/standalone/apps/<app>/.next/static`. The
   `images` job makes that host build on each leg, before the console smoke:
-  `moon run iam-console-ts:build gateway-console-ts:build --upstream none`. It sets
+  `moon run iam-console-ts:build gateway-console-ts:build agents-console-ts:build --upstream none`. It sets
   `CONSOLE_PARITY_REQUIRED: '1'` on its two console smoke steps. With that value, a missing host
   build is an error, not a "NOT CHECKED" line. So the check gates on amd64 on each PR that the
   `images.yml` filter selects, and on amd64 and arm64 on `main` and on a manual dispatch.
@@ -753,9 +756,10 @@ yet".
    - add a `## [<version>] - <date>` section to that crate's `CHANGELOG.md`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.
 2. Merge it. The `plan` job selects the service, because its version has no tag.
-3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All six approval
+3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All seven approval
    jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
-   `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`) use
+   `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`,
+   `approve-images-agents-console`) use
    the same `release-approval` environment. GitHub approves a pending deployment by environment, not by
    job. So one approval releases every chain that waits for approval in the same run. This was
    measured on the first live release (run 35648073131): one approval released both image
@@ -773,19 +777,22 @@ yet".
 ### First release of a new chain: the agent-host example (SMA-911)
 
 SMA-911 added the chain `agent-host` at version `0.4.0`. Release run 48573056447 published it on
-2026-12-10, in this sequence. Use the same sequence for the next new chain.
+2026-12-10, in this sequence. Use the same sequence for the next new chain. SMA-799 adds the chain
+`agents-console` at version `0.4.0`, with this sequence.
 
 The first version of a new chain must equal the chart `appVersion` (`charts/paigasus/Chart.yaml`).
 Row 8c needs the tag `paigasus-<svc>-v<appVersion>`. With another version, the removal pull
-request in step 5 fails. SMA-911 used `0.4.0` for this reason.
+request in step 5 fails. SMA-911 and SMA-799 used `0.4.0` for this reason.
 
 The pull request that adds the chain also adds its `UNRELEASED_CHAINS` entry. The `helm_render.py`
-self-test fails on any entry, so the same pull request must change that assertion.
+self-test fails on any entry when the list is empty on `main` (the "must ship empty" assertion). So
+the same pull request must change that assertion.
 
 1. Before the approval, create the Docker Hub repository `docker.io/smaschek/paigasus-<svc>` and
    set it to public. Without it, the `decide` step gets a 401 answer and fails.
 2. Merge. The `plan` job selects the chain, and its image builds start at once.
-3. Approve the `release-approval` environment for `approve-images-<svc>`.
+3. Approve the `release-approval` environment for `approve-images-<svc>`. This one approval releases
+   every chain that waits in the same run (step 3 of "Release a service image").
 4. After the first push, check the GHCR package `paigasus-<svc>`. The agent-host package was
    already public after its first push (an anonymous pull of the manifest returned 200). If the
    package is private, set it to public. Link it to the repository.
@@ -879,10 +886,12 @@ every build.
 
 A maintainer sets a console version by hand, in the `version` field of
 `ts/apps/<app>/package.json`. release-plz does not process the console apps (SMA-688, spec D1).
-The chain key is `iam-console` or `gateway-console`, and the release name is `paigasus-<key>`.
+The chain key is `iam-console`, `gateway-console` or `agents-console`, and the release name is
+`paigasus-<key>`.
 
 Before you release a console for the first time, create the public Docker Hub repository
-`smaschek/paigasus-<key>`. The `release-images` and `release-approval` environments and the
+`smaschek/paigasus-<key>`. If the console is also a new chain, follow "First release of a new chain"
+above. The `release-images` and `release-approval` environments and the
 `DOCKERHUB_TOKEN` need no change.
 
 1. Open a pull request. In it:

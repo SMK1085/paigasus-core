@@ -32,8 +32,9 @@ The server reads these variables at the first request. If one value is not valid
 | IAM        | `PAIGASUS_IAM_GRPC_URL`: the gRPC address of IAM. It is an absolute `http:` or `https:` URL with no credentials, no query and no fragment.                            |
 | Agent host | `PAIGASUS_AGENTS_GRPC_URL`: the gRPC address of the agent host. The same rules apply. It is required.                                                                 |
 
-The app needs a real OIDC provider, an IAM and an agent host. The dev stack (`pnpm --dir ts dev:stack`) does not start this
-zone yet.
+The app needs a real OIDC provider, an IAM and an agent host. For local work, the dev stack
+(`pnpm --dir ts dev:stack`, Docker required) starts fakes of all three and serves this zone at
+`https://127.0.0.1:8443/agents`. To turn the zone on in a cluster, read `docs/ops/RUNBOOK-chart.md` § 12.
 
 ## Commands
 

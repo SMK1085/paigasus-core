@@ -61,6 +61,12 @@ Operator detail is in `docs/ops/RUNBOOK-chart.md`; developer detail in `charts/p
 - **`agentHost` is not a zone.** Row 8a of `repo:helm-render` reads its image tag through
   `values_path` in `ci/images/chains.toml`. Row 8c needs the tag `paigasus-agent-host-v<appVersion>`
   (first release 0.4.0).
+- **The zone `agents` has no backend (SMA-799).** `zones.agents.backend.deploy` is `false` and there is
+  no `backend.url`. `paigasus.serviceMapJson` writes the HTTP address of the agent-host Service for
+  this id. `paigasus.validate` skips the `backend.url` rule for it, and requires the iam zone,
+  `agentHost.enabled` and `agentHost.grpcPort`. `paigasus.agentHostHttpPort` is the one source of the
+  port 8086. The zone stays off by default until the pinned consoles know the slug
+  (`docs/ops/RUNBOOK-chart.md` § 12).
 - **The agent-host refusals live in `templates/_agent-host.tpl`.** Read `agentHost` only through
   `paigasus.agentHostInto`. `configToml` is raw TOML text. Never run it through `toToml`: it writes
   `4096` as `4096.0`, and the agent host then refuses the number.

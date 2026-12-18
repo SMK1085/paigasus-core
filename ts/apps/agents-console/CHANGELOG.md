@@ -16,3 +16,5 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 - The agents console zone at `/agents`: sign-in, the console shell, and an overview with the state
   of the agent host and your organizations (SMA-799).
+- The agent list of an organization, and a page for one agent with its definition and its inboxes
+  (SMA-799).

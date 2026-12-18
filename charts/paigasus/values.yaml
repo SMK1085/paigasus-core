@@ -11,7 +11,7 @@
 # operator keeps by hand.
 #
 # A zone id MUST be a member of SERVICE_SLUGS (ts/packages/paigasus-discovery/src/core/state.ts).
-# parseServiceMap THROWS on an unknown key, in BOTH consoles, at first request (spec F8).
+# parseServiceMap THROWS on an unknown key, in every console, at first request (spec F8).
 zones:
   iam:
     enabled: true
@@ -218,7 +218,7 @@ oidc:
                             # or use --set-json 'oidc.idTokenMarkerClaims=[]', not {}. With
                             # --reuse-values, deleting the key from a values file does not
                             # remove the old list. See RUNBOOK-chart.md § 6.
-  scopes: ""             # NOT required. The scopes that both consoles request (SMA-692). Empty:
+  scopes: ""             # NOT required. The scopes that every console requests (SMA-692). Empty:
                          # the console default, openid profile email offline_access. Entra ID
                          # needs it: add exactly one scope of the API app registration, for
                          # example api://paigasus-api/access. The list must contain openid (the
@@ -246,11 +246,11 @@ oidc:
                                   # --set-json 'oidc.accessTokenRequiredClaims=[]', not {}. With
                                   # --reuse-values, deleting the key from a values file does not
                                   # remove the old list. See RUNBOOK-chart.md § 6.
-  authorizationAudience: ""   # NOT required. The audience parameter that both consoles send in
+  authorizationAudience: ""   # NOT required. The audience parameter that every console sends in
                               # the authorization request (SMA-692). Empty: no audience
                               # parameter. Auth0 needs it to issue an access token for an API.
                               # It must equal oidc.audience (the render fails otherwise). A change
-                              # restarts both consoles, not IAM. Quote the value in a values file.
+                              # restarts every console, not IAM. Quote the value in a values file.
                               # See RUNBOOK-chart.md § 6.
   existingSecret: ""     # REQUIRED. Must hold keys: oidc-client-secret, session-redis-url.
   secretVersion: ""      # NOT required. The chart does not own existingSecret and cannot observe
