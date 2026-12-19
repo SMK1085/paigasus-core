@@ -141,8 +141,15 @@ spec:
 {{- if include "paigasus.iamAccessTokenRequiredClaims" $root }}
             # oidc.accessTokenRequiredClaims is set: IAM refuses a token that lacks one of these claims.
 {{- end }}
+{{- /*
+  oidc.assumeEmailVerified (SMA-930). paigasus.iamAssumeEmailVerified returns "" for the default
+  false, so the default render stays byte-identical. The comment line is inside the `if`.
+*/}}
+{{- if include "paigasus.iamAssumeEmailVerified" $root }}
+            # oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.
+{{- end }}
             - name: IAM_AUTHN__ISSUERS
-              value: {{ printf "[{issuer=%q,audiences=[%q]%s%s}]" $root.Values.oidc.issuer (include "paigasus.iamAudience" $root) (include "paigasus.iamIdTokenMarkerClaims" $root) (include "paigasus.iamAccessTokenRequiredClaims" $root) | quote }}
+              value: {{ printf "[{issuer=%q,audiences=[%q]%s%s%s}]" $root.Values.oidc.issuer (include "paigasus.iamAudience" $root) (include "paigasus.iamIdTokenMarkerClaims" $root) (include "paigasus.iamAccessTokenRequiredClaims" $root) (include "paigasus.iamAssumeEmailVerified" $root) | quote }}
             # ApiKeyConfig::pepper decodes this at boot and IamConfig::validate rejects fewer
             # than 32 decoded bytes. See zones.iam.backend.apiKeysPepperSecret in values.yaml.
             - name: IAM_API_KEYS__PEPPER

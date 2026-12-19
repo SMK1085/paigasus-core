@@ -62,6 +62,41 @@ fn parse_node_prn(raw: &str) -> Result<TenancyNodeRef, TenancyError> {
     Ok(TenancyNodeRef::from_prn(prn)?)
 }
 
+/// The outbox event and the audit entry of one attach, with `stamp.by` as the actor. `record` is
+/// the value that `attach_in` returned (the SMA-606 D2 corollary, see [`MembershipService::attach`]).
+/// The first login that applies an invite writes the same two records (SMA-930).
+pub(crate) fn attach_records(ids: &dyn IdGenerator, record: &MembershipRecord, stamp: &Stamp, corr: Uuid) -> (DomainEvent, AuditEntry) {
+    // SMA-606 D5: the audit detail carries the same payload shape as the event, not an
+    // empty object.
+    let detail = serde_json::json!({
+        "membership_id": record.id,
+        "principal_prn": record.principal_prn,
+        "node_prn": record.node_prn,
+    });
+    let event = DomainEvent {
+        id: ids.new_event_id(),
+        event_type: EventType::MembershipAttached,
+        schema_version: 1,
+        aggregate_prn: record.node_prn.clone(),
+        actor_prn: Some(stamp.by.canonical()),
+        occurred_at: stamp.at,
+        payload: detail.clone(),
+        correlation_id: Some(corr),
+    };
+    let entry = AuditEntry {
+        id: ids.new_audit_id(),
+        occurred_at: stamp.at,
+        actor_prn: Some(stamp.by.canonical()),
+        action: Action::AttachMembership.as_wire().to_string(),
+        resource_prn: Some(record.node_prn.clone()),
+        outcome: AuditOutcome::Committed,
+        determining_policies: vec![],
+        detail,
+        correlation_id: Some(corr),
+    };
+    (event, entry)
+}
+
 /// Named-field constructor params for [`MembershipService::new`] (SMA-606 D1), mirroring
 /// `TeamServiceDeps` — one field per dependency, built with struct syntax at the call site so
 /// each argument is self-labeling. There is deliberately no `gen_bumper` field at all (not
@@ -137,34 +172,7 @@ where
         let tx = self.uow.begin().await?;
         let record = self.repo.attach_in(&*tx, &membership, &stamp).await?;
 
-        // SMA-606 D5: the audit detail carries the same payload shape as the event, not an
-        // empty object.
-        let detail = serde_json::json!({
-            "membership_id": record.id,
-            "principal_prn": record.principal_prn,
-            "node_prn": record.node_prn,
-        });
-        let ev = DomainEvent {
-            id: self.ids.new_event_id(),
-            event_type: EventType::MembershipAttached,
-            schema_version: 1,
-            aggregate_prn: record.node_prn.clone(),
-            actor_prn: Some(actor.canonical()),
-            occurred_at: stamp.at,
-            payload: detail.clone(),
-            correlation_id: Some(corr),
-        };
-        let entry = AuditEntry {
-            id: self.ids.new_audit_id(),
-            occurred_at: stamp.at,
-            actor_prn: Some(actor.canonical()),
-            action: Action::AttachMembership.as_wire().to_string(),
-            resource_prn: Some(record.node_prn.clone()),
-            outcome: AuditOutcome::Committed,
-            determining_policies: vec![],
-            detail,
-            correlation_id: Some(corr),
-        };
+        let (ev, entry) = attach_records(&self.ids, &record, &stamp, corr);
         self.outbox.enqueue(&*tx, &ev).await?;
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;

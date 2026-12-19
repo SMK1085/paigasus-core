@@ -15,7 +15,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { revalidatedPaths } from '../support/next-cache';
 
-const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
+const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = vi.hoisted(() => {
   let failure: Code | null = null;
   const call = (): Promise<Record<string, never>> => {
     if (failure === null) return Promise.resolve({});
@@ -52,6 +52,16 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
       listRoleGrants: vi.fn<(request: unknown) => Promise<{ grants: never[] }>>(() => Promise.resolve({ grants: [] })),
     },
     users: {},
+    // SMA-930: `cancelInvitation` is a recording mock, so a test can make it answer `not-found` and count the calls.
+    invitations: {
+      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      cancelInvitation: vi.fn<(request: { id: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+    },
+    // SMA-917: the tool grant calls answer accepted unless a test says otherwise.
+    toolPolicies: {
+      putToolGrant: vi.fn<(request: unknown) => Promise<unknown>>(() => Promise.resolve({ result: { case: 'accepted' } })),
+      deleteToolGrant: vi.fn<(request: unknown) => Promise<unknown>>(() => Promise.resolve({ result: { case: 'accepted' } })),
+    },
     // SMA-629: recording mocks, so a test can count the calls an invalid id must NOT make. SMA-661
     // added bulk replay, which answers a count.
     outbox: {
@@ -66,15 +76,16 @@ const { tenancy, authz, users, outbox, failNext } = vi.hoisted(() => {
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
 const currentPrincipalResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } })));
 vi.mock('../../lib/console', () => ({
-  iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox } }),
+  iamClientsForAction: () => Promise.resolve({ ok: true, value: { tenancy, authz, users, outbox, invitations, toolPolicies } }),
   // The server-side caller: the Remove action reads it from here, never from the form.
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, changeRoleAction, createOrganizationAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
+const { inheritToolGrantAction, saveToolGrantAction } = await import('../../app/(console)/orgs/_tools/actions');
 const { bulkReplayDeadLettersAction, discardDeadLetterAction, replayDeadLetterAction } = await import('../../app/(console)/dead-letters/actions');
 
 const ORG_PRN = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000000a';
@@ -254,6 +265,82 @@ describe('the three member actions', () => {
   });
 });
 
+// SMA-930. The cancel action revalidates after EVERY run of its command, and `not-found` is the case that
+// matters: the row is already gone, so the refresh is what removes it from the page.
+describe('cancelInviteAction', () => {
+  const INVITATION_ID = '0190a1f0-0000-7000-8000-0000000000d1';
+
+  it('cancels_and_revalidates_the_tenancy_layout', async () => {
+    invitations.cancelInvitation.mockClear();
+
+    expect(await cancelInviteAction(null, form({ invitationId: INVITATION_ID }))).toEqual({ ok: true });
+
+    expect(invitations.cancelInvitation).toHaveBeenCalledWith({ id: INVITATION_ID });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_the_invite_is_gone', async () => {
+    invitations.cancelInvitation.mockRejectedValueOnce(new ConnectError('nope', Code.NotFound));
+
+    const result = await cancelInviteAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'not-found', message: 'This invite no longer exists. It was cancelled, or the person has logged in.' } });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_IAM_refuses', async () => {
+    invitations.cancelInvitation.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    expect(await cancelInviteAction(null, form({ invitationId: INVITATION_ID }))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates_nothing_after_a_refused_form', async () => {
+    invitations.cancelInvitation.mockClear();
+
+    expect(await cancelInviteAction(null, form({ invitationId: '' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.cancelInvitation).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-930. The invite action revalidates after EVERY run of its command: an invite that IAM refused can
+// still have changed the page (a login in between), and the refresh shows it.
+describe('inviteMemberAction', () => {
+  const fields = { inviteEmail: ' New@Example.com ', nodePrn: TEAM_PRN, role: 'admin' };
+
+  it('invites_with_the_trimmed_email_and_the_level_role_and_revalidates_the_tenancy_layout', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form(fields))).toEqual({ ok: true });
+
+    expect(invitations.createInvitation).toHaveBeenCalledWith({ nodePrn: TEAM_PRN, email: 'New@Example.com', roleKey: 'team_admin' });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_IAM_refuses', async () => {
+    invitations.createInvitation.mockRejectedValueOnce(new ConnectError('nope', Code.AlreadyExists));
+
+    expect(await inviteMemberAction(null, form(fields))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('refuses_an_absent_email_and_calls_no_IAM', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form({ nodePrn: TEAM_PRN, role: 'member' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.createInvitation).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('refuses_a_form_with_no_role', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form({ inviteEmail: 'a@b.c', nodePrn: TEAM_PRN }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.createInvitation).not.toHaveBeenCalled();
+  });
+});
+
 // SMA-630 spec § 4.4. For a lifecycle action a `forbidden` or `conflict` refusal often means that
 // the page is stale, so these also refresh. `invalid-input` does not.
 describe('the nine lifecycle actions also revalidate on forbidden and conflict', () => {
@@ -388,6 +475,81 @@ describe('the bulk-replay action', () => {
     const result = await bulkReplayDeadLettersAction(null, bulkForm({ maxRows: '5' }));
 
     expect(result).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
+    expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-917. The Tools panel depends on a page refresh after EVERY IAM answer except relogin: after a
+// rejection and after a version conflict the page must show the current data. A form check failure
+// refreshes nothing, because the action made no IAM call and the page has nothing new.
+const TOOL_FIELDS = { subjectKind: 'node', subject: TEAM_PRN, expectedRevision: '3' };
+const TOOL_ACTIONS = [
+  ['saveToolGrantAction', saveToolGrantAction, toolPolicies.putToolGrant, (fields: Record<string, string>) => form({ ...TOOL_FIELDS, ...fields, names: 'files.read' })],
+  ['inheritToolGrantAction', inheritToolGrantAction, toolPolicies.deleteToolGrant, (fields: Record<string, string>) => form({ ...TOOL_FIELDS, ...fields })],
+] as const;
+
+describe.each(TOOL_ACTIONS)('%s', (_name, action, rpc, build) => {
+  it('revalidates after a success', async () => {
+    expect(await action(null, build({}))).toEqual({ ok: true });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after an iam rejection', async () => {
+    rpc.mockResolvedValueOnce({ result: { case: 'rejected', value: { rejections: [{ reason: 'tool-grant-exceeds-parent', message: 'x' }] } } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input', rawReason: 'tool-grant-exceeds-parent' } });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after a version conflict', async () => {
+    rpc.mockRejectedValueOnce(new ConnectError('stale', Code.Aborted));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'conflict' } });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('does not revalidate after relogin', async () => {
+    rpc.mockRejectedValueOnce(new ConnectError('no session', Code.Unauthenticated));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  // Every IAM answer except relogin refreshes the page, whatever its presentation. A gRPC error
+  // with no error detail has rawReason null, and it must refresh as well.
+  it.each<[string, Code]>([
+    ['PermissionDenied', Code.PermissionDenied],
+    ['Unavailable', Code.Unavailable],
+    ['InvalidArgument without a detail', Code.InvalidArgument],
+    ['FailedPrecondition without a detail', Code.FailedPrecondition],
+  ])('revalidates after a %s answer', async (_label, code) => {
+    rpc.mockRejectedValueOnce(new ConnectError('refused', code));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after an unusable answer (no result case)', async () => {
+    rpc.mockResolvedValueOnce({ result: { case: undefined } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after a rejection with an unknown reason', async () => {
+    rpc.mockResolvedValueOnce({ result: { case: 'rejected', value: { rejections: [{ reason: 'a-reason-from-the-future', message: 'x' }] } } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  // The intent: a form the action itself refuses makes no IAM call and refreshes nothing.
+  it('makes no IAM call and does not revalidate after a form check failure', async () => {
+    const before = rpc.mock.calls.length;
+    const result = await action(null, build({ expectedRevision: 'abc' }));
+    expect(result).toMatchObject({ ok: false });
+    expect(rpc.mock.calls.length).toBe(before);
     expect(revalidatedPaths).toEqual([]);
   });
 });

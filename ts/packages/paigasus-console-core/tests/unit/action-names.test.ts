@@ -44,6 +44,10 @@ describe('IAM_ACTIONS against the Rust action catalog', () => {
     expect(wire.has(action)).toBe(true);
   });
 
+  it('holds the two tool grant names', () => {
+    expect(IAM_ACTIONS).toEqual(expect.arrayContaining(['ManageToolGrants', 'ReadToolGrants']));
+  });
+
   it('holds the nine lifecycle names, and no name twice', () => {
     expect(IAM_ACTIONS).toEqual(expect.arrayContaining(LIFECYCLE));
     expect(new Set(IAM_ACTIONS).size).toBe(IAM_ACTIONS.length);

@@ -4,11 +4,24 @@
 // the grants. `iam.calls` gives the order of the IAM writes, so a test can prove "grant first, then
 // revoke" and "revoke every grant, then detach".
 import { Code } from '@connectrpc/connect';
+import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { callIam, organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addMember, addMemberForm, changeRole, changeRoleForm, lastAdminError, removeMember, removeMemberForm } from '../../app/(console)/orgs/_members/commands';
+import {
+  addMember,
+  addMemberForm,
+  cancelInvite,
+  cancelInviteForm,
+  changeRole,
+  changeRoleForm,
+  inviteMember,
+  inviteMemberForm,
+  lastAdminError,
+  removeMember,
+  removeMemberForm,
+} from '../../app/(console)/orgs/_members/commands';
 import { MEMBERS_COPY, consoleRuleOf } from '../../app/(console)/orgs/_members/roles';
 import { IDS, callsSince, clientsFor } from './support';
 
@@ -64,7 +77,7 @@ function world({ grants = [], handlers = {}, ignoreFilters = false }: Overrides 
 function deps() {
   const clients = clientsFor(iam);
   // A removal needs a known caller; OTHER is neither the target nor an admin of it.
-  return { tenancy: clients.tenancy, authz: clients.authz, callerPrn: OTHER as string | null };
+  return { tenancy: clients.tenancy, authz: clients.authz, invitations: clients.invitations, callerPrn: OTHER as string | null };
 }
 
 /** The methods the fake saw from now on, in order, writes only. */
@@ -605,5 +618,161 @@ describe('the node and principal PRN', () => {
     expect(error.presentation).toBe('conflict');
     expect(error.transport).toEqual({ kind: 'http', status: 409 });
     expect(error.message).toBe('This is the only admin of this project. Make another member admin first.');
+  });
+});
+
+describe('cancelInvite', () => {
+  const GONE = 'This invite no longer exists. It was cancelled, or the person has logged in.';
+
+  it('sends_the_id_and_succeeds', async () => {
+    iam.setHandlers({ 'invitations.cancelInvitation': () => ({}) });
+    const calls = callsSince(iam);
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    expect(result).toEqual({ ok: true });
+    expect(bodies(calls('invitations.cancelInvitation'))).toEqual([expect.objectContaining({ id: 'inv-1' })]);
+  });
+
+  it('gives_the_gone_text_on_not_found', async () => {
+    iam.setHandlers({
+      'invitations.cancelInvitation': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    });
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('not-found');
+    expect(result.error.message).toBe(GONE);
+    expect(consoleRuleOf(result.error)).toBe('invite-gone');
+  });
+
+  it('keeps_any_other_error_as_it_is', async () => {
+    iam.setHandlers({
+      'invitations.cancelInvitation': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(consoleRuleOf(result.error)).toBeNull();
+  });
+
+  it('the_form_takes_one_trimmed_id', () => {
+    expect(cancelInviteForm.safeParse({ invitationId: ' inv-1 ' })).toMatchObject({ success: true, data: { invitationId: 'inv-1' } });
+    expect(cancelInviteForm.safeParse({ invitationId: '' }).success).toBe(false);
+    expect(cancelInviteForm.safeParse({ invitationId: 'x'.repeat(65) }).success).toBe(false);
+    expect(cancelInviteForm.safeParse({}).success).toBe(false);
+  });
+});
+
+describe('inviteMember', () => {
+  const created = { invitation: { id: 'inv-1', email: 'new@example.com', nodePrn: TEAM, roleKey: 'team_admin' } };
+
+  it('maps_admin_at_a_team_to_team_admin_and_sends_the_email', async () => {
+    iam.setHandlers({ 'invitations.createInvitation': () => created });
+    const calls = callsSince(iam);
+
+    const result = await inviteMember(deps(), { inviteEmail: 'New@Example.com', nodePrn: TEAM, role: 'admin' });
+
+    expect(result).toEqual({ ok: true });
+    expect(bodies(calls('invitations.createInvitation'))).toEqual([expect.objectContaining({ nodePrn: TEAM, email: 'New@Example.com', roleKey: 'team_admin' })]);
+  });
+
+  it.each([
+    ['org_member', ORG, 'member'],
+    ['org_admin', ORG, 'admin'],
+    ['project_member', PROJECT, 'member'],
+  ] as const)('maps_the_role_to_the_key_%s', async (roleKey, node, role) => {
+    iam.setHandlers({ 'invitations.createInvitation': () => created });
+    const calls = callsSince(iam);
+
+    await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: node, role });
+
+    expect(bodies(calls('invitations.createInvitation'))).toEqual([expect.objectContaining({ roleKey })]);
+  });
+
+  it('canonicalizes_the_node_prn_before_the_call', async () => {
+    iam.setHandlers({ 'invitations.createInvitation': () => created });
+    const calls = callsSince(iam);
+
+    await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: TEAM.toUpperCase().replace('PRN:PGS:IAM', 'prn:pgs:iam').replace('TEAM', 'team'), role: 'member' });
+
+    expect(bodies(calls('invitations.createInvitation'))).toEqual([expect.objectContaining({ nodePrn: TEAM })]);
+  });
+
+  it('refuses_a_prn_that_does_not_parse_and_calls_no_IAM', async () => {
+    const calls = callsSince(iam);
+
+    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: 'prn:pgs:iam:::principal/x', role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('invalid-input');
+    expect(calls('invitations.createInvitation')).toEqual([]);
+  });
+
+  it.each([
+    ['user-already-exists', Code.AlreadyExists, ErrorReason.USER_ALREADY_EXISTS],
+    ['invitation-already-exists', Code.AlreadyExists, ErrorReason.INVITATION_ALREADY_EXISTS],
+    ['invitations-unavailable', Code.FailedPrecondition, ErrorReason.INVITATIONS_UNAVAILABLE],
+  ] as const)('keeps_the_reason_of_%s', async (reason, code, expected) => {
+    iam.setHandlers({
+      'invitations.createInvitation': () => {
+        throw denial({ code, reason });
+      },
+    });
+
+    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: ORG, role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.reason).toBe(expected);
+    expect(consoleRuleOf(result.error)).toBeNull();
+  });
+
+  it.each([
+    ['team', TEAM],
+    ['project', PROJECT],
+  ] as const)('marks_forbidden_at_a_%s_with_the_invite_rule', async (_level, node) => {
+    iam.setHandlers({
+      'invitations.createInvitation': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: node, role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(consoleRuleOf(result.error)).toBe('invite-forbidden');
+  });
+
+  it('keeps_the_general_forbidden_for_an_org_invite', async () => {
+    iam.setHandlers({
+      'invitations.createInvitation': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: ORG, role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(consoleRuleOf(result.error)).toBeNull();
+  });
+
+  it('the_form_trims_the_email_and_bounds_it_to_3_to_320', () => {
+    const base = { nodePrn: TEAM, role: 'member' };
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: '  New@Example.com ' })).toMatchObject({ success: true, data: { inviteEmail: 'New@Example.com', role: 'member' } });
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: 'a@' }).success).toBe(false);
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: '   ' }).success).toBe(false);
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: `${'a'.repeat(310)}@example.com` }).success).toBe(false);
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: 'a@b' }).success).toBe(true);
+    expect(inviteMemberForm.safeParse({ ...base }).success).toBe(false);
+    expect(inviteMemberForm.safeParse({ ...base, inviteEmail: 'a@b.c', role: null }).success).toBe(false);
   });
 });

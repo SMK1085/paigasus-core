@@ -2,7 +2,7 @@
 //
 // Helpers for the tier-2 tests (spec § 9.3). The clients talk real gRPC to the fake IAM, so a test
 // exercises the SDK's transport and error map, not a hand-built object.
-import { AuditService, AuthorizationService, OutboxService, TenancyService, UserService, createIamClient } from '@paigasus/sdk/iam';
+import { AuditService, AuthorizationService, InvitationService, OutboxService, TenancyService, ToolPolicyService, UserService, createIamClient } from '@paigasus/sdk/iam';
 import type { IamAction, MayI } from '@paigasus/console-core';
 import type { FakeIam, FakeIamCall, FakeIamMethod } from '@paigasus/console-core/testing';
 
@@ -28,6 +28,8 @@ export function clientsFor(iam: FakeIam, token = 'tok-integration') {
     audit: createIamClient(AuditService, options, auth),
     outbox: createIamClient(OutboxService, options, auth),
     users: createIamClient(UserService, options, auth),
+    invitations: createIamClient(InvitationService, options, auth),
+    toolPolicies: createIamClient(ToolPolicyService, options, auth),
   };
 }
 

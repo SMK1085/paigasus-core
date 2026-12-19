@@ -165,13 +165,18 @@ enum Capability {
   // inboxes can be read and changed. Absent when the host has no gRPC listener.
   CAPABILITY_AGENTS_REGISTRY = 9;
 
+  // "iam.invitations" — an admin can invite a person by email before the first login
+  // (InvitationService, SMA-930). Present when at least one configured issuer can accept
+  // invites. Absent otherwise.
+  CAPABILITY_IAM_INVITATIONS = 10;
+
   // "agents.operations" — the agent host serves OperatorService over gRPC: operators can read
   // inboxes, events and runs, and replay a dead event (SMA-799).
-  CAPABILITY_AGENTS_OPERATIONS = 10;
+  CAPABILITY_AGENTS_OPERATIONS = 11;
 
   // "agents.approvals" — the agent host lists the pending approvals of an organization and decides
   // one through the console (SMA-799).
-  CAPABILITY_AGENTS_APPROVALS = 11;
+  CAPABILITY_AGENTS_APPROVALS = 12;
 }
 
 message GetServiceInfoRequest {}

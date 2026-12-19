@@ -25,3 +25,9 @@ export function parseAccountParam(raw: string | readonly string[] | undefined): 
   const value = typeof raw === 'string' ? raw : raw?.[0];
   return value !== undefined && UUID_RE.test(value) ? value.toLowerCase() : null;
 }
+
+/** `?tools=`: a UUID selects the Tools panel of one key. Any other value is ignored. */
+export function parseKeyParam(raw: string | readonly string[] | undefined): string | null {
+  const value = typeof raw === 'string' ? raw : raw?.[0];
+  return value !== undefined && UUID_RE.test(value) ? value.toLowerCase() : null;
+}

@@ -378,6 +378,8 @@ fn keycloak_config(issuer: &str) -> IamConfig {
                 jit_provisioning: true,
                 id_token_marker_claims: Vec::new(),
                 access_token_required_claims: Vec::new(),
+                accept_invitations: None,
+                assume_email_verified: false,
             }],
         },
         authz: AuthzConfig::default(),

@@ -13,7 +13,7 @@ optionalDependencies AND devDependencies: ts/Dockerfile installs dev dependencie
 bundler can inline anything that app code imports. The root importer `.` is never shipped.
 
 Exit codes are DELIBERATELY not the repo's usual 0/1/2:
-  0  every table entry is reached only from non-shipped importers
+  0  every table entry is reached only from non-shipped importers, or the table is empty
   2  infrastructure: the inputs are wrong or the walk cannot be trusted (reason token in the
      first output line)
   3  a shipped importer reaches a waived package (token `shipped-path`)
@@ -38,8 +38,13 @@ RC_INFRA = 2
 RC_SHIPPED = 3
 
 # Each osv waiver whose reason says "no shipped package reaches it", mapped to the npm package
-# it waives. osv-scanner.toml's header requires an entry here for every such waiver.
-SHIPPED_FREE_WAIVERS = {"GHSA-vfj7-8cjw-p6xm": "braces"}
+# it waives. osv-scanner.toml's header requires an entry here for every such waiver. It is empty
+# because GitHub withdrew the only advisory that it held (SMA-734). The guard stays for the next one.
+SHIPPED_FREE_WAIVERS: dict[str, str] = {}
+
+# The table that --self-test uses. This is TEST DATA, not a live waiver: the fixtures are written
+# around this ID and package, and it does not matter that the advisory is withdrawn.
+FIXTURE_WAIVERS = {"GHSA-vfj7-8cjw-p6xm": "braces"}
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -57,6 +62,7 @@ EXPECTED_FIXTURES = (
     "catalogs.yaml",
     "clean.yaml",
     "dangling.yaml",
+    "empty-table.yaml",
     "file-dep.yaml",
     "no-edges.yaml",
     "shipped-alias.yaml",
@@ -230,19 +236,23 @@ def path_to(parent: dict, node: tuple[str, str]) -> list[str]:
     return list(reversed(out))
 
 
-def check(lockfile: Path, config: Path) -> tuple[int, list[str]]:
-    """Run every check. Return (exit code, output lines). The first line holds the token."""
+def check(lockfile: Path, config: Path, waivers: dict[str, str]) -> tuple[int, list[str]]:
+    """Run every check for `waivers`. Return (exit code, output lines). The first line holds the token."""
     try:
-        return RC_OK, _check(lockfile, config)
+        return RC_OK, _check(lockfile, config, waivers)
     except GuardError as exc:
         return exc.rc, exc.lines
 
 
-def _check(lockfile: Path, config: Path) -> list[str]:
+def _check(lockfile: Path, config: Path, waivers: dict[str, str]) -> list[str]:
     if not lockfile.is_file():
         raise infra("no-lockfile", f"'{lockfile}' does not exist")
     if not config.is_file():
         raise infra("no-config", f"'{config}' does not exist")
+    if not waivers:
+        # Before the parse on purpose: a new lock file version must not red the gate while the
+        # guard protects nothing. With an entry in the table, every check below applies again.
+        return ["osv shipped-guard: SHIPPED_FREE_WAIVERS is empty, so there is no waiver to check"]
     version, importers, snapshots = parse_lockfile(lockfile.read_text(encoding="utf-8"))
     if version != "9.0":
         raise infra("lockfile-version", f"lockfileVersion is {version!r}, not '9.0'; update the parser in {Path(__file__).name}")
@@ -253,7 +263,7 @@ def _check(lockfile: Path, config: Path) -> list[str]:
         raise infra("no-shipped-importer", "no importer key starts with 'apps/'")
     graph = build_graph(importers, snapshots)
     config_text = config.read_text(encoding="utf-8")
-    for ghsa in SHIPPED_FREE_WAIVERS:
+    for ghsa in waivers:
         if not re.search(r'^[ \t]*id[ \t]*=[ \t]*"' + re.escape(ghsa) + r'"[ \t]*$', config_text, re.MULTILINE):
             raise infra(
                 "table-stale",
@@ -264,7 +274,7 @@ def _check(lockfile: Path, config: Path) -> list[str]:
     shipped = walk(graph, [("importer", a) for a in apps])
     control = walk(graph, [("importer", i) for i in sorted(importers)])
 
-    for ghsa, package in SHIPPED_FREE_WAIVERS.items():
+    for ghsa, package in waivers.items():
         # Edge control: some snapshot the control walk reached must have an edge to the package,
         # so the package is reached through a path of at least two edges. A direct root alone
         # does not prove that the walk follows snapshot edges, quoted keys and peer suffixes.
@@ -282,7 +292,7 @@ def _check(lockfile: Path, config: Path) -> list[str]:
                 "  osv-scanner.toml and from SHIPPED_FREE_WAIVERS.",
             )
 
-    for ghsa, package in SHIPPED_FREE_WAIVERS.items():
+    for ghsa, package in waivers.items():
         hits = sorted(n for n in shipped if n[0] == "snapshot" and package_name(n[1]) == package)
         if hits:
             lines = [f"osv shipped-guard: FAIL shipped-path: a shipped importer reaches '{package}' ({ghsa})"]
@@ -295,22 +305,27 @@ def _check(lockfile: Path, config: Path) -> list[str]:
 
     return [
         f"osv shipped-guard: {package} ({ghsa}) reached only from dev tooling, not from a shipped importer"
-        for ghsa, package in SHIPPED_FREE_WAIVERS.items()
+        for ghsa, package in waivers.items()
     ]
 
 
-def fixture_expectation(path: Path) -> tuple[int, str | None, Path]:
-    """Read `# expect: <rc> [token]` and the optional `# config: <file>` header lines."""
+def fixture_expectation(path: Path) -> tuple[int, str | None, Path, dict[str, str]]:
+    """Read `# expect: <rc> [token]` and the optional `# config: <file>` and `# table: empty` lines."""
     expect = None
+    waivers = FIXTURE_WAIVERS
     config = FIXTURES / DEFAULT_FIXTURE_CONFIG
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("# expect:"):
             expect = line[len("# expect:") :].split()
         elif line.startswith("# config:"):
             config = FIXTURES / line[len("# config:") :].strip()
+        elif line.startswith("# table:"):
+            if line[len("# table:") :].strip() != "empty":
+                raise SystemExit(f"osv shipped-guard self-test: {path.name}: '# table:' accepts only 'empty'")
+            waivers = {}
     if not expect:
         raise SystemExit(f"osv shipped-guard self-test: {path.name} has no '# expect:' line")
-    return int(expect[0]), (expect[1] if len(expect) > 1 else None), config
+    return int(expect[0]), (expect[1] if len(expect) > 1 else None), config, waivers
 
 
 def self_test() -> int:
@@ -319,14 +334,16 @@ def self_test() -> int:
     if found != EXPECTED_FIXTURES:
         failures.append(f"fixture set differs: found {list(found)}, expected {list(EXPECTED_FIXTURES)}")
     for name in found:
-        want_rc, want_token, config = fixture_expectation(FIXTURES / name)
+        want_rc, want_token, config, waivers = fixture_expectation(FIXTURES / name)
         try:
-            got_rc, lines = check(FIXTURES / name, config)
+            got_rc, lines = check(FIXTURES / name, config, waivers)
         except Exception as exc:  # name the fixture; never let one crash hide the others
             got_rc, lines = 1, [f"{type(exc).__name__}: {exc}"]
         first = lines[0] if lines else ""
         token_ok = want_token is None or f"FAIL {want_token}:" in first
-        if got_rc != want_rc or not token_ok:
+        if not first:  # a silent run must never pass
+            failures.append(f"{name}: the guard printed no output line (rc {got_rc})")
+        elif got_rc != want_rc or not token_ok:
             failures.append(f"{name}: expected rc {want_rc} {want_token or ''}, got rc {got_rc}: {first}")
     if failures:
         for failure in failures:
@@ -348,7 +365,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv[1:])
     if args.self_test:
         return self_test()
-    rc, lines = check(Path(args.lockfile), Path(args.config))
+    rc, lines = check(Path(args.lockfile), Path(args.config), SHIPPED_FREE_WAIVERS)
     for line in lines:
         print(line, file=sys.stdout if rc == RC_OK else sys.stderr)
     return rc

@@ -26,7 +26,7 @@ export const PROJECT_CALLS_IN_FLIGHT = 8;
 type Tenancy = IamClients['tenancy'];
 type ProjectsAnswer = Awaited<ReturnType<Tenancy['listProjects']>>;
 
-export type SettingsParams = { readonly saOffset: number; readonly keyOffset: number; readonly sa: string | null };
+export type SettingsParams = { readonly saOffset: number; readonly keyOffset: number; readonly sa: string | null; readonly tools: string | null };
 
 export type ProjectLink = { readonly projectId: string | null; readonly name: string; readonly slug: string };
 export type TeamGroup = { readonly teamId: string | null; readonly name: string; readonly projects: readonly ProjectLink[]; readonly moreProjects: boolean };
@@ -108,7 +108,7 @@ export async function loadOrganizationSettings(deps: OrganizationSettingsDeps, p
   // SMA-676: the people section runs in parallel with the other two. D14: controls need the org and
   // its ancestors active, which is the lifecycle view's 'active'.
   const [section, projects, people] = await Promise.all([
-    loadServiceAccountSection(deps, { ownerPrn: head.orgPrn, lifecycle: head.organization.lifecycle, saOffset: params.saOffset, keyOffset: params.keyOffset, sa: params.sa }),
+    loadServiceAccountSection(deps, { ownerPrn: head.orgPrn, lifecycle: head.organization.lifecycle, saOffset: params.saOffset, keyOffset: params.keyOffset, sa: params.sa, tools: params.tools }),
     loadProjects(deps.tenancy, head.orgPrn),
     loadPeopleModelAccess(deps, { orgPrn: head.orgPrn, orgActive: lifecycleView(head.organization.lifecycle) === 'active' }),
   ]);

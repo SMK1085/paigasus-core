@@ -22,7 +22,7 @@ zones:
         # Pinned to the image version in ts/apps/iam-console/package.json (SMA-688). A version
         # bump updates this tag in the same PR; repo:helm-render row 8a fails otherwise. An empty
         # tag falls back to .Chart.AppVersion, a version every image released (row 8c).
-        tag: "0.7.2"
+        tag: "0.8.0"
       replicas: 2
     backend:
       # Deployed by this chart. Kept true: the gRPC-to-IAM link from any other zone's backend has
@@ -33,7 +33,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-iam
         # Pinned to the image version in rs/crates/services/paigasus-iam/Cargo.toml (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.6.0"
+        tag: "0.7.0"
       # replicas and maxSurge are pinned; see the comment in templates/backend-deployment.yaml.
       httpPort: 8080
       grpcPort: 9090
@@ -252,6 +252,14 @@ oidc:
                               # It must equal oidc.audience (the render fails otherwise). A change
                               # restarts every console, not IAM. Quote the value in a values file.
                               # See RUNBOOK-chart.md § 6.
+  assumeEmailVerified: false   # NOT required (SMA-930). Set true only when your IdP never sends
+                               # the email_verified claim in the access token AND a person cannot
+                               # choose their own email there. IAM then treats a token with no
+                               # claim as verified, and a first login can accept an invite. A token
+                               # with the claim set to false is still not verified. Default false:
+                               # a token with no claim is unknown, and an invite fails with
+                               # email_verification_unknown. A change restarts IAM. It must be true
+                               # or false, not a string. See RUNBOOK-chart.md § 6.
   existingSecret: ""     # REQUIRED. Must hold keys: oidc-client-secret, session-redis-url.
   secretVersion: ""      # NOT required. The chart does not own existingSecret and cannot observe
                          # its contents, so it cannot detect a rotation on its own. Bump this

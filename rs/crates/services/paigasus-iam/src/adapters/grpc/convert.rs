@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::policy_kind_str;
 use paigasus_iam_core::{
-    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization, OrganizationId, PolicyDocument, PrincipalContext, PrincipalId,
-    Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
+    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, InvitationFailure, InvitationState, InvitationView, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization,
+    OrganizationId, PolicyDocument, PrincipalContext, PrincipalId, Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use paigasus_observability::{Retryable, current_ids};
@@ -25,9 +25,10 @@ use paigasus_proto::error::IAM_DOMAIN;
 use paigasus_proto::paigasus::common::v1::{Actor, AuditMetadata, ErrorReason};
 use paigasus_proto::paigasus::iam::v1::{
     ApiKey as ProtoApiKey, ApiKeyStatus as ProtoApiKeyStatus, DeadLetterEntry as ProtoDeadLetterEntry, ExternalIdentity as ProtoExternalIdentity, IntrospectApiKeyResponse, IntrospectResponse,
-    IssueApiKeyResponse, Membership, NodeStatus as ProtoNodeStatus, Organization as ProtoOrganization, Policy as ProtoPolicy, Project as ProtoProject, RetireSystemPolicyResponse, RetiredPolicy,
-    RetirementBlocked, RetirementNeedsAcknowledgement, RoleGrant as ProtoRoleGrant, RoleGrantRef as ProtoRoleGrantRef, ServiceAccount as ProtoServiceAccount, SurvivingGrant, Team as ProtoTeam,
-    User as ProtoUser, UserSummary as ProtoUserSummary, WhoAmIResponse,
+    Invitation as ProtoInvitation, InvitationFailure as ProtoInvitationFailure, InvitationState as ProtoInvitationState, IssueApiKeyResponse, Membership, NodeStatus as ProtoNodeStatus,
+    Organization as ProtoOrganization, Policy as ProtoPolicy, Project as ProtoProject, RetireSystemPolicyResponse, RetiredPolicy, RetirementBlocked, RetirementNeedsAcknowledgement,
+    RoleGrant as ProtoRoleGrant, RoleGrantRef as ProtoRoleGrantRef, ServiceAccount as ProtoServiceAccount, SurvivingGrant, Team as ProtoTeam, User as ProtoUser, UserSummary as ProtoUserSummary,
+    WhoAmIResponse,
 };
 use tonic::{Code, Status};
 use tonic_types::{ErrorDetails, StatusExt};
@@ -403,6 +404,40 @@ pub fn to_proto_membership(r: &MembershipRecord) -> Membership {
             creator: r.created_by.as_ref(),
             modifier: r.created_by.as_ref(),
         })),
+    }
+}
+
+/// The wire failure of a core failure (SMA-930).
+fn to_proto_invitation_failure(failure: InvitationFailure) -> ProtoInvitationFailure {
+    match failure {
+        InvitationFailure::EmailNotVerified => ProtoInvitationFailure::EmailNotVerified,
+        InvitationFailure::EmailVerificationUnknown => ProtoInvitationFailure::EmailVerificationUnknown,
+        InvitationFailure::NodeArchived => ProtoInvitationFailure::NodeArchived,
+        InvitationFailure::InviterNotPermitted => ProtoInvitationFailure::InviterNotPermitted,
+        InvitationFailure::Internal => ProtoInvitationFailure::Internal,
+        InvitationFailure::UserExists => ProtoInvitationFailure::UserExists,
+    }
+}
+
+/// Projects an invitation into its wire message (SMA-930). The caller passes one `now` for the
+/// whole response, so the states of a list agree. `failure` is set only for the state `FAILED`.
+pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoInvitation {
+    let inv = &view.invitation;
+    let (state, failure) = match inv.state(view.user_exists, now) {
+        InvitationState::Pending => (ProtoInvitationState::Pending, ProtoInvitationFailure::Unspecified),
+        InvitationState::Expired => (ProtoInvitationState::Expired, ProtoInvitationFailure::Unspecified),
+        InvitationState::Failed(f) => (ProtoInvitationState::Failed, to_proto_invitation_failure(f)),
+    };
+    ProtoInvitation {
+        id: inv.id.to_string(),
+        email: inv.email.as_str().to_string(),
+        node_prn: inv.node.canonical(),
+        role_key: inv.role_key.clone(),
+        invited_by_prn: inv.invited_by.canonical(),
+        created_at: Some(ts(inv.created_at)),
+        expires_at: Some(ts(inv.expires_at)),
+        state: state as i32,
+        failure: failure as i32,
     }
 }
 

@@ -1734,3 +1734,82 @@ message DeleteToolGrantResponse {
     ToolPolicyRejections rejected = 2;
   }
 }
+
+// SMA-930: an admin invites a person by email before the first login. IAM sends no email and
+// makes no account in the identity provider. The role is applied at the first login.
+enum InvitationState {
+  INVITATION_STATE_UNSPECIFIED = 0;
+  // Live: not expired and not failed.
+  INVITATION_STATE_PENDING = 1;
+  // `expires_at` is not after now (14 days after `created_at`).
+  INVITATION_STATE_EXPIRED = 2;
+  // The first login could not apply it. See `failure`.
+  INVITATION_STATE_FAILED = 3;
+}
+
+// Why the first login could not apply an invite.
+enum InvitationFailure {
+  INVITATION_FAILURE_UNSPECIFIED = 0;
+  // The provider says that the email is not verified.
+  INVITATION_FAILURE_EMAIL_NOT_VERIFIED = 1;
+  // The provider sends no `email_verified` claim.
+  INVITATION_FAILURE_EMAIL_VERIFICATION_UNKNOWN = 2;
+  // The node or a parent is archived.
+  INVITATION_FAILURE_NODE_ARCHIVED = 3;
+  // The inviter no longer has the permissions to invite.
+  INVITATION_FAILURE_INVITER_NOT_PERMITTED = 4;
+  // A permanent defect of the invite, such as a role that IAM no longer knows.
+  INVITATION_FAILURE_INTERNAL = 5;
+  // A user holds the email. Computed at read time, never stored.
+  INVITATION_FAILURE_USER_EXISTS = 6;
+}
+
+message Invitation {
+  string id = 1;
+  // The email as typed. The match ignores ASCII letter case.
+  string email = 2;
+  string node_prn = 3;
+  string role_key = 4;
+  string invited_by_prn = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  InvitationState state = 8;
+  // Set only when `state` is FAILED.
+  InvitationFailure failure = 9;
+}
+
+message CreateInvitationRequest {
+  string node_prn = 1;
+  string email = 2;
+  string role_key = 3;
+}
+
+message CreateInvitationResponse {
+  Invitation invitation = 1;
+}
+
+message ListInvitationsRequest {
+  string node_prn = 1;
+  uint32 limit = 2;
+  uint64 offset = 3;
+}
+
+message ListInvitationsResponse {
+  repeated Invitation invitations = 1;
+}
+
+message CancelInvitationRequest {
+  string id = 1;
+}
+
+message CancelInvitationResponse {}
+
+service InvitationService {
+  // POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+  // team or project AttachMembership at the organization.
+  rpc CreateInvitation(CreateInvitationRequest) returns (CreateInvitationResponse);
+  // GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
+  rpc ListInvitations(ListInvitationsRequest) returns (ListInvitationsResponse);
+  // DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
+  rpc CancelInvitation(CancelInvitationRequest) returns (CancelInvitationResponse);
+}

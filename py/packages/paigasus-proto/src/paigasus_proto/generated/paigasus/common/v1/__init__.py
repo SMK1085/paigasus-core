@@ -113,13 +113,20 @@ class Capability(betterproto2.Enum):
     inboxes can be read and changed. Absent when the host has no gRPC listener.
     """
 
-    AGENTS_OPERATIONS = 10
+    IAM_INVITATIONS = 10
+    """
+    "iam.invitations" — an admin can invite a person by email before the first login
+    (InvitationService, SMA-930). Present when at least one configured issuer can accept
+    invites. Absent otherwise.
+    """
+
+    AGENTS_OPERATIONS = 11
     """
     "agents.operations" — the agent host serves OperatorService over gRPC: operators can read
     inboxes, events and runs, and replay a dead event (SMA-799).
     """
 
-    AGENTS_APPROVALS = 11
+    AGENTS_APPROVALS = 12
     """
     "agents.approvals" — the agent host lists the pending approvals of an organization and decides
     one through the console (SMA-799).
@@ -138,8 +145,9 @@ class Capability(betterproto2.Enum):
             7: "CAPABILITY_IAM_TOOL_POLICIES",
             8: "CAPABILITY_GATEWAY_DECISION_TRACE",
             9: "CAPABILITY_AGENTS_REGISTRY",
-            10: "CAPABILITY_AGENTS_OPERATIONS",
-            11: "CAPABILITY_AGENTS_APPROVALS",
+            10: "CAPABILITY_IAM_INVITATIONS",
+            11: "CAPABILITY_AGENTS_OPERATIONS",
+            12: "CAPABILITY_AGENTS_APPROVALS",
         }
 
     @classmethod
@@ -155,8 +163,9 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
             "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
             "CAPABILITY_AGENTS_REGISTRY": 9,
-            "CAPABILITY_AGENTS_OPERATIONS": 10,
-            "CAPABILITY_AGENTS_APPROVALS": 11,
+            "CAPABILITY_IAM_INVITATIONS": 10,
+            "CAPABILITY_AGENTS_OPERATIONS": 11,
+            "CAPABILITY_AGENTS_APPROVALS": 12,
         }
 
 
@@ -715,6 +724,24 @@ class ErrorReason(betterproto2.Enum):
     FAILED_PRECONDITION, HTTP 409 on CreateProject and on a catalog write.
     """
 
+    USER_ALREADY_EXISTS = 76
+    """
+    "user-already-exists" — an invite names an email that a user already holds. gRPC
+    ALREADY_EXISTS, HTTP 409.
+    """
+
+    INVITATION_ALREADY_EXISTS = 77
+    """
+    "invitation-already-exists" — a live invite for the same email and node exists. An expired or
+    failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
+    """
+
+    INVITATIONS_UNAVAILABLE = 78
+    """
+    "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
+    not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1207,6 +1234,9 @@ class ErrorReason(betterproto2.Enum):
             73: "ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID",
             74: "ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED",
             75: "ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE",
+            76: "ERROR_REASON_USER_ALREADY_EXISTS",
+            77: "ERROR_REASON_INVITATION_ALREADY_EXISTS",
+            78: "ERROR_REASON_INVITATIONS_UNAVAILABLE",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1351,6 +1381,9 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID": 73,
             "ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED": 74,
             "ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE": 75,
+            "ERROR_REASON_USER_ALREADY_EXISTS": 76,
+            "ERROR_REASON_INVITATION_ALREADY_EXISTS": 77,
+            "ERROR_REASON_INVITATIONS_UNAVAILABLE": 78,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

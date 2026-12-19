@@ -174,6 +174,10 @@ MANIFEST = (
      "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
      "control-socket code, not an API error code; it collides with the registry's reason by "
      "spelling only."),
+    ("rs/crates/libs/paigasus-iam-core/src/invitation.rs", "excluded", None,
+     "InvitationFailure::as_str() gives the stored `failure` column key and the wire `failure` enum "
+     "of an invitation (SMA-930). Its \"internal\" collides with the registry's reason by spelling "
+     "only. It is a state of a row, not an API error code."),
     ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
      "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
      "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),

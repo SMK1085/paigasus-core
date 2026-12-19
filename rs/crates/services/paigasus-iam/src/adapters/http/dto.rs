@@ -12,6 +12,7 @@ use paigasus_iam_core::{
     RoleGrant, RoleGrantRef, ServiceAccountRecord, Team,
 };
 use paigasus_iam_core::{ExternalIdentity, UserSummary, UserWithIdentities};
+use paigasus_iam_core::{InvitationState, InvitationView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -201,6 +202,61 @@ pub struct MembershipQuery {
     pub principal_kind: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+/// `POST /v1/invitations` (SMA-930).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateInvitationBody {
+    pub node_prn: String,
+    pub email: String,
+    pub role_key: String,
+}
+
+/// Query params of `GET /v1/invitations` (SMA-930). Both transports bound the page the same way.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InvitationQuery {
+    pub node_prn: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// An invitation on the HTTP wire (SMA-930). `state` and `failure` are the lower-case keys.
+/// `failure` is absent unless the state is `failed`.
+#[derive(Debug, Clone, Serialize)]
+pub struct InvitationDto {
+    pub id: Uuid,
+    pub email: String,
+    pub node_prn: String,
+    pub role_key: String,
+    pub invited_by_prn: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<&'static str>,
+}
+
+impl InvitationDto {
+    /// One `now` for the whole response, so the states of a list agree.
+    pub fn from_view(view: &InvitationView, now: DateTime<Utc>) -> Self {
+        let inv = &view.invitation;
+        let (state, failure) = match inv.state(view.user_exists, now) {
+            InvitationState::Pending => ("pending", None),
+            InvitationState::Expired => ("expired", None),
+            InvitationState::Failed(f) => ("failed", Some(f.as_str())),
+        };
+        InvitationDto {
+            id: inv.id,
+            email: inv.email.as_str().to_string(),
+            node_prn: inv.node.canonical(),
+            role_key: inv.role_key.clone(),
+            invited_by_prn: inv.invited_by.canonical(),
+            created_at: inv.created_at,
+            expires_at: inv.expires_at,
+            state,
+            failure,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -101,6 +101,11 @@ async fn enforce_tenancy_false_does_not_open_the_identity_routes() {
             json!({"node_prn": org.canonical(), "email": "someone@example.com"}),
         ),
         (
+            // SMA-930: an invite needs the same permissions with the toggle off.
+            "/v1/invitations".to_string(),
+            json!({"node_prn": org.canonical(), "email": "someone@example.com", "role_key": "org_member"}),
+        ),
+        (
             format!("/v1/users/{missing}/external-identities"),
             json!({"issuer": idp.issuer, "subject": "attacker-sub", "reason": "takeover"}),
         ),

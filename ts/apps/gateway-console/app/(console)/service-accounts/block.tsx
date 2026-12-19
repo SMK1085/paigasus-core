@@ -4,7 +4,7 @@
 // async FUNCTION, awaited by its page, not a JSX component: its error branch awaits SectionError,
 // and a page must return a fully resolved tree (the reason app/_components/error-tail.tsx records).
 //
-// A forbidden list shows only this section's denial; the page stays 200. It passes the same five
+// A forbidden list shows only this section's denial; the page stays 200. It passes the same
 // Server Actions on both pages: no action takes its owner from the page (plan SPEC DEVIATION 5).
 //
 // EVERY view kind renders inside ServiceAccountFrame, keyed by the owner PRN. The frame holds the
@@ -16,6 +16,7 @@ import { SectionError } from '../../_components/section-error';
 import { ServiceAccountFrame } from '../../_components/service-account-frame';
 import { ServiceAccountSection } from '../../_components/service-account-section';
 import { allowModelCallsAction, archiveServiceAccountAction, createServiceAccountAction, issueApiKeyAction, revokeApiKeyAction } from './actions';
+import { inheritToolGrantAction, saveToolGrantAction } from '../tool-grants/actions';
 import type { OwnerKind, SectionView } from './view';
 
 export async function serviceAccountsBlock({
@@ -44,7 +45,14 @@ export async function serviceAccountsBlock({
         ownerKind={ownerKind}
         path={path}
         view={view}
-        actions={{ create: createServiceAccountAction, allow: allowModelCallsAction, issue: issueApiKeyAction, revoke: revokeApiKeyAction, archive: archiveServiceAccountAction }}
+        actions={{
+          create: createServiceAccountAction,
+          allow: allowModelCallsAction,
+          issue: issueApiKeyAction,
+          revoke: revokeApiKeyAction,
+          archive: archiveServiceAccountAction,
+          tools: { save: saveToolGrantAction, inherit: inheritToolGrantAction },
+        }}
       />
     );
   }

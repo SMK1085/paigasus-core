@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# expect: 0
+# table: empty
+# With an empty waiver table the guard has nothing to check, so it passes before it parses the
+# lock file. This lock file has a version that the parser does not know AND a shipped path to
+# braces. Either one reds this fixture if the early return is lost.
+lockfileVersion: '6.0'
+
+importers:
+
+  .:
+    devDependencies:
+      '@next/eslint-plugin-next':
+        specifier: 'catalog:'
+        version: 16.3.6(eslint@10.11.0(jiti@2.7.0)(supports-color@7.2.0))
+
+  apps/iam-console:
+    dependencies:
+      micromatch:
+        specifier: 'catalog:'
+        version: 4.0.8
+
+snapshots:
+
+  '@next/eslint-plugin-next@16.3.6(eslint@10.11.0(jiti@2.7.0)(supports-color@7.2.0))':
+    dependencies:
+      fast-glob: 3.3.1
+
+  braces@3.0.3: {}
+
+  fast-glob@3.3.1:
+    dependencies:
+      micromatch: 4.0.8
+
+  micromatch@4.0.8:
+    dependencies:
+      braces: 3.0.3

@@ -82,6 +82,9 @@ export const IAM_ACTIONS = [
   'RevokeApiKey',
   'GrantRole',
   'RevokeRole',
+  // SMA-917: the Tools tab and the key Tools panel ask ReadToolGrants at the subject and ManageToolGrants at the parent.
+  'ManageToolGrants',
+  'ReadToolGrants',
 ] as const;
 
 export type IamAction = (typeof IAM_ACTIONS)[number];

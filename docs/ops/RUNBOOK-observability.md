@@ -1713,6 +1713,84 @@ emails. Also know these facts:
   `request refused: the identity is not provisioned` and names the issuer.
 - **An IAM binary older than SMA-698.** The series does not exist.
 
+### Invitations and the first login (SMA-930)
+
+**Meaning.** An admin can invite a person by email before that person logs in. IAM applies the
+pending invitations for the email at the first login of a new identity. A login of a known
+identity never reads invitations. The first login is the JIT provisioning of
+`IamJitProvisioningFailures` above. IAM sends no email, and IAM makes no account at the IdP.
+
+**Log lines.** No line holds an email.
+- IAM writes one `info` line for each invitation of a committed first login. The text is
+  `a first login applied an invitation` with `outcome=applied`, or
+  `a first login did not apply an invitation` with `outcome` set to a failure key. Each line has
+  the field `invitation_id`.
+- IAM writes a `warn` line that starts with `an invitation was not applied: the access token has no
+  email_verified claim`. It has the fields `issuer` and `suppressed`. It shows when the claim is
+  absent, `assume_email_verified` is off, and the login had at least one pending invitation. The
+  text names `assume_email_verified`. Each replica writes at most one line for each issuer in
+  10 s. The field `suppressed` gives the number of lines that the limit held back.
+- To fix the `warn` line, make the provider send the claim. If a person cannot choose their own
+  email at the provider, set `assume_email_verified` for the issuer (`oidc.assumeEmailVerified` in
+  the chart, `docs/ops/RUNBOOK-chart.md` § 6).
+
+**Failure keys.** A failed invitation stays in the list with one of these keys in `failure`. A
+failed invitation never works later. The person has a user now, so the admin adds that user
+directly.
+
+| `failure` | Cause |
+| -- | -- |
+| `email_not_verified` | The provider says that the email is not verified. |
+| `email_verification_unknown` | The provider sends no `email_verified` claim, and `assume_email_verified` is off. |
+| `node_archived` | The node of the invitation, or a parent, is archived or gone. IAM checks this before the inviter. |
+| `inviter_not_permitted` | The inviter no longer has the rights that the invitation needs: the right to attach a member at the node, to give the role, and, for a team or a project, to attach a member at the organization. IAM also stores this key when the inviter is missing or not active, such as an archived service account. |
+| `internal` | A permanent defect of the invitation, such as a role that is not the admin or member role of the level. |
+| `user_exists` | The list computes this key. IAM never stores it. The person has a user, and the invitation was not applied. |
+
+A failed invitation does not stop the login or the other invitations.
+
+**Audit actions.**
+- `CreateInvitation`. The actor is the inviter. The detail has `invitation_id`, `email` and
+  `role_key`. A refused create for an email that a user already has writes a `Denied` record with
+  `email` and `role_key`, and no `invitation_id`.
+- `CancelInvitation`. The actor is the admin. The detail has `invitation_id`, `email` and
+  `role_key`. A cancel that removes no row writes no record.
+- `ApplyInvitation`. IAM writes it only for a failed invitation, with the outcome `Denied`. The
+  actor is the new principal, because the inviter did nothing at that time. The resource is the
+  node. The detail has `principal_prn`, `invitation_id`, `role_key`, `failure` and
+  `source: "invitation"`.
+- An applied invitation writes the records of `AttachMembership` and `GrantRole`, as a direct
+  call writes them. The actor is the inviter. The detail also has `principal_prn`,
+  `invitation_id` and `source: "invitation"`.
+
+**Policy generation.** After the commit, IAM bumps the policy generation and waits for it, when
+the login applied at least one invitation. So the same request sees the new role. When two first
+requests of one person run at the same time, one of them loses the race and goes on as the user of
+the other one. The loser also bumps the policy generation and waits for it (`lost_race`), because
+the winner may not have done it yet. The loser bumps also when no invitation was applied.
+
+**Known limits.**
+1. **A short 403 at the first login.** A browser can send several requests at the first login.
+   A request between the commit and the policy reload can get a short `403`. It never gives extra
+   access. Usually the next request works. It does not when IAM stops between the commit and the
+   bump, or when the bump fails. IAM writes a `warn` line with `policy_gen bump failed` for a failed
+   bump. Then the access starts at the next time-based policy reload of the replica: at most
+   `authz.policy_cache_ttl_secs` plus `authz.refresh_interval_secs` (30 s plus 1 s by default), plus
+   the time of the reload.
+2. **A deadlock error, only during an upgrade.** `RetireSystemPolicy` refuses every role that its
+   own IAM version defines. So this limit needs a release that removes a level role, and an older
+   replica that still defines the role and serves the login. Then a retirement at the same time as
+   the login can make Postgres stop one of the two with a deadlock error. If Postgres stops the
+   login, the login rolls back and the next request succeeds. This comes from reading the lock
+   order. Nobody has tested it.
+3. **A node that changes state.** A node that is archived at the decision and active again some
+   moments later can leave the failure `inviter_not_permitted`. IAM gives no access. The admin
+   adds the person directly.
+4. **A retired role, only after a future release removes a level role.** An invitation has only the
+   admin or member role of its level. This version defines all of them, so `RetireSystemPolicy`
+   refuses them with `system-immutable`. After a release that removes such a role, a retirement of
+   the role deletes the invitations for it. IAM writes no audit record for each deleted invitation.
+
 ### Replace or contain the last admin of a node (SMA-932)
 
 **Meaning.** `RevokeRole` gives `409 last-admin` (gRPC `FAILED_PRECONDITION`) when the grant

@@ -106,11 +106,47 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
 ///
 /// A denial is `Forbidden`.
 pub(crate) async fn authorize_grant_of(authorize: &Authorize, actor: &Prn, role_key: &str, scope: &GrantScope) -> Result<(), TenancyError> {
-    authorize.check(actor, Action::GrantRole, &scope_resource_prn(scope)).await?;
-    if role_key == AGENT_HOST_ROLE_KEY {
-        authorize.check(actor, Action::GrantRole, &root_prn()).await?;
+    for (action, resource) in grant_rights(role_key, scope) {
+        authorize.check(actor, action, &resource).await?;
     }
     Ok(())
+}
+
+/// The rights that [`authorize_grant_of`] checks, in order, as `(action, resource)` pairs. The
+/// first login that applies an invite decides on the same pairs for the inviter (SMA-930 § 8.2).
+pub(crate) fn grant_rights(role_key: &str, scope: &GrantScope) -> Vec<(Action, Prn)> {
+    let mut rights = vec![(Action::GrantRole, scope_resource_prn(scope))];
+    if role_key == AGENT_HOST_ROLE_KEY {
+        rights.push((Action::GrantRole, root_prn()));
+    }
+    rights
+}
+
+/// The outbox event and the audit entry of one grant by `actor`. The first login that applies an
+/// invite writes the same two records (SMA-930).
+pub(crate) fn grant_records(ids: &dyn IdGenerator, grant: &RoleGrant, actor: &Prn, corr: Uuid) -> (DomainEvent, AuditEntry) {
+    let event = DomainEvent {
+        id: ids.new_event_id(),
+        event_type: EventType::RoleGranted,
+        schema_version: 1,
+        aggregate_prn: grant.principal.canonical(),
+        actor_prn: Some(actor.canonical()),
+        occurred_at: grant.created_at,
+        payload: serde_json::json!({"grant_id": grant.id, "role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
+        correlation_id: Some(corr),
+    };
+    let entry = AuditEntry {
+        id: ids.new_audit_id(),
+        occurred_at: grant.created_at,
+        actor_prn: Some(actor.canonical()),
+        action: "GrantRole".into(),
+        resource_prn: Some(scope_resource_prn(&grant.scope).canonical()),
+        outcome: AuditOutcome::Committed,
+        determining_policies: vec![],
+        detail: serde_json::json!({"role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
+        correlation_id: Some(corr),
+    };
+    (event, entry)
 }
 
 /// A raw wire string, or `None` when the caller left it out or sent only whitespace. A proto3
@@ -313,27 +349,7 @@ where
         };
 
         let corr = self.ids.new_correlation_id();
-        let event = DomainEvent {
-            id: self.ids.new_event_id(),
-            event_type: EventType::RoleGranted,
-            schema_version: 1,
-            aggregate_prn: grant.principal.canonical(),
-            actor_prn: Some(actor.canonical()),
-            occurred_at: now,
-            payload: serde_json::json!({"grant_id": grant.id, "role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
-            correlation_id: Some(corr),
-        };
-        let entry = AuditEntry {
-            id: self.ids.new_audit_id(),
-            occurred_at: now,
-            actor_prn: Some(actor.canonical()),
-            action: "GrantRole".into(),
-            resource_prn: Some(scope_resource_prn(&grant.scope).canonical()),
-            outcome: AuditOutcome::Committed,
-            determining_policies: vec![],
-            detail: serde_json::json!({"role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
-            correlation_id: Some(corr),
-        };
+        let (event, entry) = grant_records(&self.ids, &grant, actor, corr);
 
         let tx = self.uow.begin().await?;
         match self.grants.grant_in(&*tx, &grant).await {

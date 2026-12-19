@@ -248,6 +248,16 @@ pub enum TenancyError {
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
+    /// SMA-930. An invite names an email that a user already holds.
+    #[error("a user with this email already exists")]
+    UserAlreadyExists,
+    /// SMA-930. A live invite for the same email and node exists.
+    #[error("a live invitation for this email and node exists")]
+    InvitationAlreadyExists,
+    /// SMA-930. No configured issuer can accept invites. The condition is global, not about the
+    /// caller.
+    #[error("invitations are not available: no configured issuer can accept them")]
+    InvitationsUnavailable,
     #[error("internal server error")]
     Internal,
 }
@@ -311,6 +321,9 @@ impl TenancyError {
             Self::McpServerLimitExceeded => "mcp-server-limit-exceeded",
             Self::McpServerDuplicateLabel => "mcp-server-duplicate-label",
             Self::LastAdmin => "last-admin",
+            Self::UserAlreadyExists => "user-already-exists",
+            Self::InvitationAlreadyExists => "invitation-already-exists",
+            Self::InvitationsUnavailable => "invitations-unavailable",
             Self::Internal => "internal",
         }
     }
@@ -353,7 +366,9 @@ impl TenancyError {
             | Self::PolicyConflict(_)
             | Self::ExternalIdentityConflict
             | Self::ToolCatalogConflict
-            | Self::McpServerDuplicateLabel => ErrorClass::Conflict,
+            | Self::McpServerDuplicateLabel
+            | Self::UserAlreadyExists
+            | Self::InvitationAlreadyExists => ErrorClass::Conflict,
             Self::ParentArchived
             | Self::NodeArchived
             | Self::MissingOrgMembership
@@ -366,7 +381,8 @@ impl TenancyError {
             | Self::ToolPolicyModeTransitionInvalid
             | Self::ToolGrantSetTooLarge
             | Self::McpServerLimitExceeded
-            | Self::LastAdmin => ErrorClass::Precondition,
+            | Self::LastAdmin
+            | Self::InvitationsUnavailable => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
@@ -449,6 +465,9 @@ impl TenancyError {
             | Self::McpServerLimitExceeded
             | Self::McpServerDuplicateLabel
             | Self::LastAdmin
+            | Self::UserAlreadyExists
+            | Self::InvitationAlreadyExists
+            | Self::InvitationsUnavailable
             | Self::Internal => None,
         }
     }
@@ -476,6 +495,8 @@ impl From<RepositoryError> for TenancyError {
                 // SMA-774: the compare-and-set of `insert_live_version_in` found that another
                 // writer stored a version first (spec section 4.5).
                 ConflictKind::ToolPolicyVersion => Self::ToolPolicyVersionConflict,
+                // SMA-930: `CreateInvitation` found a row for the email and the node.
+                ConflictKind::InvitationExists => Self::InvitationAlreadyExists,
             },
             RepositoryError::NotFound => Self::NotFound,
             RepositoryError::PrnMismatch => Self::PrnMismatch,
@@ -611,6 +632,20 @@ mod tests {
         }
     }
 
+    /// SMA-930: the three invitation errors.
+    #[test]
+    fn the_invitation_errors_have_their_codes_and_classes() {
+        for (err, code, class) in [
+            (TenancyError::UserAlreadyExists, "user-already-exists", ErrorClass::Conflict),
+            (TenancyError::InvitationAlreadyExists, "invitation-already-exists", ErrorClass::Conflict),
+            (TenancyError::InvitationsUnavailable, "invitations-unavailable", ErrorClass::Precondition),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.class(), class, "{code}");
+            assert_eq!(err.field(), None, "{code}");
+        }
+    }
+
     #[test]
     fn the_last_admin_error_is_a_precondition_with_its_own_code() {
         let err = TenancyError::LastAdmin;
@@ -625,6 +660,7 @@ mod tests {
     #[test]
     fn a_tool_policy_version_conflict_from_the_store_is_the_version_conflict() {
         assert_eq!(TenancyError::from(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion)), TenancyError::ToolPolicyVersionConflict);
+        assert_eq!(TenancyError::from(RepositoryError::Conflict(ConflictKind::InvitationExists)), TenancyError::InvitationAlreadyExists);
     }
 
     #[test]

@@ -20,10 +20,11 @@
 // PRNs are literal strings: @paigasus/console-core's prn-tenancy.ts imports server-only, which
 // throws under Playwright. NodeStatus comes from @paigasus/sdk's guard-free ./iam/types entry, and
 // IamAction is a TYPE import, which the compiler erases (SMA-630).
+import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -52,6 +53,8 @@ export const AUDIT_ACTION = 'CreateTeam';
  * IAM_ACTIONS (SMA-630 spec § 5.1).
  */
 export const ALL_ACTIONS = [
+  'ManageToolGrants',
+  'ReadToolGrants',
   'ListOrganizations',
   'CreateOrganization',
   'RenameOrganization',
@@ -90,7 +93,7 @@ export const ALL_ACTIONS = [
 ] as const satisfies readonly IamAction[];
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
-export const DEFAULT_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit'] };
+export const DEFAULT_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.tool.policies'] };
 
 export const DEAD_LETTER_A_ID = '0190a1f0-0000-7000-8000-0000000000d1';
 export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
@@ -101,6 +104,19 @@ export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
  * test that does not ask for this one meets an older IAM (AC 2).
  */
 export const DEAD_LETTERS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters'] };
+
+/**
+ * An IAM that takes invites (SMA-930). Like DEAD_LETTERS_DESCRIPTOR it is not the default: a test that does not
+ * ask for it meets an IAM with no `iam.invitations`, and the page shows no invite controls.
+ */
+export const INVITATIONS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.invitations'] };
+
+/** R11 (SMA-917): the dead letters AND the tool policies, so the Tools pages show the panel. */
+export const DEAD_LETTERS_AND_TOOLS_DESCRIPTOR: Descriptor = {
+  service: 'iam',
+  version: '0.0.0-e2e',
+  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.tool.policies'],
+};
 
 export type WorldOptions = {
   /** The actions IsAuthorized allows. Default: all of them. */
@@ -191,6 +207,57 @@ export const DEAD_LETTER_C: DeadLetterFixture = {
   lastError: 'nats: timeout',
 };
 
+export type InvitationFixture = {
+  id: string;
+  email: string;
+  nodePrn: string;
+  roleKey: string;
+  invitedByPrn: string;
+  createdAt: { seconds: bigint; nanos: number };
+  expiresAt: { seconds: bigint; nanos: number };
+  state: InvitationState;
+  failure: InvitationFailure;
+};
+
+const INVITE_LIFETIME_SECONDS = 14n * 24n * 60n * 60n;
+
+/**
+ * The three invitation handlers over one map (SMA-930). Create stores a pending invite that expires 14 days
+ * from now, as IAM does, and a live invite for the same email (ASCII lower case) at the node answers
+ * AlreadyExists `invitation-already-exists`. List answers the invites of the node, oldest first. Cancel removes
+ * one, and an unknown id answers NotFound. Each worldHandlers() call starts with its own empty map.
+ */
+export function invitationHandlers(invites: Map<string, InvitationFixture>): FakeIamHandlers {
+  return {
+    'invitations.createInvitation': (req) => {
+      const email = req.email.trim();
+      const key = email.toLowerCase();
+      if ([...invites.values()].some((invite) => invite.nodePrn === req.nodePrn && invite.email.toLowerCase() === key)) {
+        throw denial({ code: Code.AlreadyExists, reason: 'invitation-already-exists' });
+      }
+      const now = BigInt(Math.floor(Date.now() / 1000));
+      const invitation: InvitationFixture = {
+        id: randomUUID(),
+        email,
+        nodePrn: req.nodePrn,
+        roleKey: req.roleKey,
+        invitedByPrn: PRINCIPAL_PRN,
+        createdAt: { seconds: now, nanos: 0 },
+        expiresAt: { seconds: now + INVITE_LIFETIME_SECONDS, nanos: 0 },
+        state: InvitationState.PENDING,
+        failure: InvitationFailure.UNSPECIFIED,
+      };
+      invites.set(invitation.id, invitation);
+      return { invitation };
+    },
+    'invitations.listInvitations': (req) => ({ invitations: [...invites.values()].filter((invite) => invite.nodePrn === req.nodePrn) }),
+    'invitations.cancelInvitation': (req) => {
+      if (!invites.delete(req.id)) throw notFound();
+      return {};
+    },
+  };
+}
+
 /** A protobuf Timestamp, as a fixture and a decoded request both carry it. */
 type Instant = { readonly seconds: bigint; readonly nanos: number };
 
@@ -237,6 +304,69 @@ export function deadLetterHandlers(deadLetters: Map<string, DeadLetterFixture>, 
         .slice(0, Number(req.maxRows));
       for (const entry of replayed) deadLetters.delete(entry.id);
       return { replayed: BigInt(replayed.length) };
+    },
+  };
+}
+
+/** The tools the parent level allows, in the catalog's order (SMA-917). */
+const PARENT_TOOLS = ['github.create_issue', 'github.list_issues', 'web.search'] as const;
+
+/**
+ * The tool grants of one world (SMA-917 spec § 6). ONE counter for the whole world: a revision is
+ * never used again after a delete. The map is keyed by the subject PRN.
+ */
+export type ToolGrantWorld = {
+  nextRevision: bigint;
+  grants: Map<string, { names: string[]; revision: bigint; setBy: string; setAtLevel: ToolGrantLevel; updatedAt: Instant }>;
+};
+
+export function newToolGrantWorld(): ToolGrantWorld {
+  return { nextRevision: 0n, grants: new Map() };
+}
+
+const subjectKeyOf = (subject: { readonly subject: { readonly case: string | undefined; readonly value?: string | undefined } } | undefined): string => subject?.subject.value ?? '';
+
+/**
+ * getToolGrant, putToolGrant and deleteToolGrant over `state`. A stale expectedRevision is a
+ * gRPC Aborted with reason `tool-policy-version-conflict`, as IAM answers it, not a `rejected` result.
+ */
+export function toolGrantHandlers(state: ToolGrantWorld): FakeIamHandlers {
+  const checkRevision = (key: string, expected: bigint): void => {
+    const stored = state.grants.get(key)?.revision ?? 0n;
+    if (expected !== stored) throw denial({ code: Code.Aborted, reason: 'tool-policy-version-conflict' });
+  };
+  return {
+    'toolPolicies.getToolGrant': (req) => {
+      const grant = state.grants.get(subjectKeyOf(req.subject));
+      return {
+        restricted: grant !== undefined,
+        names: (grant?.names ?? []).map((name) => ({ name, state: ToolGrantNameState.EFFECTIVE, blockedAt: ToolGrantLevel.UNSPECIFIED })),
+        revision: grant?.revision ?? 0n,
+        setBy: grant?.setBy ?? '',
+        setAtLevel: grant?.setAtLevel ?? ToolGrantLevel.UNSPECIFIED,
+        ...(grant === undefined ? {} : { updatedAt: grant.updatedAt }),
+        parentEffective: PARENT_TOOLS.map((name) => ({ name, newNotSelected: false })),
+        enforcement: ToolGrantEnforcement.LOG_ONLY,
+      };
+    },
+    'toolPolicies.putToolGrant': (req) => {
+      const key = subjectKeyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      state.nextRevision += 1n;
+      state.grants.set(key, {
+        names: [...req.names],
+        revision: state.nextRevision,
+        setBy: PRINCIPAL_PRN,
+        setAtLevel: ToolGrantLevel.ORG,
+        updatedAt: { seconds: 1_797_501_600n, nanos: 0 },
+      });
+      return { result: { case: 'accepted', value: { revision: state.nextRevision } } };
+    },
+    'toolPolicies.deleteToolGrant': (req) => {
+      const key = subjectKeyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      state.grants.delete(key);
+      return { result: { case: 'accepted', value: { revision: 0n } } };
     },
   };
 }
@@ -377,6 +507,15 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     }),
     // SMA-629 and SMA-661: the four outbox handlers over this world's own two seeded entries.
     ...deadLetterHandlers(seededDeadLetters()),
+    // SMA-930: no user exists in this world, so the picker's search finds nobody and the exact-email lookup
+    // misses. The invitation handlers keep their invites per worldHandlers() call.
+    'users.searchUsers': () => ({ users: [] }),
+    'users.lookupUserForMembership': () => {
+      throw notFound();
+    },
+    ...invitationHandlers(new Map()),
+    // SMA-917: the tool grants, over this world's own state.
+    ...toolGrantHandlers(newToolGrantWorld()),
     ...options.overrides,
   };
 }

@@ -53,6 +53,7 @@ describe('capability vocabulary', () => {
       'iam.tool.policies',
       'gateway.decision.trace',
       'agents.registry',
+      'iam.invitations',
       'agents.operations',
       'agents.approvals',
     ];

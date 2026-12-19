@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { NodeStatus } from '@paigasus/sdk/iam/types';
+import { InvitationState, NodeStatus } from '@paigasus/sdk/iam/types';
 import { DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devWorld } from '../../testing/index';
 
 /**
@@ -88,12 +88,63 @@ describe('devWorld', () => {
     expect(project.project.effectiveStatus).toEqual(NodeStatus.ACTIVE);
   });
 
+  it('keeps the invites of a developer: create lists them and cancel removes them (SMA-930)', () => {
+    const handlers = devWorld();
+    const nodePrn = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
+    const created = handlers['invitations.createInvitation']?.({ nodePrn, email: ' New@Example.com ', roleKey: 'org_member' } as never, {} as never) as { invitation: { id: string; email: string } };
+    expect(created.invitation.email).toBe('New@Example.com');
+    const listed = handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { id: string }[] };
+    expect(listed.invitations.map((invite) => invite.id)).toEqual([created.invitation.id]);
+    expect(() => handlers['invitations.createInvitation']?.({ nodePrn, email: 'new@example.com', roleKey: 'org_member' } as never, {} as never)).toThrow();
+    void handlers['invitations.cancelInvitation']?.({ id: created.invitation.id } as never, {} as never);
+    expect((handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: unknown[] }).invitations).toEqual([]);
+    expect(() => handlers['invitations.cancelInvitation']?.({ id: created.invitation.id } as never, {} as never)).toThrow();
+  });
+
+  it('replaces an expired invite and still refuses a live one (SMA-930)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+      const handlers = devWorld();
+      const nodePrn = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
+      const create = () => handlers['invitations.createInvitation']?.({ nodePrn, email: 'new@example.com', roleKey: 'org_member' } as never, {} as never) as { invitation: { id: string } };
+      const first = create();
+      // A live row (day 13) still gives `invitation-already-exists`.
+      vi.setSystemTime(new Date('2027-01-14T00:00:00Z'));
+      expect(create).toThrow();
+      // An expired row (day 15) is replaced.
+      vi.setSystemTime(new Date('2027-01-16T00:00:00Z'));
+      const second = create();
+      expect(second.invitation.id).not.toBe(first.invitation.id);
+      const listed = handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { id: string }[] };
+      expect(listed.invitations.map((invite) => invite.id)).toEqual([second.invitation.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lists a pending invite as pending and an expired one as expired (SMA-930)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+      const handlers = devWorld();
+      const nodePrn = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
+      void handlers['invitations.createInvitation']?.({ nodePrn, email: 'new@example.com', roleKey: 'org_member' } as never, {} as never);
+      const states = () => (handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { state: InvitationState }[] }).invitations.map((invite) => invite.state);
+      expect(states()).toEqual([InvitationState.PENDING]);
+      vi.setSystemTime(new Date('2027-01-16T00:00:00Z'));
+      expect(states()).toEqual([InvitationState.EXPIRED]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('pins the two descriptors the consoles switch on', () => {
     // myScopes() lists role grants only when discovery reports iam.authz.cedar
     // (src/scopes.ts:116-118), the audit page needs iam.audit, and the dead-letters page needs
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
-    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants']);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations']);
     expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
   });
 

@@ -75,4 +75,35 @@ describe('the error copy', () => {
     expect(DEAD_LETTER_GONE).toBe('This entry is no longer in the dead-letter queue. It was already replayed or discarded, maybe by an earlier attempt of this request.');
     expect(FORM_REASON_COPY[ErrorReason.NOT_FOUND]).toBe('The item was not found. It may have been removed.');
   });
+
+  // SMA-930 spec § 9.1.
+  it('has_the_copy_of_the_three_invite_reasons', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.USER_ALREADY_EXISTS))).toBe('A user now has this email. Search for the email again. If you do not find the user, ask a platform admin.');
+    expect(formMessage(errorWith('conflict', ErrorReason.INVITATION_ALREADY_EXISTS))).toBe('This email already has an invite here. To change the role, cancel the invite and invite again.');
+    expect(formMessage(errorWith('disabled', ErrorReason.INVITATIONS_UNAVAILABLE))).toBe('Invites are turned off in the IAM settings.');
+  });
+
+  it('keeps_the_general_forbidden_text_for_a_plain_forbidden_error', () => {
+    expect(formMessage(errorWith('forbidden', ErrorReason.FORBIDDEN))).toBe('You do not have permission to do this.');
+  });
+
+  // SMA-917: a page refresh follows each tool grant answer, so the sentence says the page is current.
+  it('tells the user to make the change again after a tool policy version conflict', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.TOOL_POLICY_VERSION_CONFLICT))).toBe(
+      'Someone changed these tools after you opened the page. The page now shows the current tools. Make your change again.',
+    );
+    for (const reason of [
+      ErrorReason.TOOL_GRANT_EXCEEDS_PARENT,
+      ErrorReason.TOOL_GRANT_UNKNOWN_TOOL,
+      ErrorReason.TOOL_GRANT_SUBJECT_INVALID,
+      ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED,
+      ErrorReason.TOOL_GRANT_SET_TOO_LARGE,
+    ]) {
+      expect(FORM_REASON_COPY[reason]).toBeDefined();
+    }
+    // IAM uses this reason for one grant with too many names, and for the grants of an organization together.
+    expect(FORM_REASON_COPY[ErrorReason.TOOL_GRANT_SET_TOO_LARGE]).toBe(
+      'This grant is too large, or all grants of this organization together are too large. Select fewer tools, or ask an operator to raise the limit.',
+    );
+  });
 });

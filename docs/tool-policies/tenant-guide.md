@@ -600,7 +600,7 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `tool-grant-exceeds-parent` | rejection | - | A name that the save adds is not allowed by the grants above the subject (reason 72). |
 | `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team, project or key of another organization gets `PermissionDenied`, because the caller has no rights there. |
 | `tool-grant-subject-archived` | rejection | - | A team or project is archived, and its parent is live (reason 74). A key whose scope node is archived, or a subject whose parent is archived, gets `PermissionDenied`. |
-| `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
+| `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). The console refuses a grant of more than 2000 names before IAM sees it, so a `max_tools` above 2000 does not raise that limit for the console. On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
 
 ## 7. MCP servers (SMA-756)
 
@@ -887,6 +887,10 @@ revoked key gets `tool-grant-subject-invalid`. A key id that does not exist gets
 
 A delete returns revision 0. Grants have gRPC calls and console screens only. They have no REST
 routes.
+
+The console screens are in two places. Teams and projects have them in the IAM console: open the
+team or project page, then Tools. API keys have them in the gateway console: open the settings
+page, then the service account, then the key, then Tools.
 
 ### The generated rules
 

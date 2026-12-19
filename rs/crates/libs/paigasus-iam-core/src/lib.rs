@@ -11,6 +11,7 @@ pub mod authn;
 pub mod authz;
 pub mod dead_letter;
 pub mod domain_event;
+pub mod invitation;
 pub mod ports;
 pub mod principal;
 pub mod service_account;
@@ -22,7 +23,10 @@ pub mod value;
 
 pub use api_key::{ApiKey, ApiKeyDefect, ApiKeyId, ApiKeyStatus, NewApiKey, ParsedToken, display_prefix, format_token, parse_token};
 pub use audit::{AuditEntry, AuditFilter, AuditOutcome};
-pub use authn::{AuthnError, AuthnPrincipal, Credential, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenScheme, ValidatedClaims};
+pub use authn::{
+    AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenScheme,
+    ValidatedClaims,
+};
 pub use authz::retirement::{GrantRef, RetireOutcome, StoredPolicy, StoredRole, SurvivingGrants, SystemRowRetirer};
 pub use authz::{
     AccessRequest, Action, AuditSink, Authorizer, AuthzError, Decision, DecisionCache, Effect, EntitySliceLoader, GrantScope, LastAdminGuard, PolicyDocument, PolicyStore, PutOutcome, RequestContext,
@@ -30,11 +34,12 @@ pub use authz::{
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
+pub use invitation::{INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationFailure, InvitationState, InvitationView};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
-    IdentityLinkStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox, PolicyGenBumper,
-    PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint, SecretHasher,
-    ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    IdentityLinkStore, InvitationStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox,
+    PolicyGenBumper, PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint,
+    SecretHasher, ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 pub use principal::{Principal, PrincipalKind, PrincipalStatus};
 pub use service_account::{ServiceAccount, ServiceAccountRecord};
