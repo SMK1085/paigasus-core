@@ -1872,6 +1872,10 @@ IAM checks at start-up that `max_result_bytes` + `max_grant_bytes` + 262144 (256
 below 4194304. This is the 4 MiB decode limit of tonic. The defaults are 3145728 + 524288 +
 262144. If you raise `max_result_bytes`, lower `max_grant_bytes` or the start fails.
 
+The same response holds the enabled MCP servers, at most 2150 bytes for each. IAM adds
+`max_mcp_servers` * 2150 to the sum. If the result is not below 4194304, IAM logs a warning and
+starts. With the default byte limits, the warning comes above 121 servers.
+
 A `CreateProject` or a catalog write can also push the text over the budget. Those calls then
 return `tool-grant-set-too-large` as an error.
 

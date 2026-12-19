@@ -3,6 +3,7 @@
 //! Service configuration via figment: built-in defaults < `iam.toml` < `IAM_*` env.
 
 use crate::adapters::api_keys::{Pepper, PepperConfigError};
+use crate::application::tool_policies::mcp_servers::MAX_MCP_SERVER_RECORD_BYTES;
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use paigasus_iam_core::Issuer;
@@ -1215,6 +1216,28 @@ impl Default for ToolPoliciesDefaults {
 
 // `ToolPoliciesConfig` gets a `Default` too, same rationale as `AuthzConfig` below. Delegates to
 // `ToolPoliciesDefaults` so the two never drift apart.
+impl ToolPoliciesConfig {
+    /// The start-up warning for limits that let the compiled tool policy response of one
+    /// organization go over the decode limit of tonic. `None` when the feature is off or when the
+    /// response always fits. `validate` does not refuse such limits, because it needs many MCP
+    /// servers with very long URLs at the same time.
+    pub fn response_size_warning(&self) -> Option<String> {
+        let bound = self
+            .max_result_bytes
+            .saturating_add(self.max_grant_bytes)
+            .saturating_add(GRANT_RESPONSE_MARGIN_BYTES)
+            .saturating_add(self.max_mcp_servers.saturating_mul(MAX_MCP_SERVER_RECORD_BYTES));
+        (self.enabled && bound >= TONIC_DEFAULT_DECODE_LIMIT_BYTES).then(|| {
+            format!(
+                "the compiled tool policies of one organization can go over {TONIC_DEFAULT_DECODE_LIMIT_BYTES} bytes, the decode limit of the gateway, and the gateway then cannot load them: \
+                 tool_policies.max_result_bytes ({}) + tool_policies.max_grant_bytes ({}) + {GRANT_RESPONSE_MARGIN_BYTES} + tool_policies.max_mcp_servers ({}) * {MAX_MCP_SERVER_RECORD_BYTES} = {bound}. \
+                 Lower one of these settings",
+                self.max_result_bytes, self.max_grant_bytes, self.max_mcp_servers
+            )
+        })
+    }
+}
+
 impl Default for ToolPoliciesConfig {
     fn default() -> Self {
         let d = ToolPoliciesDefaults::default();
@@ -4823,6 +4846,36 @@ mod tests {
         cfg.tool_policies.max_grant_bytes = usize::MAX;
         let err = cfg.validate().expect_err("a huge grant budget must be refused");
         assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn the_response_size_warning_names_the_keys_and_starts_at_the_limit() {
+        let with = |max_mcp_servers: usize| ToolPoliciesConfig {
+            enabled: true,
+            max_mcp_servers,
+            ..ToolPoliciesConfig::default()
+        };
+        assert_eq!(with(50).response_size_warning(), None, "the defaults fit");
+        // 4194304 - 3145728 - 524288 - 262144 = 262144, and 262144 / 2150 = 121.9.
+        assert_eq!(with(121).response_size_warning(), None);
+        assert!(with(122).response_size_warning().is_some());
+        let text = with(1000).response_size_warning().expect("1000 servers can go over the limit");
+        for key in ["max_result_bytes", "max_grant_bytes", "max_mcp_servers"] {
+            assert!(text.contains(&format!("tool_policies.{key}")), "{key} is missing from: {text}");
+        }
+        // Smaller byte limits make room for 1000 servers.
+        let small = ToolPoliciesConfig {
+            max_result_bytes: 1_048_576,
+            ..with(1000)
+        };
+        assert_eq!(small.response_size_warning(), None);
+        let off = ToolPoliciesConfig { enabled: false, ..with(1000) };
+        assert_eq!(off.response_size_warning(), None, "the feature is off");
+        let huge = ToolPoliciesConfig {
+            max_result_bytes: usize::MAX,
+            ..with(usize::MAX)
+        };
+        assert!(huge.response_size_warning().is_some(), "no overflow");
     }
 
     #[test]
