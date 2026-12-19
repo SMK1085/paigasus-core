@@ -86,7 +86,7 @@ fn a_host_with_no_grpc_listener_reports_nothing() {
 In `ingress_http.rs`, extend the service-info test: with `capabilities: enabled(true)` the body has `"capabilities":["agents.registry"]`, and with `enabled(false)` it has `"capabilities":[]`.
 - [ ] **Step 2: Run** `(cd rs && cargo nextest run --locked -p paigasus-agent-host service_info)`. Expected: FAIL to compile, `enabled` is not defined.
 - [ ] **Step 3: Implement.** `main.rs` passes `enabled(config.grpc_addr.is_some())`. `Ingress` exists only with `[iam]`, so no second condition is needed. Update every `Ingress { .. }` literal in the tests.
-- [ ] **Step 4: Run** `(cd rs && cargo nextest run --locked -p paigasus-agent-host --test ingress_http)` and `cargo clippy --locked -p paigasus-agent-host --all-targets -- -D warnings`. Expected: PASS.
+- [ ] **Step 4: Run** `(cd rs && cargo nextest run --locked -p paigasus-agent-host --test ingress_http)` and `(cd rs && cargo clippy --locked -p paigasus-agent-host --all-targets -- -D warnings)`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(rs): report agents.registry from the agent host`.
 
 ### Task 3: The SDK client and the fake
@@ -137,6 +137,7 @@ The deliverable is an app that builds, signs a user in, shows an overview, and p
 - [ ] **Step 5: Run the gates:**
 
 ```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 moon run agents-console-ts:build agents-console-ts:test agents-console-ts:typecheck ts:lint ts:fmt repo:next-env-drift
 /opt/homebrew/bin/bash ci/next-public/run.sh
 /bin/bash ci/affected-graph/run.sh
@@ -282,6 +283,7 @@ The organization name comes from `myScopes()`, and the UUID is the fallback. Do 
 - [ ] **Step 4: Run:**
 
 ```bash
+export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"
 /opt/homebrew/bin/bash ci/images/console-selftest.sh
 /opt/homebrew/bin/bash ci/release-plan/run.sh --self-test
 /opt/homebrew/bin/bash ci/actionlint/run.sh
