@@ -752,6 +752,8 @@ yet".
 
 1. Open a pull request with the title `chore(rs): release paigasus-<svc> v<version>`. In it:
    - set `version` in `rs/crates/services/paigasus-<svc>/Cargo.toml`;
+   - for `agent-host`, set the same version in the `paigasus-agent-host` entry of `rs/Cargo.toml`.
+     The egress proxy tests use that crate, and Cargo refuses a version that does not match;
    - run `cargo update --manifest-path rs/Cargo.toml -p paigasus-<svc> --offline`;
    - add a `## [<version>] - <date>` section to that crate's `CHANGELOG.md`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.

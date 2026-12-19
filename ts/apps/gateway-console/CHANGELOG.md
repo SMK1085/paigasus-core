@@ -8,11 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-19
 
 ### Added
 
 - The console switcher shows the Agents console, and links to its overview. A deployment with no `agents` zone in the zone map shows the same entries as before (SMA-799).
+- The approval page `/gateway/approvals/<token>` (SMA-795, #651). A person approves or denies a
+  deferred agent tool call there. The agent host sends the link. The page needs a session. The
+  agent host checks that the person owns the agent inbox. It has no navigation entry. The new
+  optional key `PAIGASUS_AGENTS_GRPC_URL` is the gRPC address of the agent host. Without it, the
+  page says that approvals are not available.
+- The tool grant panels for a team, a project and an API key (SMA-917, #660). A person with
+  `ManageToolGrants` selects the tools that an API key under this level can call. A person with
+  `ReadToolGrants` sees the grant. The panel shows a notice when IAM does not enforce the grant
+  (organization mode `off` or `log_only`, or no live tenant policy set). IAM 0.7.0 or newer is
+  necessary. Set an API key grant only when every gateway is newer than 0.4.0. Gateway 0.4.0 does
+  not send the API key to the policy, so the rule of one key grant gives an error, and the gateway
+  denies the tool calls of the whole organization.
+
+### Changed
+
+- The console refuses a request that has the header `paigasus-agent-egress`, with 403, on every
+  path. A marked request never has a session and cannot sign in (SMA-954, #654).
+- The proxy sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every path
+  under `/approvals/`, so the token in the path does not leak (SMA-795, #651).
 
 ## [0.4.1] - 2026-12-15
 
