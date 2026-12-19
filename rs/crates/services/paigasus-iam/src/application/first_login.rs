@@ -20,7 +20,9 @@
 //! 6. Refuse or apply each row. No expected case makes a statement fail, because a failed statement
 //!    aborts a Postgres transaction and there is no savepoint. So each check runs before the write.
 //! 7. Commit. Then bump the policy generation and wait for it, so that the same request already
-//!    sees the new role.
+//!    sees the new role. The loser of a race between two first requests of one person bumps too
+//!    ([`FirstLogin::lost_race`]), because the winner may not have bumped yet. A conflict without a
+//!    winner does not bump: a person whose email another user has gets it at every request.
 //!
 //! A backend error rolls everything back, so a person never gets a user with a part of the access.
 //!
@@ -60,6 +62,11 @@ pub trait FirstLogin: Send + Sync {
     /// Writes the principal, the user and the identity, and applies the invites, in one transaction.
     /// The conflicts are those of `ExternalIdentityRepository::provision`.
     async fn provision(&self, principal: &Principal, user: &User, identity: &ExternalIdentity, email: EmailVerification) -> Result<(), RepositoryError>;
+
+    /// The caller lost the race of two first requests of one person, and it goes on as the winner's
+    /// principal. The winner may not have bumped the policy generation yet, so this bumps it. Call it
+    /// only when the re-read after a conflict found the winner, and wait for it.
+    async fn lost_race(&self);
 }
 
 /// The identity write of a first login on the caller's transaction. After a `Conflict` the
@@ -318,16 +325,14 @@ impl FirstLogin for FirstLoginService {
                     self.log(&identity.issuer, email, &outcomes);
                     return Ok(());
                 }
-                // A lost race of two first requests of one person. The winner may not have bumped
-                // yet, and the caller goes on as the winner's principal. So bump here too.
-                Err(e @ RepositoryError::Conflict(_)) => {
-                    self.deps.gen_bumper.bump().await;
-                    return Err(e);
-                }
                 Err(e) => return Err(e),
             }
         }
         Err(backend("the invitations changed during three tries of a first login"))
+    }
+
+    async fn lost_race(&self) {
+        self.deps.gen_bumper.bump().await;
     }
 }
 
@@ -767,15 +772,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lost_race_bumps_and_returns_the_conflict() {
+    async fn a_conflict_does_not_bump_and_a_lost_race_does() {
         for kind in [ConflictKind::ExternalIdentityExists, ConflictKind::EmailTaken] {
             let f = fixture_with(true, Some(kind), None);
             f.invites.seed(invite(900, &f.org_node(), "org_member"));
             let err = f.login(EmailVerification::Verified).await.unwrap_err();
             assert!(matches!(err, RepositoryError::Conflict(k) if k == kind), "{err:?}");
-            assert_eq!(f.bumper.calls(), 1);
+            assert_eq!(f.bumper.calls(), 0, "a conflict alone is not a lost race");
             assert_eq!(f.uow.commits(), 0);
             assert!(f.granted().is_empty());
+
+            f.svc.lost_race().await;
+            assert_eq!(f.bumper.calls(), 1);
         }
     }
 
