@@ -31,7 +31,9 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::CapabilityDisabled
         | ErrorReason::DeliveryPreconditionFailed
         | ErrorReason::CredentialLimitReached
-        | ErrorReason::SandboxNotConfigured => Code::FailedPrecondition,
+        | ErrorReason::SandboxNotConfigured
+        | ErrorReason::EventNotDead
+        | ErrorReason::ReplayEndsApproval => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
@@ -121,6 +123,8 @@ mod tests {
             AdminError::CredentialChanged,
             AdminError::VaultUnavailable,
             AdminError::SandboxNotConfigured,
+            AdminError::EventNotDead,
+            AdminError::ReplayEndsApproval,
         ]
     }
 
@@ -168,6 +172,8 @@ mod tests {
             Code::InvalidArgument,
             Code::Aborted,
             Code::Unavailable,
+            Code::FailedPrecondition,
+            Code::FailedPrecondition,
             Code::FailedPrecondition,
         ];
         let errors = all_errors();

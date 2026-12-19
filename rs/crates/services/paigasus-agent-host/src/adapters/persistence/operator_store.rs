@@ -3,15 +3,21 @@
 //! The Postgres store of the operator API (SMA-799).
 
 use async_trait::async_trait;
+use paigasus_agent_host_core::deferral::classify::{EventClass, classify_event, parks_at_claim};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::RepositoryError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement, Value};
+use paigasus_agent_host_core::timer::TIMER_SOURCE_SYSTEM;
+use paigasus_observability::names::EventReplayResult;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
+use super::thread_facts::{self, EventParts};
 use super::time::from_micros;
 use crate::application::operator::Cursor;
 use crate::application::operator::lists::DATA_JSON_MAX_BYTES;
-use crate::application::operator::{EventContent, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorStore, RunRef, RunRow};
+use crate::application::operator::{
+    EventContent, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorStore, ReplayCommand, ReplayResult, RunRef, RunRow,
+};
 
 /// The facts of an inbox of one org, with the name and the archive flag of its agent.
 const INBOX_FACTS_SQL: &str = "SELECT i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, \
@@ -289,6 +295,187 @@ fn to_content(row: &QueryResult) -> Result<Option<EventContent>, RepositoryError
     }))
 }
 
+// ---- replay ------------------------------------------------------------------------------------
+//
+// Lock order of the paths that lock thread rows (each path takes its locks in this order):
+//
+// | path    | order                                                                         |
+// |---------|-------------------------------------------------------------------------------|
+// | claim   | lease, deferred threads of dead events, the events it moves, pending call rows |
+// | commit  | lease, agent `FOR SHARE`, run, thread, pending call rows, timers, events       |
+// | approve | one pending call row, then an event insert (`FOR KEY SHARE` on the thread)    |
+// | archive | agent `UPDATE`, deferred threads, pending call rows, timers, parked events    |
+// | replay  | agent `FOR SHARE`, thread `FOR NO KEY UPDATE`, event `FOR UPDATE`              |
+//
+// The replay takes the agent before the thread, as the commit and the archive do. The thread
+// comes before the event, as in the claim. The replay locks no lease and no pending call row.
+
+/// How often one replay starts again after the end of the thread chain moved.
+pub const REPLAY_ATTEMPTS: usize = 3;
+
+/// `$1` = event, `$2` = inbox, `$3` = `TIMER_SOURCE_SYSTEM`, `$4` = org. The event with no lock.
+const REPLAY_READ_SQL: &str = "SELECT e.thread_id, e.source, e.envelope ->> 'threadid' AS envelope_thread, \
+       CASE WHEN e.source = $3 THEN e.envelope -> 'data' ->> 'deferralId' END AS timer_deferral, i.agent_id \
+     FROM inbox_event e JOIN inbox i ON i.id = e.inbox_id WHERE e.id = $1 AND e.inbox_id = $2 AND i.org_id = $4";
+
+/// `$1` = org, `$2` = agent. `FOR SHARE`, not `FOR KEY SHARE`: the archive changes `archived_at`,
+/// which is no key column, and only `FOR SHARE` waits for that update.
+const REPLAY_LOCK_AGENT_SQL: &str = "SELECT archived_at IS NOT NULL AS archived FROM agent WHERE org_id = $1 AND id = $2 FOR SHARE";
+
+/// `$1` = thread, `$2` = inbox. The thread is locked also when it is not deferred.
+const REPLAY_LOCK_THREAD_SQL: &str = "SELECT id FROM thread WHERE id = $1 AND inbox_id = $2 FOR NO KEY UPDATE";
+
+/// `$1` = event, `$2` = inbox. After a wait, READ COMMITTED returns the newest version of the row.
+const REPLAY_LOCK_EVENT_SQL: &str = "SELECT status, thread_id FROM inbox_event WHERE id = $1 AND inbox_id = $2 FOR UPDATE";
+
+/// `$1` = inbox, `$2` = thread. Open calls that can still get a decision.
+const REPLAY_OPEN_CALLS_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pending_tool_call WHERE inbox_id = $1 AND thread_id = $2 \
+     AND state = 'open' AND expires_at > statement_timestamp()) AS open";
+
+/// `$1` = event, `$2` = inbox, `$3` = the PRN of the caller. The event is as new, with no claim,
+/// no park, no error and no death. The attempts start at 0. `thread_id` and `received_at` stay.
+fn replay_update_sql() -> String {
+    format!(
+        "UPDATE inbox_event e SET status = 'pending', attempts = 0, not_before = now(), claimed_run_id = NULL, parked_on = NULL, \
+           last_error = NULL, dead_reason = NULL, replay_count = replay_count + 1, replayed_at = now(), replayed_by = $3 \
+         WHERE e.id = $1 AND e.inbox_id = $2 RETURNING {EVENT_COLUMNS}"
+    )
+}
+
+/// The end of one attempt.
+#[allow(clippy::large_enum_variant, reason = "one short-lived value for each replay; it is not boxed")]
+enum Replay {
+    /// Commit this result when it is `Replayed`, and roll back for any other.
+    Done(ReplayResult),
+    /// The end of the thread chain changed while the replay waited. Roll back and start again.
+    Moved,
+}
+
+async fn replay_once(db: &DatabaseConnection, cmd: &ReplayCommand) -> Result<Replay, RepositoryError> {
+    let txn = db.begin().await.map_err(store_err)?;
+    let step = replay_in(&txn, cmd).await;
+    match step {
+        Ok(Replay::Done(result @ ReplayResult::Replayed { .. })) => {
+            txn.commit().await.map_err(store_err)?;
+            Ok(Replay::Done(result))
+        }
+        other => {
+            txn.rollback().await.map_err(store_err)?;
+            other
+        }
+    }
+}
+
+async fn replay_in(txn: &DatabaseTransaction, cmd: &ReplayCommand) -> Result<Replay, RepositoryError> {
+    let (org, inbox) = (cmd.inbox.org(), cmd.inbox.uuid());
+
+    // Step 1: read the event with no lock.
+    let read = pg(REPLAY_READ_SQL, [cmd.event.into(), inbox.into(), TIMER_SOURCE_SYSTEM.into(), org.into()]);
+    let Some(row) = txn.query_one_raw(read).await.map_err(store_err)? else {
+        return Ok(Replay::Done(ReplayResult::NotFound));
+    };
+    let thread: Option<Uuid> = get(&row, "thread_id")?;
+    let source: String = get(&row, "source")?;
+    let envelope_thread: Option<String> = get(&row, "envelope_thread")?;
+    let timer_deferral: Option<String> = get(&row, "timer_deferral")?;
+    let agent: Uuid = get(&row, "agent_id")?;
+
+    // Step 2: the agent, so that an archive and a replay take the agent before the thread.
+    let locked = txn.query_one_raw(pg(REPLAY_LOCK_AGENT_SQL, [org.into(), agent.into()])).await.map_err(store_err)?;
+    if locked.map(|r| get::<bool>(&r, "archived")).transpose()?.unwrap_or(true) {
+        return Ok(Replay::Done(ReplayResult::Archived));
+    }
+
+    // Step 3: the end of the thread chain, locked also when it is not deferred. A second look
+    // after the lock tells if the chain moved while the lock waited.
+    let starts = [(cmd.event, thread)];
+    let end = thread_facts::resolve(txn, &cmd.inbox, &starts)
+        .await
+        .map_err(store_err)?
+        .get(&thread.unwrap_or_default())
+        .copied()
+        .flatten();
+    if let Some(end) = end {
+        txn.execute_raw(pg(REPLAY_LOCK_THREAD_SQL, [end.into(), inbox.into()])).await.map_err(store_err)?;
+        let again = thread_facts::resolve(txn, &cmd.inbox, &starts)
+            .await
+            .map_err(store_err)?
+            .get(&thread.unwrap_or_default())
+            .copied()
+            .flatten();
+        if again != Some(end) {
+            return Ok(Replay::Moved);
+        }
+    }
+
+    // Step 4: lock the event. A second replay waits here, and then sees `pending`.
+    let locked = txn.query_one_raw(pg(REPLAY_LOCK_EVENT_SQL, [cmd.event.into(), inbox.into()])).await.map_err(store_err)?;
+    let Some(locked) = locked else {
+        return Ok(Replay::Done(ReplayResult::NotFound));
+    };
+    if get::<String>(&locked, "status")? != "dead" {
+        return Ok(Replay::Done(ReplayResult::NotDead));
+    }
+    if get::<Option<Uuid>>(&locked, "thread_id")? != thread {
+        return Ok(Replay::Moved);
+    }
+
+    // Step 5: the class of the event, with the facts of the claim.
+    let facts_of = match end {
+        Some(end) => thread_facts::deferred_facts(txn, inbox, vec![end]).await.map_err(store_err)?.get(&end).copied(),
+        None => None,
+    };
+    let parts = EventParts {
+        id: cmd.event,
+        source: &source,
+        envelope_thread: envelope_thread.as_deref(),
+        timer_deferral: timer_deferral.as_deref(),
+    };
+    let facts = thread_facts::event_facts(&parts, end, facts_of);
+    if let (EventClass::Superseding, Some(end), false) = (classify_event(&facts), end, cmd.may_end_approval) {
+        let open = txn.query_one_raw(pg(REPLAY_OPEN_CALLS_SQL, [inbox.into(), end.into()])).await.map_err(store_err)?;
+        if open.map(|r| get::<bool>(&r, "open")).transpose()?.unwrap_or(false) {
+            return Ok(Replay::Done(ReplayResult::EndsApproval));
+        }
+    }
+
+    // Step 6: the update. Step 7: the claim does the parking, and the flag only tells it.
+    let updated = txn
+        .query_one_raw(pg(&replay_update_sql(), [cmd.event.into(), inbox.into(), cmd.by.clone().into()]))
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| RepositoryError::Store("the locked event vanished during the replay".to_owned()))?;
+    Ok(Replay::Done(ReplayResult::Replayed {
+        event: EventRow {
+            summary: to_event_summary(&updated)?,
+            content: None,
+        },
+        waiting_on_approval: parks_at_claim(&facts),
+    }))
+}
+
+/// The label of the metric for an answer. Each call that reaches the store counts one result.
+fn replay_label(result: &Result<ReplayResult, RepositoryError>) -> EventReplayResult {
+    match result {
+        Ok(ReplayResult::Replayed { .. }) => EventReplayResult::Replayed,
+        Ok(ReplayResult::NotDead) => EventReplayResult::NotDead,
+        Ok(ReplayResult::Archived) => EventReplayResult::Archived,
+        Ok(ReplayResult::EndsApproval) => EventReplayResult::EndsApproval,
+        Ok(ReplayResult::NotFound) => EventReplayResult::NotFound,
+        Err(_) => EventReplayResult::Error,
+    }
+}
+
+async fn replay_with_retry(db: &DatabaseConnection, cmd: &ReplayCommand) -> Result<ReplayResult, RepositoryError> {
+    for _ in 0..REPLAY_ATTEMPTS {
+        match replay_once(db, cmd).await? {
+            Replay::Done(result) => return Ok(result),
+            Replay::Moved => {}
+        }
+    }
+    Err(RepositoryError::Store(format!("the thread of the event kept changing during {REPLAY_ATTEMPTS} attempts")))
+}
+
 /// The Postgres [`OperatorStore`].
 #[derive(Debug, Clone)]
 pub struct PgOperatorStore {
@@ -436,5 +623,11 @@ impl OperatorStore for PgOperatorStore {
         let stmt = pg(&runs_by_ids_sql(), [runs.into(), inboxes.into(), org.into(), private.to_vec().into()]);
         let rows = self.db.query_all_raw(stmt).await.map_err(store_err)?;
         rows.iter().map(to_run_row).collect()
+    }
+
+    async fn replay(&self, cmd: &ReplayCommand) -> Result<ReplayResult, RepositoryError> {
+        let result = replay_with_retry(&self.db, cmd).await;
+        replay_label(&result).count();
+        result
     }
 }

@@ -6,6 +6,7 @@
 pub mod access;
 pub mod cursor;
 pub mod lists;
+pub mod replay;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
@@ -18,8 +19,9 @@ pub use lists::{
     EventContent, EventDeadReason, EventDetail, EventPage, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxQuery, InboxRow, OperatedInboxView, OperatorAdmin, RunRef, RunRow, RunScope,
     RunView,
 };
+pub use replay::{ReplayCommand, ReplayResult, ReplayedView};
 
-/// The reads of the operator API. Later tasks add the list and replay methods.
+/// The reads and the replay of the operator API.
 #[async_trait]
 pub trait OperatorStore: Send + Sync {
     /// The facts of one inbox. The query binds the org of `inbox` too, so a row of another org
@@ -64,4 +66,8 @@ pub trait OperatorStore: Send + Sync {
     /// selected in SQL for the rows of an inbox that is in `private`. The order of the answer is
     /// not defined.
     async fn runs_by_ids(&self, org: Uuid, refs: &[RunRef], private: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError>;
+
+    /// Replay one dead event: the event goes back to `pending` (see [`ReplayCommand`]). The query
+    /// binds the inbox. The method locks the agent, the thread and the event, in this order.
+    async fn replay(&self, cmd: &ReplayCommand) -> Result<ReplayResult, RepositoryError>;
 }

@@ -223,8 +223,8 @@ pub struct RunRef {
 
 /// The operator lists. One value serves all callers.
 pub struct OperatorAdmin {
-    store: Arc<dyn OperatorStore>,
-    rule: AccessRule,
+    pub(super) store: Arc<dyn OperatorStore>,
+    pub(super) rule: AccessRule,
 }
 
 impl OperatorAdmin {

@@ -74,6 +74,11 @@ pub enum AdminError {
     VaultUnavailable,
     /// The agent lists `Bash`, and the host has no `[sandbox]` section.
     SandboxNotConfigured,
+    /// The event is not `dead`, so it cannot be replayed (SMA-799).
+    EventNotDead,
+    /// The replay would end an approval that waits in the thread, and the caller did not confirm
+    /// it (SMA-799).
+    ReplayEndsApproval,
 }
 
 impl From<AuthError> for AdminError {

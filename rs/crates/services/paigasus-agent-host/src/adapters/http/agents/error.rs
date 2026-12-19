@@ -93,6 +93,14 @@ impl AgentApiError {
             AdminError::CredentialChanged => (StatusCode::CONFLICT, "credential-changed", "the credential changed during the call", Vec::new()),
             AdminError::VaultUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "vault-unavailable", "the credential vault is not available", Vec::new()),
             AdminError::SandboxNotConfigured => (StatusCode::CONFLICT, "sandbox-not-configured", "the host has no sandbox for the Bash tool", Vec::new()),
+            // The two replay answers (SMA-799). Neither holds an event value.
+            AdminError::EventNotDead => (StatusCode::CONFLICT, "event-not-dead", "the event is not dead, so it cannot be replayed", Vec::new()),
+            AdminError::ReplayEndsApproval => (
+                StatusCode::CONFLICT,
+                "replay-ends-approval",
+                "the replay ends an approval that waits in the thread, and the caller did not confirm it",
+                Vec::new(),
+            ),
         }
     }
 }
@@ -154,6 +162,8 @@ mod tests {
             (AdminError::CredentialChanged, ErrorReason::CredentialChanged),
             (AdminError::VaultUnavailable, ErrorReason::VaultUnavailable),
             (AdminError::SandboxNotConfigured, ErrorReason::SandboxNotConfigured),
+            (AdminError::EventNotDead, ErrorReason::EventNotDead),
+            (AdminError::ReplayEndsApproval, ErrorReason::ReplayEndsApproval),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");

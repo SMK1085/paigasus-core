@@ -566,6 +566,9 @@ impl OperatorStore for NoRead {
     async fn runs_by_ids(&self, _: Uuid, _: &[RunRef], _: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError> {
         panic!("a store read");
     }
+    async fn replay(&self, _: &paigasus_agent_host::application::operator::ReplayCommand) -> Result<paigasus_agent_host::application::operator::ReplayResult, RepositoryError> {
+        panic!("a store read");
+    }
 }
 
 #[tokio::test]
