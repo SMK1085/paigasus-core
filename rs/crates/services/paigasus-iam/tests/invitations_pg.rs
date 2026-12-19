@@ -263,6 +263,32 @@ async fn list_reports_user_exists_for_a_different_letter_case() {
     assert!(!flag("bob@x.io"));
 }
 
+/// Two users whose emails differ only in letter case both match the key of one invite. The list
+/// must return that invite one time, with and without paging (the LATERAL join has `LIMIT 1`).
+#[tokio::test]
+async fn list_returns_an_invite_one_time_when_two_users_match_its_key() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    seed_user(&db, "Anna@x.io").await;
+    seed_user(&db, "ANNA@x.io").await;
+    let first = Utc::now() - TimeDelta::seconds(10);
+    put(
+        &db,
+        &store,
+        &[
+            invitation("anna@x.io", &tree.org, "org_member", first),
+            invitation("bob@x.io", &tree.org, "org_member", first + TimeDelta::seconds(1)),
+        ],
+    )
+    .await;
+    let emails = |views: &[paigasus_iam_core::InvitationView]| views.iter().map(|v| v.invitation.email.as_str().to_string()).collect::<Vec<_>>();
+    let all = store.list(&tree.org, Utc::now(), 10, 0).await.unwrap();
+    assert_eq!(emails(&all), ["anna@x.io", "bob@x.io"]);
+    assert!(all[0].user_exists);
+    assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 0).await.unwrap()), ["anna@x.io"]);
+    assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 1).await.unwrap()), ["bob@x.io"]);
+    assert!(store.list(&tree.org, Utc::now(), 10, 2).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn list_and_purge_drop_rows_past_the_retention() {
     let Some((_node, db, store, tree)) = setup().await else { return };
@@ -664,4 +690,34 @@ async fn delete_dead_then_purge_lets_two_creates_commit() {
 async fn purge_then_delete_dead_deadlocks_two_creates() {
     let Some((r1, r2)) = two_creates(false).await else { return };
     assert!(r1.is_err() || r2.is_err(), "the reversed order must make Postgres abort one create");
+}
+
+/// Two `CreateInvitation` calls for one email and node at once: the email lock and the unique index
+/// give one invite. The loser gets `invitation-already-exists`, never a backend error.
+#[tokio::test]
+async fn two_creates_at_once_give_one_invite() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::error::TenancyError;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else { return };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("race-admin", Some("race-admin@example.com"), "paigasus", 3600);
+    let admin = support::provision_platform_admin(&state, &token).await;
+    let admin = Prn::parse(&admin).unwrap();
+    let org = support::seed_org_ref(&db).await;
+    let store = PgInvitationStore::new(db.clone());
+    for round in 0..5 {
+        let email = format!("race{round}@x.io");
+        let (node, upper) = (org.canonical(), email.to_uppercase());
+        let (a, b) = tokio::join!(
+            state.invitations.create(&admin, &node, &email, "org_member"),
+            state.invitations.create(&admin, &node, &upper, "org_member"),
+        );
+        let results = [a, b];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
+        let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+        assert_eq!(*loser, TenancyError::InvitationAlreadyExists, "round {round}");
+        assert_eq!(store.live(&email, Utc::now()).await.unwrap().len(), 1, "round {round}");
+    }
 }

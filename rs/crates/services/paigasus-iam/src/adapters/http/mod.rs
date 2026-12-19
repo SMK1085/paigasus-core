@@ -27,6 +27,7 @@ pub mod authz_middleware;
 pub(crate) mod dead_letters;
 pub mod dto;
 pub mod error;
+mod invitations;
 /// `pub(crate)` for the same reason `path` is: the extractor is used by handler modules across
 /// this adapter, and `grpc::convert`'s transport parity guard drives it directly (SMA-587 D6).
 pub(crate) mod json;
@@ -67,9 +68,9 @@ use crate::adapters::oidc::jwks::{HttpJwksFetcher, IdpTls, InMemoryJwksCache, Jw
 use crate::adapters::oidc::redis_cache::RedisJwksCache;
 use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::{
-    PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgMcpServerRepository, PgMembershipRepository,
-    PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository, PgSystemRoleReconciler,
-    PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
+    PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgInvitationStore, PgMcpServerRepository,
+    PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository,
+    PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -83,6 +84,7 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
+use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
 use crate::application::organizations::{OrganizationService, OrganizationServiceDeps};
 use crate::application::policies::{PolicyService, PolicyServiceDeps};
@@ -284,6 +286,10 @@ pub struct AppState {
     /// `POST /v1/users/search`, `POST /v1/users/lookup-for-membership`, `POST /v1/users/batch-get`
     /// (three routes) and the three matching `UserService` RPCs call through this. It authorizes each call itself, with no `enforce_tenancy` gate.
     pub user_directory: UserDirectoryService,
+    /// The invite of a person by email before the first login (SMA-930) — `POST/GET /v1/invitations`,
+    /// `DELETE /v1/invitations/{id}` and the three `InvitationService` RPCs call through this. It
+    /// authorizes each call itself, with no `enforce_tenancy` gate.
+    pub invitations: InvitationService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a
     /// `PolicySvc` method: it drives the privileged `SystemRowRetirer` port, which bypasses
@@ -959,7 +965,7 @@ impl AppState {
         // writes the lookup audit record on the shared `audit_log` handle.
         let user_directory = UserDirectoryService::new(UserDirectoryDeps {
             authorize: authorize.clone(),
-            nodes: tenancy_nodes,
+            nodes: tenancy_nodes.clone(),
             directory: Arc::new(PgUserDirectory::new(db.clone())),
             links: Arc::new(PgIdentityLinkStore::new(db.clone())),
             uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
@@ -968,9 +974,23 @@ impl AppState {
             clock: Arc::new(SystemClock),
         });
 
+        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create and the cancel
+        // with their audit record on the shared `audit_log` handle. `available` is true when at
+        // least one issuer can accept invites (spec 8.1).
+        let invitations = InvitationService::new(InvitationDeps {
+            authorize: authorize.clone(),
+            nodes: tenancy_nodes,
+            invitations: Arc::new(PgInvitationStore::new(db.clone())),
+            uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            audit: audit_log.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+            available: !cfg.authn.invitation_issuers().is_empty(),
+        });
+
         if !authz_cfg.enforce_tenancy {
             tracing::warn!(
-                "enforce_tenancy is disabled: the tenancy-adapter authorization guards are bypassed — org/team/project/membership CRUD, and Action::CreateUser on POST /v1/users and UserService.CreateUser. Application-layer authorization (policies, role grants, service accounts, API keys, audit, outbox dead letters, system retirement, user identity links) still applies. Test-only configuration, never use in production"
+                "enforce_tenancy is disabled: the tenancy-adapter authorization guards are bypassed — org/team/project/membership CRUD, and Action::CreateUser on POST /v1/users and UserService.CreateUser. Application-layer authorization (policies, role grants, service accounts, API keys, audit, outbox dead letters, system retirement, user identity links, invitations) still applies. Test-only configuration, never use in production"
             );
         }
 
@@ -1002,6 +1022,7 @@ impl AppState {
             dead_letters,
             user_identities,
             user_directory,
+            invitations,
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,
@@ -1113,6 +1134,7 @@ fn app_routes(state: AppState) -> Router {
         .merge(teams::router())
         .merge(projects::router())
         .merge(memberships::router())
+        .merge(invitations::router())
         .merge(users::router())
         .merge(service_accounts::router())
         .merge(dead_letters::router())
@@ -1242,6 +1264,7 @@ mod tests {
                         .merge(teams::router())
                         .merge(projects::router())
                         .merge(memberships::router())
+                        .merge(invitations::router())
                         .merge(users::router())
                         .merge(service_accounts::router())
                         .merge(dead_letters::router())

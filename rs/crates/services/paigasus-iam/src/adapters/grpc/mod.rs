@@ -16,6 +16,7 @@ pub mod authn;
 pub mod authz;
 pub mod convert;
 pub mod dead_letters;
+pub mod invitations;
 pub mod service_accounts;
 pub mod service_info;
 pub mod tenancy;
@@ -32,11 +33,13 @@ use audit::AuditGrpc;
 use authn::{AuthLayer, AuthnGrpc};
 use authz::AuthzGrpc;
 use dead_letters::OutboxGrpc;
+use invitations::InvitationGrpc;
 use paigasus_observability::CorrelationLayer;
 use paigasus_proto::paigasus::common::v1::service_info_service_server::ServiceInfoServiceServer;
 use paigasus_proto::paigasus::iam::v1::audit_service_server::AuditServiceServer;
 use paigasus_proto::paigasus::iam::v1::authn_service_server::AuthnServiceServer;
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::AuthorizationServiceServer;
+use paigasus_proto::paigasus::iam::v1::invitation_service_server::InvitationServiceServer;
 use paigasus_proto::paigasus::iam::v1::outbox_service_server::OutboxServiceServer;
 use paigasus_proto::paigasus::iam::v1::service_account_service_server::ServiceAccountServiceServer;
 use paigasus_proto::paigasus::iam::v1::tenancy_service_server::TenancyServiceServer;
@@ -95,6 +98,9 @@ pub async fn routes(state: AppState) -> tonic::service::Routes {
         // SMA-501: always served, mirroring HTTP's unconditional `/v1/users` mount — every RPC
         // authorizes at `Root` (SMA-584, SMA-712, see `users` module doc).
         .add_service(UserServiceServer::new(UserGrpc::new(state.clone())))
+        // SMA-930: always served. The service authorizes each call itself, and answers
+        // `invitations-unavailable` when no issuer can accept invites (spec 7.1, 8.1).
+        .add_service(InvitationServiceServer::new(InvitationGrpc::new(state.clone())))
         // SMA-501: always served, UNCONDITIONALLY — deliberately unlike `AuditService` below,
         // which is dropped entirely when `iam.audit` is off. `iam.audit` gates a READ-ONLY
         // surface; `OutboxService` permanently discards events and bulk-replays up to 10 000

@@ -33,6 +33,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, Mutated, PrincipalId, PrincipalStatus, RepositoryError, Transaction, User, UserWithIdentities};
 use paigasus_kernel::Prn;
+use sea_orm::sea_query::Expr;
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set};
 use uuid::Uuid;
 
@@ -127,6 +128,22 @@ impl IdentityLinkStore for PgIdentityLinkStore {
             return Ok(None);
         };
         load_view(&self.db, um).await.map(Some)
+    }
+
+    async fn find_users_by_email_key(&self, email_key: &str, limit: u64) -> Result<Vec<UserWithIdentities>, RepositoryError> {
+        // The expression is the one of `ix_user_email_lower` (m0022). Another form does not use the index.
+        let rows = user::Entity::find()
+            .filter(Expr::cust_with_values(r#"lower("user"."email" COLLATE "C") = $1"#, [email_key.to_string()]))
+            .order_by_asc(user::Column::PrincipalId)
+            .limit(limit)
+            .all(&self.db)
+            .await
+            .map_err(map_err)?;
+        let mut views = Vec::with_capacity(rows.len());
+        for um in rows {
+            views.push(load_view(&self.db, um).await?);
+        }
+        Ok(views)
     }
 
     async fn lock_user_in(&self, tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<PrincipalId>, RepositoryError> {

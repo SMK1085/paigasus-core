@@ -157,6 +157,10 @@ pub struct EmailChange {
 pub trait IdentityLinkStore: Send + Sync {
     /// The user with this exact email, or `None` when no USER has it.
     async fn find_user_by_email(&self, email: &Email) -> Result<Option<UserWithIdentities>, RepositoryError>;
+    /// The users whose match key (`lower(email COLLATE "C")`, see `Email::match_key`) is `email_key`,
+    /// at most `limit`, in principal id order. SMA-930: a lookup that finds no exact match reads
+    /// two rows to tell one match from several.
+    async fn find_users_by_email_key(&self, email_key: &str, limit: u64) -> Result<Vec<UserWithIdentities>, RepositoryError>;
     /// Applies the stored-PRN rule, then locks the `"user"` row FOR SHARE, and returns the stored
     /// `PrincipalId`. `None` when the principal is not a user (unknown id, or a service account).
     /// It does not read the email, so a stored email that does not parse does not block it.

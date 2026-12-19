@@ -38,7 +38,8 @@
 //! list. The result holds only users in scope. A caller
 //! cannot tell "not a user" from "not in your scope": both are left out.
 //!
-//! `lookup_for_membership` finds one user by exact email for a member picker (spec 5.3). Its order:
+//! `lookup_for_membership` finds one user by email for a member picker (spec 5.3, 6). An exact match
+//! wins. Else one match in other ASCII letter case is returned, and two or more are `NotFound`. Its order:
 //! parse the node PRN (syntax only), load the node and check `AttachMembership` on the STORED PRN,
 //! parse the email, read the user, write one audit record in its own unit of work, return. A hit
 //! and a miss both write one record. A call that stops before the user read writes none. If the
@@ -236,7 +237,7 @@ impl UserDirectoryService {
             .resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, &claimed, LOOKUP_AUDIT_ACTION)
             .await?;
         let email = parse_email(email)?;
-        let found = self.links.find_user_by_email(&email).await?;
+        let found = self.find_by_exact_or_key(&email).await?;
         let mut detail = serde_json::json!({ "email": email.as_str(), "found": found.is_some() });
         if let Some(view) = &found {
             detail["user_prn"] = serde_json::Value::String(view.user.principal_id.canonical());
@@ -265,6 +266,17 @@ impl UserDirectoryService {
             display_name: view.user.display_name,
             status: view.status,
         })
+    }
+
+    /// The user with exactly this email. Without one, the user whose lower-case key matches, when
+    /// exactly one does (SMA-930). Two or more matches in other letter case give `None`, so the
+    /// lookup never picks one of them.
+    async fn find_by_exact_or_key(&self, email: &paigasus_iam_core::Email) -> Result<Option<paigasus_iam_core::UserWithIdentities>, RepositoryError> {
+        if let Some(exact) = self.links.find_user_by_email(email).await? {
+            return Ok(Some(exact));
+        }
+        let mut matches = self.links.find_users_by_email_key(&email.match_key(), 2).await?;
+        Ok(if matches.len() == 1 { matches.pop() } else { None })
     }
 
     /// Writes one audit entry in its own unit of work.
@@ -781,6 +793,38 @@ mod tests {
         assert!(e.determining_policies.is_empty());
         assert_eq!(e.detail, serde_json::json!({"email": "anna@x.io", "found": true, "user_prn": pid(10).canonical()}));
         assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_exact_match_wins_over_a_match_in_other_letter_case() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        lookup_user(&f, 11, "Anna@x.io");
+        let got = f.svc.lookup_for_membership(&actor(), &o1(&f), "Anna@x.io").await.unwrap();
+        assert_eq!(got.principal_id, pid(11));
+    }
+
+    #[tokio::test]
+    async fn one_match_in_other_letter_case_is_returned() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        let got = f.svc.lookup_for_membership(&actor(), &o1(&f), "ANNA@x.io").await.unwrap();
+        assert_eq!(got.principal_id, pid(10));
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries[0].detail["found"], true);
+    }
+
+    #[tokio::test]
+    async fn two_matches_in_other_letter_case_are_not_found() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        lookup_user(&f, 11, "Anna@x.io");
+        let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "ANNA@x.io").await.unwrap_err();
+        assert_eq!(err, TenancyError::NotFound);
+        assert_eq!(f.audit.0.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
