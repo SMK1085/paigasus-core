@@ -66,4 +66,13 @@ export const SERVICE_STATES = ['absent', 'available', 'degraded'] as const;
  * cannot see through a re-export.
  */
 export type CapabilityKey =
-  'iam.authz.cedar' | 'iam.apikeys' | 'iam.audit' | 'gateway.chat.stream' | 'iam.deadletters' | 'iam.authn.grants' | 'iam.tool.policies' | 'gateway.decision.trace' | 'agents.registry' | 'iam.invitations';
+  | 'iam.authz.cedar'
+  | 'iam.apikeys'
+  | 'iam.audit'
+  | 'gateway.chat.stream'
+  | 'iam.deadletters'
+  | 'iam.authn.grants'
+  | 'iam.tool.policies'
+  | 'gateway.decision.trace'
+  | 'agents.registry'
+  | 'iam.invitations';
