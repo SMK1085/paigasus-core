@@ -75,4 +75,20 @@ describe('the error copy', () => {
     expect(DEAD_LETTER_GONE).toBe('This entry is no longer in the dead-letter queue. It was already replayed or discarded, maybe by an earlier attempt of this request.');
     expect(FORM_REASON_COPY[ErrorReason.NOT_FOUND]).toBe('The item was not found. It may have been removed.');
   });
+
+  // SMA-917: a page refresh follows each tool grant answer, so the sentence says the page is current.
+  it('tells the user to make the change again after a tool policy version conflict', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.TOOL_POLICY_VERSION_CONFLICT))).toBe(
+      'Someone changed these tools after you opened the page. The page now shows the current tools. Make your change again.',
+    );
+    for (const reason of [
+      ErrorReason.TOOL_GRANT_EXCEEDS_PARENT,
+      ErrorReason.TOOL_GRANT_UNKNOWN_TOOL,
+      ErrorReason.TOOL_GRANT_SUBJECT_INVALID,
+      ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED,
+      ErrorReason.TOOL_GRANT_SET_TOO_LARGE,
+    ]) {
+      expect(FORM_REASON_COPY[reason]).toBeDefined();
+    }
+  });
 });
