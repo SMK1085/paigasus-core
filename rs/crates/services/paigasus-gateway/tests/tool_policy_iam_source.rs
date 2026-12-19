@@ -96,6 +96,17 @@ fn unimplemented<T>() -> Result<Response<T>, Status> {
 
 #[tonic::async_trait]
 impl ToolPolicyService for Fake {
+    // SMA-917 stub: a later task of the plan serves the tool grant rpcs.
+    async fn get_tool_grant(&self, _request: Request<pb::GetToolGrantRequest>) -> Result<Response<pb::GetToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+    async fn put_tool_grant(&self, _request: Request<pb::PutToolGrantRequest>) -> Result<Response<pb::PutToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+    async fn delete_tool_grant(&self, _request: Request<pb::DeleteToolGrantRequest>) -> Result<Response<pb::DeleteToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
     // SMA-793 stub: a later task of the plan serves these rpcs.
     async fn put_agent_policy_set(&self, _request: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
         Err(Status::unimplemented("not part of this test"))
@@ -465,6 +476,104 @@ async fn a_mode_change_alone_at_iam_applies_on_the_next_load() {
         .expect("apply");
     assert_eq!(second.snapshot.mode, TenantMode::Enforce, "the new mode applies on the next load");
     assert_eq!(names(&second.body), ["y"], "enforce removes x");
+}
+
+const PERMIT_ALL: &str = r#"@id("all") permit(principal, action, resource);"#;
+
+fn grant_forbid(allowed: &str) -> String {
+    format!("{PERMIT_ALL}\n@id(\"grant/keys/0000000000000000\") forbid (principal, action, resource) unless {{ action in [{allowed}] }};")
+}
+
+/// The served version is `(tenant << 32) | grants`. Only the grants part changes here, with the
+/// same tenant part. The cache must compile the set again.
+#[tokio::test]
+async fn a_grants_part_change_alone_recompiles_the_set() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_response((3 << 32) | 1, pb::ToolPolicyMode::Enforce, PERMIT_ALL)));
+    let (_dir, path) = credential("K");
+    let cfg = settings();
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
+    let policy = RequestToolPolicy::new(Arc::clone(&cache), cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
+    let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"x","parameters":{}}},{"type":"function","function":{"name":"y","parameters":{}}}]}"#);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+    let names = |out: &[u8]| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_slice(out).expect("json");
+        v["tools"].as_array().expect("tools").iter().map(|t| t["function"]["name"].as_str().expect("name").to_owned()).collect()
+    };
+
+    let first = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert_eq!(names(&first.body), ["x", "y"], "no grant rule yet");
+
+    s.script_tenant(Ok(tenant_response((3 << 32) | 2, pb::ToolPolicyMode::Enforce, &grant_forbid(r#"Pgs::Gateway::Action::"y""#))));
+    cache.invalidate_all();
+    let second = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert_eq!(names(&second.body), ["y"], "the grants part alone recompiles the set");
+}
+
+/// Control: the served version does not change, so the cache keeps the stored set although the
+/// text differs. The version, not the text, drives the recompile.
+#[tokio::test]
+async fn the_same_served_version_keeps_the_stored_set() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    s.script_tenant(Ok(tenant_response((3 << 32) | 1, pb::ToolPolicyMode::Enforce, PERMIT_ALL)));
+    let (_dir, path) = credential("K");
+    let cfg = settings();
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
+    let policy = RequestToolPolicy::new(Arc::clone(&cache), cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
+    let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"x","parameters":{}}},{"type":"function","function":{"name":"y","parameters":{}}}]}"#);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+    let names = |out: &[u8]| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_slice(out).expect("json");
+        v["tools"].as_array().expect("tools").iter().map(|t| t["function"]["name"].as_str().expect("name").to_owned()).collect()
+    };
+
+    let first = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert_eq!(names(&first.body), ["x", "y"]);
+
+    s.script_tenant(Ok(tenant_response((3 << 32) | 1, pb::ToolPolicyMode::Enforce, &grant_forbid(r#"Pgs::Gateway::Action::"y""#))));
+    cache.invalidate_all();
+    let second = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    assert_eq!(names(&second.body), ["x", "y"], "the same version keeps the stored set");
+}
+
+/// Tear case: the tenant text and the catalog are old (`a` only), and the grant rule names `z`,
+/// which only the new catalog has. The kernel compile does no schema validation and the action
+/// UID is not checked against the catalog, so the set compiles and the rule applies.
+#[tokio::test]
+async fn a_grant_rule_naming_an_unknown_tool_still_compiles_and_applies() {
+    let s = start().await;
+    s.script_floor(Ok(floor_response(1, FLOOR_RM)));
+    let rule = grant_forbid(r#"Pgs::Gateway::Action::"a", Pgs::Gateway::Action::"z""#);
+    let mut resp = tenant_response((3 << 32) | 2, pb::ToolPolicyMode::Enforce, &rule);
+    resp.set.as_mut().expect("set").catalog_names = vec!["a".to_owned()];
+    s.script_tenant(Ok(resp));
+    let (_dir, path) = credential("K");
+    let cfg = settings();
+    let cache = PolicyCache::new(Arc::new(s.source(&path)), CacheSettings::from_settings(&cfg), Arc::new(HmacHistoryDigester::keyless()));
+    let policy = RequestToolPolicy::new(cache, cfg, Arc::new(paigasus_gateway::application::decision_log::DecisionRecorder::tracing()));
+    let body = Bytes::from_static(br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"a","parameters":{}}},{"type":"function","function":{"name":"z","parameters":{}}},{"type":"function","function":{"name":"y","parameters":{}}}]}"#);
+    let ctx = DecisionContext::new(PRINCIPAL, ORG_PRN, Some("req-1".into()));
+    let out = policy
+        .apply(&ctx, "m", Format::OpenAiChat, &parse_request(Format::OpenAiChat, &body), body.clone())
+        .await
+        .expect("apply");
+    let v: serde_json::Value = serde_json::from_slice(&out.body).expect("json");
+    let names: Vec<&str> = v["tools"].as_array().expect("tools").iter().map(|t| t["function"]["name"].as_str().expect("name")).collect();
+    assert_eq!(names, ["a", "z"], "the set compiled: y is forbidden, a and z pass");
 }
 
 // `figment::Jail::expect_with` fixes its closure's `Err` type to `figment::Error`.

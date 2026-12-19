@@ -125,6 +125,12 @@ pub enum Action {
     /// List and read the metadata of credentials in the credential vault, SMA-794. A read. It
     /// never returns a secret. Held by the `agent_admin` and `org_admin` roles.
     ReadCredentials,
+    /// Write the tool grants of a team, project or key, SMA-917. A write. Checked at the parent of
+    /// the subject. Held by the `org_admin`, `team_admin` and `project_admin` roles.
+    ManageToolGrants,
+    /// Read the tool grants of a team, project or key, SMA-917. A read. Checked at the subject's
+    /// own PRN. Held by the `org_admin`, `team_admin` and `project_admin` roles.
+    ReadToolGrants,
 }
 
 impl Action {
@@ -196,6 +202,8 @@ impl Action {
         Action::CheckAgentPrincipals,
         Action::ManageCredentials,
         Action::ReadCredentials,
+        Action::ManageToolGrants,
+        Action::ReadToolGrants,
     ];
 
     /// The actions that a request through the agent egress sidecar must not perform (SMA-954
@@ -215,6 +223,7 @@ impl Action {
         Action::ManageCredentials,
         Action::ManageToolCatalog,
         Action::ManageMcpServers,
+        Action::ManageToolGrants,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -288,6 +297,8 @@ impl Action {
             Action::CheckAgentPrincipals => "CheckAgentPrincipals",
             Action::ManageCredentials => "ManageCredentials",
             Action::ReadCredentials => "ReadCredentials",
+            Action::ManageToolGrants => "ManageToolGrants",
+            Action::ReadToolGrants => "ReadToolGrants",
         }
     }
 
@@ -341,7 +352,8 @@ impl Action {
             | Action::ExportToolDecisions
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals
-            | Action::ReadCredentials => false,
+            | Action::ReadCredentials
+            | Action::ReadToolGrants => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -381,7 +393,8 @@ impl Action {
             | Action::ManageToolPolicyFloor
             | Action::ManageToolPolicySettings
             | Action::ManageToolPolicyRecompile
-            | Action::ManageCredentials => true,
+            | Action::ManageCredentials
+            | Action::ManageToolGrants => true,
         }
     }
 
@@ -397,7 +410,8 @@ impl Action {
             | Action::ManageToolPolicySettings
             | Action::ManageToolCatalog
             | Action::ManageCredentials
-            | Action::ManageMcpServers => true,
+            | Action::ManageMcpServers
+            | Action::ManageToolGrants => true,
             Action::GetOrganization
             | Action::ListOrganizations
             | Action::GetTeam
@@ -454,7 +468,8 @@ impl Action {
             | Action::ExportToolDecisions
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals
-            | Action::ReadCredentials => false,
+            | Action::ReadCredentials
+            | Action::ReadToolGrants => false,
         }
     }
 
@@ -499,6 +514,7 @@ mod tests {
                 Action::ManageCredentials,
                 Action::ManageToolCatalog,
                 Action::ManageMcpServers,
+                Action::ManageToolGrants,
             ]
         );
         for a in Action::ALL {
@@ -591,7 +607,9 @@ mod tests {
                 | Action::ScreenToolCalls
                 | Action::CheckAgentPrincipals
                 | Action::ManageCredentials
-                | Action::ReadCredentials => {}
+                | Action::ReadCredentials
+                | Action::ManageToolGrants
+                | Action::ReadToolGrants => {}
             }
         }
         for a in Action::ALL {
@@ -599,8 +617,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            66,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers"
+            68,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -727,6 +745,18 @@ mod tests {
         assert_eq!(a.as_wire(), "ManageToolPolicyRecompile");
         assert_eq!(Action::parse(a.as_wire()), Some(a));
         assert!(Action::ALL.contains(&a));
+    }
+    /// SMA-917: the grant write is a non-restore write, the grant read is a read, and both round-trip.
+    #[test]
+    fn the_tool_grant_actions_are_classified_and_round_trip() {
+        assert!(Action::ManageToolGrants.is_write());
+        assert!(!Action::ManageToolGrants.is_restore());
+        assert!(!Action::ReadToolGrants.is_write());
+        for a in [Action::ManageToolGrants, Action::ReadToolGrants] {
+            assert_eq!(Action::parse(a.as_wire()), Some(a), "{} must round-trip", a.as_wire());
+        }
+        assert_eq!(Action::ManageToolGrants.as_wire(), "ManageToolGrants");
+        assert_eq!(Action::ReadToolGrants.as_wire(), "ReadToolGrants");
     }
     /// SMA-775: the settings write is a non-restore write, the compiled read is a read, and both round-trip.
     #[test]

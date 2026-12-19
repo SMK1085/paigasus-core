@@ -35,6 +35,9 @@ use paigasus_gateway_core::decision_log::DecisionRecord;
 use paigasus_gateway_core::{
     CallScan, DecisionContext, Format, Limits as CoreLimits, OnUnavailable, PolicySet, TenantMode, ToolCall, ToolCallDecider, call_schema, decide_calls, invocation, parse_body, parse_request,
 };
+use paigasus_iam_core::tool_grant::{GrantModel, ProjectRuleInput, TeamRuleInput, generate_grant_rules};
+use paigasus_kernel::CedarUid;
+use paigasus_kernel::tool_policy::{Facts, Findings, RequestInfo, SessionInfo, ToolPolicies, ToolVerdict, decide_tool};
 use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use serde_json::{Value, json};
@@ -47,6 +50,10 @@ const DEFINITIONS: usize = 30;
 const REQUESTS: usize = 2000;
 const CONCURRENCY: usize = 8;
 const ARGUMENT_BYTES: usize = 64 * 1024;
+const CATALOG_TOOLS: usize = 500;
+const GRANT_RULES: usize = 200;
+const GRANT_NAMES: usize = 60;
+const GRANT_TEXT_BUDGET: usize = 524_288;
 
 const FLOOR: &str = "// SPDX-License-Identifier: Apache-2.0\n@id(\"floor-name-collision\") forbid(principal, action, resource) when { context.findings.contains(\"name_collision\") };\n";
 
@@ -79,6 +86,59 @@ fn write_policies(root: &std::path::Path, starter: bool) {
         text.push_str(STARTER);
     }
     std::fs::write(t.join("policies.cedar"), text).expect("tenant");
+}
+
+/// The catalog of 500 names: `read_file`, `blocked_rm`, `tool_0` to `tool_497`.
+fn grant_catalog() -> Vec<String> {
+    let mut names = vec!["read_file".to_owned(), "blocked_rm".to_owned()];
+    names.extend((0..CATALOG_TOOLS - 2).map(|i| format!("tool_{i}")));
+    names
+}
+
+/// The project PRN of project `n`, and the team PRN of team `n`.
+fn project_prn(n: usize) -> String {
+    format!("prn:pgs:iam:::project/0190a100-0000-7000-8000-{n:012}")
+}
+fn team_prn(n: usize) -> String {
+    format!("prn:pgs:iam:::team/0190a100-0000-7000-8000-{n:012}")
+}
+
+/// 100 team rules and 100 project rules of 60 names each. Team `n` has one project, `project_prn(n)`.
+fn grant_model(catalog: &[String]) -> GrantModel {
+    let names_of = |n: usize| -> std::collections::BTreeSet<String> { (0..GRANT_NAMES).map(|j| catalog[(n * 7 + j * 8) % catalog.len()].clone()).collect() };
+    GrantModel {
+        teams: (0..GRANT_RULES / 2)
+            .map(|n| TeamRuleInput {
+                team: Uuid::from_u128(0x0190_a100_0000_7000_8000_0000_0000_0000 + n as u128),
+                team_prn: team_prn(n),
+                project_prns: vec![project_prn(n)],
+                names: names_of(n),
+            })
+            .collect(),
+        projects: (0..GRANT_RULES / 2)
+            .map(|n| ProjectRuleInput {
+                project: Uuid::from_u128(0x0190_a100_0000_7000_8001_0000_0000_0000 + n as u128),
+                project_prn: project_prn(1000 + n),
+                names: names_of(n + 100),
+            })
+            .collect(),
+        keys: Vec::new(),
+    }
+}
+
+/// Write `floor.cedar`, `policies.cedar` (the 50 policies plus the generated grant rules) and
+/// `catalog.json`. Returns the generated text and the catalog.
+fn write_grant_policies(root: &std::path::Path) -> (String, GrantModel, Vec<String>) {
+    let catalog = grant_catalog();
+    let model = grant_model(&catalog);
+    let text = generate_grant_rules(&model, &catalog.iter().cloned().collect());
+    assert!(text.len() <= GRANT_TEXT_BUDGET, "the generated text is {} bytes", text.len());
+    std::fs::write(root.join("floor.cedar"), FLOOR).expect("floor");
+    let t = root.join("tenants").join(ORG_A);
+    std::fs::create_dir_all(&t).expect("tenant dir");
+    std::fs::write(t.join("policies.cedar"), format!("{}{text}", tenant_policies())).expect("tenant");
+    std::fs::write(t.join("catalog.json"), serde_json::to_string(&catalog).expect("json")).expect("catalog");
+    (text, model, catalog)
 }
 
 fn settings() -> ToolPolicySettings {
@@ -145,19 +205,30 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement in release mode"]
 async fn p99_policy_overhead_with_50_policies() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write_policies(dir.path(), false);
+    measure_p99(dir.path(), &format!("{POLICIES} policies")).await;
+}
+
+/// The same request loop and the same limit, over the floor, the 50 policies and 200 grant rules of 500 tools.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a measurement in release mode"]
+async fn p99_policy_overhead_with_500_tools_and_200_grant_rules() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (text, _model, _catalog) = write_grant_policies(dir.path());
+    println!("grant rule text = {} bytes", text.len());
+    measure_p99(dir.path(), &format!("{POLICIES} policies, 500 tools, {GRANT_RULES} grant rules")).await;
+}
+
+/// The loop of `p99_policy_overhead_with_50_policies` over the policy files in `root`.
+async fn measure_p99(root: &std::path::Path, label: &str) {
     // Global, because the requests run on other worker threads. Nextest runs each test in its own process.
     let recorder = DebuggingRecorder::new();
     let snapshotter = recorder.snapshotter();
     recorder.install().expect("the one global recorder");
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    write_policies(dir.path(), false);
     let settings = settings();
-    let cache = PolicyCache::new(
-        Arc::new(FilePolicySource::new(dir.path())),
-        CacheSettings::from_settings(&settings),
-        Arc::new(HmacHistoryDigester::keyless()),
-    );
+    let cache = PolicyCache::new(Arc::new(FilePolicySource::new(root)), CacheSettings::from_settings(&settings), Arc::new(HmacHistoryDigester::keyless()));
     let tp = Some(Arc::new(RequestToolPolicy::new(
         cache,
         settings,
@@ -206,12 +277,12 @@ async fn p99_policy_overhead_with_50_policies() {
     samples.sort_by(f64::total_cmp);
     let p99 = percentile(&samples, 0.99);
     println!(
-        "p50 = {:.3} ms, p99 = {:.3} ms, max = {:.3} ms over {} samples ({} policies, {} definitions, {:.1} s wall, {}, profile {})",
+        "p50 = {:.3} ms, p99 = {:.3} ms, max = {:.3} ms over {} samples ({}, {} definitions, {:.1} s wall, {}, profile {})",
         percentile(&samples, 0.5) * 1e3,
         p99 * 1e3,
         samples[samples.len() - 1] * 1e3,
         samples.len(),
-        POLICIES,
+        label,
         DEFINITIONS,
         wall.as_secs_f64(),
         std::env::consts::ARCH,
@@ -242,6 +313,105 @@ async fn cold_load_and_compile_of_50_policies() {
     let took = started.elapsed();
     println!("cold load and compile of the floor and {POLICIES} policies = {:.3} ms", took.as_secs_f64() * 1e3);
     assert!(took < Duration::from_millis(50), "{took:?}");
+}
+
+#[tokio::test]
+#[ignore = "a measurement in release mode"]
+async fn cold_load_and_compile_with_200_grant_rules() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (text, _model, _catalog) = write_grant_policies(dir.path());
+    let settings = settings();
+    let cache = PolicyCache::new(
+        Arc::new(FilePolicySource::new(dir.path())),
+        CacheSettings::from_settings(&settings),
+        Arc::new(HmacHistoryDigester::keyless()),
+    );
+    let org = Uuid::try_parse(ORG_A).expect("uuid");
+    let started = Instant::now();
+    let Lookup::Ready(floor) = cache.floor(OnUnavailable::Closed).await else {
+        panic!("the floor loads");
+    };
+    let Lookup::Ready(tenant) = cache.tenant(org, &floor, OnUnavailable::Closed).await else {
+        panic!("the tenant loads");
+    };
+    let took = started.elapsed();
+    // The measured compile is the shaped path: every grant rule is recognised by the kernel prefilter.
+    let counts = tenant.policies.grant_prefilter();
+    assert_eq!((counts.shaped, counts.unshaped), (GRANT_RULES, 0));
+    println!(
+        "cold load and compile of the floor, {POLICIES} policies and {GRANT_RULES} grant rules ({} text bytes) = {:.3} ms",
+        text.len(),
+        took.as_secs_f64() * 1e3
+    );
+    assert!(took < Duration::from_millis(50), "{took:?}");
+}
+
+/// The `tools/list` case: decide every name of 500 tools in a scope that one team rule matches.
+#[test]
+#[ignore = "a measurement in release mode"]
+fn tools_list_decisions_over_500_tools_with_200_grant_rules() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (text, model, catalog) = write_grant_policies(dir.path());
+    let floor = Arc::new(ToolPolicies::compile_floor(FLOOR).expect("floor"));
+    let tenant = format!("{}{text}", tenant_policies());
+    let policies = ToolPolicies::compile(Arc::clone(&floor), &tenant, &catalog).expect("the set compiles");
+    let counts = policies.grant_prefilter();
+    assert_eq!((counts.shaped, counts.unshaped), (GRANT_RULES, 0));
+
+    // Team 3 owns the project `project_prn(3)`. Its rule matches that scope.
+    let scope = model.teams[3].project_prns[0].clone();
+    let facts = Facts::new(
+        CedarUid {
+            entity_type: "Pgs::Iam::Principal".into(),
+            entity_id: "u".into(),
+        },
+        Uuid::try_parse(ORG_A).expect("uuid"),
+        RequestInfo::new(scope, "mcp", "", ""),
+        SessionInfo::new("", 0),
+    );
+    let findings = Findings::new();
+    let decide_all = |policies: &ToolPolicies| -> (Duration, Vec<ToolVerdict>) {
+        let started = Instant::now();
+        let verdicts: Vec<ToolVerdict> = catalog.iter().map(|name| decide_tool(name, &facts, &findings, policies)).collect();
+        (started.elapsed(), verdicts)
+    };
+    let (total, verdicts) = decide_all(&policies);
+    let denied = verdicts.iter().filter(|v| matches!(v, ToolVerdict::DeniedForAllInputs { .. })).count();
+    println!(
+        "tools/list decisions over {} tools with {GRANT_RULES} grant rules = {:.3} ms ({denied} denied)",
+        catalog.len(),
+        total.as_secs_f64() * 1e3
+    );
+    let granted = &model.teams[3].names;
+    let verdict_of = |name: &str| verdicts[catalog.iter().position(|n| n == name).expect("in the catalog")];
+    let in_grant = granted.iter().find(|n| n.as_str() != "blocked_rm").expect("a granted tool");
+    let outside = catalog.iter().find(|n| !granted.contains(*n) && n.as_str() != "blocked_rm").expect("an ungranted tool");
+    assert_eq!(verdict_of(in_grant), ToolVerdict::MayAllow, "{in_grant} is granted");
+    assert!(matches!(verdict_of(outside), ToolVerdict::DeniedForAllInputs { by_floor: false }), "{outside} is not granted");
+
+    // The same decisions over a set with 2 grant rules from the same model: the matching team rule
+    // and one project rule. With the kernel prefilter, 200 rules must cost about the same as 2.
+    let small_model = GrantModel {
+        teams: vec![model.teams[3].clone()],
+        projects: vec![model.projects[0].clone()],
+        keys: Vec::new(),
+    };
+    let small_text = generate_grant_rules(&small_model, &catalog.iter().cloned().collect());
+    let small_set = ToolPolicies::compile(floor, &format!("{}{small_text}", tenant_policies()), &catalog).expect("the small set compiles");
+    let small_counts = small_set.grant_prefilter();
+    assert_eq!((small_counts.shaped, small_counts.unshaped), (2, 0));
+    let (small, _) = decide_all(&small_set);
+    let ratio = total.as_secs_f64() / small.as_secs_f64();
+    println!(
+        "tools/list decisions with 2 grant rules = {:.3} ms; 200 rules = {:.3} ms; ratio = {ratio:.3}",
+        small.as_secs_f64() * 1e3,
+        total.as_secs_f64() * 1e3
+    );
+    // SMA-917 PR 1 addendum ruling: the tools/list limit is 20 ms (a new SMA-917 limit, not the
+    // SMA-752 15 ms), plus a relative bound. The bound shows that the cost no longer grows with the
+    // number of grant rules. Action-group entities (part 4) are a known further gain of about 5 ms.
+    assert!(total < Duration::from_millis(20), "{total:?}");
+    assert!(total <= small.mul_f64(1.25) + Duration::from_millis(1), "200 rules {total:?} against 2 rules {small:?}");
 }
 
 /// SMA-755 § 5.3: the cost of the HMAC-SHA256 argument digest at three sizes. The input is built outside the timed region.

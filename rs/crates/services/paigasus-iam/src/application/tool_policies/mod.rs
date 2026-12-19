@@ -31,6 +31,8 @@ pub mod agent_sets;
 pub mod catalog;
 mod events;
 mod fetch;
+mod grant_rpcs;
+pub mod grants;
 mod held;
 pub mod mcp_servers;
 mod recompile;
@@ -44,6 +46,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::AgentPolicyRepository;
 use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::tool_grant::{GrantOrigin, reserved_grant_ids};
 use paigasus_iam_core::tool_policy::{
     CatalogLimits, CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, FailMode, ImportFormat, McpServerRepository, PROTOCOL_VERSION, PolicyCompiler, RecompileLock,
     STARTER_TOOL_POLICY_SOURCE, SetKind, StoredTool, TOOL_SCHEMA_REVISION, ToolEntry, ToolKind, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState,
@@ -56,6 +59,8 @@ use uuid::Uuid;
 
 use self::catalog::{CatalogPlan, PlanStop, apply_plan, check_catalog_size, check_tool_limit, plan_delete, plan_import, plan_put, problems_to_stop, size_check_time, stored_next, stored_upserts};
 pub use self::fetch::CompiledTenant;
+pub use self::grant_rpcs::{GrantAccepted, GrantEnforcement, GrantNameState, GrantNameView, ParentNameView, ToolGrantView};
+use self::grants::{GrantRegenerator, RegenError};
 pub use self::held::HeldTarget;
 pub use self::mcp_servers::PutMcpOutcome;
 pub use self::recompile::{RECOMPILE_JOB_ACTOR, RECOMPILE_RESULT_LABELS, RecompileOutcome, RecompileRun, RecompileTasks, SetRecompile};
@@ -100,6 +105,8 @@ pub struct ToolPolicyServiceDeps<I, C> {
     pub outbox: Arc<dyn Outbox>,
     /// The lock that lets one re-compile job run at a time across replicas (SMA-781).
     pub recompile_lock: Arc<dyn RecompileLock>,
+    /// The grant rule generator (SMA-917). Writers of the tenant set and the catalog call it.
+    pub grants: Arc<GrantRegenerator<I, C>>,
     pub limits: ToolPolicyLimits,
     pub ids: I,
     pub clock: C,
@@ -144,6 +151,8 @@ pub struct ToolPolicyService<I, C> {
     audit: Arc<dyn AuditLog>,
     outbox: Arc<dyn Outbox>,
     recompile_lock: Arc<dyn RecompileLock>,
+    /// The grant rule generator. A catalog write regenerates the grants (spec section 5.7).
+    grants: Arc<GrantRegenerator<I, C>>,
     limits: ToolPolicyLimits,
     ids: Arc<I>,
     clock: Arc<C>,
@@ -169,6 +178,7 @@ impl<I, C> Clone for ToolPolicyService<I, C> {
             audit: self.audit.clone(),
             outbox: self.outbox.clone(),
             recompile_lock: self.recompile_lock.clone(),
+            grants: self.grants.clone(),
             limits: self.limits,
             ids: self.ids.clone(),
             clock: self.clock.clone(),
@@ -181,15 +191,15 @@ impl<I, C> Clone for ToolPolicyService<I, C> {
 /// Who writes (plan H15): the principal of the call, or nobody for the boot run of the
 /// re-compile job. Audit entries and events carry `actor_prn`; a new row carries `created_by`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Author {
-    actor_prn: Option<String>,
-    created_by: String,
+pub(crate) struct Author {
+    pub(crate) actor_prn: Option<String>,
+    pub(crate) created_by: String,
 }
 
 impl Author {
     /// `None` is the boot run of the re-compile job: no actor, and `created_by` is
     /// [`RECOMPILE_JOB_ACTOR`].
-    fn of(actor: Option<&Prn>) -> Self {
+    pub(crate) fn of(actor: Option<&Prn>) -> Self {
         match actor {
             Some(actor) => Self {
                 actor_prn: Some(actor.canonical()),
@@ -262,6 +272,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             audit: deps.audit,
             outbox: deps.outbox,
             recompile_lock: deps.recompile_lock,
+            grants: deps.grants,
             limits: deps.limits,
             ids: Arc::new(deps.ids),
             clock: Arc::new(deps.clock),
@@ -541,8 +552,11 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let raw = match self.compiler.compile(&request).await {
             Ok(CompileOutcome::Accepted(out)) => match check_compiled(kind, &out) {
                 Ok(()) => {
-                    let history = history_rejections(&out, self.limits.history_conditions);
-                    return Ok(if history.is_empty() { Compiled::Accepted(out) } else { Compiled::Rejected(history) });
+                    let mut found = history_rejections(&out, self.limits.history_conditions);
+                    if matches!(kind, SetKind::Tenant) {
+                        found.extend(reserved_grant_id_rejections(&out.cedar_policies));
+                    }
+                    return Ok(if found.is_empty() { Compiled::Accepted(out) } else { Compiled::Rejected(found) });
                 }
                 // IAM's own checks: their reasons are `tool-policy-invalid` and
                 // `tool-policy-floor-permit`, and they pass through unchanged.
@@ -768,6 +782,21 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             let event = events::set_published(&*self.ids, corr, &author, org_prn, org, v, now);
             self.outbox.enqueue(&*tx, &event).await?;
         }
+        // The grants (spec section 5.7). The tenant state row is locked since step 3, so the
+        // grants lock comes second. A failure rejects the cause: the transaction drops and
+        // nothing is written.
+        self.grants.lock_in(&*tx, org).await?;
+        let first_seen: Vec<String> = plan.upserts.iter().map(|u| u.name.name_key.clone()).collect();
+        self.grants.repo().record_first_seen_in(&*tx, org, &first_seen, catalog_revision).await?;
+        match self.grants.regenerate_in(&*tx, org, &next, GrantOrigin::CatalogChange, &author, corr).await {
+            Ok(_) => {}
+            Err(RegenError::TooLarge { .. }) => return Err(TenancyError::ToolGrantSetTooLarge),
+            Err(RegenError::Invalid(reason)) => {
+                tracing::error!(%org, %reason, "the tool grant rules of a catalog write are not valid");
+                return Err(TenancyError::Internal);
+            }
+            Err(RegenError::Tenancy(error)) => return Err(error),
+        }
         let entry = self.audit_entry(&author, action, org_prn, set_detail("tenant", version.as_ref(), Some(catalog_revision)), now, corr);
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;
@@ -851,8 +880,25 @@ fn set_detail(set: &str, version: Option<&ToolPolicyVersion>, catalog_revision: 
     })
 }
 
+/// One `IdInvalid` rejection per `@id` that starts with the `grant/` prefix. Those ids belong to
+/// the generated tool grant rules, so a tenant save may not use them.
+///
+/// The Dogwood compiler already refuses a `/` in an `@id` (`rs/tools/paigasus-policy-compiler/src/compile.rs:193,210`).
+/// This check is defence in depth, and the spec requires the reservation.
+fn reserved_grant_id_rejections(cedar: &str) -> Vec<ToolPolicyRejection> {
+    reserved_grant_ids(cedar)
+        .into_iter()
+        .map(|id| {
+            let mut rejection = ToolPolicyRejection::new(RejectionReason::IdInvalid, "the @id prefix \"grant/\" is reserved for generated tool grant rules");
+            rejection.policy_id = Some(id);
+            rejection
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::grants::GrantLimits;
     use super::*;
     use crate::application::fakes::{
         ConcurrentChange, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakePolicyCompiler, FakeRecompileLock, FakeUnitOfWork, FixedClock, InMemoryAgentPolicies, InMemoryMcpServers, InMemoryOrgs,
@@ -890,6 +936,7 @@ mod tests {
         pub(super) uow: FakeUnitOfWork,
         pub(super) lock: FakeRecompileLock,
         pub(super) mcp: InMemoryMcpServers,
+        pub(super) grants: crate::application::fakes::FakeToolGrants,
         pub(super) org: Uuid,
         pub(super) org_prn: Prn,
         pub(super) actor: Prn,
@@ -929,6 +976,10 @@ mod tests {
     }
 
     fn bare_harness_with(max_catalog_response_bytes: usize, history_conditions: bool) -> Harness {
+        bare_harness_full(max_catalog_response_bytes, history_conditions, 524_288)
+    }
+
+    pub(super) fn bare_harness_full(max_catalog_response_bytes: usize, history_conditions: bool, grant_bytes: usize) -> Harness {
         let orgs = InMemoryOrgs::default();
         let org_id = seed_org(&orgs.0, ORG);
         let repo = InMemoryToolPolicies::default();
@@ -941,6 +992,7 @@ mod tests {
         let lock = FakeRecompileLock::default();
         let mcp = InMemoryMcpServers::default();
         let clock = FixedClock::default();
+        let grants = crate::application::fakes::FakeToolGrants::default();
         let svc = ToolPolicyService::new(ToolPolicyServiceDeps {
             repo: Arc::new(repo.clone()),
             agent_repo: Arc::new(agent_repo.clone()),
@@ -952,6 +1004,16 @@ mod tests {
             audit: Arc::new(audit.clone()),
             outbox: Arc::new(outbox.clone()),
             recompile_lock: Arc::new(lock.clone()),
+            grants: Arc::new(GrantRegenerator::new(
+                Arc::new(grants.clone()),
+                Arc::new(outbox.clone()),
+                GrantLimits {
+                    max_grant_bytes: grant_bytes,
+                    max_names: 500,
+                },
+                SeqIds::default(),
+                clock.clone(),
+            )),
             limits: ToolPolicyLimits {
                 catalog: CatalogLimits::default(),
                 max_source_bytes: MAX_SOURCE,
@@ -974,6 +1036,7 @@ mod tests {
             uow,
             lock,
             mcp,
+            grants,
             org: org_id.uuid(),
             org_prn: org_id.prn().clone(),
             actor: principal(1),
@@ -1045,6 +1108,82 @@ mod tests {
             created_by: h.actor.canonical(),
             created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
         });
+    }
+
+    /// A team grant of `names` for a team with one project, stored on the fake grants repository.
+    async fn seed_team_grant(h: &Harness, names: &[&str]) {
+        use paigasus_iam_core::UnitOfWork;
+        use paigasus_iam_core::tool_grant::{GrantKey, GrantLevel, StoredGrant, SubjectKind, ToolGrantRepository};
+        let team = Uuid::from_u128(11);
+        h.grants.seed_team_projects(h.org, team, vec![format!("prn:paigasus:iam::project/{}", Uuid::from_u128(12))]);
+        let tx = h.uow.begin().await.unwrap();
+        h.grants
+            .put_grant_in(
+                &*tx,
+                &StoredGrant {
+                    key: GrantKey {
+                        org: h.org,
+                        kind: SubjectKind::Team,
+                        id: team,
+                    },
+                    names: names.iter().map(|n| (*n).to_owned()).collect(),
+                    revision: 1,
+                    set_by: h.actor.canonical(),
+                    set_at_level: GrantLevel::Org,
+                    catalog_revision: 1,
+                    updated_at: chrono::DateTime::UNIX_EPOCH,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn live_grants_text(h: &Harness) -> String {
+        use paigasus_iam_core::tool_grant::ToolGrantRepository;
+        h.grants.live(h.org).await.unwrap().map(|v| v.cedar).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_catalog_write_regenerates_the_grant_rules() {
+        let h = harness();
+        let a = accepted(h.svc.put_tool(&h.actor, h.org, "a", ToolKind::Custom, None, 0).await);
+        seed_team_grant(&h, &["a"]).await;
+        // A new tool `b` is not in the grant: the rule forbids it, and still lists only `a`.
+        let b = accepted(h.svc.put_tool(&h.actor, h.org, "b", ToolKind::Custom, None, a.catalog_revision).await);
+        let text = live_grants_text(&h).await;
+        assert!(text.contains("unless"), "{text}");
+        assert!(text.contains("\"a\""), "{text}");
+        assert!(!text.contains("\"b\""), "{text}");
+        // Deleting `a` leaves an empty name list: no `unless` clause.
+        accepted(h.svc.delete_tool(&h.actor, h.org, "a", b.catalog_revision).await);
+        let text = live_grants_text(&h).await;
+        assert!(!text.is_empty() && !text.contains("unless"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_catalog_write_over_the_grant_budget_fails_and_writes_nothing() {
+        let h = bare_harness_full(DEFAULT_CATALOG_CAP, false, 16);
+        h.authz.allow(Action::ManageToolCatalog, &h.org_prn);
+        seed_team_grant(&h, &["a"]).await;
+        let outbox_before = h.outbox.0.lock().unwrap().len();
+        let err = h.svc.put_tool(&h.actor, h.org, "b", ToolKind::Custom, None, 0).await.unwrap_err();
+        assert!(matches!(err, TenancyError::ToolGrantSetTooLarge), "{err:?}");
+        assert_eq!(live_grants_text(&h).await, "");
+        assert_eq!((h.outbox.0.lock().unwrap().len(), h.audit.0.lock().unwrap().len(), h.uow.commits()), (outbox_before, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_catalog_write_records_first_seen_revisions() {
+        use paigasus_iam_core::tool_grant::ToolGrantRepository;
+        let h = harness();
+        let a = accepted(h.svc.put_tool(&h.actor, h.org, "a", ToolKind::Custom, None, 0).await);
+        let b = accepted(h.svc.put_tool(&h.actor, h.org, "b", ToolKind::Custom, None, a.catalog_revision).await);
+        // A second put of `a` does not move its first-seen revision.
+        accepted(h.svc.put_tool(&h.actor, h.org, "a", ToolKind::Custom, None, b.catalog_revision).await);
+        let seen = h.grants.first_seen(h.org).await.unwrap();
+        assert_eq!(seen.get("a"), Some(&a.catalog_revision));
+        assert_eq!(seen.get("b"), Some(&b.catalog_revision));
+        assert!(h.grants.lock_calls() >= 3);
     }
 
     #[tokio::test]
@@ -1331,6 +1470,35 @@ mod tests {
         let rejections = rejected(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
         let ids: Vec<Option<&str>> = rejections.iter().map(|r| r.policy_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("a"), Some("b")]);
+    }
+
+    #[tokio::test]
+    async fn a_tenant_save_with_a_grant_id_is_rejected_and_stores_nothing() {
+        let h = harness();
+        h.compiler.push(Ok(CompileOutcome::Accepted(output_with_history(
+            "@id(\"grant/team/x\") forbid(principal, action, resource);",
+            tenant_schema_json(&[]),
+            &[],
+        ))));
+        let rejections = rejected(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        assert_eq!(rejections.len(), 1, "{rejections:?}");
+        assert_eq!((rejections[0].reason, rejections[0].policy_id.as_deref()), (RejectionReason::IdInvalid, Some("grant/team/x")));
+        assert_eq!(rejections[0].message, "the @id prefix \"grant/\" is reserved for generated tool grant rules");
+        assert_eq!((h.repo.writes(), h.repo.insert_attempts(), h.uow.commits()), (0, 0, 0));
+        assert!(audit_actions(&h).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_floor_save_with_a_grant_id_is_not_checked() {
+        let h = harness();
+        h.compiler.push(Ok(CompileOutcome::Accepted(output_with_history(
+            "@id(\"grant/team/x\") forbid(principal, action, resource);",
+            base_schema_json(),
+            &[],
+        ))));
+        let saved = accepted(h.svc.put_floor(&h.actor, FLOOR_DENY, 0).await);
+        assert_eq!(saved.version, 1);
+        assert_eq!(h.repo.writes(), 1);
     }
 
     #[tokio::test]
@@ -2340,10 +2508,10 @@ mod tests {
         let other = format!("{STARTER_TOOL_POLICY_SOURCE}\n");
         let v2 = accepted(h.svc.put_set(&h.actor, h.org, &other, 1).await);
         assert_eq!(v2.version, 2);
-        let r = h.svc.get_compiled(&h.actor, h.org, Some(1)).await.unwrap();
+        let r = h.svc.get_compiled(&h.actor, h.org, Some(1 << 32)).await.unwrap();
         assert_eq!(r.set.as_ref().map(|s| (s.version, s.status)), Some((1, VersionStatus::Superseded)));
         assert_eq!(r.set.unwrap().compiled, v1.compiled);
-        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(9 << 32)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
         assert_eq!(h.svc.get_compiled_floor(&h.actor, Some(9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
     }
 
@@ -2407,5 +2575,72 @@ mod tests {
         allow_compiled(&h);
         h.svc.get_compiled(&h.actor, h.org, None).await.unwrap();
         assert_eq!(h.repo.read_log(), vec!["settings", "live", "state"]);
+    }
+
+    /// Stores grants versions `1..=n` on the fake grants repository. Each has the cedar text of `texts`.
+    async fn seed_grants_versions(h: &Harness, texts: &[&str]) {
+        use paigasus_iam_core::UnitOfWork;
+        use paigasus_iam_core::tool_grant::{GrantOrigin, ToolGrantRepository, ToolGrantSetVersion};
+        let tx = h.uow.begin().await.unwrap();
+        for (i, text) in texts.iter().enumerate() {
+            h.grants
+                .insert_live_version_in(
+                    &*tx,
+                    &ToolGrantSetVersion {
+                        org: h.org,
+                        version: i as u64 + 1,
+                        cedar: (*text).to_owned(),
+                        origin: GrantOrigin::CatalogChange,
+                        created_by: h.actor.canonical(),
+                        created_at: chrono::DateTime::UNIX_EPOCH,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_requested_version_decodes_both_parts() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        seed_grants_versions(&h, &["// g1"]).await;
+        let r = h.svc.get_compiled(&h.actor, h.org, Some((1 << 32) | 1)).await.unwrap();
+        assert_eq!(r.set.as_ref().map(|s| s.version), Some(1));
+        assert_eq!(r.grants.as_ref().map(|g| g.version), Some(1));
+        let live = h.svc.get_compiled(&h.actor, h.org, None).await.unwrap();
+        assert_eq!(live.grants.as_ref().map(|g| g.version), Some(1));
+        // Grants part 0 means no grant rules.
+        let none = h.svc.get_compiled(&h.actor, h.org, Some(1 << 32)).await.unwrap();
+        assert_eq!(none.grants, None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_grants_part_is_not_found() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        seed_grants_versions(&h, &["// g1"]).await;
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some((1 << 32) | 9)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+    }
+
+    #[tokio::test]
+    async fn a_raw_pre_rollout_version_is_not_found() {
+        let h = harness();
+        allow_compiled(&h);
+        accepted(h.svc.put_set(&h.actor, h.org, STARTER_TOOL_POLICY_SOURCE, 0).await);
+        accepted(h.svc.put_set(&h.actor, h.org, &format!("{STARTER_TOOL_POLICY_SOURCE}\n"), 1).await);
+        accepted(h.svc.put_set(&h.actor, h.org, &format!("{STARTER_TOOL_POLICY_SOURCE}\n\n"), 2).await);
+        // Tenant part 0 (the raw number 3) names no tenant version.
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, Some(3)).await.unwrap_err(), TenancyError::ToolPolicyVersionNotFound);
+    }
+
+    #[tokio::test]
+    async fn no_live_tenant_set_reads_no_grants() {
+        let h = bare_harness();
+        allow_compiled(&h);
+        seed_grants_versions(&h, &["// g1"]).await;
+        assert_eq!(h.svc.get_compiled(&h.actor, h.org, None).await.unwrap().grants, None);
     }
 }

@@ -161,6 +161,12 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_SERVER_LIMIT_EXCEEDED]: 'from-transport',
   [ErrorReason.MCP_SERVER_DUPLICATE_LABEL]: 'from-transport',
   [ErrorReason.LAST_ADMIN]: 'from-transport',
+  // SMA-917. The tool grant rejections. The transport status table already presents each status.
+  [ErrorReason.TOOL_GRANT_UNKNOWN_TOOL]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_EXCEEDS_PARENT]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SUBJECT_INVALID]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED]: 'from-transport',
+  [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',
