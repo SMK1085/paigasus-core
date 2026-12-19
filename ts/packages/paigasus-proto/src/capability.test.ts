@@ -31,10 +31,10 @@ describe('capabilityWireKey', () => {
   });
 
   it('covers exactly the registered capabilities', () => {
-    // Guards against a tenth capability being registered without a
-    // corresponding assertion above. Ten members: UNSPECIFIED plus nine keys.
+    // Guards against an eleventh capability being registered without a
+    // corresponding assertion above. Eleven members: UNSPECIFIED plus ten keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
-    expect(members).toHaveLength(10);
+    expect(members).toHaveLength(11);
   });
 
   it('produces keys matching the documented grammar for every non-sentinel capability', () => {
