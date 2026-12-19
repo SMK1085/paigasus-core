@@ -30,7 +30,7 @@ const row = (over: Partial<InviteRow> = {}): InviteRow => ({
   failure: null,
   ...over,
 });
-const ADD = "Add the person with 'Add a member'.";
+const ADD = "Add the person with 'Add a member'. Then remove this invite.";
 
 describe('toInviteRow', () => {
   it('maps_a_pending_invite', () => {
@@ -90,7 +90,11 @@ describe('inviteStatusText and inviteHint', () => {
       `Someone logged in with this email, but the identity provider did not verify it. Make sure that it is the right person before you add them. ${ADD}`,
     ],
     ['email_verification_unknown', 'Not applied: email verification unknown', `The identity provider does not say if the email is verified. An operator can change this in the IAM settings. ${ADD}`],
-    ['node_archived', 'Not applied: archived', ADD],
+    [
+      'node_archived',
+      'Not applied: archived',
+      "The organization, team or project, or one above it, was archived when the person logged in. Restore it first, then add the person with 'Add a member'.",
+    ],
     ['inviter_not_permitted', 'Not applied: the inviter lost the permission', ADD],
     ['internal', 'Not applied: internal error', ADD],
     ['user_exists', 'Not applied: a user has this email', ADD],

@@ -95,7 +95,7 @@ describe('InvitedSection', () => {
 
     const failed = within(screen.getByRole('row', { name: /bob@example.com/ }));
     expect(failed.getByText('Not applied: email not verified')).toBeTruthy();
-    expect(failed.getByText(/did not verify it\. Make sure that it is the right person before you add them\. Add the person with 'Add a member'\./)).toBeTruthy();
+    expect(failed.getByText(/did not verify it\. Make sure that it is the right person before you add them\. Add the person with 'Add a member'\. Then remove this invite\./)).toBeTruthy();
   });
 
   it('names_each_button_by_the_email', () => {

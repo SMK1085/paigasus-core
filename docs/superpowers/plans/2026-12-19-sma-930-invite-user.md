@@ -479,10 +479,10 @@ export async function cancelInviteAction(previous: ActionState, form: FormData):
 |---|---|---|
 | pending | `Expires 2 Jan 2027` (`Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })`) | none |
 | expired | `Expired` | none |
-| `email_not_verified` | `Not applied: email not verified` | the first special text of § 9.2, then `Add the person with 'Add a member'.` |
-| `email_verification_unknown` | `Not applied: email verification unknown` | the second special text of § 9.2, then the same sentence |
-| `node_archived` | `Not applied: archived` | `Add the person with 'Add a member'.` |
-| `inviter_not_permitted` | `Not applied: the inviter lost the permission` | the same |
+| `email_not_verified` | `Not applied: email not verified` | the first special text of § 9.2, then `Add the person with 'Add a member'. Then remove this invite.` |
+| `email_verification_unknown` | `Not applied: email verification unknown` | the second special text of § 9.2, then the same two sentences |
+| `node_archived` | `Not applied: archived` | `The organization, team or project, or one above it, was archived when the person logged in. Restore it first, then add the person with 'Add a member'.` |
+| `inviter_not_permitted` | `Not applied: the inviter lost the permission` | `Add the person with 'Add a member'. Then remove this invite.` |
 | `internal` | `Not applied: internal error` | the same |
 | `user_exists` | `Not applied: a user has this email` | the same |
 

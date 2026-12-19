@@ -70,7 +70,9 @@ A new migration, m0022, adds the table `invitation`:
 | `failure` text, null | Why the first login did not apply the invite (§ 8.3). |
 
 - One row for each `(email_key, node)`: a unique index for each of the three node columns.
-- Indexes on `invitation.email_key`, and on `lower(email COLLATE "C")` of the `user` table.
+- Indexes on `invitation.email_key`, and on `lower(email COLLATE "C")` of the `user` table. An
+  operator can build the second one `CONCURRENTLY` before the upgrade. The migration then only checks
+  it, as m0012 does.
 - **A row goes away when the invite is accepted or cancelled.** The audit log keeps the history. So
   the table holds only invites that an admin can still act on. (My call.)
 - **Old rows go away too.** `CreateInvitation` deletes every row that expired more than 30 days ago,
@@ -198,7 +200,9 @@ person cannot choose their own email. Measured so far: Keycloak access tokens ca
 **Before the transaction**, when the email is verified and the issuer can accept invites: read the
 live invites for the `email_key` and decide for each one whether § 8.3 refuses it. The permission
 checks read through the connection pool. So they must not run inside the transaction: logins that
-hold one connection and wait for a second one can block all of IAM.
+hold one connection and wait for a second one can block all of IAM. IAM also reads the status of the
+inviter here and refuses the invite when the inviter is missing or not active, because no Cedar
+policy reads the status and an archived service account keeps its grants.
 
 **In one transaction:**
 
@@ -247,7 +251,7 @@ Rules:
 | `email_not_verified` | The provider says that the email is not verified. |
 | `email_verification_unknown` | The provider sends no `email_verified` claim. IAM also writes a rate-limited `warn` line with the issuer, which names `assume_email_verified`. |
 | `node_archived` | The node or a parent is archived. IAM checks this before the inviter, because the Cedar policy would else deny the inviter on an archived node. |
-| `inviter_not_permitted` | The inviter no longer has the permissions of § 7.1, steps 1 to 3. |
+| `inviter_not_permitted` | The inviter no longer has the permissions of § 7.1, steps 1 to 3, or the inviter is missing or not active, such as an archived service account. |
 | `internal` | A permanent defect of the invite, such as a role that IAM no longer knows. |
 | `user_exists` | Computed only, never stored (§ 6). |
 
@@ -310,12 +314,14 @@ bob@example.com   [Org member]  Not applied: email not verified       Remove
 - The search box filters the invites by email. The role filter filters them by role.
 - "Cancel invite" asks for confirmation. Both actions call `CancelInvitation`, and the console shows
   them when `mayI('DetachMembership', node)` is true.
-- **A failed row says what to do next:** "Add the person with 'Add a member'." There are two special
-  texts:
+- **A failed row says what to do next:** "Add the person with 'Add a member'. Then remove this
+  invite." For two failures, a special text comes before it. `node_archived` has its own text:
   - `email_not_verified`: "Someone logged in with this email, but the identity provider did not
     verify it. Make sure that it is the right person before you add them."
   - `email_verification_unknown`: "The identity provider does not say if the email is verified. An
     operator can change this in the IAM settings."
+  - `node_archived`: "The organization, team or project, or one above it, was archived when the
+    person logged in. Restore it first, then add the person with 'Add a member'."
 - The member count on the overview does not count invites.
 
 ## 10. Security notes

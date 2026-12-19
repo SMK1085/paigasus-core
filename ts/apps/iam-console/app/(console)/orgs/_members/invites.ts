@@ -81,12 +81,13 @@ const FAILURE_TEXT: Readonly<Record<InviteFailure, string>> = {
   user_exists: 'Not applied: a user has this email',
 };
 
-const ADD_INSTEAD = "Add the person with 'Add a member'.";
+const ADD_INSTEAD = "Add the person with 'Add a member'. Then remove this invite.";
 
 const FAILURE_HINT: Readonly<Record<InviteFailure, string>> = {
   email_not_verified: `Someone logged in with this email, but the identity provider did not verify it. Make sure that it is the right person before you add them. ${ADD_INSTEAD}`,
   email_verification_unknown: `The identity provider does not say if the email is verified. An operator can change this in the IAM settings. ${ADD_INSTEAD}`,
-  node_archived: ADD_INSTEAD,
+  // IAM refuses a new member on an archived node, so the restore comes first.
+  node_archived: "The organization, team or project, or one above it, was archived when the person logged in. Restore it first, then add the person with 'Add a member'.",
   inviter_not_permitted: ADD_INSTEAD,
   internal: ADD_INSTEAD,
   user_exists: ADD_INSTEAD,
