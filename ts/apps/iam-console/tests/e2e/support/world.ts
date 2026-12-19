@@ -104,6 +104,13 @@ export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
  */
 export const DEAD_LETTERS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters'] };
 
+/** R11 (SMA-917): the dead letters AND the tool policies, so the Tools pages show the panel. */
+export const DEAD_LETTERS_AND_TOOLS_DESCRIPTOR: Descriptor = {
+  service: 'iam',
+  version: '0.0.0-e2e',
+  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.tool.policies'],
+};
+
 export type WorldOptions = {
   /** The actions IsAuthorized allows. Default: all of them. */
   readonly allow?: readonly string[];

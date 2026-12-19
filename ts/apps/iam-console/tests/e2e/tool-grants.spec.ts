@@ -8,6 +8,11 @@ import { ORG_ID, TEAM_ID, TEAM_PRN } from './support/world';
 import { TOOLS_COPY } from '../../app/(console)/orgs/_tools/copy';
 import { expect, test } from './support/harness';
 
+function sortedNames(request: unknown): string[] {
+  const names = (request as { names?: string[] } | undefined)?.names;
+  return [...(names ?? ['(no request)'])].sort();
+}
+
 test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ page, harness }) => {
   await signIn(page, harness);
   await page.goto(harness.url(`/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`));
@@ -38,8 +43,8 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
 
   // The save sent the two kept names, against revision 0, for the team.
   const put = harness.iam.callsTo('toolPolicies.putToolGrant').at(-1)?.request;
-  expect(put).toMatchObject({ names: expect.arrayContaining(['github.create_issue', 'github.list_issues']), expectedRevision: 0n, subject: { subject: { case: 'nodePrn', value: TEAM_PRN } } });
-  expect(put).not.toMatchObject({ names: expect.arrayContaining(['web.search']) });
+  expect(put).toMatchObject({ expectedRevision: 0n, subject: { subject: { case: 'nodePrn', value: TEAM_PRN } } });
+  expect(sortedNames(put)).toEqual(['github.create_issue', 'github.list_issues']);
 
   // Step 4: a reload reads the saved grant.
   await page.reload();
