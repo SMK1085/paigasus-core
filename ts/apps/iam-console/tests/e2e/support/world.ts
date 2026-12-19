@@ -259,7 +259,7 @@ export function newToolGrantWorld(): ToolGrantWorld {
   return { nextRevision: 0n, grants: new Map() };
 }
 
-const subjectKeyOf = (subject: { readonly subject: { readonly case: string | undefined; readonly value?: string } } | undefined): string => subject?.subject.value ?? '';
+const subjectKeyOf = (subject: { readonly subject: { readonly case: string | undefined; readonly value?: string | undefined } } | undefined): string => subject?.subject.value ?? '';
 
 /**
  * getToolGrant, putToolGrant and deleteToolGrant over `state`. A stale expectedRevision is a

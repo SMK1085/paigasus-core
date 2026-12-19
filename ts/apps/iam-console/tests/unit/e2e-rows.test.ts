@@ -6,7 +6,8 @@
 // § 7.4) adds three, R17–R19. The SMA-661 spec
 // (docs/superpowers/specs/2026-09-21-sma-661-dead-letters-bulk-replay-design.md, § 7.5) adds one,
 // R20. The SMA-931 spec
-// (docs/superpowers/specs/2026-12-12-iam-console-node-pages-members-design.md, § 7.7) adds one, R21. The SMA-917 spec § 6 adds one, R22.
+// (docs/superpowers/specs/2026-12-12-iam-console-node-pages-members-design.md, § 7.7) adds one, R21. The SMA-917 spec § 6 adds one,
+// R22.
 // Each row must have exactly one Playwright test whose title starts with its row id. A deleted
 // or renamed scenario then fails this vitest suite, which runs in iam-console-ts:test on every PR
 // that touches the app, even when the e2e task does not run.
