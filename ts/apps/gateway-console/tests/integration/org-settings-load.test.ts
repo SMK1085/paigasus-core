@@ -64,10 +64,10 @@ afterAll(async () => {
 
 function deps(): OrganizationSettingsDeps {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, mayI: scriptedMayI({}), iam: IAM, now: () => NOW };
+  return { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: scriptedMayI({}), iam: IAM, now: () => NOW };
 }
 
-const params = (org: string = IDS.orgA) => ({ org, saOffset: 0, keyOffset: 0, sa: null });
+const params = (org: string = IDS.orgA) => ({ org, saOffset: 0, keyOffset: 0, sa: null, tools: null });
 
 describe('loadOrganizationSettings', () => {
   it('answers not-found for a segment that is not a UUID, and calls IAM not at all', async () => {

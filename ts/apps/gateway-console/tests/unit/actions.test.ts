@@ -379,4 +379,19 @@ describe.each(TOOL_ACTIONS)('%s (SMA-917)', (_name, action, method, build) => {
     expect(requestsTo(method)).toHaveLength(0);
     expect(revalidatedPaths).toEqual([]);
   });
+
+  it('makes no IAM call and does not revalidate for a malformed key id', async () => {
+    const result = await action(null, build({ subject: 'not-a-uuid' }));
+    expect(result).toMatchObject({ ok: false });
+    expect(requestsTo(method)).toHaveLength(0);
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('answers relogin, makes no IAM call and does not revalidate without a session', async () => {
+    fake.session = false;
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
+    expect(requestsTo(method)).toHaveLength(0);
+    expect(revalidatedPaths).toEqual([]);
+  });
 });

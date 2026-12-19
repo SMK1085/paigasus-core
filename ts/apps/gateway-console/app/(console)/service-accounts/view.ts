@@ -5,6 +5,7 @@
 // client component receives it, so it never holds a proto message. No `server-only` import and no
 // runtime import: a client component may import it. The type imports are erased.
 import type { ActionState, FormAction } from '@paigasus/console-core';
+import type { ToolGrantView } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 
 /** Spec § 4.3. */
@@ -64,6 +65,10 @@ export type ApiKeyRowView = {
   readonly lastUsed: string | null;
   /** The key's scope when it is NOT the owner node (a key made outside the console), else null. */
   readonly otherScope: string | null;
+  /** The key's own scope PRN. The Tools panel asks its questions there. */
+  readonly scopePrn: string;
+  /** The Tools link shows (capability, ReadToolGrants at scopePrn). */
+  readonly tools: boolean;
 };
 
 export type KeysView =
@@ -72,11 +77,14 @@ export type KeysView =
 /** Which panel controls show. The loader already combined mayI(), the capabilities and both lifecycles. */
 export type PanelControls = { readonly allow: boolean; readonly issue: boolean; readonly revoke: boolean; readonly archive: boolean };
 
+/** The Tools panel of the key that `?tools=` names. `not-listed`: the key is not in the shown page, and no call was made. */
+export type KeyToolsView = { readonly kind: 'none' } | { readonly kind: 'not-listed' } | { readonly kind: 'loaded'; readonly keyId: string; readonly prefix: string; readonly view: ToolGrantView };
+
 export type SelectedView =
   | { readonly kind: 'none' }
   | { readonly kind: 'error'; readonly error: PaigasusError }
   | { readonly kind: 'other-scope' }
-  | { readonly kind: 'ok'; readonly account: ServiceAccountRowView; readonly modelCalls: ModelCallState; readonly keys: KeysView; readonly controls: PanelControls };
+  | { readonly kind: 'ok'; readonly account: ServiceAccountRowView; readonly modelCalls: ModelCallState; readonly keys: KeysView; readonly controls: PanelControls; readonly tools: KeyToolsView };
 
 /** § 5.8. Null: the owner node is active and the section is writable. */
 export type ReadOnlyView = 'archived' | 'archived-parent' | 'unknown' | null;

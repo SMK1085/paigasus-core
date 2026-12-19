@@ -68,6 +68,7 @@ const OK_VIEW: SectionOk = {
     modelCalls: 'yes',
     keys: { kind: 'ok', rows: [], page: { offset: 0, nextOffset: null } },
     controls: { allow: false, issue: true, revoke: true, archive: true },
+    tools: { kind: 'none' },
   },
   sa: SA_ID,
   saOffset: 0,

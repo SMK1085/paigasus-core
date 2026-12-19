@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
-import { ApiKeyStatus } from '@paigasus/sdk/iam/types';
+import { ApiKeyStatus, ToolGrantEnforcement } from '@paigasus/sdk/iam/types';
 import { organizationPrn, projectPrn, type IamAction } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import type { NodeLifecycle } from '../../app/(console)/node-status';
@@ -31,6 +31,7 @@ function iamState(capabilities: string[]): ServiceState {
   return { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities }, capabilities };
 }
 const FULL = iamState(['iam.authz.cedar', 'iam.apikeys']);
+const WITH_TOOLS = iamState(['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies']);
 
 function accounts(count: number) {
   return Array.from({ length: count }, (_, index) => ({
@@ -72,11 +73,11 @@ afterAll(async () => {
 
 function deps(overrides: Partial<SectionDeps> = {}): SectionDeps {
   const clients = clientsFor(iam);
-  return { serviceAccounts: clients.serviceAccounts, authz: clients.authz, mayI: scriptedMayI(ALL), iam: FULL, now: () => NOW, ...overrides };
+  return { serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: scriptedMayI(ALL), iam: FULL, now: () => NOW, ...overrides };
 }
 
 function params(overrides: Partial<SectionParams> = {}): SectionParams {
-  return { ownerPrn: OWNER, lifecycle: ACTIVE, saOffset: 0, keyOffset: 0, sa: null, ...overrides };
+  return { ownerPrn: OWNER, lifecycle: ACTIVE, saOffset: 0, keyOffset: 0, sa: null, tools: null, ...overrides };
 }
 
 async function loadOk(d: SectionDeps, p: SectionParams): Promise<SectionOk> {
@@ -182,10 +183,10 @@ describe('loadServiceAccountSection: the selected account (D14)', () => {
       kind: 'ok',
       page: { offset: 50, nextOffset: null },
       rows: [
-        { id: 'k-active', prefix: 'pgs_a', status: 'active', created: '2026-09-17', expires: '2026-09-19', lastUsed: null, otherScope: null },
-        { id: 'k-revoked', prefix: 'pgs_r', status: 'revoked', created: null, expires: null, lastUsed: null, otherScope: null },
-        { id: 'k-expired', prefix: 'pgs_e', status: 'expired', created: null, expires: '2026-09-17', lastUsed: null, otherScope: null },
-        { id: 'k-other', prefix: 'pgs_o', status: 'active', created: null, expires: null, lastUsed: '2026-09-18', otherScope: PROJECT },
+        { id: 'k-active', prefix: 'pgs_a', status: 'active', created: '2026-09-17', expires: '2026-09-19', lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
+        { id: 'k-revoked', prefix: 'pgs_r', status: 'revoked', created: null, expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
+        { id: 'k-expired', prefix: 'pgs_e', status: 'expired', created: null, expires: '2026-09-17', lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
+        { id: 'k-other', prefix: 'pgs_o', status: 'active', created: null, expires: null, lastUsed: '2026-09-18', otherScope: PROJECT, scopePrn: PROJECT, tools: false },
       ],
     });
     expect(selected.controls).toEqual({ allow: true, issue: true, revoke: true, archive: true });
@@ -267,5 +268,100 @@ describe('loadServiceAccountSection: the selected account (D14)', () => {
     });
     const selected = okSelected((await loadOk(deps(), params({ sa: IDS.saA }))).selected);
     expect(selected.keys.kind).toBe('error');
+  });
+});
+
+describe('loadServiceAccountSection: the tool grant of a key (SMA-917)', () => {
+  const K_ACTIVE = '0190a1f0-0000-7000-8000-0000000000a1';
+  const K_REVOKED = '0190a1f0-0000-7000-8000-0000000000a2';
+  const K_OTHER = '0190a1f0-0000-7000-8000-0000000000a3';
+  const K_UNLISTED = '0190a1f0-0000-7000-8000-0000000000ff';
+
+  function toolsWorld(grant: () => object = () => ({ restricted: false })): FakeIamHandlers {
+    return {
+      ...selectedWorld(),
+      'serviceAccounts.listApiKeys': () => ({
+        apiKeys: [
+          { id: K_ACTIVE, serviceAccountPrn: SA, scopePrn: OWNER, prefix: 'pgs_a', status: ApiKeyStatus.ACTIVE },
+          { id: K_REVOKED, serviceAccountPrn: SA, scopePrn: OWNER, prefix: 'pgs_r', status: ApiKeyStatus.REVOKED },
+          { id: K_OTHER, serviceAccountPrn: SA, scopePrn: PROJECT, prefix: 'pgs_o', status: ApiKeyStatus.ACTIVE },
+        ],
+      }),
+      'toolPolicies.getToolGrant': grant,
+    };
+  }
+
+  function keysOf(selected: SelectedView) {
+    const keys = okSelected(selected).keys;
+    if (keys.kind !== 'ok') throw new Error('expected keys');
+    return keys.rows;
+  }
+
+  it('key_rows_show_tools_with_read_tool_grants_at_the_key_scope', async () => {
+    iam.setHandlers(toolsWorld());
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true });
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA }));
+    expect(keysOf(view.selected).map((row) => [row.id, row.tools])).toEqual([
+      [K_ACTIVE, true],
+      [K_REVOKED, true],
+      [K_OTHER, true],
+    ]);
+    const reads = mayI.asked.filter(([action]) => action === 'ReadToolGrants').map(([, prn]) => prn);
+    // One question per distinct scope PRN.
+    expect(reads.sort()).toEqual([OWNER, PROJECT].sort());
+  });
+
+  it('key_rows_hide_tools_without_the_capability_and_ask_nothing', async () => {
+    iam.setHandlers(toolsWorld());
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true });
+    const calls = callsSince(iam);
+    const view = await loadOk(deps({ iam: FULL, mayI }), params({ sa: IDS.saA, tools: K_ACTIVE }));
+    expect(keysOf(view.selected).every((row) => !row.tools)).toBe(true);
+    expect(mayI.asked.filter(([action]) => action === 'ReadToolGrants' || action === 'ManageToolGrants')).toEqual([]);
+    expect(calls('toolPolicies.getToolGrant')).toHaveLength(0);
+    expect(okSelected(view.selected).tools).toEqual({ kind: 'none' });
+  });
+
+  it('tools_param_loads_the_grant_of_a_listed_key_only', async () => {
+    iam.setHandlers(toolsWorld());
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true, ManageToolGrants: true });
+    const calls = callsSince(iam);
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_OTHER }));
+    const sent = calls('toolPolicies.getToolGrant');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request).toMatchObject({ subject: { subject: { case: 'apiKeyId', value: K_OTHER } } });
+    expect(mayI.asked).toContainEqual(['ManageToolGrants', PROJECT]);
+    const tools = okSelected(view.selected).tools;
+    expect(tools).toMatchObject({ kind: 'loaded', keyId: K_OTHER, prefix: 'pgs_o', view: { kind: 'ok', canManage: true, subject: { kind: 'key', id: K_OTHER } } });
+  });
+
+  it('tools_param_for_an_unlisted_key_makes_no_call', async () => {
+    iam.setHandlers(toolsWorld());
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true, ManageToolGrants: true });
+    const before = iam.callsTo('toolPolicies.getToolGrant').length;
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_UNLISTED }));
+    expect(iam.callsTo('toolPolicies.getToolGrant').length).toBe(before);
+    expect(mayI.asked.filter(([action]) => action === 'ManageToolGrants')).toEqual([]);
+    expect(okSelected(view.selected).tools).toEqual({ kind: 'not-listed' });
+  });
+
+  it('a_revoked_key_grant_is_read_only', async () => {
+    iam.setHandlers(toolsWorld());
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true, ManageToolGrants: true });
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_REVOKED }));
+    const tools = okSelected(view.selected).tools;
+    expect(tools).toMatchObject({ kind: 'loaded', keyId: K_REVOKED, view: { kind: 'ok', canManage: false } });
+    // The same mayI answers true for an active key: the key status is the only difference.
+    const active = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_ACTIVE }));
+    expect(okSelected(active.selected).tools).toMatchObject({ view: { kind: 'ok', canManage: true } });
+  });
+
+  it('the_enforcement_notice_comes_from_the_grant_answer', async () => {
+    iam.setHandlers(toolsWorld(() => ({ restricted: false, enforcement: ToolGrantEnforcement.LOG_ONLY })));
+    const before = iam.callsTo('toolPolicies.getToolPolicySettings').length;
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI: scriptedMayI({ ...ALL, ReadToolGrants: true }) }), params({ sa: IDS.saA, tools: K_ACTIVE }));
+    expect(iam.callsTo('toolPolicies.getToolPolicySettings').length).toBe(before);
+    expect(iam.callsTo('toolPolicies.getToolPolicySettings')).toHaveLength(0);
+    expect(okSelected(view.selected).tools).toMatchObject({ kind: 'loaded', view: { kind: 'ok', enforcement: 'log-only' } });
   });
 });

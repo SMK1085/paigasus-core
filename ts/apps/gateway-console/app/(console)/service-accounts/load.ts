@@ -11,13 +11,13 @@
 // (account archived)". modelCallState makes no call for such an account (§ 4.3).
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
-import { callIam, cedarCapabilityOf, type IamClients, type MayI } from '@paigasus/console-core';
+import { callIam, cedarCapabilityOf, loadToolGrant, toolPoliciesCapabilityOf, type IamClients, type MayI, type ToolGrantDeps } from '@paigasus/console-core';
 import { REQUEST_LIMIT, pageOf } from '../../../lib/paging';
 import { lifecycleView, type NodeLifecycle } from '../node-status';
 import { formatDate, keyStatus, timestampMs } from './keys';
 import { modelCallState } from './model-call-state';
 import { serviceAccountIdOf, serviceAccountPrn } from './service-account-id';
-import type { ApiKeyRowView, KeysView, ReadOnlyView, SectionView, SelectedView, ServiceAccountRowView } from './view';
+import type { ApiKeyRowView, KeysView, KeyToolsView, ReadOnlyView, SectionView, SelectedView, ServiceAccountRowView } from './view';
 
 /** The IAM capability that gates every key control and every ListApiKeys call (D13). */
 export const API_KEYS_CAPABILITY = 'iam.apikeys';
@@ -34,6 +34,7 @@ type KeyMessage = Awaited<ReturnType<ServiceAccounts['listApiKeys']>>['apiKeys']
 export type SectionDeps = {
   readonly serviceAccounts: Pick<ServiceAccounts, 'listServiceAccounts' | 'getServiceAccount' | 'listApiKeys'>;
   readonly authz: Pick<IamClients['authz'], 'isAuthorized'>;
+  readonly toolPolicies: ToolGrantDeps['toolPolicies'];
   readonly mayI: MayI;
   /** This request's IAM discovery state (memoized per request by discovery()). */
   readonly iam: ServiceState;
@@ -47,6 +48,8 @@ export type SectionParams = {
   readonly keyOffset: number;
   /** The UUID `?sa=` selects, or null. */
   readonly sa: string | null;
+  /** The UUID `?tools=` selects, or null. */
+  readonly tools: string | null;
 };
 
 type Affordances = { readonly issue: boolean; readonly revoke: boolean; readonly archive: boolean; readonly grant: boolean };
@@ -62,7 +65,7 @@ function readOnlyOf(lifecycle: NodeLifecycle): ReadOnlyView {
   return view === 'active' ? null : view;
 }
 
-function keyRow(key: KeyMessage, ownerPrn: string, accountActive: boolean, now: number): ApiKeyRowView {
+function keyRow(key: KeyMessage, ownerPrn: string, accountActive: boolean, now: number): Omit<ApiKeyRowView, 'tools'> {
   const expiresAtMs = timestampMs(key.expiresAt);
   return {
     id: key.id,
@@ -72,18 +75,49 @@ function keyRow(key: KeyMessage, ownerPrn: string, accountActive: boolean, now: 
     expires: formatDate(expiresAtMs),
     lastUsed: formatDate(timestampMs(key.lastUsedAt)),
     otherScope: key.scopePrn === ownerPrn ? null : key.scopePrn,
+    scopePrn: key.scopePrn,
   };
 }
 
-async function loadKeys(deps: SectionDeps, saPrn: string, params: SectionParams, accountActive: boolean): Promise<KeysView> {
+type KeysAndTools = { readonly keys: KeysView; readonly tools: KeyToolsView };
+
+async function loadKeys(deps: SectionDeps, saPrn: string, params: SectionParams, accountActive: boolean, writable: boolean): Promise<KeysAndTools> {
   const listed = await callIam(() => deps.serviceAccounts.listApiKeys({ serviceAccountPrn: saPrn, limit: REQUEST_LIMIT, offset: BigInt(params.keyOffset) }));
-  if (!listed.ok) return { kind: 'error', error: listed.error };
+  if (!listed.ok) return { keys: { kind: 'error', error: listed.error }, tools: toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam)) };
   const now = deps.now();
   const page = pageOf(
     listed.value.apiKeys.map((key) => keyRow(key, params.ownerPrn, accountActive, now)),
     params.keyOffset,
   );
-  return { kind: 'ok', rows: page.rows, page: { offset: page.offset, nextOffset: page.nextOffset } };
+  // The Tools link and the selected grant do not depend on each other: ask together. One question
+  // per distinct scope PRN, which is one for the usual single scope.
+  const capable = toolPoliciesCapabilityOf(deps.iam);
+  const reads = new Map<string, Promise<boolean>>();
+  const mayRead = (prn: string): Promise<boolean> => {
+    const known = reads.get(prn);
+    if (known !== undefined) return known;
+    const asked = capable ? deps.mayI('ReadToolGrants', prn) : Promise.resolve(false);
+    reads.set(prn, asked);
+    return asked;
+  };
+  const selectedRow = params.tools === null || !capable ? undefined : page.rows.find((row) => row.id.toLowerCase() === params.tools);
+  const [flags, tools] = await Promise.all([
+    Promise.all(page.rows.map((row) => mayRead(row.scopePrn))),
+    selectedRow === undefined ? Promise.resolve(toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam))) : loadKeyTools(deps, selectedRow, writable),
+  ]);
+  const rows = page.rows.map((row, index): ApiKeyRowView => ({ ...row, tools: flags[index] === true }));
+  return { keys: { kind: 'ok', rows, page: { offset: page.offset, nextOffset: page.nextOffset } }, tools };
+}
+
+/** `none` when `?tools=` is absent or the capability is off (no panel, no call); else the key is not in the shown page. */
+function toolsNotListed(params: SectionParams, capable: boolean): KeyToolsView {
+  return params.tools === null || !capable ? { kind: 'none' } : { kind: 'not-listed' };
+}
+
+async function loadKeyTools(deps: SectionDeps, row: Omit<ApiKeyRowView, 'tools'>, writable: boolean): Promise<KeyToolsView> {
+  // A revoked, expired or inactive key still shows its grant, read-only.
+  const view = await loadToolGrant(deps, { subject: { kind: 'key', id: row.id }, managePrn: row.scopePrn, writable: writable && row.status === 'active' });
+  return { kind: 'loaded', keyId: row.id, prefix: row.prefix, view };
 }
 
 async function loadSelected(deps: SectionDeps, params: SectionParams, sa: string, flags: Flags): Promise<SelectedView> {
@@ -94,17 +128,20 @@ async function loadSelected(deps: SectionDeps, params: SectionParams, sa: string
   // no account (version skew) is treated the same way: nothing about it is shown.
   if (account === undefined || account.ownerPrn !== params.ownerPrn) return { kind: 'other-scope' };
   const row = accountRow(account);
-  const [modelCalls, keys] = await Promise.all([
-    modelCallState(deps.authz, account.prn, params.ownerPrn, account.status),
-    flags.apiKeys ? loadKeys(deps, account.prn, params, row.active) : Promise.resolve<KeysView>({ kind: 'hidden' }),
-  ]);
   // An archived account has no controls (§ 5.6); an owner that is not active has none (§ 5.8).
   const live = flags.writable && row.active;
+  const [modelCalls, loaded] = await Promise.all([
+    modelCallState(deps.authz, account.prn, params.ownerPrn, account.status),
+    flags.apiKeys
+      ? loadKeys(deps, account.prn, params, row.active, live)
+      : Promise.resolve<KeysAndTools>({ keys: { kind: 'hidden' }, tools: toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam)) }),
+  ]);
   return {
     kind: 'ok',
     account: row,
     modelCalls,
-    keys,
+    keys: loaded.keys,
+    tools: loaded.tools,
     controls: {
       // § 5.3: all four conditions.
       allow: live && modelCalls === 'no' && flags.cedar && flags.can.grant,
