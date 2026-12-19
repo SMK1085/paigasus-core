@@ -3,7 +3,8 @@
 // The needle search of the e2e leak scans (tests/e2e/support/leak.ts). A scan that cannot find an escaped
 // text passes a leak, so the forms are pinned here with no browser.
 import { describe, expect, it } from 'vitest';
-import { expectNothingSkipped, holding, holdingBy, variants } from '../e2e/support/leak';
+import { htmlEscapeJsonString } from 'next/dist/shared/lib/htmlescape.js';
+import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight, inlineFlightOf, variants } from '../e2e/support/leak';
 import type { Seen } from '../e2e/support/response-scan';
 
 const NEEDLE = `SECRET-<b>&"x'-é`;
@@ -47,6 +48,36 @@ describe('variants', () => {
 
   it('finds nothing in a text without the needle', () => {
     expect(holding([response('nothing of it')], NEEDLE)).toEqual([]);
+  });
+});
+
+describe('the inline Flight of an HTML document', () => {
+  // Next writes `self.__next_f.push([1,<chunk>])` with `htmlEscapeJsonString(JSON.stringify(chunk))`. The chunk is a
+  // Flight row, and the row holds the text as JSON. So the text is a JSON string inside a JSON string, and Next
+  // escapes only `& < >` and U+2028/9: a letter with an accent stays raw. The REAL function of Next is used here.
+  const row = `1:${JSON.stringify({ children: NEEDLE })}\n`;
+  const script = `<script>self.__next_f.push([1,${htmlEscapeJsonString(JSON.stringify(row))}])</script>`;
+  const page = response(`<html><body>${script}</body></html>`);
+
+  it('is found by `variants`, and only through the form of Next', () => {
+    expect(holding([page], NEEDLE)).toHaveLength(1);
+    // The letter with an accent is raw in the script, so a search for the \u00e9 form alone cannot match.
+    expect(page.text).toContain('é');
+    expect(page.text).not.toContain('\\u00e9');
+  });
+
+  it('is found by the inline-only search, which reads the script text only', () => {
+    expect(inlineFlightOf(page)).toContain('self.__next_f.push');
+    expect(holdingInlineFlight([page], NEEDLE)).toHaveLength(1);
+  });
+
+  it('does not count a text that sits in the HTML outside a script', () => {
+    const outside = response(`<html><body><p>${NEEDLE.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p></body></html>`);
+    expect(holdingInlineFlight([outside], NEEDLE)).toHaveLength(0);
+  });
+
+  it('does not search a response that is no HTML document', () => {
+    expect(inlineFlightOf(response(script, { contentType: 'text/x-component' }))).toBe('');
   });
 });
 

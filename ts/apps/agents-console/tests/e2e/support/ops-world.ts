@@ -18,7 +18,7 @@
 // No `server-only` import and no `lib/` import: the worker of Playwright has no vitest stub.
 import { Code } from '@connectrpc/connect';
 import { agentsError, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, type FakeAgentsHandlers } from '@paigasus/console-core/testing';
-import { agentId, agentPrn, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
+import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
 
 /** The two inboxes. Inbox A holds the dead event. Inbox B only holds an approval. */
 export const INBOX_A_ID = '0190a1f1-0000-7000-8000-00000000b001';
@@ -82,6 +82,11 @@ export type OpsOptions = {
   readonly runStatus?: string;
   /** Long words with no space in each table. */
   readonly longText?: boolean;
+  /**
+   * A host that sends private fields to an administrator, which the real host never does. The console must strip them
+   * itself, with its own rule (lib/operator-view.ts). A test with this option proves that second layer alone.
+   */
+  readonly leaky?: boolean;
   /** The time that each GetInboxEvent stays in the host, in milliseconds. Default 60. A test makes it long to hold a read open. */
   readonly readDelayMs?: number;
   /** A text that is added to the subject, the last error and the approval prompt: the leak scan plants a needle with it. */
@@ -91,22 +96,25 @@ export type OpsOptions = {
 export type OpsCall = { readonly method: string; readonly at: number; readonly detail?: string };
 
 /** One held call. `arrived` resolves when the call is in the host. `release()` lets the host answer. */
-export type Gate = { readonly arrived: Promise<void>; release(): void; readonly held: () => boolean };
+export type Gate = { readonly arrived: Promise<void>; release(): void };
 
 type ApprovalRecord = { readonly id: string; readonly inbox: 'A' | 'B'; state: 'open' | 'decided' | 'ended'; decision?: number };
 
 export type Ops = {
   readonly options: OpsOptions;
-  /** The OperatorService handlers and the two pending-approval handlers of this world. */
+  /** The handlers of this world: the OperatorService RPCs and the two pending-approval RPCs. */
   handlers: FakeAgentsHandlers;
   /** Every call of the operator side, in order, with the time of its arrival. */
   readonly log: OpsCall[];
-  /** The most GetInboxEvent calls that were ever in the host at the same time. */
+  /**
+   * The most GetInboxEvent calls that were in the host at the same time. Next runs the Server Actions of one page
+   * one after the other, so a page cannot raise this number above 1. Use the `hold('read')` gate and the log to see an overlap.
+   */
   maxConcurrentReads: number;
-  /** The reads of GetInboxEvent since the last replay (what the host counts). */
+  /** The status of the event now, and the number of replays so far. */
   readonly state: { status: InboxEventStatus; replays: number };
-  /** Holds the NEXT call of this kind until `release()`. A test must release it before it ends. */
-  hold(kind: 'replay' | 'decide'): Gate;
+  /** Holds each call of this kind, from now on, until `release()`. `useWorld` releases it at the end of the test. */
+  hold(kind: 'replay' | 'decide' | 'read'): Gate;
   /** Every held call is released. */
   releaseAll(): void;
   calls(method: string): readonly OpsCall[];
@@ -122,6 +130,8 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 export function createOps(options: OpsOptions = {}): Ops {
   const owner = options.role !== 'admin';
   const access = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+  // What the host puts into the private fields. The real host sends them to the owner only; `leaky` breaks that on purpose.
+  const sendsPrivate = owner || options.leaky === true;
   const state = { status: InboxEventStatus.DEAD as InboxEventStatus, replays: 0 };
   let reads = 0;
   let active = 0;
@@ -152,7 +162,6 @@ export function createOps(options: OpsOptions = {}): Ops {
           gate.held = false;
           release();
         },
-        held: () => gate.held,
       };
     },
     releaseAll() {
@@ -167,7 +176,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   const note = (method: string, detail?: string): void => {
     ops.log.push({ method, at: Date.now(), ...(detail === undefined ? {} : { detail }) });
   };
-  const waitAtGate = async (kind: 'replay' | 'decide'): Promise<void> => {
+  const waitAtGate = async (kind: 'replay' | 'decide' | 'read'): Promise<void> => {
     const gate = gates.get(kind);
     if (gate === undefined || !gate.held) return;
     gate.arrive();
@@ -190,7 +199,8 @@ export function createOps(options: OpsOptions = {}): Ops {
     source: longText ? `source-${LONG_WORD}` : 'e2e-source',
     receivedAt: T0,
     status: state.status,
-    attempts: 5,
+    // A replay starts the count again.
+    attempts: state.replays === 0 ? 5 : 0,
     deadReason: state.status === InboxEventStatus.DEAD ? deadReasonNow() : EventDeadReason.UNSPECIFIED,
     waitingOnApproval: options.waitingOnApproval === true && state.status === InboxEventStatus.PENDING,
     replayCount: state.replays,
@@ -198,7 +208,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   });
   /** Four private columns: NULL unless the caller is the owner. */
   const eventContent = (): Record<string, unknown> | undefined =>
-    owner ? { subject: `${SECRETS.subject}${plant}`, dataJson: JSON.stringify({ ticket: SECRETS.body }), dataTruncated: false, lastError: `${SECRETS.lastError}${plant}` } : undefined;
+    sendsPrivate ? { subject: `${SECRETS.subject}${plant}`, dataJson: JSON.stringify({ ticket: SECRETS.body }), dataTruncated: false, lastError: `${SECRETS.lastError}${plant}` } : undefined;
 
   const failedRun = { runId: '0190a1f4-0000-7000-8000-00000000e001', status: 'failed', errorClass: 'deterministic', startedAt: T0, finishedAt: T0 };
   const runs: Record<string, unknown>[] = [failedRun];
@@ -210,7 +220,7 @@ export function createOps(options: OpsOptions = {}): Ops {
     outputTokens: 30n,
     access,
     // The two private columns of a run: NULL unless the caller is the owner.
-    ...(owner ? { finalOutput: privateOut, error: privateErr } : {}),
+    ...(sendsPrivate ? { finalOutput: privateOut, error: privateErr } : {}),
   });
   const runViews = (): Record<string, unknown>[] =>
     runs.map((run) => runView(run, run === failedRun ? 'none' : SECRETS.runOutput, run['status'] === 'failed' ? `${SECRETS.runError}${longText ? LONG_WORD : ''}` : ''));
@@ -238,13 +248,14 @@ export function createOps(options: OpsOptions = {}): Ops {
     createdAt: T0,
     expiresAt: FAR,
     access,
-    ...(owner ? { approval: approvalFor(entry) } : { hidden: PendingApprovalHidden.NOT_OWNER }),
+    ...(sendsPrivate ? { approval: approvalFor(entry) } : { hidden: PendingApprovalHidden.NOT_OWNER }),
   });
   const operated = (inbox: 'A' | 'B'): Record<string, unknown> => ({
     inboxPrn: prnOf(inbox),
     agentPrn: agentPrn(agentId(inbox === 'A' ? INBOX_A_AGENT_INDEX : INBOX_B_AGENT_INDEX)),
     agentName: agentNameOf(inbox),
-    principalPrn: PRINCIPAL_PRN,
+    // The principal of the inbox is the owner. An administrator is not that principal.
+    principalPrn: owner ? PRINCIPAL_PRN : INBOX_PRINCIPAL_PRN,
     access,
     deadEvents: inbox === 'A' && state.status === InboxEventStatus.DEAD ? 1n : 0n,
     openApprovals: BigInt(openIn(inbox)),
@@ -302,6 +313,7 @@ export function createOps(options: OpsOptions = {}): Ops {
       try {
         // A short stay in the host, so an overlap of two reads would show in `maxConcurrentReads`.
         await sleep(options.readDelayMs ?? 60);
+        await waitAtGate('read');
         if (req.inboxPrn !== INBOX_A_PRN) throw forbidden();
         if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
         if (state.status === InboxEventStatus.PENDING && (reads += 1) > pendingReads) finishRun();
@@ -325,8 +337,9 @@ export function createOps(options: OpsOptions = {}): Ops {
       await waitAtGate('replay');
       if (req.inboxPrn !== INBOX_A_PRN) throw forbidden();
       if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
-      if (state.status !== InboxEventStatus.DEAD) throw agentsError(Code.FailedPrecondition, 'event-not-dead');
+      // The host checks the agent first: an archived agent has no replay, whatever the state of the event.
       if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      if (state.status !== InboxEventStatus.DEAD) throw agentsError(Code.FailedPrecondition, 'event-not-dead');
       const existing = approvals.find((entry) => entry.id === EXISTING_APPROVAL_ID && open(entry));
       if (options.replayEndsApproval === true && existing !== undefined) {
         // Only the owner can confirm. The flag counts for the owner only.
@@ -352,9 +365,4 @@ export function createOps(options: OpsOptions = {}): Ops {
   };
   ops.handlers = handlers;
   return ops;
-}
-
-/** The handlers of OperatorService and of the two pending-approval RPCs, over one `Ops`. */
-export function opsHandlers(ops: Ops): FakeAgentsHandlers {
-  return ops.handlers;
 }

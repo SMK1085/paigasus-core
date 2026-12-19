@@ -21,6 +21,9 @@ import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, ORG_APPROVALS_PATH } from
 import { AGENT_COUNT, agentId, agentName, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
+/** One open approval to decide, and a replay that ends after one read. */
+const OPS = { existingApproval: true, pendingReads: 1 } as const;
+
 const AGENT_PATH = `${ORG_PATH}/agents/${agentId(AGENT_COUNT)}`;
 
 /** The two addresses of the fake agent host as `<host>:<port>`, so a needle also matches with no scheme. */
@@ -36,8 +39,9 @@ const isFlight = (response: Seen): boolean => response.contentType.startsWith('t
  * runs between the login and the first page of an organization.
  */
 async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken: string) => void = () => undefined): Promise<{ readonly seen: readonly Seen[]; readonly tokens: readonly string[] }> {
-  // Only the RSC GETs of this origin are intercepted. Documents and static assets are not changed.
-  const scan = await startResponseScan(page, (url) => url.origin === harness.origin && url.searchParams.has('_rsc'));
+  // Every response of this origin is read: the documents, the RSC GETs, the static files and the POST of each
+  // Server Action (the replay, the progress ask and the decision).
+  const scan = await startResponseScan(page, (url) => url.origin === harness.origin);
   const issuedBefore = harness.idp.issued.length;
   const idTokensBefore = harness.idp.idTokens.length;
 
@@ -68,6 +72,16 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByRole('link', { name: ORG_NAME }).first().click();
   await page.getByRole('link', { name: 'Pending approvals' }).click();
   await expect(page.getByTestId('approvals-page')).toBeVisible();
+  // Three Server Actions, for their answers: a decision, a replay and the asks of the progress.
+  await page.getByRole('button', { name: 'Approve' }).first().click();
+  await expect.poll(() => harness.agents.operatorCalls.filter((call) => call.method === 'DecidePendingApproval').length).toBe(1);
+  await expect(page.getByTestId('approval-failure')).toHaveCount(0);
+  await page.goto(harness.url(EVENT_PATH));
+  await waitForHydration(page);
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-progress')).toHaveAttribute('data-kind', 'done', { timeout: 30_000 });
   // Document navigations: the same pages as HTML, and the 403 view.
   for (const path of [ORG_PATH, AGENT_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
@@ -80,6 +94,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   expect(harness.agents.registryCalls.at(-1)?.authorization).toBe(`Bearer ${accessToken}`);
   const tokens = [...harness.idp.issued.slice(issuedBefore).flatMap((issued) => [issued.accessToken, issued.refreshToken]), ...harness.idp.idTokens.slice(idTokensBefore)];
   expect(tokens).toContain(accessToken);
+  // The answers of the Server Actions are in the scan, with a body each.
+  expect(seen.filter((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)).length, 'no Server Action answer was scanned').toBeGreaterThanOrEqual(3);
   expect(tokens.length).toBeGreaterThanOrEqual(3);
   for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(16);
 
@@ -102,7 +118,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
 }
 
 test('no response holds a token or the address of the agent host (ADR-0017)', async ({ page, harness }) => {
-  harness.useWorld({ ops: { existingApproval: true } });
+  harness.useWorld({ ops: OPS });
   const { seen, tokens } = await scanFlows(page, harness);
 
   const leaks = [...tokens, ...hostAddresses(harness)].flatMap((needle) => holding(seen, needle).map((response) => `${response.method} ${response.url}`));
@@ -114,7 +130,7 @@ test('the scan finds a token and the address of the agent host that a page shows
   const { seen } = await scanFlows(page, harness, (accessToken) => {
     planted = [accessToken, ...hostAddresses(harness)];
     // The instructions of an agent, and the subject, the last error and the approval prompt of the operator pages.
-    harness.useWorld({ instructions: planted.join(' '), ops: { existingApproval: true, plant: planted.join(' ') } });
+    harness.useWorld({ instructions: planted.join(' '), ops: { ...OPS, plant: planted.join(' ') } });
   });
 
   expect(planted).toHaveLength(3);

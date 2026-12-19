@@ -7,26 +7,10 @@
 //     browser with the same cookie). The proxy lets the request in, because it checks the cookie only.
 //   - The cookie is gone. The proxy answers the POST with the login redirect: this test RECORDS what the user
 //     sees, and does not change the proxy.
-import type { Page } from '@playwright/test';
 import { signIn } from './support/login';
-import { expect, test, type Harness } from './support/harness';
+import { expect, test } from './support/harness';
 import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, open, replayFlags } from './support/ops-page';
-
-/** Ends the session of the signed-in user at the server, and leaves the cookie in `page`'s browser. */
-async function endSessionAtServer(page: Page, harness: Harness): Promise<void> {
-  const browser = page.context().browser();
-  if (browser === null) throw new Error('no browser');
-  const other = await browser.newContext({ ignoreHTTPSErrors: true });
-  await other.addCookies(await page.context().cookies());
-  const tab = await other.newPage();
-  await open(tab, harness, '/agents/overview');
-  const logout = tab.waitForRequest((request) => request.method() === 'POST' && new URL(request.url()).pathname === '/agents/auth/logout');
-  await tab.getByRole('banner').locator('button[aria-haspopup="menu"]').last().click();
-  await tab.getByRole('menuitem', { name: 'Sign out' }).click();
-  await logout;
-  await tab.waitForURL((url) => /^\/agents\/?$/.test(url.pathname));
-  await other.close();
-}
+import { endSessionAtServer } from './support/session';
 
 test('a replay after the session ended at the server gives the sign-in text and a link back, and no call to the host', async ({ page, harness }) => {
   const ops = harness.useWorld();
@@ -92,4 +76,35 @@ test('a replay with no session cookie: the user stays on the page, sees a truthf
   await failure.getByRole('link', { name: 'Reload' }).click();
   await page.waitForURL((url) => url.pathname === EVENT_PATH);
   await expect(page.getByTestId('replay-button')).toBeEnabled();
+});
+
+test('a session that ends while the poller asks gives the sign-in text for the progress, and a link back', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
+  await page.clock.install();
+  await signIn(page, harness, EVENT_PATH);
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-progress')).toBeVisible();
+  expect(ops.calls('ReplayInboxEvent')).toHaveLength(1);
+
+  // The session ends in another browser. The next ask of the poller has no session.
+  await endSessionAtServer(page, harness);
+  const reads = ops.calls('GetInboxEvent').length;
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(3_000);
+        return await page.getByTestId('replay-progress').getAttribute('data-kind');
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe('failure');
+  const progress = page.getByTestId('replay-progress');
+  await expect(progress).toContainText('Your session ended. Sign in again to see the progress.');
+  await expect(progress.getByRole('link', { name: 'Sign in again' })).toBeVisible();
+  // The ask never reached the host, and the poller does not loop.
+  expect(ops.calls('GetInboxEvent')).toHaveLength(reads);
+  await page.clock.fastForward(30_000);
+  expect(ops.calls('GetInboxEvent')).toHaveLength(reads);
 });

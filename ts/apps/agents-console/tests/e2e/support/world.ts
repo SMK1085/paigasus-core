@@ -10,7 +10,7 @@ import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } fr
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
-import { createOps, opsHandlers, type Ops, type OpsOptions } from './ops-world';
+import { createOps, type Ops, type OpsOptions } from './ops-world';
 
 export { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN };
 export const ORG_NAME = 'Acme Research';
@@ -95,8 +95,8 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
       inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: INBOX_PRINCIPAL_PRN, createTime: CREATED }],
       nextPageToken: '',
     }),
-    ...opsHandlers(ops),
-    // The inbox of an agent is the inbox of the operator world.
+    // The operator RPCs of the stateful world. The handlers of a test come last and win.
+    ...ops.handlers,
     ...options.agents,
   };
 }

@@ -5,8 +5,8 @@
 // through `page.route`, so the scan does not depend on Playwright keeping a streamed body: a streamed
 // answer can arrive with `bodySize: -1`, and `response.body()` then rejects or hangs under load.
 // `page.route` fetches those responses, reads their text in this process, and fulfils each request
-// with the same bytes. This zone has no Server Action today. The POST branch stays, so a future action
-// is in the scan from its first day.
+// with the same bytes. The POST branch holds the Server Action results of the replay, the progress ask and the
+// decision, so they are in the scan.
 //
 // The scan never uses `networkidle`. `finish()` waits, with a bounded poll, until every request that
 // started while it recorded has a response or has failed, and the stream was quiet for QUIESCE_MS. A page

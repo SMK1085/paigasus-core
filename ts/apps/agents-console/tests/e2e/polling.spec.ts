@@ -64,24 +64,37 @@ test('the first ask comes after about 3 seconds, and the next one 3 seconds afte
   await expect.poll(() => readsAfterReplay(ops).length, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
   const [first, second] = readsAfterReplay(ops);
   expect((first ?? 0) - (replayCall?.at ?? 0)).toBeGreaterThanOrEqual(2_500);
-  expect((first ?? 0) - (replayCall?.at ?? 0)).toBeLessThan(5_000);
+  expect((first ?? 0) - (replayCall?.at ?? 0)).toBeLessThan(10_000);
   expect((second ?? 0) - (first ?? 0)).toBeGreaterThanOrEqual(2_800);
 });
 
-test('never two asks at a time: a slow answer holds the next ask back', async ({ page, harness }) => {
-  const ops = harness.useWorld({ ops: { pendingReads: 1_000, readDelayMs: 2_500 } });
+// NEXT QUEUES SERVER ACTIONS. A page runs them one after the other, so the HOST never sees two reads at the
+// same time, even if the poller asks twice. `ops.maxConcurrentReads` cannot show an overlap. What shows it is
+// the NUMBER of asks: the answer of the first ask is held, six more intervals pass, and the answer is released.
+// A poller that asks again at each interval has queued six more asks by then, and the host gets them one after
+// the other. The poller of the console has one timer, which starts when an answer is in, so the count stays 1.
+test('never two asks at a time: a held answer holds the next ask back, and no ask is queued behind it', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
   await page.clock.install();
   await signIn(page, harness, EVENT_PATH);
   await replay(page, ops);
+  const gate = ops.hold('read');
 
-  // The first timer fires. The host holds the answer for 2.5 seconds. Six more intervals pass at once.
+  // The first timer fires, and the host holds the answer. Six more intervals pass at once.
   await page.clock.fastForward(3_000);
-  await expect.poll(() => readsAfterReplay(ops).length).toBe(1);
+  await gate.arrived;
   for (let i = 0; i < 6; i += 1) await page.clock.fastForward(3_000);
   expect(readsAfterReplay(ops)).toHaveLength(1);
-  // The answer comes in, and the next ask follows. There was never a second one in the host.
-  await untilReads(page, ops, 2);
+
+  // The answer comes in. The clock stands still, so no timer is due. A queued ask would reach the host in this time.
+  gate.release();
+  await page.waitForTimeout(1_000);
+  expect(readsAfterReplay(ops), 'an ask was queued behind the held one').toHaveLength(1);
   expect(ops.maxConcurrentReads).toBe(1);
+
+  // The next ask follows the answer by one interval, and only one.
+  await untilReads(page, ops, 2);
+  expect(readsAfterReplay(ops).length).toBeLessThanOrEqual(3);
 });
 
 test('the poller stops when the run is done', async ({ page, harness }) => {

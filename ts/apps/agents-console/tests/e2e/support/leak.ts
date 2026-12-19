@@ -5,28 +5,57 @@
 // result of a Server Action. Each of them writes the same text in another way: HTML escapes `<`, `&`
 // and quotes, JSON escapes quotes and often `<`, `>` and `&` as \uXXXX, and a URL percent-encodes. So a
 // search for the raw text alone passes a leak of the escaped text.
+// The REAL escape function of Next, not a copy: it writes the inline Flight of an HTML document. It escapes only
+// `& < >` and U+2028/9, so a letter with an accent stays as it is, and `unicodeEscape` never matches that.
+import { htmlEscapeJsonString } from 'next/dist/shared/lib/htmlescape.js';
 import { scanned, type Seen } from './response-scan';
 
 const htmlEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
 /** The text as the inside of a JSON string. */
 const jsonInner = (text: string): string => JSON.stringify(text).slice(1, -1);
-/** JSON that writes every non-ASCII character and `<`, `>`, `&` as \uXXXX, as React's Flight does for some of them. */
+/** JSON that writes every non-ASCII character and `<`, `>`, `&` as \uXXXX. Next's inline script does NOT do this for non-ASCII; `inlineScriptForm` is that form. */
 const unicodeEscape = (text: string): string => text.replace(/[^\u0020-\u007e]|[<>&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+/**
+ * The text as the inline Flight of an HTML document holds it: `self.__next_f.push([1,"<chunk>"])`. The chunk is
+ * a JSON string of the Flight row, and the row holds the text as JSON too, so a quote is escaped twice. Next then
+ * runs the whole script text through `htmlEscapeJsonString`.
+ */
+export const inlineScriptForm = (text: string): string => htmlEscapeJsonString(text);
 
 /** Every way that `needle` can show in a response. The first entry is the raw text. */
 export function variants(needle: string): string[] {
-  const bases = [needle, jsonInner(needle)];
+  // The text, the text as a JSON string, and the text as a JSON string inside a JSON string (a Flight row in a push call).
+  const once = jsonInner(needle);
+  const twice = jsonInner(once);
+  const bases = [needle, once, twice];
   const forms = new Set<string>();
   for (const base of bases) {
     forms.add(base);
     forms.add(htmlEscape(base));
     forms.add(encodeURIComponent(base));
     forms.add(unicodeEscape(base));
+    forms.add(inlineScriptForm(base));
     forms.add(Buffer.from(base, 'utf8').toString('base64'));
   }
   // `htmlEscape` writes `'` in two ways because React and other renderers differ. A form that equals the raw text is already in.
   forms.add(htmlEscape(needle).replaceAll('&#x27;', '&#39;'));
   return [...forms];
+}
+
+/** The text of each `<script>self.__next_f.push(...)</script>` of an HTML document, joined. Empty for any other response. */
+export function inlineFlightOf(response: Seen): string {
+  if (!response.contentType.includes('text/html')) return '';
+  return [...response.text.matchAll(/<script[^>]*>(self\.__next_f\.push[\s\S]*?)<\/script>/g)].map((match) => match[1] ?? '').join('\n');
+}
+
+/** The HTML responses that hold `needle`, in any form, inside an inline Flight script. */
+export function holdingInlineFlight(seen: readonly Seen[], needle: string): Seen[] {
+  const all = variants(needle);
+  return seen.filter((response) => {
+    const flight = inlineFlightOf(response);
+    return all.some((candidate) => flight.includes(candidate));
+  });
 }
 
 /** The responses that hold `needle` in any of its forms, each with the form that matched. */

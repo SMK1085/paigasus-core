@@ -11,12 +11,13 @@
 // Flight payload, and a planted word in the result of an action. A scan that searches nothing passes the
 // admin test, so the control carries the proof that the scan can fail.
 import type { Page } from '@playwright/test';
-import { expectNothingSkipped, holding, holdingBy } from './support/leak';
+import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight } from './support/leak';
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
 import { expect, test, type Harness } from './support/harness';
 import { EVENT_PATH, INBOX_A_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
 import { INBOX_A_AGENT_NAME, SECRETS, type OpsOptions } from './support/ops-world';
+import { ORG_NAME } from './support/world';
 
 const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
 const isFlight = (response: Seen): boolean => response.contentType.startsWith('text/x-component') && !response.action;
@@ -36,6 +37,16 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   // Client navigations: org -> inbox -> replay -> runs -> approvals -> event.
   await page.getByTestId('attention-table').getByRole('link', { name: INBOX_A_AGENT_NAME }).click();
   await expect(page.getByTestId('event-table')).toBeVisible();
+  // The event page while the event is still DEAD (it holds the Replay button and the private fields), by a client
+  // navigation and by a document load. After the replay the page has no button, so a prop of the button needs this.
+  await page.getByTestId('event-table').getByRole('link').first().click();
+  await expect(page.getByTestId('event-page')).toBeVisible();
+  await expect(page.getByTestId('event-replay')).toBeVisible();
+  await page.goto(harness.url(EVENT_PATH));
+  await waitForHydration(page);
+  await expect(page.getByTestId('event-replay')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the inbox' }).click();
+  await expect(page.getByTestId('event-table')).toBeVisible();
   await expect(page.getByTestId('replay-button')).toBeEnabled();
   await page.getByTestId('replay-button').click();
   await page.getByTestId('replay-confirm').click();
@@ -45,6 +56,10 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   await page.getByTestId('tab-approvals').click();
   await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'approvals');
   await expect(page.getByTestId('pending-approval')).toHaveCount(1);
+  // The approvals page of the organization by a client navigation too, for its Flight payload.
+  await page.getByRole('link', { name: ORG_NAME }).first().click();
+  await page.getByRole('link', { name: 'Pending approvals' }).click();
+  await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Document loads: each page as HTML.
   for (const path of [ORG_PATH, `${INBOX_A_PATH}?tab=events&status=done`, `${INBOX_A_PATH}?tab=runs`, `${INBOX_A_PATH}?tab=approvals`, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
@@ -81,6 +96,17 @@ test('an administrator gets no private text in any page, payload or action resul
   expect(harness.agents.operatorCalls.filter((call) => call.method === 'ReplayInboxEvent')).toHaveLength(1);
 });
 
+// The real host never sends a private field to an administrator. If one did, the console must still not pass it
+// on: lib/operator-view.ts strips by access with its own rule. This test proves that second layer ALONE.
+test('a leaky host that sends private fields to an administrator: the console still sends none of them to the browser', async ({ page, harness }) => {
+  const seen = await walk(page, harness, { role: 'admin', leaky: true });
+  const leaks = Object.values(SECRETS).flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
+  expect(leaks).toEqual([]);
+  // The fake did send the fields: the host calls ran, and the admin page still says why it shows nothing.
+  expect(harness.agents.operatorCalls.some((call) => call.method === 'GetInboxEvent')).toBe(true);
+  await expect(page.getByTestId('event-subject')).toHaveText('Only the owner can see this');
+});
+
 test('the same walk as the owner finds each secret: in HTML, in Flight, and a word in an action result (control)', async ({ page, harness }) => {
   const seen = await walk(page, harness, { role: 'owner', runStatus: PLANTED_STATUS });
 
@@ -90,6 +116,9 @@ test('the same walk as the owner finds each secret: in HTML, in Flight, and a wo
       found.some((entry) => isHtml(entry.response)),
       `${name}: not found in an HTML document`,
     ).toBe(true);
+    // The inline Flight of an HTML document: Next escapes only `& < >` there and keeps an accent raw. Without the
+    // form of Next this scan misses it (leak-scan.test.ts pins the form with the real function of Next).
+    expect(holdingInlineFlight(seen, needle).length, `${name}: not found in the inline Flight of an HTML document`).toBeGreaterThan(0);
     // The tool name, the prompt and the arguments show on the approvals pages only. They come by Flight too.
     expect(
       found.some((entry) => isFlight(entry.response)),
@@ -125,6 +154,7 @@ test('after a replay an administrator reads that a call waits for the owner, and
   const actions = seen.filter((response) => isAction(response) && response.buffered && scanned(response));
   // The replay and at least two asks of the poller.
   expect(actions.length).toBeGreaterThanOrEqual(3);
-  const leaks = Object.values(SECRETS).flatMap((needle) => holding(actions, needle).map((response) => `${needle}: ${response.url}`));
+  // The whole stream, not only the actions: the pages and the payloads that the admin got on the way.
+  const leaks = Object.values(SECRETS).flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
   expect(leaks).toEqual([]);
 });

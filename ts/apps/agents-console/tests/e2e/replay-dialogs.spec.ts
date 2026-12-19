@@ -117,9 +117,9 @@ test('an event that is not screened says only that a tool call can run again', a
   await expect(page.getByTestId('replay-confirm-text')).toHaveText('A tool call that already ran can run again.');
 });
 
-for (const [name, path, reloadName] of [
-  ['the event page', EVENT_PATH, 'Reload'],
-  ['the Events tab', EVENTS_TAB_PATH, 'Reload'],
+for (const [name, path] of [
+  ['the event page', EVENT_PATH],
+  ['the Events tab', EVENTS_TAB_PATH],
 ] as const) {
   test(`after a replay, an event that dies again shows Reload on ${name}, and the Replay button works again`, async ({ page, harness }) => {
     harness.useWorld({ ops: { secondDeath: true, pendingReads: 1 } });
@@ -135,7 +135,7 @@ for (const [name, path, reloadName] of [
     expect(replayFlags(harness)).toEqual([false]);
 
     // Reload is a plain anchor: a real document load. The mark is gone, and the Replay button is back.
-    await progress.getByRole('link', { name: reloadName }).click();
+    await progress.getByRole('link', { name: 'Reload' }).click();
     await expect(page.getByTestId('replay-button')).toBeEnabled();
     await expect(page.locator('html')).not.toHaveAttribute('data-e2e-mark', 'kept');
     await expect(page.getByTestId('replay-progress')).toHaveCount(0);

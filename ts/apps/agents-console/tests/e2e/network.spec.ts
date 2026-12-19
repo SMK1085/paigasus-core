@@ -102,4 +102,38 @@ test('a lost decision answer says that the result is not known, with a Reload li
   await expect(failure).toContainText('The result is not known. Reload to see the state.');
   await expect(failure.getByRole('link', { name: 'Reload' })).toBeVisible();
   await noErrorPage(page);
+  // After the Reload the page shows the true state: the approval is decided and no longer open.
+  await failure.getByRole('link', { name: 'Reload' }).click();
+  await expect(page.getByTestId('pending-approval')).toHaveCount(0);
+  expect(decisions(harness)).toHaveLength(1);
+});
+
+test('after a request that never reached the host, a second replay in place works', async ({ page, harness }) => {
+  harness.useWorld();
+  await signIn(page, harness, EVENT_PATH);
+  // The first replay is lost BEFORE the host: abort without `fetch`. The user cannot know that.
+  let n = 0;
+  await page.route('**/agents/**', async (route) => {
+    if (!isAction(route)) {
+      await route.fallback();
+      return;
+    }
+    n += 1;
+    if (n === 1) await route.abort('connectionreset');
+    else await route.fallback();
+  });
+
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-failure')).toContainText('The result is not known. Reload to see the state.');
+  expect(replayFlags(harness)).toEqual([]);
+
+  // No Reload: the button of the same page works again.
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-progress')).toBeVisible();
+  expect(replayFlags(harness)).toEqual([false]);
+  await noErrorPage(page);
 });

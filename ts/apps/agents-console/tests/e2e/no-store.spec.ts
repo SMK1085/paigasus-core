@@ -27,9 +27,17 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   expect([302, 303, 307]).toContain(redirect.status());
   expectNoStore(redirect.headers()['cache-control'], 'the login redirect');
 
+  // EVERY response of the zone from here on is collected, the sign-in included: the login redirect, the callback
+  // and the redirect after it. The end of the test checks each one (see `expectEveryDynamicResponse`).
   const responses: Response[] = [];
-  page.on('response', (response) => responses.push(response));
+  page.on('response', (response) => {
+    if (response.url().startsWith(harness.origin)) responses.push(response);
+  });
   await signIn(page, harness, ORG_PATH);
+  expect(
+    responses.some((response) => new URL(response.url()).pathname === '/agents/auth/callback'),
+    'the sign-in made no callback request',
+  ).toBe(true);
 
   // The allow response of a page, and the HTML of the document.
   const allow = await page.goto(harness.url(EVENT_PATH));
@@ -54,6 +62,28 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   expect(missing?.status()).toBe(404);
   expectNoStore(missing?.headers()['cache-control'], 'the 404');
 
+  // The error page: a host call that throws an unexpected error. The page is the error view of the console.
+  harness.useWorld({
+    agents: {
+      getInboxEvent: () => {
+        throw new Error('boom');
+      },
+    },
+  });
+  const broken = await page.goto(harness.url(EVENT_PATH));
+  await expect(page.locator('main')).toContainText('Something went wrong');
+  expectNoStore(broken?.headers()['cache-control'], 'the error page');
+  // An answer with no event: the page answers with the 404 view. It is a second class of page that has no data.
+  harness.useWorld({
+    agents: {
+      getInboxEvent: () => ({ event: undefined }),
+    },
+  });
+  const thrown = await page.goto(harness.url(EVENT_PATH));
+  expect(thrown?.status()).toBe(404);
+  expectNoStore(thrown?.headers()['cache-control'], 'the 404 of an answer with no event');
+  harness.useWorld();
+
   // An RSC navigation: a click on a link of the zone. Its Flight response has the header.
   await page.goto(harness.url(ORG_PATH));
   const flightStart = responses.length;
@@ -74,4 +104,30 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   const asset = responses.find((response) => new URL(response.url()).pathname.startsWith('/agents/_next/static/') && (response.headers()['content-type'] ?? '').includes('javascript'));
   expect(asset).toBeDefined();
   expect(asset?.headers()['cache-control']).toContain('immutable');
+
+  expectEveryDynamicResponse(responses);
 });
+
+/**
+ * Every response of the zone that is no static file and no probe has the directive. A response that the
+ * list above did not name (a redirect after the login, a callback, a prefetch) is in this loop too.
+ */
+function expectEveryDynamicResponse(responses: readonly Response[]): void {
+  const dynamic = responses.filter((response) => {
+    const path = new URL(response.url()).pathname;
+    return !path.startsWith('/agents/_next/static/') && path !== '/agents/healthz' && path !== '/agents/readyz';
+  });
+  expect(dynamic.length, 'no dynamic response was collected').toBeGreaterThan(10);
+  const missing = dynamic.filter(
+    (response) =>
+      !(response.headers()['cache-control'] ?? '')
+        .toLowerCase()
+        .split(',')
+        .map((part) => part.trim())
+        .includes(NO_STORE),
+  );
+  expect(
+    missing.map((response) => `${String(response.status())} ${response.request().method()} ${response.url()}: ${response.headers()['cache-control'] ?? '(none)'}`),
+    'responses with no no-store',
+  ).toEqual([]);
+}
