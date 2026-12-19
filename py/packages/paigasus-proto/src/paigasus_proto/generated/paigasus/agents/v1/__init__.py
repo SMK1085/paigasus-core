@@ -2116,7 +2116,8 @@ class PendingApproval(betterproto2.Message):
         8, betterproto2.TYPE_MESSAGE, optional=True
     )
     """
-    Private. Present only for the owner with an approver client.
+    Private. Present only for the owner with an approver client. It is absent for every admin,
+    also for INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT.
     """
 
 
@@ -2718,7 +2719,8 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
         Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
         an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
         refused. The owner of an inbox sees the approval. An admin sees the row. The field
-        `approval` is absent for an admin: the tool, the prompt and the arguments are private.
+        `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
+        the prompt and the arguments are private.
         """
 
         return await self._unary_unary(
@@ -3106,8 +3108,9 @@ class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
         metadata: "MetadataLike | None" = None,
     ) -> "ReplayInboxEventResponse":
         """
-        Sets a dead event to pending again. An admin may call it. The reason `event-not-dead` and the
-        reason `replay-ends-approval` are possible refusals.
+        Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+        may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+        refusals.
         """
 
         return await self._unary_unary(

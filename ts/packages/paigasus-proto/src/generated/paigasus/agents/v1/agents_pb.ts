@@ -2744,7 +2744,8 @@ export type PendingApproval = Message<"paigasus.agents.v1.PendingApproval"> & {
   hidden: PendingApprovalHidden;
 
   /**
-   * Private. Present only for the owner with an approver client.
+   * Private. Present only for the owner with an approver client. It is absent for every admin,
+   * also for INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT.
    *
    * @generated from field: paigasus.agents.v1.Approval approval = 8;
    */
@@ -3540,7 +3541,8 @@ export const ApprovalService: GenService<{
    * Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
    * an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
    * refused. The owner of an inbox sees the approval. An admin sees the row. The field
-   * `approval` is absent for an admin: the tool, the prompt and the arguments are private.
+   * `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
+   * the prompt and the arguments are private.
    *
    * @generated from rpc paigasus.agents.v1.ApprovalService.ListPendingApprovals
    */
@@ -3614,8 +3616,9 @@ export const OperatorService: GenService<{
     output: typeof GetInboxEventResponseSchema;
   },
   /**
-   * Sets a dead event to pending again. An admin may call it. The reason `event-not-dead` and the
-   * reason `replay-ends-approval` are possible refusals.
+   * Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+   * may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+   * refusals.
    *
    * @generated from rpc paigasus.agents.v1.OperatorService.ReplayInboxEvent
    */

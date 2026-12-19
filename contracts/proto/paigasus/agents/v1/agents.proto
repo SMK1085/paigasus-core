@@ -669,7 +669,8 @@ service ApprovalService {
   // Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
   // an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
   // refused. The owner of an inbox sees the approval. An admin sees the row. The field
-  // `approval` is absent for an admin: the tool, the prompt and the arguments are private.
+  // `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
+  // the prompt and the arguments are private.
   rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
   // Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
   // call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
@@ -846,8 +847,9 @@ service OperatorService {
   rpc ListInboxEvents(ListInboxEventsRequest) returns (ListInboxEventsResponse);
   // Reads one event. The field `content` and the run fields `final_output` and `error` are private.
   rpc GetInboxEvent(GetInboxEventRequest) returns (GetInboxEventResponse);
-  // Sets a dead event to pending again. An admin may call it. The reason `event-not-dead` and the
-  // reason `replay-ends-approval` are possible refusals.
+  // Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+  // may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+  // refusals.
   rpc ReplayInboxEvent(ReplayInboxEventRequest) returns (ReplayInboxEventResponse);
   // Lists the runs of an inbox or of an agent. The fields `final_output` and `error` are private.
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
@@ -872,7 +874,8 @@ message PendingApproval {
   InboxAccess access = 6;
   // Set when `approval` is absent.
   PendingApprovalHidden hidden = 7;
-  // Private. Present only for the owner with an approver client.
+  // Private. Present only for the owner with an approver client. It is absent for every admin,
+  // also for INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT.
   Approval approval = 8;
 }
 
