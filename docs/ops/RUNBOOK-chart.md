@@ -328,8 +328,8 @@ some issuers have JIT on. The chart configures one issuer, and JIT is on for it.
 1. Upgrade every IAM replica to the version with invitations. An old replica can serve a first
    login and ignore the invitation. Invite people only after every replica has this version.
 2. Set `oidc.assumeEmailVerified` only if the IdP needs it. A change restarts IAM (§ 5).
-   The value `true` needs an IAM image that has SMA-930. The `0.6.0` image does not have it. It
-   ignores the unknown key and starts with no error, but it applies no invitation.
+   The value `true` needs the IAM image `0.7.0` or later. An older image ignores the unknown key
+   and starts with no error, but it applies no invitation.
 
 The console shows the invite controls only when IAM reports the capability `iam.invitations`.
 IAM reports it when at least one issuer can accept invitations.
