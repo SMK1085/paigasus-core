@@ -7,8 +7,10 @@
 //! decision and has not expired. The decision event goes through `insert_event_in` in the same
 //! transaction, so the dedup rule of the inbox applies and a retry never writes a second event.
 //!
-//! A query for a row by id binds the inbox too (SMA-799), except `load`, which the token of the
-//! email path replaces. The list of the queue reads no private column.
+//! A query for a row by id binds the inbox too (SMA-799), except `load` of the email path. There
+//! the MAC of the token takes the place of the inbox bind: it covers the inbox, the thread and the
+//! row id, so a token of one row never reads another row. The list of the queue reads no private
+//! column.
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
@@ -53,6 +55,18 @@ const LOAD_IN_SQL: &str = concat!(
     ", i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
      FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id \
      JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE p.id = $1 AND p.inbox_id = $2 AND i.org_id = $3"
+);
+
+/// The rows of many (inbox, id) pairs. `$1` = ids, `$2` = inbox ids (the same length: `unnest` reads
+/// the two arrays together, so the pair at one place stays a pair), `$3` = org.
+const LOAD_BATCH_SQL: &str = concat!(
+    "SELECT ",
+    row_columns!(),
+    ", i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
+     FROM unnest($1::uuid[], $2::uuid[]) AS k(id, inbox_id) \
+     JOIN pending_tool_call p ON p.id = k.id AND p.inbox_id = k.inbox_id \
+     JOIN inbox i ON i.id = p.inbox_id \
+     JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE i.org_id = $3"
 );
 
 /// The principal of an inbox. It does not touch `pending_tool_call`. `$1` = inbox, `$2` = org.
@@ -193,6 +207,13 @@ impl ApprovalStore for PgApprovalStore {
     async fn load_in(&self, inbox: &InboxId, id: PendingCallId) -> Result<Option<StoredApproval>, StoreError> {
         let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LOAD_IN_SQL, [id.uuid().into(), inbox.uuid().into(), inbox.org().into()]);
         self.db.query_one_raw(stmt).await.map_err(store_err)?.as_ref().map(to_stored).transpose()
+    }
+
+    async fn load_batch(&self, org: Uuid, keys: &[(InboxId, PendingCallId)]) -> Result<Vec<StoredApproval>, StoreError> {
+        let ids: Vec<Uuid> = keys.iter().map(|(_, id)| id.uuid()).collect();
+        let inboxes: Vec<Uuid> = keys.iter().map(|(inbox, _)| inbox.uuid()).collect();
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LOAD_BATCH_SQL, [ids.into(), inboxes.into(), org.into()]);
+        self.db.query_all_raw(stmt).await.map_err(store_err)?.iter().map(to_stored).collect()
     }
 
     async fn inbox_principal(&self, inbox: &InboxId) -> Result<Option<PrincipalId>, StoreError> {

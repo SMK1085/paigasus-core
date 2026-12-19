@@ -232,6 +232,17 @@ impl ApprovalStore for MemoryApprovals {
         Ok(self.rows.lock().unwrap().get(&id).filter(|s| s.row.inbox == *inbox).cloned())
     }
 
+    async fn load_batch(&self, org: Uuid, keys: &[(InboxId, PendingCallId)]) -> Result<Vec<StoredApproval>, StoreError> {
+        self.check()?;
+        // One read for each key, so a test sees how many rows a batch asks for.
+        self.row_reads.fetch_add(keys.len(), Ordering::SeqCst);
+        let rows = self.rows.lock().unwrap();
+        Ok(keys
+            .iter()
+            .filter_map(|(inbox, id)| rows.get(id).filter(|s| s.row.inbox == *inbox && inbox.org() == org).cloned())
+            .collect())
+    }
+
     async fn inbox_principal(&self, inbox: &InboxId) -> Result<Option<PrincipalId>, StoreError> {
         self.check()?;
         self.inbox_reads.fetch_add(1, Ordering::SeqCst);

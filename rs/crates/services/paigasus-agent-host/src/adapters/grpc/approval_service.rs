@@ -30,7 +30,7 @@ use crate::adapters::http::approvals::reply_parts;
 use crate::adapters::http::auth::bearer_token;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
-use crate::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalView, PendingView, ReplyError};
+use crate::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalView, PendingError, PendingView, ReplyError};
 use crate::application::operator::Access;
 
 impl GrpcAdmin for ApprovalDesk {
@@ -193,11 +193,18 @@ impl ApprovalService for ApprovalGrpcSlot {
         let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
         let m = request.into_inner();
         self.serve("DecidePendingApproval", |desk| async move {
-            let inbox = InboxId::parse(&m.inbox_prn).map_err(|_| admin_status(&AdminError::InvalidField("inbox_prn")))?;
-            let id = Uuid::parse_str(&m.approval_id)
-                .map(PendingCallId::from_uuid)
-                .map_err(|_| admin_status(&AdminError::InvalidField("approval_id")))?;
-            let view = desk.decide_pending(bearer.as_deref(), &inbox, id, decision_of(m.decision), marked).await.map_err(to_status)?;
+            // The ids are parsed after the marker, the credential and the client checks.
+            let ids = || {
+                let inbox = InboxId::parse(&m.inbox_prn).map_err(|_| admin_status(&AdminError::InvalidField("inbox_prn")))?;
+                let id = Uuid::parse_str(&m.approval_id)
+                    .map(PendingCallId::from_uuid)
+                    .map_err(|_| admin_status(&AdminError::InvalidField("approval_id")))?;
+                Ok((inbox, id))
+            };
+            let view = desk.decide_pending_with(bearer.as_deref(), marked, ids, decision_of(m.decision)).await.map_err(|e| match e {
+                PendingError::Reply(e) => to_status(e),
+                PendingError::Ids(status) => status,
+            })?;
             Ok(pb::DecidePendingApprovalResponse {
                 approval: Some(approval_message(&view)),
             })

@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::iam::CallerCredential;
-use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
+use paigasus_agent_host::adapters::persistence::approval_store::{PgApprovalStore, list_pending_sql};
 use paigasus_agent_host::application::agents::AdminError;
-use paigasus_agent_host::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalStore, DecideResult, ReplyError};
+use paigasus_agent_host::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalStore, ApprovalView, DecideResult, PendingError, ReplyError};
 use paigasus_agent_host::application::auth::{Caller, CallerKind};
 use paigasus_agent_host_core::deferral::Decision;
 use paigasus_agent_host_core::ids::{InboxId, PendingCallId, PrincipalId};
@@ -40,6 +40,7 @@ fn approval(n: u128) -> PendingCallId {
 struct Setup {
     _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
     _iam: tokio::task::JoinHandle<()>,
+    url: String,
     db: DatabaseConnection,
     desk: ApprovalDesk,
     store: PgApprovalStore,
@@ -95,7 +96,7 @@ const SECOND_US: i64 = 1_000_000;
 const DAY_US: i64 = 86_400 * SECOND_US;
 
 async fn setup() -> Option<Setup> {
-    let (node, _url, db) = migrated_postgres().await?;
+    let (node, url, db) = migrated_postgres().await?;
     add_inbox(&db, 1, OWNER).await;
     add_inbox(&db, 2, OTHER_USER).await;
     let (_fake, iam, task) = fake_iam().await;
@@ -108,6 +109,7 @@ async fn setup() -> Option<Setup> {
     Some(Setup {
         _node: node,
         _iam: task,
+        url,
         store: PgApprovalStore::new(db.clone()),
         db,
         desk,
@@ -164,7 +166,7 @@ impl Setup {
 async fn the_owner_decides_by_the_row_id_and_a_repeat_is_a_success() {
     let Some(s) = setup().await else { return };
     add_approval(&s.db, 1, 1, now_us() + DAY_US).await;
-    let view = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.expect("decided");
+    let view = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.expect("decided");
     assert_eq!(view.decision, Some(Decision::Approve));
     assert_eq!(s.state(1).await, "decided/approve");
     assert_eq!(s.events().await, 1);
@@ -180,12 +182,9 @@ async fn the_owner_decides_by_the_row_id_and_a_repeat_is_a_success() {
         .try_get("", "v")
         .unwrap();
     assert_eq!(decided_by, principal_prn(OWNER));
-    s.desk
-        .decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false)
-        .await
-        .expect("a repeat");
+    decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.expect("a repeat");
     assert_eq!(s.events().await, 1);
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Deny), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Deny), false).await.unwrap_err();
     assert_eq!(e, ReplyError::Closed);
     assert_eq!(s.state(1).await, "decided/approve");
 }
@@ -197,22 +196,22 @@ async fn the_refusals_by_the_row_id_in_postgres() {
     add_approval(&s.db, 2, 2, now_us() + DAY_US).await;
     add_approval(&s.db, 3, 1, now_us() - 10 * SECOND_US).await;
     // Another caller, an unknown inbox: forbidden.
-    let e = s.desk.decide_pending(Some(OTHER_USER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OTHER_USER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.unwrap_err();
     assert_eq!(e, ReplyError::Forbidden);
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(9), approval(1), Some(Decision::Approve), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(9), approval(1), Some(Decision::Approve), false).await.unwrap_err();
     assert_eq!(e, ReplyError::Forbidden);
     // The id of another inbox is not found for the owner of the named inbox.
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(2), Some(Decision::Approve), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(2), Some(Decision::Approve), false).await.unwrap_err();
     assert_eq!(e, ReplyError::NotFound);
     // Expired.
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(3), Some(Decision::Approve), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(3), Some(Decision::Approve), false).await.unwrap_err();
     assert_eq!(e, ReplyError::Expired);
     // An archived agent.
     exec(&s.db, "UPDATE agent SET archived_at = now() WHERE id = $1", [u(0xc001).into()]).await;
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), false).await.unwrap_err();
     assert_eq!(e, ReplyError::Closed);
     // A marked request.
-    let e = s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), true).await.unwrap_err();
+    let e = decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Approve), true).await.unwrap_err();
     assert_eq!(e, ReplyError::Forbidden);
     assert_eq!(s.state(1).await, "open/-");
     assert_eq!(s.state(2).await, "open/-");
@@ -268,7 +267,7 @@ async fn an_expired_row_and_an_archived_agent_are_not_in_the_list() {
     exec(&s.db, "UPDATE agent SET archived_at = now() WHERE id = $1", [u(0xc002).into()]).await;
     assert_eq!(s.ids(&owner, 10, None).await, vec![1]);
     // A decided row is not open.
-    s.desk.decide_pending(Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Deny), false).await.unwrap();
+    decide(&s.desk, Some(OWNER_TOKEN), &inbox(1), approval(1), Some(Decision::Deny), false).await.unwrap();
     assert!(s.ids(&owner, 10, None).await.is_empty());
 }
 
@@ -293,4 +292,81 @@ async fn the_list_gives_the_approval_to_the_owner_only() {
     // The inbox of another org is an unknown inbox.
     let e = s.desk.list_pending(&oidc(OWNER, APPROVER_CLIENT), u(0xa9), Some(&inbox(1)), 10, "").await.unwrap_err();
     assert_eq!(e, AdminError::Forbidden);
+}
+
+#[tokio::test]
+async fn load_batch_binds_each_id_to_its_own_inbox() {
+    let Some(s) = setup().await else { return };
+    add_approval(&s.db, 1, 1, now_us() + DAY_US).await;
+    add_approval(&s.db, 2, 2, now_us() + DAY_US).await;
+    let ids = |rows: Vec<paigasus_agent_host::application::approvals::StoredApproval>| {
+        let mut ids: Vec<u128> = rows.iter().map(|r| r.row.id.uuid().as_u128() - 0x1000).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let both = s.store.load_batch(ORG, &[(inbox(1), approval(1)), (inbox(2), approval(2))]).await.unwrap();
+    assert_eq!(ids(both), vec![1, 2]);
+    // The id of a row and the inbox of another row: no row. Both ids and both inboxes are in the
+    // page, so only a bind of the pair keeps the two rows apart.
+    let mixed = s.store.load_batch(ORG, &[(inbox(2), approval(1)), (inbox(1), approval(2))]).await.unwrap();
+    assert!(mixed.is_empty(), "{}", mixed.len());
+    let one_wrong = s.store.load_batch(ORG, &[(inbox(1), approval(1)), (inbox(1), approval(2))]).await.unwrap();
+    assert_eq!(ids(one_wrong), vec![1]);
+    // Another org gives no row.
+    assert!(s.store.load_batch(u(0xa9), &[(inbox(1), approval(1))]).await.unwrap().is_empty());
+}
+
+/// The plan of the list query with a sequence scan off, for the org list and for one inbox.
+/// The plan lines go to stderr, so a report can quote them.
+#[tokio::test]
+async fn the_list_query_uses_an_index_of_pending_tool_call() {
+    let Some(s) = setup().await else { return };
+    for n in 1..=6 {
+        add_approval(&s.db, n, 1 + (n % 2), now_us() + DAY_US + i64::try_from(n).unwrap() * SECOND_US).await;
+    }
+    let pinned = support::connect_pinned(&s.url).await;
+    pinned.execute_unprepared("ANALYZE").await.expect("analyze");
+    pinned.execute_unprepared("SET enable_seqscan = off").await.expect("set");
+    let plan = |sql: String, types: &'static str, call: String| {
+        let pinned = pinned.clone();
+        async move {
+            pinned.execute_unprepared("DEALLOCATE ALL").await.expect("deallocate");
+            pinned.execute_unprepared(&format!("PREPARE q({types}) AS {sql}")).await.expect("prepare");
+            let rows = pinned
+                .query_all_raw(Statement::from_string(DatabaseBackend::Postgres, format!("EXPLAIN EXECUTE q({call})")))
+                .await
+                .expect("explain");
+            rows.iter().map(|r| r.try_get::<String>("", "QUERY PLAN").expect("plan line")).collect::<Vec<_>>().join("\n")
+        }
+    };
+    let (org, one) = (ORG, inbox(1).uuid());
+    let cursor = format!("{}, '{}'", now_us() + DAY_US, u(0x1001));
+    let cases = [
+        (
+            "org list, first page",
+            plan(list_pending_sql(false), "uuid, uuid, uuid, bigint", format!("'{org}', NULL, NULL, 10")).await,
+        ),
+        (
+            "one inbox, first page",
+            plan(list_pending_sql(false), "uuid, uuid, uuid, bigint", format!("'{org}', '{one}', NULL, 10")).await,
+        ),
+        (
+            "org list, next page",
+            plan(list_pending_sql(true), "uuid, uuid, uuid, bigint, uuid, bigint", format!("'{org}', NULL, NULL, {}, 10", cursor)).await,
+        ),
+    ];
+    for (name, text) in &cases {
+        eprintln!("PLAN {name} (sort step: {}):\n{text}", text.contains("Sort"));
+        assert!(text.contains("pending_tool_call_open_inbox"), "{name}: {text}");
+    }
+}
+
+/// The decision by id, through the one entry point that the gRPC adapter uses.
+async fn decide(desk: &ApprovalDesk, bearer: Option<&str>, inbox: &InboxId, id: PendingCallId, decision: Option<Decision>, marked: bool) -> Result<ApprovalView, ReplyError> {
+    desk.decide_pending_with(bearer, marked, || Ok::<_, std::convert::Infallible>((inbox.clone(), id)), decision)
+        .await
+        .map_err(|e| match e {
+            PendingError::Reply(e) => e,
+            PendingError::Ids(never) => match never {},
+        })
 }
