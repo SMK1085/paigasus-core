@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-19
 
 ### Added
 
@@ -27,6 +27,28 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - `IntrospectResponse.authorized_party` (REST: `authorized_party`, absent when empty) (SMA-954).
   It holds the OAuth client of a proved access token: `azp`, then `client_id`. A token with `act`
   gives an empty value.
+- Tool grants for teams, projects and API keys (SMA-917, #656). Three new gRPC calls in
+  `ToolPolicyService`: `GetToolGrant`, `PutToolGrant` and `DeleteToolGrant`. They have no HTTP
+  twin. A grant lists the tools that the subject may call. A lower level can only remove tools
+  that the level above allows. IAM turns the grants into generated Cedar `forbid` rules, and
+  serves them with the live tenant policy set of the organization. An organization with no live
+  set gets no grant rules. The calls need the capability `iam.tool.policies`. Without it, they
+  answer `capability-disabled`.
+- Two IAM actions, `ManageToolGrants` (a write) and `ReadToolGrants` (a read) (SMA-917, #656).
+  The roles `org_admin`, `team_admin` and `project_admin` hold both. The starter policy revision
+  is now 14. A tenant policy id with the prefix `grant/` is reserved and IAM refuses it.
+- New error reasons `tool-grant-unknown-tool`, `tool-grant-exceeds-parent`,
+  `tool-grant-subject-invalid`, `tool-grant-subject-archived` and `tool-grant-set-too-large`
+  (codes 71 to 75) (SMA-917, #656).
+- The setting `tool_policies.max_grant_bytes` (default 524288, env
+  `IAM_TOOL_POLICIES__MAX_GRANT_BYTES`). It limits the generated grant rules of one
+  organization. IAM refuses to start when `max_result_bytes` plus this value plus 262144 is
+  not below 4194304 (SMA-917, #656).
+- `CheckAgentPrincipalResponse.principal_kind` (SMA-954, #647). It holds the stored kind of the
+  principal. It is `UNSPECIFIED` when `in_org` is false.
+- The section `[health]` with four settings: `db_monitor_enabled` (default `true`),
+  `db_ping_interval_ms` (5000), `db_ping_timeout_ms` (2000) and `db_failure_threshold` (3)
+  (SMA-937, #645). A new metric `iam_grpc_health_serving` shows the gRPC health.
 
 ### Changed
 
@@ -49,6 +71,23 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog`,
   `ManageCredentials` and `ManageMcpServers`. An MCP server registration chooses which server a
   tool call reaches. The deny audit names `agent_egress` (SMA-954).
+- The gRPC health of IAM follows the database (SMA-937, #645). After the boot, IAM reports
+  `NOT_SERVING` after 3 failed pings in sequence, and `SERVING` again after one good ping. Before,
+  it reported `SERVING` for good. Set `health.db_monitor_enabled = false` to get the old
+  behavior.
+- The calls that revoke a role grant refuse to remove the last active admin of a node. The
+  roles are `org_admin`, `team_admin` and `project_admin`. The answer is `last-admin`
+  (gRPC `FAILED_PRECONDITION`, HTTP 409). No caller bypasses this, a platform admin included.
+  Grant the role to another principal first (SMA-932, #620).
+- The request header `paigasus-agent-egress` now also refuses `ManageToolGrants` (SMA-917, #656).
+- The migration `m0021_tool_grants` makes five tables, and it refuses to run when the live
+  tenant policy set of an organization uses the `@id` prefix `grant/`. IAM does not start then.
+  The error names the organization. Rename the policy and save the set first. The four foreign
+  keys to `organization` take a SHARE ROW EXCLUSIVE lock on `organization`, with a lock wait of
+  5 s. An older IAM ignores the tables, and does not enforce the grants. The down step drops all
+  five tables and all grants (SMA-917, #656).
+- The served version of a tenant policy set is now `(tenant_version << 32) | grants_version`. So
+  each gateway compiles each set again, one time, after the upgrade (SMA-917, #656).
 
 ## [0.6.0] - 2026-12-12
 

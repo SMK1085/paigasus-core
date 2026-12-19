@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-19
 
 ### Added
 
@@ -17,6 +17,21 @@ A maintainer writes this file by hand. The version source is the `version` field
   the dialog offers `Invite <email>` with the role menu. The person gets access at the first login.
   The Members page lists the invites in an "Invited" section, where an admin can cancel them.
   The invite controls need an IAM with the capability `iam.invitations`.
+- A `Tools` page for each team and each project, with a `Tools` row in the overview (SMA-917,
+  #660). An admin restricts the tools of the team or project to a list, or goes back to
+  `Inherit all`. The list shows only the tools that the level above allows. The page marks a
+  stored tool that a level above blocks, and a tool that is not in the catalog. A notice shows
+  when the gateway does not enforce tool policies. The row shows only with the capability
+  `iam.tool.policies` and the right `ReadToolGrants`. The page needs IAM 0.7.0. An older IAM
+  answers the tool grant calls with an error.
+- Messages for the tool grant errors, for example when another admin saved first (SMA-917, #660).
+  The page then shows the current tools.
+
+### Changed
+
+- The console refuses every request with the header `paigasus-agent-egress`: 403 on every path,
+  and no session is available to such a request. The agent egress proxy sets this header. So an
+  agent cannot sign in or use a human session through that proxy (SMA-954, #654).
 
 ## [0.7.2] - 2026-12-15
 
