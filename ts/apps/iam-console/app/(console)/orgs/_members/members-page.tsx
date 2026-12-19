@@ -25,7 +25,7 @@ export async function MembersPage({ node, searchParams, breadcrumbs, header }: M
   const [clients, may, principal, token] = await Promise.all([iamClients(), mayI(), currentPrincipal(), sessionToken()]);
   const iam = await discovery().getServiceState('iam', token);
   const result = await loadMembersPage(
-    { tenancy: clients.tenancy, authz: clients.authz, users: clients.users, iam, mayI: may, callerPrn: principal.ok ? principal.value.prn : null },
+    { tenancy: clients.tenancy, authz: clients.authz, users: clients.users, invitations: clients.invitations, iam, mayI: may, callerPrn: principal.ok ? principal.value.prn : null },
     node,
     parsed.query,
   );

@@ -13,6 +13,7 @@ pub mod pg_dead_letters;
 pub mod pg_entity_slice;
 pub mod pg_external_identities;
 pub mod pg_identity_links;
+pub mod pg_invitations;
 pub mod pg_mcp_servers;
 pub mod pg_memberships;
 pub mod pg_organizations;
@@ -44,6 +45,7 @@ pub use pg_dead_letters::PgDeadLetters;
 pub use pg_entity_slice::PgEntitySliceLoader;
 pub use pg_external_identities::PgExternalIdentityRepository;
 pub use pg_identity_links::PgIdentityLinkStore;
+pub use pg_invitations::PgInvitationStore;
 pub use pg_mcp_servers::PgMcpServerRepository;
 pub use pg_memberships::PgMembershipRepository;
 pub use pg_organizations::PgOrganizationRepository;
@@ -91,6 +93,8 @@ pub(crate) fn conflict_kind(msg: &str) -> ConflictKind {
         ConflictKind::ServiceAccountNameTaken
     } else if msg.contains("uq_membership_") {
         ConflictKind::DuplicateMembership
+    } else if msg.contains("uq_invitation_") {
+        ConflictKind::InvitationExists
     } else if msg.contains("user_email_key") {
         ConflictKind::EmailTaken
     } else if msg.contains("uq_external_identity_issuer_subject") {
@@ -118,6 +122,9 @@ mod tests {
         assert_eq!(conflict_kind("uq_service_account_team_name"), ConflictKind::ServiceAccountNameTaken);
         assert_eq!(conflict_kind("uq_service_account_project_name"), ConflictKind::ServiceAccountNameTaken);
         assert_eq!(conflict_kind("uq_membership_principal_node"), ConflictKind::DuplicateMembership);
+        assert_eq!(conflict_kind("uq_invitation_org"), ConflictKind::InvitationExists);
+        assert_eq!(conflict_kind("uq_invitation_team"), ConflictKind::InvitationExists);
+        assert_eq!(conflict_kind("uq_invitation_project"), ConflictKind::InvitationExists);
         assert_eq!(conflict_kind("user_email_key"), ConflictKind::EmailTaken);
         assert_eq!(conflict_kind("uq_external_identity_issuer_subject"), ConflictKind::ExternalIdentityExists);
         assert_eq!(conflict_kind("uq_api_key_hash"), ConflictKind::ApiKeyHashCollision);

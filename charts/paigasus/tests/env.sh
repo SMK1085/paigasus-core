@@ -1045,5 +1045,74 @@ if [ "$HIST_ROWS" -lt "$HIST_ROWS_WANT" ]; then
   echo "FAIL [history rows]: $HIST_ROWS history row(s) ran, want $HIST_ROWS_WANT"; ec=1
 fi
 
+# oidc.assumeEmailVerified (SMA-930). One row per property:
+#   V1 default      IAM_AUTHN__ISSUERS has no assume_email_verified.
+#   V2 on           `--set oidc.assumeEmailVerified=true` adds ,assume_email_verified=true to the
+#                   issuer entry, after the audiences.
+#   V3 reuse-values-no-key
+#                   A copy of the chart without the key in values.yaml, as row M8 does. The render
+#                   is the same as the default. dig gives false.
+#   V4 explicit-false
+#                   `--set oidc.assumeEmailVerified=false` renders the default value.
+# A row counter reds the script when a row call line is deleted.
+ASSUME_ROWS=0
+ASSUME_ROWS_WANT=4
+
+# check_assume <label> <want suffix or -> [helm args...]
+# ASSUME_CHART, when set, is the chart directory to render instead of $CHART.
+check_assume() {
+  local label="$1" suffix="$2"; shift 2
+  local out
+  ASSUME_ROWS=$((ASSUME_ROWS + 1))
+  if ! helm template paigasus "${ASSUME_CHART:-$CHART}" "${BASE[@]+"${BASE[@]}"}" "$@" >"$TMP/assume.yaml" 2>"$TMP/assume.err"; then
+    echo "FAIL [$label]: render failed"; cat "$TMP/assume.err"; ec=1; return 0
+  fi
+  if ! out="$(SUFFIX="$suffix" python3 -c '
+import os, sys, yaml
+suffix = "" if os.environ["SUFFIX"] == "-" else os.environ["SUFFIX"]
+want = "[{issuer=\"https://idp.example.test/realms/paigasus\",audiences=[\"paigasus-console\"]" + suffix + "}]"
+with open(sys.argv[1]) as fh:
+    docs = [d for d in yaml.safe_load_all(fh) if d]
+problems = []
+deps = [d for d in docs if d.get("kind") == "Deployment"
+        and d["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/name") == "iam-backend"]
+if len(deps) != 1:
+    problems.append(str(len(deps)) + " iam-backend Deployment(s), want 1")
+else:
+    env = deps[0]["spec"]["template"]["spec"]["containers"][0].get("env") or []
+    issuers = [e for e in env if e.get("name") == "IAM_AUTHN__ISSUERS"]
+    if len(issuers) != 1:
+        problems.append(str(len(issuers)) + " IAM_AUTHN__ISSUERS entries, want 1")
+    elif issuers[0].get("value") != want:
+        problems.append("IAM_AUTHN__ISSUERS is " + repr(issuers[0].get("value")) + ", want " + repr(want))
+print("|".join(problems) if problems else "OK")' "$TMP/assume.yaml" 2>&1)"; then
+    echo "FAIL [$label]: the checker failed"; printf '%s\n' "$out"; ec=1; return 0
+  fi
+  if [ "$out" = "OK" ]; then echo "  ok [$label]"; else echo "FAIL [$label]: $out"; ec=1; fi
+}
+
+# V3 chart copy: no assumeEmailVerified key in values.yaml. The copy goes in $TMP.
+cp -R "$CHART" "$TMP/chart-no-assume"
+if ! grep -q '^  assumeEmailVerified:' "$TMP/chart-no-assume/values.yaml"; then
+  echo "FAIL [V3 setup]: values.yaml has no assumeEmailVerified line to remove"; ec=1
+fi
+# Remove the key line and the comment lines that follow it, up to the next key (existingSecret).
+sed -e '/^  assumeEmailVerified:/,/^  existingSecret:/{/^  existingSecret:/!d;}' \
+  "$TMP/chart-no-assume/values.yaml" >"$TMP/values-no-assume.yaml"
+cp "$TMP/values-no-assume.yaml" "$TMP/chart-no-assume/values.yaml"
+if grep -q '^  assumeEmailVerified:' "$TMP/chart-no-assume/values.yaml"; then
+  echo "FAIL [V3 setup]: the chart copy still has assumeEmailVerified in values.yaml"; ec=1
+fi
+
+check_assume "V1 default"               -
+check_assume "V2 on"                    ',assume_email_verified=true' --set oidc.assumeEmailVerified=true
+ASSUME_CHART="$TMP/chart-no-assume" \
+check_assume "V3 reuse-values-no-key"   -
+check_assume "V4 explicit-false"        -                             --set oidc.assumeEmailVerified=false
+
+if [ "$ASSUME_ROWS" -lt "$ASSUME_ROWS_WANT" ]; then
+  echo "FAIL [assume rows]: $ASSUME_ROWS assume row(s) ran, want $ASSUME_ROWS_WANT"; ec=1
+fi
+
 if [ "$ec" -eq 0 ]; then echo "== chart env OK =="; fi
 exit "$ec"

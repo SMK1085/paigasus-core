@@ -650,3 +650,37 @@ async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
     assert_eq!(found, vec![("audit-target@x.io".to_string(), true), ("nobody@x.io".to_string(), false)]);
     assert!(rows.iter().all(|r| r.actor_prn.as_deref() == Some(actor_prn.as_str())));
 }
+
+/// SMA-930 over real Postgres: the lookup matches an email in other ASCII letter case, through
+/// the expression `lower(email COLLATE "C")`. An exact match wins. One match in other case is
+/// returned. Two matches in other case are `NotFound`. A non-ASCII letter does not fold.
+#[tokio::test]
+async fn a_lookup_matches_other_letter_case_only_when_one_user_matches() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::error::TenancyError;
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("lookup-case-admin", Some("lookup-case-admin@example.com"), "paigasus", 3600);
+    let actor = Prn::parse(&support::provision_platform_admin(&state, &token).await).unwrap();
+    let org = support::seed_org_ref(&db).await.canonical();
+    let one = seed_user(&db, 21, "Exact@x.io", "Exact Upper", "active").await;
+    let two = seed_user(&db, 22, "exact@x.io", "Exact Lower", "active").await;
+    let only = seed_user(&db, 23, "Only@x.io", "Only", "active").await;
+    seed_user(&db, 24, "Pair@x.io", "Pair A", "active").await;
+    seed_user(&db, 25, "PAIR@x.io", "Pair B", "active").await;
+    seed_user(&db, 26, "Äna@x.io", "Umlaut", "active").await;
+
+    let lookup = |email: &'static str| {
+        let (state, actor, org) = (state.clone(), actor.clone(), org.clone());
+        async move { state.user_directory.lookup_for_membership(&actor, &org, email).await }
+    };
+    assert_eq!(lookup("Exact@x.io").await.unwrap().principal_id, one);
+    assert_eq!(lookup("exact@x.io").await.unwrap().principal_id, two);
+    assert_eq!(lookup("ONLY@x.io").await.unwrap().principal_id, only);
+    assert_eq!(lookup("pair@x.io").await.unwrap_err(), TenancyError::NotFound);
+    assert_eq!(lookup("äna@x.io").await.unwrap_err(), TenancyError::NotFound);
+}

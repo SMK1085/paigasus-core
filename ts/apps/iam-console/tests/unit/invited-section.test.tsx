@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+//
+// The "Invited" section of the Members page (SMA-930 spec § 9.2). The section holds the cancel state at its
+// own root. A cancel that gives `not-found` removes the row with the refresh, so the text must live above the
+// row: a row-level state would unmount with the row, and the admin would read nothing.
+import type { ReactNode } from 'react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import type { ActionState } from '@paigasus/console-core';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import { InvitedSection } from '../../app/(console)/orgs/_members/invited-section';
+import type { InviteRow } from '../../app/(console)/orgs/_members/invites';
+
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+}));
+vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
+
+class ResizeObserverStub {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
+
+afterEach(() => {
+  cleanup();
+});
+
+const GONE = 'This invite no longer exists. It was cancelled, or the person has logged in.';
+const PENDING: InviteRow = { id: 'inv-1', email: 'new@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending', failure: null };
+const EXPIRED: InviteRow = { id: 'inv-2', email: 'old@example.com', roleKey: 'org_admin', expiresAt: '2026-01-02T00:00:00.000Z', status: 'expired', failure: null };
+const FAILED: InviteRow = { id: 'inv-3', email: 'bob@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'failed', failure: 'email_not_verified' };
+const OPEN = { rows: [PENDING, EXPIRED, FAILED], unavailable: false, truncated: false, canCancel: true };
+
+type Invites = Parameters<typeof InvitedSection>[0]['invites'];
+type Cancel = (previous: ActionState, form: FormData) => Promise<ActionState>;
+
+function error(over: Partial<PaigasusError>): PaigasusError {
+  return {
+    presentation: 'generic',
+    domain: null,
+    reason: null,
+    rawReason: null,
+    rawDomain: null,
+    message: 'IAM message',
+    correlationId: 'corr-1',
+    requestId: null,
+    retryable: false,
+    metadata: {},
+    transport: { kind: 'http', status: 500 },
+    ...over,
+  };
+}
+const goneError = (): PaigasusError => error({ presentation: 'not-found', message: GONE, metadata: { consoleRule: 'invite-gone' }, transport: { kind: 'http', status: 404 } });
+
+function stub(result: ActionState = { ok: true }) {
+  return vi.fn<Cancel>(() => Promise.resolve(result));
+}
+
+function tree(invites: Invites, cancel: Cancel) {
+  return (
+    <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+      <InvitedSection invites={invites} cancel={cancel} />
+    </ZoneProvider>
+  );
+}
+
+describe('InvitedSection', () => {
+  it('renders_nothing_for_no_capability_and_for_no_rows_with_no_notice', () => {
+    const none = render(tree(null, stub()));
+    expect(none.container.textContent).toBe('');
+    none.unmount();
+
+    const empty = render(tree({ ...OPEN, rows: [] }, stub()));
+    expect(empty.container.textContent).toBe('');
+  });
+
+  it('shows_a_heading_column_headers_and_the_rows', () => {
+    render(tree(OPEN, stub()));
+
+    expect(screen.getByRole('heading', { name: 'Invited' })).toBeTruthy();
+    expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Email', 'Role', 'Status', 'Actions']);
+    const pending = within(screen.getByRole('row', { name: /new@example.com/ }));
+    expect(pending.getByText('Org member')).toBeTruthy();
+    expect(pending.getByText('Expires 2 Jan 2027')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /old@example.com/ })).getByText('Expired')).toBeTruthy();
+  });
+
+  it('shows_the_failure_text_and_the_hint_of_a_failed_row', () => {
+    render(tree(OPEN, stub()));
+
+    const failed = within(screen.getByRole('row', { name: /bob@example.com/ }));
+    expect(failed.getByText('Not applied: email not verified')).toBeTruthy();
+    expect(failed.getByText(/did not verify it\. Make sure that it is the right person before you add them\. Add the person with 'Add a member'\. Then remove this invite\./)).toBeTruthy();
+  });
+
+  it('names_each_button_by_the_email', () => {
+    render(tree(OPEN, stub()));
+
+    expect(screen.getByRole('button', { name: 'Cancel invite for new@example.com' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove invite for old@example.com' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove invite for bob@example.com' })).toBeTruthy();
+  });
+
+  it('shows_no_button_without_canCancel', () => {
+    render(tree({ ...OPEN, canCancel: false }, stub()));
+
+    expect(screen.getAllByRole('row')).toHaveLength(4);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('asks_for_a_confirmation_and_posts_the_id', async () => {
+    const user = userEvent.setup();
+    const cancel = stub();
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Cancel the invite for new@example.com?');
+    expect(cancel).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    expect(cancel.mock.calls[0]?.[1].get('invitationId')).toBe('inv-1');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('asks_a_remove_confirmation_for_an_expired_row', async () => {
+    const user = userEvent.setup();
+    const cancel = stub();
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Remove the invite for old@example.com?');
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
+
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+    expect(cancel.mock.calls[0]?.[1].get('invitationId')).toBe('inv-2');
+  });
+
+  it('posts_nothing_when_the_admin_closes_the_dialog', async () => {
+    const user = userEvent.setup();
+    const cancel = stub();
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep invite' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('returns_the_focus_to_the_row_button_when_the_dialog_closes', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    const button = screen.getByRole('button', { name: 'Cancel invite for new@example.com' });
+    await user.click(button);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep invite' }));
+
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it('returns_the_focus_to_the_heading_when_the_row_is_gone', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: goneError() });
+    const { rerender } = render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    // The refresh removes the row while the dialog is open.
+    rerender(tree({ ...OPEN, rows: [EXPIRED, FAILED] }, cancel));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' })));
+  });
+
+  it('keeps_the_not_found_text_after_the_refresh_removes_the_row', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: goneError() });
+    const { rerender } = render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('alert').textContent).toContain(GONE);
+
+    // The refresh: the server renders the section again, now without the row.
+    rerender(tree({ ...OPEN, rows: [EXPIRED, FAILED] }, cancel));
+    expect(screen.queryByText('new@example.com')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain(GONE);
+  });
+
+  it('keeps_the_not_found_text_when_the_last_row_goes_away', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: goneError() });
+    const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    rerender(tree({ ...OPEN, rows: [] }, cancel));
+
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain(GONE);
+  });
+
+  it('shows_another_error_inside_the_dialog_and_keeps_it_open', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: error({ presentation: 'forbidden', message: 'IAM message', transport: { kind: 'http', status: 403 } }) });
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
+
+    const alert = await within(dialog).findByTestId('form-error');
+    expect(alert.textContent).not.toContain('IAM message');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+  });
+
+  it('a_second_dialog_after_a_not_found_does_not_close_at_once', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: goneError() });
+    render(tree(OPEN, cancel));
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+
+    expect(screen.getByRole('dialog').textContent).toContain('Remove the invite for old@example.com?');
+  });
+
+  it('does_not_show_the_error_of_one_invite_in_the_dialog_of_another', async () => {
+    const user = userEvent.setup();
+    // A new result object for each call, as a real action gives.
+    const cancel = vi.fn<Cancel>(() => Promise.resolve({ ok: false, error: error({ presentation: 'forbidden', transport: { kind: 'http', status: 403 } }) }));
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const first = screen.getByRole('dialog');
+    await user.click(within(first).getByRole('button', { name: 'Cancel invite' }));
+    expect(await within(first).findByTestId('form-error')).toBeTruthy();
+    await user.click(within(first).getByRole('button', { name: 'Keep invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+    const second = screen.getByRole('dialog');
+    expect(second.textContent).toContain('Remove the invite for old@example.com?');
+    expect(within(second).queryByTestId('form-error')).toBeNull();
+    // An error of this dialog's own cancel still shows.
+    await user.click(within(second).getByRole('button', { name: 'Remove' }));
+    expect(await within(second).findByTestId('form-error')).toBeTruthy();
+  });
+
+  it('keeps_the_dialog_while_a_cancel_is_pending', async () => {
+    const user = userEvent.setup();
+    let finish: (result: ActionState) => void = () => {};
+    const cancel = vi.fn<Cancel>(() => new Promise<ActionState>((resolve) => (finish = resolve)));
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Keep invite' }).disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(dialog.textContent).toContain('Cancel the invite for new@example.com?');
+
+    // End the cancel, so that no action stays pending after the test.
+    finish({ ok: true });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('does_not_open_the_dialog_of_a_removed_invite_when_a_new_row_comes', async () => {
+    const user = userEvent.setup();
+    const cancel = stub();
+    const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, cancel));
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // The refresh removes the last row while the dialog is open. The section renders nothing.
+    rerender(tree({ ...OPEN, rows: [] }, cancel));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // A new invite arrives later.
+    rerender(tree({ ...OPEN, rows: [FAILED] }, cancel));
+
+    expect(screen.getByRole('row', { name: /bob@example.com/ })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows_the_notices', () => {
+    render(tree({ rows: [], unavailable: true, truncated: false, canCancel: true }, stub()));
+    expect(screen.getByRole('status').textContent).toBe('Invites are not available.');
+    cleanup();
+
+    render(tree({ ...OPEN, truncated: true }, stub()));
+    expect(screen.getByRole('status').textContent).toBe('This list shows the first 1000 invites.');
+  });
+});

@@ -22,7 +22,10 @@ use paigasus_iam_core::{
     PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, Savepoint, SecretHasher,
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
-use paigasus_iam_core::{Email, EmailChange, ExternalIdentity, IdentityLinkStore, Issuer, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities};
+use paigasus_iam_core::{
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationStore, InvitationView, Issuer, UserBatchQuery, UserDirectory,
+    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+};
 use paigasus_kernel::Prn;
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -58,6 +61,9 @@ pub struct TenancyStore {
     /// 6). A principal with no entry has no known kind and drops out of every kind-filtered
     /// listing — mirroring the real inner join on `principal` dropping the same row.
     pub principal_kinds: Arc<Mutex<HashMap<Uuid, PrincipalKind>>>,
+    /// SMA-930: the `principal.status` column, read by [`InMemoryTenancyPrincipals`]. A principal
+    /// with no entry is `Active`.
+    pub principal_statuses: Arc<Mutex<HashMap<Uuid, PrincipalStatus>>>,
 }
 
 /// In-memory `OrganizationRepository` fake, faithful to the port's doc contracts:
@@ -754,7 +760,7 @@ impl MembershipListQuery for InMemoryMemberships {
 /// `RoleService::resolve_principal`. `find_principal` reads `store.principals` (uuid -> stored
 /// canonical PRN) and builds the `Principal` FROM THE STORED PRN, exactly as
 /// `PgPrincipalRepository::find_principal` does (`map_principal_row`). The kind comes from
-/// `store.principal_kinds` (else `User`); the status is `Active`. `RoleService` calls no other
+/// `store.principal_kinds` (else `User`), the status from `store.principal_statuses` (else `Active`). `RoleService` calls no other
 /// method, so the other three panic.
 #[derive(Clone, Default)]
 pub struct InMemoryTenancyPrincipals(pub TenancyStore);
@@ -780,7 +786,8 @@ impl PrincipalRepository for InMemoryTenancyPrincipals {
         let prn = Prn::parse(&stored).map_err(|e| RepositoryError::Backend(Box::new(std::io::Error::other(e.to_string()))))?;
         let kind = self.0.principal_kinds.lock().unwrap().get(&id.uuid()).copied().unwrap_or(PrincipalKind::User);
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
-        Ok(Some(Principal::new(PrincipalId::from_prn(prn), kind, PrincipalStatus::Active, epoch, epoch)))
+        let status = self.0.principal_statuses.lock().unwrap().get(&id.uuid()).copied().unwrap_or(PrincipalStatus::Active);
+        Ok(Some(Principal::new(PrincipalId::from_prn(prn), kind, status, epoch, epoch)))
     }
 }
 
@@ -1681,6 +1688,14 @@ impl EntityGenBumper for BumpSnapshotBumper {
     }
 }
 
+/// The policy twin, for a use case that bumps `policy_gen` (SMA-930).
+#[async_trait]
+impl PolicyGenBumper for BumpSnapshotBumper {
+    async fn bump(&self) {
+        EntityGenBumper::bump(self).await;
+    }
+}
+
 /// In-memory [`IdentityLinkStore`] for `user_identities.rs` unit tests (SMA-712). Like every fake
 /// here it ignores the `&dyn Transaction` and mutates at once (see [`FakeUnitOfWork`]), so a
 /// write that the service later abandons is NOT rolled back here. `tests/user_identities_pg.rs`
@@ -1768,6 +1783,13 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
         Ok(id.and_then(|id| self.view(&id)))
     }
 
+    async fn find_users_by_email_key(&self, email_key: &str, limit: u64) -> Result<Vec<UserWithIdentities>, RepositoryError> {
+        self.touch();
+        let mut ids: Vec<PrincipalId> = self.users.lock().unwrap().iter().filter(|u| u.email.match_key() == email_key).map(|u| u.principal_id.clone()).collect();
+        ids.sort_by_key(PrincipalId::canonical);
+        Ok(ids.iter().take(usize::try_from(limit).unwrap_or(usize::MAX)).filter_map(|id| self.view(id)).collect())
+    }
+
     async fn lock_user_in(&self, _tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<PrincipalId>, RepositoryError> {
         self.touch();
         let users = self.users.lock().unwrap();
@@ -1829,6 +1851,185 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     async fn user_view_in(&self, _tx: &dyn Transaction, id: &PrincipalId) -> Result<Option<UserWithIdentities>, RepositoryError> {
         self.touch();
         Ok(self.view(id))
+    }
+}
+
+/// A clock and the time that it takes at the next `lock_email_in`.
+type ClockStep = (FixedClock, DateTime<Utc>);
+
+/// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
+/// status. A row lives in one `Vec`, and `calls()` lists the names of the `_in` methods that were
+/// called, in order, so a test can pin the lock order of `InvitationService::create`.
+#[derive(Clone, Default)]
+pub struct InMemoryInvitations {
+    pub store: TenancyStore,
+    rows: Arc<Mutex<Vec<Invitation>>>,
+    user_keys: Arc<Mutex<Vec<String>>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    lose_next_delete: Arc<AtomicBool>,
+    arrivals: Arc<Mutex<VecDeque<Invitation>>>,
+    lock_clock: Arc<Mutex<Option<ClockStep>>>,
+}
+
+impl InMemoryInvitations {
+    #[must_use]
+    pub fn with_store(store: TenancyStore) -> Self {
+        InMemoryInvitations { store, ..Self::default() }
+    }
+
+    pub fn seed(&self, invitation: Invitation) {
+        self.rows.lock().unwrap().push(invitation);
+    }
+
+    /// Every stored row, in insert order.
+    pub fn all(&self) -> Vec<Invitation> {
+        self.rows.lock().unwrap().clone()
+    }
+
+    /// Makes `user_has_email_in` and `list` see a user with this email.
+    pub fn seed_user_email(&self, email: &str) {
+        self.user_keys.lock().unwrap().push(email.to_ascii_lowercase());
+    }
+
+    /// The next `delete_in` removes no row and answers `false`, as when a login or another admin
+    /// took the row between the service's read and its delete.
+    pub fn lose_next_delete(&self) {
+        self.lose_next_delete.store(true, Ordering::SeqCst);
+    }
+
+    /// Queues a row for one later `lock_email_in`, as when another admin commits an invite while
+    /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
+    pub fn arrive_at_lock(&self, invitation: Invitation) {
+        self.arrivals.lock().unwrap().push_back(invitation);
+    }
+
+    /// The next `lock_email_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
+        *self.lock_clock.lock().unwrap() = Some((clock, later));
+    }
+
+    /// The `_in` methods that were called, in call order.
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// Adds `name` to [`Self::calls`]. Another fake uses it to take its place in the same order.
+    pub fn record(&self, name: &'static str) {
+        self.calls.lock().unwrap().push(name);
+    }
+
+    fn user_exists(&self, key: &str) -> bool {
+        self.user_keys.lock().unwrap().iter().any(|k| k == key)
+    }
+}
+
+#[async_trait]
+impl InvitationStore for InMemoryInvitations {
+    async fn find(&self, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
+    }
+
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError> {
+        let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
+        let mut rows: Vec<Invitation> = self.rows.lock().unwrap().iter().filter(|i| i.node == *node && i.expires_at >= cutoff).cloned().collect();
+        rows.sort_by_key(|i| (i.created_at, i.id));
+        Ok(rows
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .map(|invitation| {
+                let user_exists = self.user_exists(&invitation.email.match_key());
+                InvitationView { invitation, user_exists }
+            })
+            .collect())
+    }
+
+    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
+        let mut rows: Vec<Invitation> = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|i| i.email.match_key() == email_key && i.failure.is_none() && i.expires_at > now)
+            .cloned()
+            .collect();
+        rows.sort_by_key(|i| i.id);
+        Ok(rows)
+    }
+
+    async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
+        self.record("lock_email_in");
+        let arrived = self.arrivals.lock().unwrap().pop_front();
+        self.rows.lock().unwrap().extend(arrived);
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        Ok(())
+    }
+
+    async fn live_in(&self, _tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
+        self.record("live_in");
+        self.live(email_key, now).await
+    }
+
+    async fn user_has_email_in(&self, _tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
+        self.record("user_has_email_in");
+        Ok(self.user_exists(email_key))
+    }
+
+    async fn lock_node_in(&self, _tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError> {
+        self.record("lock_node_in");
+        Ok(match node {
+            TenancyNodeRef::Organization(id) => InMemoryOrgs(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
+            TenancyNodeRef::Team(id) => InMemoryTeams(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
+            TenancyNodeRef::Project(id) => InMemoryProjects(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
+        })
+    }
+
+    async fn insert_in(&self, _tx: &dyn Transaction, invitation: &Invitation) -> Result<(), RepositoryError> {
+        self.record("insert_in");
+        let mut rows = self.rows.lock().unwrap();
+        if rows.iter().any(|i| i.node == invitation.node && i.email.match_key() == invitation.email.match_key()) {
+            return Err(RepositoryError::Conflict(ConflictKind::InvitationExists));
+        }
+        rows.push(invitation.clone());
+        Ok(())
+    }
+
+    async fn delete_dead_in(&self, _tx: &dyn Transaction, email_key: &str, node: &TenancyNodeRef, now: DateTime<Utc>) -> Result<(), RepositoryError> {
+        self.record("delete_dead_in");
+        self.rows
+            .lock()
+            .unwrap()
+            .retain(|i| !(i.node == *node && i.email.match_key() == email_key && (i.failure.is_some() || i.expires_at <= now)));
+        Ok(())
+    }
+
+    async fn purge_in(&self, _tx: &dyn Transaction, now: DateTime<Utc>) -> Result<(), RepositoryError> {
+        self.record("purge_in");
+        let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
+        self.rows.lock().unwrap().retain(|i| i.expires_at >= cutoff);
+        Ok(())
+    }
+
+    async fn set_failure_in(&self, _tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError> {
+        self.record("set_failure_in");
+        for row in self.rows.lock().unwrap().iter_mut().filter(|i| i.id == id) {
+            row.failure = Some(failure);
+        }
+        Ok(())
+    }
+
+    async fn delete_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+        self.record("delete_in");
+        if self.lose_next_delete.swap(false, Ordering::SeqCst) {
+            self.rows.lock().unwrap().retain(|i| i.id != id);
+            return Ok(false);
+        }
+        let mut rows = self.rows.lock().unwrap();
+        let before = rows.len();
+        rows.retain(|i| i.id != id);
+        Ok(rows.len() < before)
     }
 }
 

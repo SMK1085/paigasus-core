@@ -108,8 +108,8 @@ describe('iamClientsForAction (the Server Action session read)', () => {
     const result = await iamClientsForAction();
 
     expect(result.ok).toBe(true);
-    // SMA-636 added serviceAccounts to IamClients, SMA-629 added outbox, and SMA-666 removed serviceInfo, and SMA-928 added users.
-    if (result.ok) expect(Object.keys(result.value).sort()).toEqual(['audit', 'authn', 'authz', 'outbox', 'serviceAccounts', 'tenancy', 'toolPolicies', 'users']);
+    // SMA-636 added serviceAccounts to IamClients, SMA-629 added outbox, and SMA-666 removed serviceInfo, and SMA-928 added users, SMA-930 added invitations, and SMA-917 added toolPolicies.
+    if (result.ok) expect(Object.keys(result.value).sort()).toEqual(['audit', 'authn', 'authz', 'invitations', 'outbox', 'serviceAccounts', 'tenancy', 'toolPolicies', 'users']);
   });
 
   it('reads the session through getSession, so optionalSession never redirects either', async () => {

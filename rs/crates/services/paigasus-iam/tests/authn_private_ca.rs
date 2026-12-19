@@ -38,6 +38,8 @@ fn authenticator_for(issuer: &str, extra_bundle: Option<&str>) -> impl Authentic
             jit_provisioning: true,
             id_token_marker_claims: Vec::new(),
             access_token_required_claims: Vec::new(),
+            accept_invitations: None,
+            assume_email_verified: false,
         }],
         provider,
         60,

@@ -12,12 +12,38 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
+- Invitations before the first login (SMA-930). A new gRPC service `InvitationService` with the
+  HTTP calls `POST /v1/invitations`, `GET /v1/invitations` and `DELETE /v1/invitations/{id}`.
+  An admin invites a person by email at an organization, a team or a project, with the admin role
+  or the member role of the level. At the first login of a new identity, IAM gives the
+  membership and the role of each pending invitation for a verified email. An invitation expires
+  14 days after it is made. IAM sends no email and makes no account at the identity provider.
+- Two settings for each issuer in `authn.issuers[]`: `accept_invitations` (default `true` with
+  exactly one issuer, else `false`) and `assume_email_verified` (default `false`). The chart
+  exposes `oidc.assumeEmailVerified`.
+- The capability `iam.invitations`. It is on when at least one issuer can accept invitations.
+- The audit actions `CreateInvitation`, `CancelInvitation` and `ApplyInvitation`, and a `warn` log
+  line that names `assume_email_verified` when the access token has no `email_verified` claim.
 - `IntrospectResponse.authorized_party` (REST: `authorized_party`, absent when empty) (SMA-954).
   It holds the OAuth client of a proved access token: `azp`, then `client_id`. A token with `act`
   gives an empty value.
 
 ### Changed
 
+- `LookupUserForMembership` finds an exact email first. Without an exact match, it returns the one
+  user whose email matches in ASCII lower case. When two or more users match in this way, the call
+  answers `not-found` (SMA-930).
+- Invite people only after every IAM replica has this version. An old replica can serve a first
+  login and ignore the invitation (SMA-930).
+- IAM adds a new database index on the `user` table, `ix_user_email_lower`. The migration builds it
+  at startup. The build holds a SHARE lock on `user`: first logins, user creates and email changes
+  wait during the build. The four foreign keys of the new table `invitation` also take a SHARE ROW
+  EXCLUSIVE lock on `organization`, `team`, `project` and `role`, held until the commit. So writes
+  to these four tables wait during the build too. With a pre-built index there is no build and no
+  such wait. The migration waits at most 5 s for the lock. On a large table, an operator
+  builds the index before the upgrade with
+  `CREATE INDEX CONCURRENTLY ix_user_email_lower ON "user" (lower(email COLLATE "C"));`. IAM refuses
+  to start when the index exists but is INVALID, or when its definition differs (SMA-930).
 - A request with the header `paigasus-agent-egress` is refused (403 / `PERMISSION_DENIED`) for
   `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies`,
   `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog`,

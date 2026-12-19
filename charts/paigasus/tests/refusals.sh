@@ -534,6 +534,13 @@ else
   echo "FAIL [R8 numeric secretFiles name renders secret-12]"; printf '%s\n' "$out"; ec=1
 fi
 
+# SMA-930. oidc.assumeEmailVerified must be a boolean. The string "true" is refused, because the
+# issuer entry would then hold a value that IAM reads as a string.
+expect_fail "assumeEmailVerified a string" "oidc.assumeEmailVerified must be true or false" \
+  --set-string oidc.assumeEmailVerified=true
+expect_render "assumeEmailVerified true" \
+  --set oidc.assumeEmailVerified=true
+
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \
   --set zones.gateway.backend.url=http://gw.example.test:8088

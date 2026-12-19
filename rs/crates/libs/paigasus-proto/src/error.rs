@@ -239,6 +239,9 @@ mod tests {
         "tool-grant-subject-invalid",
         "tool-grant-subject-archived",
         "tool-grant-set-too-large",
+        "user-already-exists",
+        "invitation-already-exists",
+        "invitations-unavailable",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -321,7 +324,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 136, "the registry should hold 136 reasons");
+        assert_eq!(actual.len(), 139, "the registry should hold 139 reasons");
     }
 
     #[test]

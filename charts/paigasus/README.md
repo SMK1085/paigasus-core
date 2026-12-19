@@ -314,6 +314,30 @@ chart renders the list into the one issuer entry of `IAM_AUTHN__ISSUERS`, after 
 `tests/refusals.sh` holds one row for each refusal and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
+## Invitations before the first login (`oidc.assumeEmailVerified`)
+
+IAM can apply an invitation at the first login of a new identity (SMA-930). The chart exposes
+one setting, `oidc.assumeEmailVerified`. The chart configures one issuer, so the IAM setting
+`accept_invitations` is on by default and the chart does not expose it.
+
+- **`false` (the default).** The chart adds nothing. The render is byte-identical to a chart
+  without the value. A key that is absent or nil, as under `--reuse-values` from an older
+  release, counts as `false` (`dig`).
+- **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` gets `,assume_email_verified=true` after
+  the audiences and after the two claim lists. One more YAML comment line renders above
+  `IAM_AUTHN__ISSUERS`:
+  `# oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.`
+- **The render fails** for a value that is not a boolean, such as the string `"true"`. The message
+  names `oidc.assumeEmailVerified` (`paigasus.validateIamAssumeEmailVerified`).
+- A change of the value restarts the IAM pod and no console pod.
+- **Needs an IAM image that has SMA-930.** The `0.6.0` image does not have it. That image ignores
+  the unknown key `assume_email_verified`: it starts with no error, and it applies no invitation.
+  Use the IAM image of the first release after SMA-930.
+
+`tests/env.sh` holds the rows `V1 default` to `V4 explicit-false`, with a row counter.
+`tests/refusals.sh` holds one refusal row and one valid render. See `docs/ops/RUNBOOK-chart.md`
+§ 6 for the rule of the setting.
+
 ## DPoP on the gateway path (`zones.iam.backend.dpop`)
 
 IAM can check a DPoP proof (RFC 9449) that the gateway forwards (SMA-700). The chart renders the
