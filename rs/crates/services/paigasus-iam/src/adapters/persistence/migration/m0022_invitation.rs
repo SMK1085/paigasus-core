@@ -19,6 +19,11 @@
 //! transaction commits: first logins, user creates and email changes wait, reads continue.
 //! `SET LOCAL lock_timeout` bounds the wait for the lock, not the build.
 //!
+//! **Four more locks.** The four foreign keys of `CREATE TABLE invitation` take a SHARE ROW
+//! EXCLUSIVE lock on `organization`, `team`, `project` and `role`. Postgres holds each lock until
+//! the commit. So writes to these four tables also wait while `ix_user_email_lower` builds. With a
+//! pre-built index there is no build and no such wait.
+//!
 //! **A large `"user"` table.** Before the deploy, an operator builds the index with this command,
 //! outside a transaction. It does not need the new version:
 //!
