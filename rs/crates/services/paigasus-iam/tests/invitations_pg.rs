@@ -153,6 +153,83 @@ async fn the_migration_creates_and_drops_the_table_and_the_index() {
     assert!(scalar_bool(&db, "SELECT to_regclass('invitation') IS NOT NULL AND to_regclass('ix_user_email_lower') IS NOT NULL AS v").await);
 }
 
+const USER_INDEX: &str = "ix_user_email_lower";
+
+/// `None`: no such index. `Some((valid, oid))`: the index exists, with `pg_index.indisvalid`.
+async fn user_index(db: &DatabaseConnection) -> Option<(bool, i64)> {
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT i.indisvalid, i.indexrelid::bigint AS oid FROM pg_index i WHERE i.indexrelid = to_regclass('public.{USER_INDEX}')"),
+        ))
+        .await
+        .unwrap()?;
+    Some((row.try_get("", "indisvalid").unwrap(), row.try_get("", "oid").unwrap()))
+}
+
+/// A database with every migration before m0022.
+async fn before_m0022() -> Option<(testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>, DatabaseConnection)> {
+    let (node, db) = support::start_raw_postgres().await?;
+    let before = Migrator::migrations().iter().position(|m| m.name() == "m0022_invitation").expect("m0022 is registered");
+    Migrator::up(&db, Some(u32::try_from(before).unwrap())).await.expect("the migrations before m0022 must apply");
+    assert_eq!(user_index(&db).await, None);
+    Some((node, db))
+}
+
+#[tokio::test]
+async fn m0022_up_down_up_keeps_a_valid_index() {
+    let Some((_node, db)) = before_m0022().await else { return };
+    Migrator::up(&db, Some(1)).await.expect("m0022 must apply");
+    assert!(user_index(&db).await.expect("after up").0);
+    Migrator::down(&db, Some(1)).await.expect("m0022 down must succeed");
+    assert_eq!(user_index(&db).await, None, "after down");
+    Migrator::up(&db, Some(1)).await.expect("m0022 must apply again");
+    assert!(user_index(&db).await.expect("after the second up").0);
+}
+
+/// The operator command of the m0022 module docs, run before the upgrade. `CONCURRENTLY` runs
+/// outside a transaction, so this also proves that the command works on the old schema.
+#[tokio::test]
+async fn m0022_keeps_an_index_that_an_operator_built() {
+    let Some((_node, db)) = before_m0022().await else { return };
+    seed_user(&db, "Anna@x.io").await;
+    db.execute_unprepared(r#"CREATE INDEX CONCURRENTLY ix_user_email_lower ON "user" (lower(email COLLATE "C"));"#)
+        .await
+        .unwrap();
+    let built = user_index(&db).await.expect("the operator built the index");
+    Migrator::up(&db, Some(1)).await.expect("m0022 must accept the index");
+    assert_eq!(user_index(&db).await, Some(built), "m0022 must not build the index again");
+    assert!(scalar_bool(&db, "SELECT to_regclass('invitation') IS NOT NULL AS v").await);
+}
+
+/// A failed `CREATE INDEX CONCURRENTLY` leaves an INVALID index, and the planner ignores it.
+#[tokio::test]
+async fn m0022_refuses_an_invalid_leftover_index() {
+    let Some((_node, db)) = before_m0022().await else { return };
+    db.execute_unprepared(r#"CREATE INDEX ix_user_email_lower ON "user" (lower(email COLLATE "C"));"#).await.unwrap();
+    db.execute_unprepared(&format!("UPDATE pg_index SET indisvalid = false WHERE indexrelid = '{USER_INDEX}'::regclass;"))
+        .await
+        .unwrap();
+    assert!(!user_index(&db).await.unwrap().0, "sanity: the leftover index is INVALID");
+
+    let err = Migrator::up(&db, Some(1)).await.expect_err("m0022 must refuse an INVALID index");
+    let msg = err.to_string();
+    assert!(msg.contains(USER_INDEX) && msg.contains("INVALID"), "the error must name the index and the cause: {msg}");
+    assert!(scalar_bool(&db, "SELECT to_regclass('invitation') IS NULL AS v").await, "the refused migration leaves no table");
+}
+
+/// Without `COLLATE "C"` the index is valid, but the queries of IAM cannot use it.
+#[tokio::test]
+async fn m0022_refuses_a_valid_index_with_another_definition() {
+    let Some((_node, db)) = before_m0022().await else { return };
+    db.execute_unprepared(r#"CREATE INDEX ix_user_email_lower ON "user" (lower(email));"#).await.unwrap();
+
+    let err = Migrator::up(&db, Some(1)).await.expect_err("m0022 must refuse a valid index with the wrong definition");
+    let msg = err.to_string();
+    assert!(msg.contains(USER_INDEX) && msg.contains("does not match"), "the error must name the index and the cause: {msg}");
+    assert!(msg.contains("Found: CREATE INDEX"), "the error must show the found definition: {msg}");
+}
+
 #[tokio::test]
 async fn a_row_round_trips_through_insert_and_find() {
     let Some((_node, db, store, tree)) = setup().await else { return };
@@ -169,6 +246,19 @@ async fn a_row_round_trips_through_insert_and_find() {
     assert_eq!(found.created_at.timestamp_micros(), row.created_at.timestamp_micros());
     assert_eq!(found.expires_at.timestamp_micros(), row.expires_at.timestamp_micros());
     assert!(store.find(new_id()).await.unwrap().is_none());
+}
+
+/// Rust and Postgres must lower only the ASCII letters. `Ä` keeps its case in both, so the CHECK
+/// constraint accepts the row and the match key finds it.
+#[tokio::test]
+async fn a_non_ascii_email_keeps_its_non_ascii_letters_in_the_key() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let row = invitation("ÄNNA@X.io", &tree.org, "org_member", Utc::now());
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    assert!(scalar_bool(&db, "SELECT email = 'ÄNNA@X.io' AND email_key = 'Änna@x.io' AS v FROM invitation").await);
+    let found = store.live("Änna@x.io", Utc::now()).await.unwrap();
+    assert_eq!(found.iter().map(|i| (i.id, i.email.as_str())).collect::<Vec<_>>(), vec![(row.id, "ÄNNA@X.io")]);
+    assert!(store.live("änna@x.io", Utc::now()).await.unwrap().is_empty(), "the key does not lower a non-ASCII letter");
 }
 
 #[tokio::test]
