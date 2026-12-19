@@ -300,7 +300,7 @@ describe('the Tools tab and row', () => {
     const calls = callsSince(iam);
     iam.setHandlers({
       'toolPolicies.getToolGrant': grantBy(OTHER_ADMIN),
-      'users.batchGetUsers': () => ({ users: [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
+      'users.batchGetUsers': (req) => ({ users: req.scopePrn !== TEAM_A1 ? [] : [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
     });
     const view = await loadTeamTools(toolDeps({ ManageToolGrants: true }), TEAM_NODE);
     expect(view).toMatchObject({ setByLabel: 'Ada Admin' });

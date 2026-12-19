@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import type { MayI } from './authorize';
 import { callIam, neverReachedIam } from './errors';
+import { organizationPrn, parseTenancyPrn } from './prn-tenancy';
 import { formFields, formValues, prnField, toActionResult, type ActionResult } from './form';
 import type { IamClients } from './iam-clients';
 
@@ -42,7 +43,7 @@ export type ToolGrantOk = {
   readonly setBy: string | null;
   /**
    * What the page prints for `setBy`: `SET_BY_CALLER_LABEL` when the caller saved it, else the
-   * display name of the user, else the PRN. Never an email. null when `setBy` is null.
+   * display name of the user, else the PRN. The label never uses the email field. null when `setBy` is null.
    */
   readonly setByLabel: string | null;
   readonly setAtLevel: ToolGrantLevelView | null;
@@ -161,19 +162,34 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   return { ...view, setByLabel, canManage: params.writable && mayManage };
 }
 
+/** The time limit of the name lookup. A slow IAM must not slow the page: the PRN is shown instead. */
+export const SET_BY_LOOKUP_TIMEOUT_MS = 2000;
+
+/** The organization PRN of a tenancy PRN, or null when the PRN is not a tenancy PRN. */
+function organizationOf(prn: string): string | null {
+  const ref = parseTenancyPrn(prn);
+  return ref === null ? null : organizationPrn(ref.orgId);
+}
+
 /**
  * The label of the actor that saved the grant. No call when the caller saved it. Else one
- * BatchGetUsers call with the caller's own authority, scoped to the node of the page, as the
- * members page does. IAM omits a PRN that the caller may not read, and a refusal or an outage
- * is the same case here. Each of them gives the PRN, and the page stays whole. Only the display
- * name leaves this function: never the email.
+ * BatchGetUsers call with the caller's own authority. IAM names only a user that has a membership
+ * or a role grant on the scope node or below. The usual saver is an organization or team admin,
+ * so a team or project page would not find them. The scope is therefore the organization when
+ * `mayI('ListMemberships')` allows it there, else the scope of the page. The RPC is not used to
+ * probe: a denied call is audited. IAM omits a PRN that the caller may not read, and a refusal,
+ * a time out or an outage is the same case here. Each of them gives the PRN, and the page stays
+ * whole. The label never uses the email field of the answer.
  */
-async function setByLabelOf(deps: Pick<ToolGrantDeps, 'users' | 'callerPrn'>, setBy: string, scopePrn: string): Promise<string> {
+async function setByLabelOf(deps: Pick<ToolGrantDeps, 'users' | 'callerPrn' | 'mayI'>, setBy: string, pageScopePrn: string): Promise<string> {
   if (deps.callerPrn !== null && deps.callerPrn === setBy) return SET_BY_CALLER_LABEL;
-  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }));
+  const orgPrn = organizationOf(pageScopePrn);
+  const scopePrn = orgPrn !== null && (await deps.mayI('ListMemberships', orgPrn)) ? orgPrn : pageScopePrn;
+  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }, { timeoutMs: SET_BY_LOOKUP_TIMEOUT_MS }));
   if (!result.ok) return setBy;
   const name = result.value.users.find((user) => user.prn === setBy)?.displayName.trim();
-  return name === undefined || name === '' ? setBy : name;
+  // A name equal to the caller label would read as the caller. Show the PRN then.
+  return name === undefined || name === '' || name.toLowerCase() === SET_BY_CALLER_LABEL.toLowerCase() ? setBy : name;
 }
 
 /**

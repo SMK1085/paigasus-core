@@ -312,7 +312,7 @@ describe('loadServiceAccountSection: the tool grant of a key (SMA-917)', () => {
     const OTHER_ADMIN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
     iam.setHandlers({
       ...toolsWorld(() => ({ restricted: true, revision: 2n, setBy: OTHER_ADMIN })),
-      'users.batchGetUsers': () => ({ users: [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
+      'users.batchGetUsers': (req) => ({ users: req.scopePrn !== PROJECT ? [] : [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
     });
     const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true });
     const calls = callsSince(iam);
