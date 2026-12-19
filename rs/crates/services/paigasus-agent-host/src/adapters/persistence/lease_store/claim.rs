@@ -22,8 +22,8 @@
 //! The step that finds the dead events of a deferred thread reads them first with no lock (step
 //! 3), locks their threads, and only then moves the events to `dead`. The lease keeps that set of
 //! events stable between the read and the update. The replay of a dead event (SMA-799) changes
-//! `status` and `attempts` without the lease, but it sets `attempts` to 0 and only a `dead` event,
-//! so a replayed event is never exhausted and never joins that set.
+//! `status` and `attempts` without the lease, but it sets `attempts` to 0 and it changes only a
+//! `dead` event, so a replayed event is never exhausted and never joins that set.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

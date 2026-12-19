@@ -6,19 +6,24 @@
 //! The decision is a conditional update: `open → decided` only while the row is open, has no
 //! decision and has not expired. The decision event goes through `insert_event_in` in the same
 //! transaction, so the dedup rule of the inbox applies and a retry never writes a second event.
+//!
+//! A query for a row by id binds the inbox too (SMA-799), except `load`, which the token of the
+//! email path replaces. The list of the queue reads no private column.
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::deferral::{ArgsHash, Decision, PendingToolCallState};
-use paigasus_agent_host_core::ids::{CallId, DeferralId, EventId, InboxId, PendingCallId, PrincipalId, RunId, ThreadId};
+use paigasus_agent_host_core::ids::{AgentId, CallId, DeferralId, EventId, InboxId, PendingCallId, PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::ports::{InsertOutcome, StoreError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, QueryResult, Statement, TransactionTrait};
 use uuid::Uuid;
 
 use super::inbox_repository::insert_event_in;
+use super::operator_store::beyond_cursor;
 use super::time::from_micros;
 use crate::adapters::approvals::decision_data::{DecisionFacts, build_decision_event};
 use crate::adapters::id::mint_uuid;
-use crate::application::approvals::{ApprovalRow, ApprovalStore, DecideResult, StoredApproval};
+use crate::application::approvals::{ApprovalRow, ApprovalStore, DecideResult, PendingQuery, PendingRow, StoredApproval};
+use crate::application::operator::InboxFacts;
 
 /// The columns of a row and the org of its inbox. `p` is `pending_tool_call`, `i` is `inbox`.
 /// Times cross the boundary as epoch microseconds.
@@ -32,7 +37,7 @@ macro_rules! row_columns {
     };
 }
 
-/// The row with the inbox principal, the agent name and the archive flag of the agent.
+/// The row with the inbox principal, the agent name and the archive flag of the agent. `$1` = id.
 const LOAD_SQL: &str = concat!(
     "SELECT ",
     row_columns!(),
@@ -41,21 +46,68 @@ const LOAD_SQL: &str = concat!(
      JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE p.id = $1"
 );
 
-/// Step 6 of spec 6.10. `$1` = id, `$2` = decision, `$3` = approver PRN. `decided_at` is the
-/// `now()` of the transaction, which is also the `time` of the event.
+/// The same row of one inbox. `$1` = id, `$2` = inbox, `$3` = org of the inbox.
+const LOAD_IN_SQL: &str = concat!(
+    "SELECT ",
+    row_columns!(),
+    ", i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
+     FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id \
+     JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE p.id = $1 AND p.inbox_id = $2 AND i.org_id = $3"
+);
+
+/// The principal of an inbox. It does not touch `pending_tool_call`. `$1` = inbox, `$2` = org.
+const INBOX_PRINCIPAL_SQL: &str = "SELECT principal_id FROM inbox WHERE id = $1 AND org_id = $2";
+
+/// The facts of an inbox. `$1` = inbox, `$2` = org.
+const INBOX_FACTS_SQL: &str = "SELECT i.id, i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
+     FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE i.id = $1 AND i.org_id = $2";
+
+/// Step 6 of spec 6.10. `$1` = id, `$2` = decision, `$3` = approver PRN, `$4` = inbox, `$5` = org.
+/// `decided_at` is the `now()` of the transaction, which is also the `time` of the event.
 const DECIDE_SQL: &str = concat!(
     "UPDATE pending_tool_call AS p SET state = 'decided', decision = $2, decided_at = now(), decided_by = $3 \
-     FROM inbox i WHERE i.id = p.inbox_id AND p.id = $1 AND p.state = 'open' AND p.decision IS NULL AND p.expires_at > now() \
+     FROM inbox i WHERE i.id = p.inbox_id AND p.id = $1 AND p.inbox_id = $4 AND i.org_id = $5 \
+     AND p.state = 'open' AND p.decision IS NULL AND p.expires_at > now() \
      RETURNING ",
     row_columns!()
 );
 
 /// The row after an update that changed nothing, with the expiry by the database clock.
+/// `$1` = id, `$2` = inbox, `$3` = org.
 const NOT_OPEN_SQL: &str = concat!(
     "SELECT ",
     row_columns!(),
-    ", (p.expires_at <= now()) AS expired FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id WHERE p.id = $1"
+    ", (p.expires_at <= now()) AS expired FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id \
+     WHERE p.id = $1 AND p.inbox_id = $2 AND i.org_id = $3"
 );
+
+/// The columns of a page of the queue: no private column. `$1` = org, `$2` = inbox or NULL,
+/// `$3` = principal or NULL.
+const PENDING_COLUMNS: &str = "p.id AS approval_id, i.id, i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived, \
+     (EXTRACT(EPOCH FROM p.created_at) * 1000000)::bigint AS created_us, (EXTRACT(EPOCH FROM p.expires_at) * 1000000)::bigint AS expires_us";
+
+/// A page of the queue. The row is open and not expired by the clock of the statement, and its
+/// agent is not archived. The order is the earliest expiry first. With a cursor, `$4` is the time
+/// in microseconds, `$5` the id, and `$6` the limit. Without one, `$4` is the limit. It is public
+/// so that a test can run `EXPLAIN` on the exact text.
+#[must_use]
+pub fn list_pending_sql(cursor: bool) -> String {
+    let mut sql = format!(
+        "SELECT {PENDING_COLUMNS} FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id \
+         JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id \
+         WHERE i.org_id = $1 AND ($2::uuid IS NULL OR p.inbox_id = $2) AND ($3::uuid IS NULL OR i.principal_id = $3) \
+         AND p.state = 'open' AND p.expires_at > statement_timestamp() AND a.archived_at IS NULL"
+    );
+    let limit = if cursor {
+        sql.push_str(" AND ");
+        sql.push_str(&beyond_cursor("p", "expires_at", ">", 4, 5));
+        6
+    } else {
+        4
+    };
+    sql.push_str(&format!(" ORDER BY p.expires_at, p.id LIMIT ${limit}"));
+    sql
+}
 
 fn store_err(e: impl std::fmt::Display) -> StoreError {
     StoreError(e.to_string())
@@ -109,27 +161,63 @@ impl PgApprovalStore {
     }
 }
 
+fn to_stored(r: &QueryResult) -> Result<StoredApproval, StoreError> {
+    Ok(StoredApproval {
+        row: to_row(r)?,
+        inbox_principal: PrincipalId::from_uuid(get(r, "principal_id")?),
+        agent_archived: get(r, "archived")?,
+        agent_name: get(r, "agent_name")?,
+    })
+}
+
+/// The facts of an inbox from a row with the columns `id`, `org_id`, `agent_id`, `principal_id`,
+/// `agent_name` and `archived`.
+fn to_facts(r: &QueryResult) -> Result<InboxFacts, StoreError> {
+    let org: Uuid = get(r, "org_id")?;
+    Ok(InboxFacts {
+        inbox: InboxId::new(org, get(r, "id")?),
+        agent: AgentId::new(org, get(r, "agent_id")?),
+        agent_name: get(r, "agent_name")?,
+        agent_archived: get(r, "archived")?,
+        principal: PrincipalId::from_uuid(get(r, "principal_id")?),
+    })
+}
+
 #[async_trait]
 impl ApprovalStore for PgApprovalStore {
     async fn load(&self, id: PendingCallId) -> Result<Option<StoredApproval>, StoreError> {
         let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LOAD_SQL, [id.uuid().into()]);
+        self.db.query_one_raw(stmt).await.map_err(store_err)?.as_ref().map(to_stored).transpose()
+    }
+
+    async fn load_in(&self, inbox: &InboxId, id: PendingCallId) -> Result<Option<StoredApproval>, StoreError> {
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, LOAD_IN_SQL, [id.uuid().into(), inbox.uuid().into(), inbox.org().into()]);
+        self.db.query_one_raw(stmt).await.map_err(store_err)?.as_ref().map(to_stored).transpose()
+    }
+
+    async fn inbox_principal(&self, inbox: &InboxId) -> Result<Option<PrincipalId>, StoreError> {
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, INBOX_PRINCIPAL_SQL, [inbox.uuid().into(), inbox.org().into()]);
         let Some(r) = self.db.query_one_raw(stmt).await.map_err(store_err)? else {
             return Ok(None);
         };
-        Ok(Some(StoredApproval {
-            row: to_row(&r)?,
-            inbox_principal: PrincipalId::from_uuid(get(&r, "principal_id")?),
-            agent_archived: get(&r, "archived")?,
-            agent_name: get(&r, "agent_name")?,
-        }))
+        Ok(Some(PrincipalId::from_uuid(get(&r, "principal_id")?)))
     }
 
-    async fn decide(&self, id: PendingCallId, decision: Decision, approver_prn: &str) -> Result<DecideResult, StoreError> {
+    async fn inbox_facts(&self, inbox: &InboxId) -> Result<Option<InboxFacts>, StoreError> {
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, INBOX_FACTS_SQL, [inbox.uuid().into(), inbox.org().into()]);
+        self.db.query_one_raw(stmt).await.map_err(store_err)?.as_ref().map(to_facts).transpose()
+    }
+
+    async fn decide(&self, inbox: &InboxId, id: PendingCallId, decision: Decision, approver_prn: &str) -> Result<DecideResult, StoreError> {
         let txn = self.db.begin().await.map_err(store_err)?;
-        let update = Statement::from_sql_and_values(DatabaseBackend::Postgres, DECIDE_SQL, [id.uuid().into(), decision.as_str().into(), approver_prn.into()]);
+        let update = Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            DECIDE_SQL,
+            [id.uuid().into(), decision.as_str().into(), approver_prn.into(), inbox.uuid().into(), inbox.org().into()],
+        );
         let Some(updated) = txn.query_one_raw(update).await.map_err(store_err)? else {
             // No row changed. READ COMMITTED: this read sees a winner that committed first.
-            let read = Statement::from_sql_and_values(DatabaseBackend::Postgres, NOT_OPEN_SQL, [id.uuid().into()]);
+            let read = Statement::from_sql_and_values(DatabaseBackend::Postgres, NOT_OPEN_SQL, [id.uuid().into(), inbox.uuid().into(), inbox.org().into()]);
             let r = txn.query_one_raw(read).await.map_err(store_err)?.ok_or_else(|| StoreError("the approval row is gone".to_owned()))?;
             let result = DecideResult::NotOpen {
                 row: to_row(&r)?,
@@ -170,5 +258,26 @@ impl ApprovalStore for PgApprovalStore {
                 Err(StoreError("a decision event exists for an open approval row".to_owned()))
             }
         }
+    }
+
+    async fn list_pending(&self, query: &PendingQuery) -> Result<Vec<PendingRow>, StoreError> {
+        let mut values: Vec<sea_orm::Value> = vec![query.org.into(), query.inbox.into(), query.principal.into()];
+        if let Some(after) = query.after {
+            values.push(after.micros.into());
+            values.push(after.id.into());
+        }
+        values.push(i64::from(query.limit).into());
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, list_pending_sql(query.after.is_some()), values);
+        let rows = self.db.query_all_raw(stmt).await.map_err(store_err)?;
+        rows.iter()
+            .map(|r| {
+                Ok(PendingRow {
+                    id: PendingCallId::from_uuid(get(r, "approval_id")?),
+                    facts: to_facts(r)?,
+                    created_at: from_micros(get(r, "created_us")?)?,
+                    expires_at: from_micros(get(r, "expires_us")?)?,
+                })
+            })
+            .collect()
     }
 }

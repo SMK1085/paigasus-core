@@ -75,14 +75,20 @@ const EVENT_COLUMNS: &str = "e.id, e.ce_type, e.source, (EXTRACT(EPOCH FROM e.re
      (e.status = 'pending' AND e.parked_on IS NOT NULL) AS waiting, e.replay_count, \
      (EXTRACT(EPOCH FROM e.replayed_at) * 1000000)::bigint AS replayed_us, e.replayed_by";
 
-/// The page condition `(time, id) < (cursor)` on the columns of `alias`. `micros` and `id` are the
-/// numbers of the two parameters. The time is rebuilt from whole seconds and the rest in
-/// microseconds, both exact in a float, so no rounding skips or repeats a row.
-fn before_cursor(alias: &str, time_column: &str, micros: usize, id: usize) -> String {
+/// The page condition `(time, id) <op> (cursor)` on the columns of `alias`, with `op` as `<` or
+/// `>`. `micros` and `id` are the numbers of the two parameters. The time is rebuilt from whole
+/// seconds and the rest in microseconds, both exact in a float, so no rounding skips or repeats a
+/// row.
+pub(super) fn beyond_cursor(alias: &str, time_column: &str, op: &str, micros: usize, id: usize) -> String {
     format!(
-        "({alias}.{time_column}, {alias}.id) < ('epoch'::timestamptz + (${micros}::bigint / 1000000) * interval '1 second' \
+        "({alias}.{time_column}, {alias}.id) {op} ('epoch'::timestamptz + (${micros}::bigint / 1000000) * interval '1 second' \
          + (${micros}::bigint % 1000000) * interval '1 microsecond', ${id}::uuid)"
     )
+}
+
+/// The page condition `(time, id) < (cursor)`: newest first.
+fn before_cursor(alias: &str, time_column: &str, micros: usize, id: usize) -> String {
+    beyond_cursor(alias, time_column, "<", micros, id)
 }
 
 /// The query of a page of events. `$1` inbox, then the status when `status`, then the two

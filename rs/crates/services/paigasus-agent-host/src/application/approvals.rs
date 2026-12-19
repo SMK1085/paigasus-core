@@ -15,6 +15,11 @@
 //! 5. The decision of the request is approve or deny (decide only).
 //! 6. The conditional update and the decision event, in one transaction (the store).
 //!
+//! The queue of the console (SMA-799) reaches steps 4 to 6 by the row id, with no token:
+//! `decide_pending` runs 0, 1, 2, 2a, then 4, then 3, 4a, 5 and 6. Step 4 comes before step 3, so
+//! a stranger cannot test which ids exist. Both paths share `admit` (0 to 2a), `entitle` (4) and
+//! `record` (5 and 6). `list_pending` lists the approvals that wait in the inboxes of an org.
+//!
 //! No log line, error text or `Debug` output here holds the token, the prompt or the display copy.
 
 use std::collections::HashMap;
@@ -34,8 +39,11 @@ use crate::adapters::helikon::permissions::log_tool_name;
 use crate::adapters::http::auth::authenticate;
 use crate::adapters::http::error::ApiError;
 use crate::adapters::iam::Iam;
+use crate::adapters::persistence::time::to_micros;
+use crate::application::agents::{AdminError, page_size_of};
 use crate::application::approver_clients::ApproverClients;
-use crate::application::auth::CallerKind;
+use crate::application::auth::{Caller, CallerKind, may_act_in_org};
+use crate::application::operator::{Access, AccessRule, Cursor, InboxFacts, cursor, refuse_api_key};
 
 /// A refusal of the reply endpoint. Each transport maps a variant to one answer. A variant holds
 /// no caller input.
@@ -151,15 +159,51 @@ pub enum DecideResult {
     Archived,
 }
 
+/// What the store needs to read a page of pending approvals.
+#[derive(Debug, Clone)]
+pub struct PendingQuery {
+    pub org: Uuid,
+    /// Only this inbox, or every inbox of the org.
+    pub inbox: Option<Uuid>,
+    /// Only the inboxes of this principal. `None` for an admin.
+    pub principal: Option<Uuid>,
+    /// The (expiry, id) of the last row of the page before.
+    pub after: Option<Cursor>,
+    pub limit: u32,
+}
+
+/// One open approval in a list, with the facts of its inbox. It holds no private column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRow {
+    pub id: PendingCallId,
+    pub facts: InboxFacts,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
 /// The store of the reply endpoint.
 #[async_trait]
 pub trait ApprovalStore: Send + Sync {
-    /// The row `id` with the facts of its inbox, or `None`.
+    /// The row `id` with the facts of its inbox, or `None`. The email path reads by the token.
     async fn load(&self, id: PendingCallId) -> Result<Option<StoredApproval>, StoreError>;
 
+    /// The row `id` of `inbox`, or `None`. The query binds the inbox, so the id of another inbox
+    /// gives `None`.
+    async fn load_in(&self, inbox: &InboxId, id: PendingCallId) -> Result<Option<StoredApproval>, StoreError>;
+
+    /// The principal of `inbox`, or `None` for an unknown inbox. It reads no approval row.
+    async fn inbox_principal(&self, inbox: &InboxId) -> Result<Option<PrincipalId>, StoreError>;
+
+    /// The facts of `inbox`, or `None` for an unknown inbox. The query binds the org of `inbox`.
+    async fn inbox_facts(&self, inbox: &InboxId) -> Result<Option<InboxFacts>, StoreError>;
+
     /// Step 6: the conditional update `open → decided` and the decision event of
-    /// `approver_prn`, in one transaction.
-    async fn decide(&self, id: PendingCallId, decision: Decision, approver_prn: &str) -> Result<DecideResult, StoreError>;
+    /// `approver_prn`, in one transaction. The update binds the inbox of the row.
+    async fn decide(&self, inbox: &InboxId, id: PendingCallId, decision: Decision, approver_prn: &str) -> Result<DecideResult, StoreError>;
+
+    /// One page of open approvals, earliest expiry first by (expiry, id). It leaves out an expired
+    /// row and a row of an archived agent. No private column.
+    async fn list_pending(&self, query: &PendingQuery) -> Result<Vec<PendingRow>, StoreError>;
 }
 
 /// The answer of the reply endpoint: the fields of the proto `Approval`. It never holds the
@@ -219,12 +263,36 @@ impl ApprovalView {
     }
 }
 
+/// Why a row of the queue holds no approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalHidden {
+    /// The caller does not own the inbox.
+    NotOwner,
+    /// The caller owns the inbox, but the token is not from an approver client.
+    ApproverClientRequired,
+}
+
+/// One approval of the queue. `approval` holds the private fields. It is `Some` only for the
+/// owner of the inbox with an approver client, and then `hidden` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingView {
+    pub id: PendingCallId,
+    pub inbox: InboxId,
+    pub agent_name: String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub access: Access,
+    pub hidden: Option<ApprovalHidden>,
+    pub approval: Option<ApprovalView>,
+}
+
 /// The application service of the reply endpoint.
 pub struct ApprovalDesk {
     store: Arc<dyn ApprovalStore>,
     keys: Arc<TokenKeys>,
     iam: Arc<dyn Iam>,
     approvers: ApproverClients,
+    access: AccessRule,
     warnings: RefusalWarnings,
 }
 
@@ -251,6 +319,15 @@ impl RefusalWarnings {
     }
 }
 
+/// A caller who passed steps 0 to 2a: an OIDC user from an approver client, with no agent marker.
+/// It holds the facts that step 4 needs.
+#[derive(Debug)]
+struct Admitted {
+    principal: PrincipalId,
+    approver_prn: String,
+    member_orgs: Vec<Uuid>,
+}
+
 /// The approver of an authorized request: the canonical PRN of the caller, and the row.
 struct Authorized {
     approver_prn: String,
@@ -260,13 +337,22 @@ struct Authorized {
 impl ApprovalDesk {
     #[must_use]
     pub fn new(store: Arc<dyn ApprovalStore>, keys: Arc<TokenKeys>, iam: Arc<dyn Iam>, approvers: ApproverClients) -> Self {
+        let iam_for_access = Arc::clone(&iam);
         Self {
             store,
             keys,
             iam,
             approvers,
+            access: AccessRule::new(iam_for_access, None),
             warnings: RefusalWarnings::default(),
         }
+    }
+
+    /// Use `access` for the queue. `new` makes a rule with no principal check.
+    #[must_use]
+    pub fn with_access_rule(mut self, access: AccessRule) -> Self {
+        self.access = access;
+        self
     }
 
     /// The IAM link that authenticates the caller.
@@ -291,35 +377,187 @@ impl ApprovalDesk {
     /// # Errors
     /// The [`ReplyError`] of the first check that fails.
     pub async fn decide(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<ApprovalView, ReplyError> {
-        // The replies counter holds the six answers of spec 6.15. A refusal that no result names
-        // (no credential, IAM down, a bad body, a store fault) is not counted.
-        match self.decide_inner(bearer, token, decision, marked).await {
-            Ok((view, result)) => {
-                count_reply(result);
-                Ok(view)
+        let outcome = async {
+            let auth = self.authorize(bearer, token, marked).await?;
+            self.record(auth, decision).await
+        }
+        .await;
+        counted(outcome)
+    }
+
+    /// Decide an approval of the queue by its row id (SMA-799 spec 5.3). The order is 0, 1, 2, 2a,
+    /// then 4, then 3, then 4a, 5 and 6. Step 4 comes first: an admin, a stranger and an unknown
+    /// inbox get the same [`ReplyError::Forbidden`], and no approval row is read for them. Only the
+    /// owner of the inbox learns that an id is not in it ([`ReplyError::NotFound`]).
+    ///
+    /// No MAC is checked, because no token exists. The row id alone decides nothing: the caller
+    /// is the owner, with an approver client, and the update binds the inbox.
+    ///
+    /// # Errors
+    /// The [`ReplyError`] of the first check that fails.
+    pub async fn decide_pending(&self, bearer: Option<&str>, inbox: &InboxId, id: PendingCallId, decision: Option<Decision>, marked: bool) -> Result<ApprovalView, ReplyError> {
+        let outcome = async {
+            // 0, 1, 2 and 2a.
+            let admitted = self.admit(bearer, marked).await?;
+            // 4. Before the row, so a stranger cannot test which ids exist. An unknown inbox has
+            // no principal, and it gets the same answer as a caller who is not the owner.
+            let principal = self
+                .store
+                .inbox_principal(inbox)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = %e, "the inbox of an approval cannot be read");
+                    ReplyError::StoreUnavailable
+                })?
+                .ok_or(ReplyError::Forbidden)?;
+            Self::entitle(&admitted, inbox, &principal)?;
+            // 3. The row of this inbox. No MAC: the owner is known and no token exists.
+            let stored = self
+                .store
+                .load_in(inbox, id)
+                .await
+                .map_err(|e| {
+                    tracing::error!(error = %e, "the approval cannot be read");
+                    ReplyError::StoreUnavailable
+                })?
+                .ok_or(ReplyError::NotFound)?;
+            // 4a. An archived agent never resumes, so its approvals are closed (C43).
+            if stored.agent_archived {
+                return Err(ReplyError::Closed);
             }
-            Err(e) => {
-                let result = match e {
-                    ReplyError::Closed => Some(ReplyResult::Closed),
-                    ReplyError::Expired => Some(ReplyResult::Expired),
-                    ReplyError::Forbidden => Some(ReplyResult::Forbidden),
-                    ReplyError::NotFound => Some(ReplyResult::NotFound),
-                    ReplyError::Unauthenticated | ReplyError::IamUnavailable | ReplyError::BadRequest | ReplyError::StoreUnavailable | ReplyError::Internal => None,
+            // 5 and 6.
+            self.record(
+                Authorized {
+                    approver_prn: admitted.approver_prn,
+                    stored,
+                },
+                decision,
+            )
+            .await
+        }
+        .await;
+        counted(outcome)
+    }
+
+    /// The approvals that wait in the inboxes of `org`, earliest expiry first (SMA-799 spec 5.3).
+    /// `caller` is authenticated, and the transport refused a request with the agent marker.
+    ///
+    /// The order: refuse an API key; the access (one inbox: the rule of the inbox; no inbox: the
+    /// standing in the org); the page size and the token; the page query. An admin sees the rows
+    /// of the org. Another member sees the own inboxes. A caller who is no member of the org and
+    /// no admin gets an empty list. The page query reads no private column: the rows that give
+    /// the approval are read after it, one by one, by the inbox and the id.
+    ///
+    /// # Errors
+    /// [`AdminError::Forbidden`] for an API key, and for an inbox that the caller may not see. An
+    /// IAM outage is an error, never a shorter list.
+    pub async fn list_pending(&self, caller: &Caller, org: Uuid, inbox: Option<&InboxId>, page_size: u32, page_token: &str) -> Result<(Vec<PendingView>, Option<String>), AdminError> {
+        refuse_api_key(caller)?;
+        // The access: the rule of one inbox, or the standing in the org.
+        let (standing, one_access) = match inbox {
+            Some(inbox) => {
+                // An inbox of another org is an unknown inbox.
+                let facts = if inbox.org() == org {
+                    self.store.inbox_facts(inbox).await.map_err(store_unavailable)?
+                } else {
+                    None
                 };
-                if let Some(result) = result {
-                    count_reply(result);
-                }
-                Err(e)
+                (None, Some(self.access.inbox(caller, facts.as_ref()).await?))
             }
+            None => {
+                let standing = self.access.standing(caller, org).await?;
+                if !standing.is_admin() && !may_act_in_org(caller, org) {
+                    return Ok((Vec::new(), None));
+                }
+                (Some(standing), None)
+            }
+        };
+        let size = page_size_of(page_size)?;
+        let scope = cursor::scope("approvals", &[&org.to_string(), &inbox.map(|i| i.uuid().to_string()).unwrap_or_default()]);
+        let after = cursor::decode(page_token, &scope)?;
+        let query = PendingQuery {
+            org,
+            inbox: inbox.map(InboxId::uuid),
+            principal: standing.as_ref().is_some_and(|s| !s.is_admin()).then(|| caller.principal.uuid()),
+            after,
+            limit: size + 1,
+        };
+        let mut rows = self.store.list_pending(&query).await.map_err(store_unavailable)?;
+        let more = rows.len() > size as usize;
+        rows.truncate(size as usize);
+        let next = match (more, rows.last()) {
+            (true, Some(last)) => Some(cursor::encode(
+                &scope,
+                &Cursor {
+                    micros: to_micros(last.expires_at),
+                    id: last.id.uuid(),
+                },
+            )),
+            _ => None,
+        };
+        // The access of each row of this page, all at the same time.
+        let accesses: Vec<Option<Access>> = match (&standing, one_access) {
+            (Some(standing), _) => futures::future::join_all(rows.iter().map(|row| self.access.known(caller, standing, &row.facts))).await,
+            (None, access) => rows.iter().map(|_| access).collect(),
+        };
+        // A row with no access is a fault, and it is an error and never a shorter page.
+        if accesses.iter().any(Option::is_none) {
+            tracing::error!("an approval page holds an inbox with no access for the caller");
+            return Err(AdminError::Internal);
+        }
+        let with_client = self.caller_has_approver_client(caller);
+        let views = futures::future::try_join_all(rows.into_iter().zip(accesses).map(|(row, access)| self.pending_view(row, access.unwrap_or(Access::Admin), with_client))).await?;
+        Ok((views, next))
+    }
+
+    /// One row of the queue. Only the owner with an approver client gets the approval, and the
+    /// store reads the private columns for this row only.
+    async fn pending_view(&self, row: PendingRow, access: Access, with_client: bool) -> Result<PendingView, AdminError> {
+        let hidden = match (access, with_client) {
+            (Access::Owner, true) => None,
+            (Access::Owner, false) => Some(ApprovalHidden::ApproverClientRequired),
+            (Access::Admin | Access::AdminServiceAccount, _) => Some(ApprovalHidden::NotOwner),
+        };
+        let approval = if hidden.is_none() {
+            let stored = self.store.load_in(&row.facts.inbox, row.id).await.map_err(store_unavailable)?.ok_or_else(|| {
+                tracing::error!("an approval of the page is gone");
+                AdminError::Internal
+            })?;
+            Some(ApprovalView::of(&stored.row, &stored.agent_name))
+        } else {
+            None
+        };
+        Ok(PendingView {
+            id: row.id,
+            inbox: row.facts.inbox,
+            agent_name: row.facts.agent_name,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            access,
+            hidden,
+            approval,
+        })
+    }
+
+    /// Is the token of `caller` from an approver client? An API key never is.
+    fn caller_has_approver_client(&self, caller: &Caller) -> bool {
+        match &caller.kind {
+            CallerKind::Oidc { issuer, authorized_party, .. } => self.is_approver_client(issuer, authorized_party.as_deref()),
+            CallerKind::ApiKey { .. } => false,
         }
     }
 
-    /// Steps 1 to 6, with the result label of a reply that the store answered.
-    async fn decide_inner(&self, bearer: Option<&str>, token: &str, decision: Option<Decision>, marked: bool) -> Result<(ApprovalView, ReplyResult), ReplyError> {
-        let auth = self.authorize(bearer, token, marked).await?;
+    /// Is `client` of `issuer` an approver client? Steps 2a and the queue use this one rule.
+    fn is_approver_client(&self, issuer: &str, client: Option<&str>) -> bool {
+        client.is_some_and(|c| self.approvers.allows(issuer, c))
+    }
+
+    /// Steps 5 and 6: the decision of the request, then the conditional update and the event.
+    /// The result is the answer and its label for the replies counter.
+    async fn record(&self, auth: Authorized, decision: Option<Decision>) -> Result<(ApprovalView, ReplyResult), ReplyError> {
         let decision = decision.ok_or(ReplyError::BadRequest)?;
         let id = auth.stored.row.id;
-        let result = self.store.decide(id, decision, &auth.approver_prn).await.map_err(|e| {
+        let result = self.store.decide(&auth.stored.row.inbox, id, decision, &auth.approver_prn).await.map_err(|e| {
             tracing::error!(error = %e, row = %id.uuid(), "the approval decision cannot be recorded");
             ReplyError::StoreUnavailable
         })?;
@@ -332,6 +570,8 @@ impl ApprovalDesk {
                 }
                 tracing::info!(
                     row = %row.id.uuid(),
+                    inbox = %row.inbox.as_prn().canonical(),
+                    approver = %auth.approver_prn,
                     deferral_id = row.deferral_id.as_str(),
                     run = %row.run.uuid(),
                     tool = log_tool_name(&row.tool),
@@ -360,8 +600,8 @@ impl ApprovalDesk {
         }
     }
 
-    /// Steps 0 to 4a.
-    async fn authorize(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<Authorized, ReplyError> {
+    /// Steps 0 to 2a: the agent marker, the credential, an OIDC user, an approver client.
+    async fn admit(&self, bearer: Option<&str>, marked: bool) -> Result<Admitted, ReplyError> {
         // 0. A request through the egress sidecar is never an approval (SMA-954, §6.7).
         if marked {
             count_refusal(RefusalReason::AgentMarker);
@@ -389,7 +629,7 @@ impl ApprovalDesk {
         // 2a. The token was issued to an approver client (SMA-954). Before the token check, so a
         // wrong client learns nothing about the token, the row or the MAC.
         let party = authorized_party.as_deref();
-        if !party.is_some_and(|c| self.approvers.allows(issuer, c)) {
+        if !self.is_approver_client(issuer, party) {
             count_refusal(RefusalReason::Client);
             if self.warnings.should_warn(RefusalReason::Client, Instant::now()) {
                 tracing::warn!(
@@ -401,6 +641,24 @@ impl ApprovalDesk {
             }
             return Err(ReplyError::Forbidden);
         }
+        Ok(Admitted {
+            approver_prn: caller.principal.as_prn().canonical(),
+            principal: caller.principal.clone(),
+            member_orgs: member_orgs.clone(),
+        })
+    }
+
+    /// Step 4: the approver is the inbox principal, in the org of the inbox (D1, C47).
+    fn entitle(admitted: &Admitted, inbox: &InboxId, principal: &PrincipalId) -> Result<(), ReplyError> {
+        if admitted.principal.uuid() != principal.uuid() || !admitted.member_orgs.contains(&inbox.org()) {
+            return Err(ReplyError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Steps 0 to 4a of the email path.
+    async fn authorize(&self, bearer: Option<&str>, token: &str, marked: bool) -> Result<Authorized, ReplyError> {
+        let admitted = self.admit(bearer, marked).await?;
         // 3. The token, the row and the MAC. Each failure is the same `NotFound`.
         let parsed = parse(token).ok_or(ReplyError::NotFound)?;
         let stored = self
@@ -415,19 +673,47 @@ impl ApprovalDesk {
         if !verify(&self.keys, &parsed, &stored.row.mac_fields()) {
             return Err(ReplyError::NotFound);
         }
-        // 4. The approver is the inbox principal, in the org of the inbox (D1, C47).
-        let org: Uuid = stored.row.inbox.org();
-        if caller.principal.uuid() != stored.inbox_principal.uuid() || !member_orgs.contains(&org) {
-            return Err(ReplyError::Forbidden);
-        }
+        // 4.
+        Self::entitle(&admitted, &stored.row.inbox, &stored.inbox_principal)?;
         // 4a. An archived agent never resumes, so its approvals are closed (C43).
         if stored.agent_archived {
             return Err(ReplyError::Closed);
         }
         Ok(Authorized {
-            approver_prn: caller.principal.as_prn().canonical(),
+            approver_prn: admitted.approver_prn,
             stored,
         })
+    }
+}
+
+/// The answer for a failed store read of the queue. The detail stays in the log.
+fn store_unavailable(e: StoreError) -> AdminError {
+    tracing::error!(error = %e, "the approval queue cannot be read");
+    AdminError::StoreUnavailable
+}
+
+/// Count the answer of a decision in the replies counter, and return the view. The counter holds
+/// the six answers of spec 6.15. A refusal that no result names (no credential, IAM down, a bad
+/// body, a store fault) is not counted. Both paths count through this one function.
+fn counted(outcome: Result<(ApprovalView, ReplyResult), ReplyError>) -> Result<ApprovalView, ReplyError> {
+    match outcome {
+        Ok((view, result)) => {
+            count_reply(result);
+            Ok(view)
+        }
+        Err(e) => {
+            let result = match e {
+                ReplyError::Closed => Some(ReplyResult::Closed),
+                ReplyError::Expired => Some(ReplyResult::Expired),
+                ReplyError::Forbidden => Some(ReplyResult::Forbidden),
+                ReplyError::NotFound => Some(ReplyResult::NotFound),
+                ReplyError::Unauthenticated | ReplyError::IamUnavailable | ReplyError::BadRequest | ReplyError::StoreUnavailable | ReplyError::Internal => None,
+            };
+            if let Some(result) = result {
+                count_reply(result);
+            }
+            Err(e)
+        }
     }
 }
 

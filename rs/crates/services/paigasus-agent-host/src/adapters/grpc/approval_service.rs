@@ -6,6 +6,11 @@
 //! The token is in the request message, not in a path. The reason and the message of a refusal
 //! are those of the REST side ([`reply_parts`]); this module only chooses the gRPC code. No log
 //! line here holds the token.
+//!
+//! `ListPendingApprovals` and `DecidePendingApproval` serve the queue of the console (SMA-799).
+//! The list uses the common path of `GrpcSlot::call`, which refuses a marked request before the
+//! authentication. The decision by id has its own path, like `DecideApproval`: the desk checks the
+//! marker as its step 0.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -15,12 +20,18 @@ use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::approval_service_server::{ApprovalService, ApprovalServiceServer};
 use tonic::{Code, Request, Response, Status};
 
+use paigasus_agent_host_core::ids::{InboxId, PendingCallId};
+use uuid::Uuid;
+
 use super::slot::{GrpcAdmin, GrpcSlot};
-use super::status::status;
+use super::status::{status, to_status as admin_status};
+use crate::adapters::http::agents::dto::parse_org_prn;
 use crate::adapters::http::approvals::reply_parts;
 use crate::adapters::http::auth::bearer_token;
 use crate::adapters::iam::Iam;
-use crate::application::approvals::{ApprovalDesk, ApprovalView, ReplyError};
+use crate::application::agents::AdminError;
+use crate::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalView, PendingView, ReplyError};
+use crate::application::operator::Access;
 
 impl GrpcAdmin for ApprovalDesk {
     const SERVICE: &'static str = "ApprovalService";
@@ -124,11 +135,11 @@ impl ApprovalGrpcSlot {
     async fn serve<R, F, Fut>(&self, method: &'static str, f: F) -> Result<Response<R>, Status>
     where
         F: FnOnce(Arc<ApprovalDesk>) -> Fut,
-        Fut: Future<Output = Result<R, ReplyError>>,
+        Fut: Future<Output = Result<R, Status>>,
     {
         let started = Instant::now();
         let result = match self.admin() {
-            Ok(desk) => f(desk).await.map(Response::new).map_err(to_status),
+            Ok(desk) => f(desk).await.map(Response::new),
             Err(status) => Err(status),
         };
         paigasus_observability::record_grpc(ApprovalDesk::SERVICE, method, started, &result);
@@ -143,7 +154,7 @@ impl ApprovalService for ApprovalGrpcSlot {
         let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
         let m = request.into_inner();
         self.serve("GetApproval", |desk| async move {
-            let view = desk.get(bearer.as_deref(), &m.token, marked).await?;
+            let view = desk.get(bearer.as_deref(), &m.token, marked).await.map_err(to_status)?;
             Ok(pb::GetApprovalResponse {
                 approval: Some(approval_message(&view)),
             })
@@ -156,7 +167,7 @@ impl ApprovalService for ApprovalGrpcSlot {
         let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
         let m = request.into_inner();
         self.serve("DecideApproval", |desk| async move {
-            let view = desk.decide(bearer.as_deref(), &m.token, decision_of(m.decision), marked).await?;
+            let view = desk.decide(bearer.as_deref(), &m.token, decision_of(m.decision), marked).await.map_err(to_status)?;
             Ok(pb::DecideApprovalResponse {
                 approval: Some(approval_message(&view)),
             })
@@ -164,13 +175,65 @@ impl ApprovalService for ApprovalGrpcSlot {
         .await
     }
 
-    // Task 6 of SMA-799 replaces both methods below.
-    async fn list_pending_approvals(&self, _request: Request<pb::ListPendingApprovalsRequest>) -> Result<Response<pb::ListPendingApprovalsResponse>, Status> {
-        Err(Status::unimplemented("ListPendingApprovals is not implemented yet"))
+    async fn list_pending_approvals(&self, request: Request<pb::ListPendingApprovalsRequest>) -> Result<Response<pb::ListPendingApprovalsResponse>, Status> {
+        self.call("ListPendingApprovals", request, |desk, caller, m| async move {
+            let org = parse_org_prn(&m.org_prn).map_err(|_| AdminError::InvalidField("org_prn"))?;
+            let inbox = m.inbox_prn.as_deref().map(InboxId::parse).transpose().map_err(|_| AdminError::InvalidField("inbox_prn"))?;
+            let (views, next) = desk.list_pending(&caller, org, inbox.as_ref(), m.page_size, &m.page_token).await?;
+            Ok(pb::ListPendingApprovalsResponse {
+                approvals: views.iter().map(pending_message).collect(),
+                next_page_token: next.unwrap_or_default(),
+            })
+        })
+        .await
     }
 
-    async fn decide_pending_approval(&self, _request: Request<pb::DecidePendingApprovalRequest>) -> Result<Response<pb::DecidePendingApprovalResponse>, Status> {
-        Err(Status::unimplemented("DecidePendingApproval is not implemented yet"))
+    async fn decide_pending_approval(&self, request: Request<pb::DecidePendingApprovalRequest>) -> Result<Response<pb::DecidePendingApprovalResponse>, Status> {
+        let bearer = bearer_of(&request);
+        let marked = paigasus_egress_core::is_marked(&request.metadata().clone().into_headers());
+        let m = request.into_inner();
+        self.serve("DecidePendingApproval", |desk| async move {
+            let inbox = InboxId::parse(&m.inbox_prn).map_err(|_| admin_status(&AdminError::InvalidField("inbox_prn")))?;
+            let id = Uuid::parse_str(&m.approval_id)
+                .map(PendingCallId::from_uuid)
+                .map_err(|_| admin_status(&AdminError::InvalidField("approval_id")))?;
+            let view = desk.decide_pending(bearer.as_deref(), &inbox, id, decision_of(m.decision), marked).await.map_err(to_status)?;
+            Ok(pb::DecidePendingApprovalResponse {
+                approval: Some(approval_message(&view)),
+            })
+        })
+        .await
+    }
+}
+
+fn access_number(access: Access) -> pb::InboxAccess {
+    match access {
+        Access::Owner => pb::InboxAccess::Owner,
+        Access::Admin => pb::InboxAccess::Admin,
+        Access::AdminServiceAccount => pb::InboxAccess::AdminServiceAccount,
+    }
+}
+
+fn hidden_number(hidden: Option<ApprovalHidden>) -> pb::PendingApprovalHidden {
+    match hidden {
+        None => pb::PendingApprovalHidden::Unspecified,
+        Some(ApprovalHidden::NotOwner) => pb::PendingApprovalHidden::NotOwner,
+        Some(ApprovalHidden::ApproverClientRequired) => pb::PendingApprovalHidden::ApproverClientRequired,
+    }
+}
+
+/// The proto `PendingApproval`. The field `approval` is set only when the view holds it.
+#[must_use]
+pub fn pending_message(view: &PendingView) -> pb::PendingApproval {
+    pb::PendingApproval {
+        approval_id: view.id.uuid().to_string(),
+        inbox_prn: view.inbox.as_prn().canonical(),
+        agent_name: view.agent_name.clone(),
+        created_at: Some(timestamp(view.created_at)),
+        expires_at: Some(timestamp(view.expires_at)),
+        access: access_number(view.access).into(),
+        hidden: hidden_number(view.hidden).into(),
+        approval: view.approval.as_ref().map(approval_message),
     }
 }
 

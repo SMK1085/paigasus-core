@@ -82,6 +82,7 @@ use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
+use paigasus_agent_host::application::operator::AccessRule;
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
@@ -883,12 +884,16 @@ async fn boot(
     };
     // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10).
     let approvals = match (&iam, &approval_keys, &config.approvals) {
-        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(ApprovalDesk::new(
-            Arc::new(PgApprovalStore::new(db.clone())),
-            Arc::clone(keys),
-            Arc::clone(iam),
-            a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
-        ))),
+        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(
+            ApprovalDesk::new(
+                Arc::new(PgApprovalStore::new(db.clone())),
+                Arc::clone(keys),
+                Arc::clone(iam),
+                a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
+            )
+            // The queue needs no principal check yet: every principal counts as a person.
+            .with_access_rule(AccessRule::new(Arc::clone(iam), None)),
+        )),
         _ => None,
     };
     let (ingress, agents, delivery, credentials) = match &iam {

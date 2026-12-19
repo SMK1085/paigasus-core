@@ -8,19 +8,28 @@ mod support;
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::grpc::ApprovalGrpcSlot;
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
-use paigasus_agent_host::application::approvals::ApprovalDesk;
+use paigasus_agent_host::application::approvals::{ApprovalDesk, ApprovalRow};
+use paigasus_agent_host::application::auth::MANAGE_AGENTS_ACTION;
+use paigasus_agent_host::application::operator::AccessRule;
 use paigasus_agent_host_core::deferral::PendingToolCallState;
+use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_agent_host_core::ports::{PrincipalCheck, PrincipalCheckError};
 use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
-use paigasus_proto::paigasus::agents::v1::{ApprovalDecisionKind, ApprovalState, DecideApprovalRequest, GetApprovalRequest};
-use support::approvals::{KEY, MemoryApprovals, OTHER_USER_TOKEN, OWNER_KEY, OWNER_TOKEN, fake_iam, open_row, token_of};
+use paigasus_proto::paigasus::agents::v1::{
+    ApprovalDecisionKind, ApprovalState, DecideApprovalRequest, DecidePendingApprovalRequest, GetApprovalRequest, InboxAccess, ListPendingApprovalsRequest, PendingApprovalHidden,
+};
+use support::approvals::{KEY, MemoryApprovals, ORG, OTHER_USER, OTHER_USER_TOKEN, OWNER, OWNER_KEY, OWNER_OUTSIDE_TOKEN, OWNER_TOKEN, fake_iam, open_row, token_of};
 use support::fake_iam::FakeIam;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 use tonic_types::StatusExt;
+use uuid::Uuid;
 
 struct Fixture {
     client: ApprovalServiceClient<Channel>,
@@ -31,17 +40,19 @@ struct Fixture {
 
 /// A tonic server with the service on a loopback port. `install` false leaves the slot empty.
 async fn serve(install: bool) -> Fixture {
+    serve_with(install, None).await
+}
+
+/// Like [`serve`], with the principal check of the access rule.
+async fn serve_with(install: bool, kinds: Option<Arc<dyn PrincipalCheck>>) -> Fixture {
     let (fake, iam, task) = fake_iam().await;
     let store = Arc::new(MemoryApprovals::default());
     store.insert(open_row(1));
     let slot = ApprovalGrpcSlot::default();
     if install {
-        slot.install(Arc::new(ApprovalDesk::new(
-            store.clone(),
-            Arc::new(TokenKeys::from_bytes(KEY, None)),
-            iam,
-            support::approvals::approver_clients(),
-        )))
+        slot.install(Arc::new(
+            ApprovalDesk::new(store.clone(), Arc::new(TokenKeys::from_bytes(KEY, None)), iam.clone(), support::approvals::approver_clients()).with_access_rule(AccessRule::new(iam, kinds)),
+        ))
         .unwrap();
     }
     let service = mount_approval_service(true, &slot).expect("mounted");
@@ -196,4 +207,264 @@ async fn a_marked_grpc_request_is_permission_denied() {
     assert_eq!(f.fake.introspections(), calls, "a marked request makes no IAM call");
     assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
     assert_eq!(f.store.events(), 0);
+}
+
+// ---- The queue: decide by the row id, and the list (SMA-799 Task 6) ----
+
+const FORBIDDEN: (Code, &str) = (Code::PermissionDenied, "approval-forbidden");
+
+fn org_prn() -> String {
+    format!("prn:pgs:iam:::organization/{ORG}")
+}
+
+fn inbox_prn_of(n: u128) -> String {
+    open_row(n).inbox.as_prn().canonical()
+}
+
+fn by_id(n: u128, kind: ApprovalDecisionKind) -> DecidePendingApprovalRequest {
+    DecidePendingApprovalRequest {
+        inbox_prn: inbox_prn_of(n),
+        approval_id: open_row(n).id.uuid().to_string(),
+        decision: kind.into(),
+    }
+}
+
+fn list(page_size: u32, page_token: &str, inbox: Option<String>) -> ListPendingApprovalsRequest {
+    ListPendingApprovalsRequest {
+        org_prn: org_prn(),
+        inbox_prn: inbox,
+        page_size,
+        page_token: page_token.to_owned(),
+    }
+}
+
+/// A row of inbox `n` that expires in `secs` seconds.
+fn expiring(n: u128, secs: i64) -> ApprovalRow {
+    let mut row = open_row(n);
+    row.expires_at = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + secs).unwrap();
+    row
+}
+
+#[tokio::test]
+async fn the_owner_decides_by_the_row_id() {
+    let mut f = serve(true).await;
+    for _ in 0..2 {
+        let decided = f
+            .client
+            .decide_pending_approval(req(by_id(1, ApprovalDecisionKind::Approve), Some(OWNER_TOKEN)))
+            .await
+            .unwrap()
+            .into_inner()
+            .approval
+            .unwrap();
+        assert_eq!(decided.state(), ApprovalState::Decided);
+        assert_eq!(decided.decision(), ApprovalDecisionKind::Approve);
+    }
+    assert_eq!(f.store.events(), 1, "a repeat is a success and writes no second event");
+    let e = f.client.decide_pending_approval(req(by_id(1, ApprovalDecisionKind::Deny), Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::FailedPrecondition, "approval-closed".to_owned()));
+    let e = f.client.decide_pending_approval(req(by_id(1, ApprovalDecisionKind::Unspecified), Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::InvalidArgument, "invalid-request-body".to_owned()));
+}
+
+#[tokio::test]
+async fn an_expired_or_archived_row_is_closed_by_the_row_id() {
+    let mut f = serve(true).await;
+    f.store.insert(expiring(2, -10));
+    let e = f.client.decide_pending_approval(req(by_id(2, ApprovalDecisionKind::Approve), Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::FailedPrecondition, "approval-expired".to_owned()));
+    f.store.insert_archived(open_row(3));
+    let e = f.client.decide_pending_approval(req(by_id(3, ApprovalDecisionKind::Approve), Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::FailedPrecondition, "approval-closed".to_owned()));
+    assert_eq!(f.store.events(), 0);
+}
+
+#[tokio::test]
+async fn an_admin_a_stranger_and_an_unknown_inbox_get_the_same_answer_with_no_row_read() {
+    let mut f = serve(true).await;
+    // The fake IAM allows every action, so `OTHER_USER_TOKEN` is an admin of the org here.
+    let mut deltas = Vec::new();
+    for step in ["admin", "stranger", "unknown inbox", "unknown row of a real inbox"] {
+        if step == "stranger" {
+            f.fake.deny_action(MANAGE_AGENTS_ACTION);
+        }
+        let (introspections, authorizations) = (f.fake.introspections(), f.fake.authorizations());
+        let mut request = by_id(1, ApprovalDecisionKind::Approve);
+        match step {
+            "unknown inbox" => request.inbox_prn = inbox_prn_of(77),
+            "unknown row of a real inbox" => request.approval_id = open_row(78).id.uuid().to_string(),
+            _ => {}
+        }
+        let e = f.client.decide_pending_approval(req(request, Some(OTHER_USER_TOKEN))).await.unwrap_err();
+        assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()), "{step}");
+        deltas.push((f.fake.introspections() - introspections, f.fake.authorizations() - authorizations));
+    }
+    assert!(deltas.iter().all(|d| *d == deltas[0]), "the same kinds of IAM calls: {deltas:?}");
+    assert_eq!(f.store.row_reads(), 0, "no approval row is read for a caller who is not the owner");
+    assert_eq!(f.store.events(), 0);
+}
+
+#[tokio::test]
+async fn the_id_of_another_inbox_is_not_found_for_the_owner_only() {
+    let mut f = serve(true).await;
+    f.store.insert(open_row(2));
+    // Inbox 1 with the id of the row of inbox 2.
+    let mut request = by_id(1, ApprovalDecisionKind::Approve);
+    request.approval_id = open_row(2).id.uuid().to_string();
+    let e = f.client.decide_pending_approval(req(request.clone(), Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (Code::NotFound, "approval-not-found".to_owned()));
+    assert_eq!(f.store.row(open_row(2).id).state, PendingToolCallState::Open);
+    // Another caller learns nothing: the same answer as for any refused caller.
+    let e = f.client.decide_pending_approval(req(request, Some(OTHER_USER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()));
+    assert_eq!(f.store.events(), 0);
+}
+
+#[tokio::test]
+async fn a_wrong_client_an_api_key_and_a_marked_request_are_forbidden_by_the_row_id() {
+    let mut f = serve(true).await;
+    f.fake.add_oidc_user_from("owner-cli", OWNER, &[ORG], support::fake_iam::FAKE_ISSUER, "paigasus-cli");
+    let e = f.client.decide_pending_approval(req(by_id(1, ApprovalDecisionKind::Approve), Some("owner-cli"))).await.unwrap_err();
+    assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()), "a wrong client");
+    let e = f.client.decide_pending_approval(req(by_id(1, ApprovalDecisionKind::Approve), Some(OWNER_KEY))).await.unwrap_err();
+    assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()), "an API key");
+    let calls = f.fake.introspections();
+    let mut marked = req(by_id(1, ApprovalDecisionKind::Approve), Some(OWNER_TOKEN));
+    marked.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from("1").unwrap());
+    let e = f.client.decide_pending_approval(marked).await.unwrap_err();
+    assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()), "a marked request");
+    assert_eq!(f.fake.introspections(), calls, "a marked request makes no IAM call");
+    assert_eq!(f.store.row_reads(), 0);
+    assert_eq!(f.store.row(open_row(1).id).state, PendingToolCallState::Open);
+    assert_eq!(f.store.events(), 0);
+}
+
+#[tokio::test]
+async fn the_list_shows_the_earliest_expiry_first_and_pages_without_a_gap() {
+    let mut f = serve(true).await;
+    f.store.insert(expiring(2, 100));
+    f.store.insert(expiring(3, 300));
+    f.store.insert(expiring(4, 200));
+    f.store.insert(expiring(5, -5));
+    f.store.insert_archived(expiring(6, 50));
+    let mut seen = Vec::new();
+    let mut token = String::new();
+    loop {
+        let page = f.client.list_pending_approvals(req(list(2, &token, None), Some(OWNER_TOKEN))).await.unwrap().into_inner();
+        seen.extend(page.approvals.iter().map(|a| a.approval_id.clone()));
+        if page.next_page_token.is_empty() {
+            break;
+        }
+        assert_eq!(page.approvals.len(), 2);
+        token = page.next_page_token;
+    }
+    // Rows 2, 4 and 3 expire in this order, and row 1 (a day) is last. Row 5 expired, row 6 is archived.
+    let want: Vec<String> = [2, 4, 3, 1].iter().map(|n| open_row(*n).id.uuid().to_string()).collect();
+    assert_eq!(seen, want);
+    // A token of another list is refused.
+    let page = f.client.list_pending_approvals(req(list(2, "", None), Some(OWNER_TOKEN))).await.unwrap().into_inner();
+    assert!(!page.next_page_token.is_empty());
+    let e = f
+        .client
+        .list_pending_approvals(req(list(2, &page.next_page_token, Some(inbox_prn_of(2))), Some(OWNER_TOKEN)))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+async fn the_hidden_value_follows_the_access_of_each_row() {
+    let mut f = serve(true).await;
+    // Inbox 2 belongs to another user. The fake IAM allows every action, so the owner is an
+    // admin of the org too: they own inbox 1 and they are an admin of inbox 2.
+    f.store.insert_for(open_row(2), OTHER_USER);
+    let page = f.client.list_pending_approvals(req(list(0, "", None), Some(OWNER_TOKEN))).await.unwrap().into_inner();
+    assert_eq!(page.approvals.len(), 2);
+    let own = page.approvals.iter().find(|a| a.inbox_prn == inbox_prn_of(1)).unwrap();
+    assert_eq!(own.access(), InboxAccess::Owner);
+    assert_eq!(own.hidden(), PendingApprovalHidden::Unspecified);
+    assert_eq!(own.approval.as_ref().unwrap().tool, "send_mail");
+    let other = page.approvals.iter().find(|a| a.inbox_prn == inbox_prn_of(2)).unwrap();
+    assert_eq!(other.access(), InboxAccess::Admin);
+    assert_eq!(other.hidden(), PendingApprovalHidden::NotOwner);
+    assert!(other.approval.is_none());
+    assert_eq!(f.store.row_reads(), 1, "the private columns are read only for the row that gives the approval");
+
+    // An owner with another client sees the row and the reason.
+    f.fake.add_oidc_user_from("owner-cli", OWNER, &[ORG], support::fake_iam::FAKE_ISSUER, "paigasus-cli");
+    let page = f.client.list_pending_approvals(req(list(0, "", Some(inbox_prn_of(1))), Some("owner-cli"))).await.unwrap().into_inner();
+    assert_eq!(page.approvals.len(), 1);
+    assert_eq!(page.approvals[0].access(), InboxAccess::Owner);
+    assert_eq!(page.approvals[0].hidden(), PendingApprovalHidden::ApproverClientRequired);
+    assert!(page.approvals[0].approval.is_none());
+
+    // An admin who owns nothing gets NOT_OWNER for each row.
+    let page = f.client.list_pending_approvals(req(list(0, "", None), Some(OTHER_USER_TOKEN))).await.unwrap().into_inner();
+    let hidden: Vec<_> = page.approvals.iter().map(|a| (a.access(), a.hidden(), a.approval.is_some())).collect();
+    assert_eq!(hidden.len(), 2);
+    assert!(hidden.contains(&(InboxAccess::Admin, PendingApprovalHidden::NotOwner, false)));
+    assert!(hidden.contains(&(InboxAccess::Owner, PendingApprovalHidden::Unspecified, true)), "OTHER_USER owns inbox 2: {hidden:?}");
+}
+
+struct Kinds(PrincipalKind);
+
+#[async_trait]
+impl PrincipalCheck for Kinds {
+    async fn check(&self, _principal: &PrincipalId, _org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
+        Ok(PrincipalStanding {
+            in_org: true,
+            active: true,
+            kind: self.0,
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_admin_of_a_service_account_inbox_gets_no_approval() {
+    let mut f = serve_with(true, Some(Arc::new(Kinds(PrincipalKind::ServiceAccount)))).await;
+    f.store.insert_for(open_row(2), Uuid::from_u128(0xdead));
+    let page = f.client.list_pending_approvals(req(list(0, "", Some(inbox_prn_of(2))), Some(OWNER_TOKEN))).await.unwrap().into_inner();
+    assert_eq!(page.approvals.len(), 1);
+    assert_eq!(page.approvals[0].access(), InboxAccess::AdminServiceAccount);
+    assert_eq!(page.approvals[0].hidden(), PendingApprovalHidden::NotOwner);
+    assert!(page.approvals[0].approval.is_none());
+    assert_eq!(f.store.row_reads(), 0);
+    // And the admin cannot decide it.
+    let mut request = by_id(2, ApprovalDecisionKind::Approve);
+    request.inbox_prn = inbox_prn_of(2);
+    let e = f.client.decide_pending_approval(req(request, Some(OWNER_TOKEN))).await.unwrap_err();
+    assert_eq!(refusal(&e), (FORBIDDEN.0, FORBIDDEN.1.to_owned()));
+}
+
+#[tokio::test]
+async fn the_list_refuses_an_api_key_a_marked_request_and_an_inbox_of_another_caller() {
+    let mut f = serve(true).await;
+    let e = f.client.list_pending_approvals(req(list(0, "", None), Some(OWNER_KEY))).await.unwrap_err();
+    assert_eq!(e.code(), Code::PermissionDenied);
+    let calls = f.fake.introspections();
+    let mut marked = req(list(0, "", None), Some(OWNER_TOKEN));
+    marked.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from("1").unwrap());
+    let e = f.client.list_pending_approvals(marked).await.unwrap_err();
+    assert_eq!(e.code(), Code::PermissionDenied);
+    assert_eq!(f.fake.introspections(), calls);
+    assert_eq!(f.store.row_reads(), 0);
+
+    // Not an admin: an inbox of another person, and an unknown inbox, give the same answer.
+    f.fake.deny_action(MANAGE_AGENTS_ACTION);
+    let known = f.client.list_pending_approvals(req(list(0, "", Some(inbox_prn_of(1))), Some(OTHER_USER_TOKEN))).await.unwrap_err();
+    let unknown = f.client.list_pending_approvals(req(list(0, "", Some(inbox_prn_of(88))), Some(OTHER_USER_TOKEN))).await.unwrap_err();
+    assert_eq!((known.code(), known.message()), (unknown.code(), unknown.message()));
+    assert_eq!(known.code(), Code::PermissionDenied);
+    // A member who is not an admin sees only the own inboxes.
+    f.store.insert_for(open_row(2), OTHER_USER);
+    let page = f.client.list_pending_approvals(req(list(0, "", None), Some(OTHER_USER_TOKEN))).await.unwrap().into_inner();
+    assert_eq!(page.approvals.len(), 1);
+    assert_eq!(page.approvals[0].inbox_prn, inbox_prn_of(2));
+    // A user who is neither a member nor an admin gets an empty list.
+    let page = f.client.list_pending_approvals(req(list(0, "", None), Some(OWNER_OUTSIDE_TOKEN))).await.unwrap().into_inner();
+    assert!(page.approvals.is_empty());
+    // An IAM outage is an error, never a shorter list.
+    f.fake.fail_introspection();
+    let e = f.client.list_pending_approvals(req(list(0, "", None), Some(OTHER_USER_TOKEN))).await.unwrap_err();
+    assert_eq!(e.code(), Code::Unavailable);
 }
