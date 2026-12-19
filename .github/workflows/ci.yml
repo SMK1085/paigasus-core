@@ -27,7 +27,9 @@ jobs:
     # 60, not 45: a run with a cold Rust cache that selects the IAM suites and the policy
     # compiler took 41 to 45 minutes, and the Rust cache saves only after a green push to main.
     # 90, not 60 (SMA-929): with no saved Rust cache, a PR run builds all Rust code and passed 60.
-    timeout-minutes: 90
+    # 120, not 90: full runs on 2026-12-19 took 70 to 88 minutes (run 50464399104: 88). A slow run
+    # must not be cancelled with no defect. This only avoids false failures; it is not a speed fix.
+    timeout-minutes: 120
     # cedar-policy + its crypto/parser tree (SMA-444) balloons the debug `target/` past even
     # the reclaimed headroom below → `rustc-LLVM ERROR: ... No space left on device` mid-link
     # of the paigasus-iam test binaries. Trim debug info to line tables (panic line numbers are
