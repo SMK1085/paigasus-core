@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The words of the Tools panel (SMA-917). CLIENT-SAFE: no `server-only`, and type imports only
-// besides the copy. The notices follow spec § 5.9.
+// besides the copy. The notices follow spec § 5.9. The gateway-console copy is
+// ts/apps/gateway-console/app/(console)/tool-grants/copy.ts. Fix a defect in both copies.
 import type { EnforcementView, ToolGrantLevelView } from '@paigasus/console-core';
 
 export type SubjectNoun = 'team' | 'project' | 'key';

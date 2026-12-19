@@ -132,12 +132,6 @@ describe('ToolGrantPanel', () => {
     expect(heading.textContent).toBe(`Tools of key ${KEY_PREFIX}`);
   });
 
-  it('says_that_the_key_inherits_what_its_scope_allows', () => {
-    render(panel(view(), stubs().actions));
-    expect(TOOLS_COPY.inherits('key')).toContain('its scope allows');
-    expect(screen.getByText(TOOLS_COPY.inherits('key'))).toBeDefined();
-  });
-
   it('shows_the_api_keys_only_note_always', () => {
     render(panel(view(), stubs().actions));
     expect(screen.getByText(TOOLS_COPY.apiKeysOnly)).toBeDefined();
@@ -159,6 +153,7 @@ describe('ToolGrantPanel', () => {
 
   it('unrestricted_shows_the_parent_tools_read_only_and_restrict', () => {
     render(panel(view(), stubs().actions));
+    expect(TOOLS_COPY.inherits('key')).toContain('its scope allows');
     expect(screen.getByText(TOOLS_COPY.inherits('key'))).toBeDefined();
     for (const name of ['files.read', 'files.write', 'web.fetch']) {
       const box = checkbox(name);

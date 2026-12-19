@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Tools panel of one subject (SMA-917): a team, a project or an API key. Two components in one
-// file, and the file is self-contained because gateway-console copies it (plan Task 10).
+// file, and the file is self-contained because gateway-console copies it, to
+// ts/apps/gateway-console/app/_components/tool-grant-panel.tsx. Fix a defect in both copies.
 //
 // The parent of the panel gives it a `key` that is the STABLE SUBJECT, never the revision. An
 // accepted write gives a new revision, and the refreshed page and the action result commit
