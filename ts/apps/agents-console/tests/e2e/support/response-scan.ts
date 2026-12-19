@@ -186,6 +186,8 @@ export async function startResponseScan(
       // Wait BEFORE detaching the listeners, so a late payload is scanned and not dropped. The scan
       // is quiet when no tracked request is open AND no event came for QUIESCE_MS. The limit stops a
       // page that never goes quiet, and a request that never answers.
+      // The quiet time starts here at the earliest: an action just before finish() can still start a request.
+      lastActivity = Date.now();
       const deadline = Date.now() + quiesceTimeoutMs;
       const isQuiet = (): boolean => open.size === 0 && Date.now() - lastActivity >= QUIESCE_MS;
       while (!isQuiet() && Date.now() < deadline) {
