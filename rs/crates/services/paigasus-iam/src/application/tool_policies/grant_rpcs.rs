@@ -225,7 +225,8 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         let tx = self.uow.begin().await?;
         self.grants.lock_in(&*tx, org).await?;
         // The subject can change while the write waits for the lock. Each answer equals the answer
-        // of steps 1 to 3 for the same change. A dropped transaction rolls back.
+        // of steps 1 to 3 for the same change, except for a subject that is gone: the caller has
+        // the right to write it, so the answer can say so. A dropped transaction rolls back.
         let Some(resolved) = self.grants.repo().resolve_subject_in(&*tx, subject).await? else {
             return reject(RejectionReason::GrantSubjectInvalid, "the subject does not exist");
         };

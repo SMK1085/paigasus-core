@@ -92,7 +92,8 @@ pub async fn start_migrated_postgres() -> Option<(ContainerAsync<Postgres>, Data
 const PG_START_ATTEMPTS: usize = 3;
 
 /// How long one start waits for the host port. Three of these are 90 s, the budget of
-/// `docker::mapped_port`, so a start that fails takes no longer than one without a retry.
+/// `docker::mapped_port`, so the port waits take no longer than one wait without a retry. The
+/// container starts and the connect waits come on top.
 const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Starts a Postgres container and connects with the options that `options` makes from its URL.

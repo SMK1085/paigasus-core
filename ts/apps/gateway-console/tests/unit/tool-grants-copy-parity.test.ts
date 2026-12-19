@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Tools panel has two copies of `copy.ts` and `revalidation.ts`: one in iam-console and one
-// in this app. The code of each pair, types included, must be the same. Only comments and layout may differ. The panel files
-// are not compared, because their props and imports differ on purpose.
+// in this app. The code of each pair, types included, must be the same. Only comments and most
+// layout may differ: an object or array on one line and on more lines is a difference here. The
+// panel files are not compared, because their props and imports differ on purpose.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ const PAIRS = [
   ['revalidation.ts', 'app/(console)/orgs/_tools/revalidation.ts', 'app/(console)/tool-grants/revalidation.ts'],
 ] as const;
 
-/** The source of a file with no comments and no layout. Types stay: a type is code here. */
+/** The source of a file with no comments and almost no layout. Types stay: a type is code here. */
 function codeOf(source: string): string {
   const file = ts.createSourceFile('copy.ts', source, ts.ScriptTarget.ESNext, false, ts.ScriptKind.TS);
   return ts.createPrinter({ removeComments: true }).printFile(file);

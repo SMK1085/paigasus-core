@@ -1214,13 +1214,13 @@ impl Default for ToolPoliciesDefaults {
     }
 }
 
-// `ToolPoliciesConfig` gets a `Default` too, same rationale as `AuthzConfig` below. Delegates to
-// `ToolPoliciesDefaults` so the two never drift apart.
 impl ToolPoliciesConfig {
     /// The start-up warning for limits that let the compiled tool policy response of one
     /// organization go over the decode limit of tonic. `None` when the feature is off or when the
-    /// response always fits. `validate` does not refuse such limits, because it needs many MCP
-    /// servers with very long URLs at the same time.
+    /// sum fits. The sum assumes that the catalog names and the settings fit in
+    /// `GRANT_RESPONSE_MARGIN_BYTES`. They do at the default `max_tools`, but not at each value.
+    /// `validate` does not refuse such limits, because the response needs many MCP servers with
+    /// very long URLs to go over.
     pub fn response_size_warning(&self) -> Option<String> {
         let bound = self
             .max_result_bytes
@@ -1238,6 +1238,8 @@ impl ToolPoliciesConfig {
     }
 }
 
+// `ToolPoliciesConfig` gets a `Default` too, same rationale as `AuthzConfig` below. Delegates to
+// `ToolPoliciesDefaults` so the two never drift apart.
 impl Default for ToolPoliciesConfig {
     fn default() -> Self {
         let d = ToolPoliciesDefaults::default();

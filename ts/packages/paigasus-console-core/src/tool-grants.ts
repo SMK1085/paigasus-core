@@ -176,8 +176,9 @@ function organizationOf(prn: string): string | null {
  * BatchGetUsers call with the caller's own authority. IAM names only a user that has a membership
  * or a role grant on the scope node or below. The usual saver is an organization or team admin,
  * so a team or project page would not find them. The scope is therefore the organization when
- * `mayI('ListMemberships')` allows it there, else the scope of the page. The RPC is not used to
- * probe: a denied call is audited. IAM omits a PRN that the caller may not read, and a refusal,
+ * `mayI('ListMemberships')` allows it there, else the scope of the page. IAM audits a
+ * denied `mayI`, as for each other permission question of the page. When `mayI` fails open, IAM can
+ * refuse the call at the organization. IAM omits a PRN that the caller may not read, and a refusal,
  * a time out or an outage is the same case here. Each of them gives the PRN, and the page stays
  * whole. The label never uses the email field of the answer.
  */
