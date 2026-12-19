@@ -31,7 +31,7 @@
 # shipped package reaches the waived package. ci/osv/shipped_reachability.py walks
 # ts/pnpm-lock.yaml and keeps that true for every advisory in its SHIPPED_FREE_WAIVERS
 # table. This script runs it twice, `--self-test` first and then on the real files, and maps
-# each exit code:
+# each exit code. The table can be empty; the real run then says so and passes.
 #
 #   0          pass
 #   3          the real run found a shipped path to a waived package (a finding, guard=1)

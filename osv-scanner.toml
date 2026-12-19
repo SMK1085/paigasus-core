@@ -13,78 +13,19 @@
 #
 #   [[IgnoredVulns]]
 #   id = "GHSA-xxxx-xxxx-xxxx"
-#   # ignoreUntil = 2026-01-01   # optional — the waiver re-fires after this date
+#   # effectiveUntil = 2026-01-01   # optional — the waiver re-fires after this date
 #   reason = "Why the vulnerable path is unreachable here, or why no fix exists."
 #
 # When a waiver's reason depends on "no shipped package reaches it", the advisory must also
 # be in SHIPPED_FREE_WAIVERS in ci/osv/shipped_reachability.py. ci/osv/run.sh runs that
 # guard, and it fails when a shipped importer reaches the waived package.
 #
-# The first waiver is GHSA-vfj7-8cjw-p6xm (braces, SMA-733). Every earlier finding was
-# fixed by upgrading. The second is GHSA-fc5q-39xc-vjpf (picomatch, SMA-778). It is NOT in
-# SHIPPED_FREE_WAIVERS, because app devDependencies reach it; its comment says why.
-
-# GHSA-vfj7-8cjw-p6xm (CVE-2026-93687, severity 8.7): "braces vulnerable to
-# stack-exhaustion denial of service through deeply nested patterns". It affects
-# braces@3.0.3 in ts/pnpm-lock.yaml.
+# RE-CHECKING A WAIVER. Run osv-scanner directly with this file as --config. If it lists the ID
+# under "unused ignores" and the waiver has not expired, the advisory no longer matches: delete
+# the waiver. Also read the `withdrawn` field at https://api.osv.dev/v1/vulns/<id>. A withdrawn
+# advisory never reds `repo:osv`, not even after the waiver expires, and ci/osv/run.sh does not
+# print the "unused ignores" message on a green run. So only a manual re-check finds it.
 #
-# No fix: osv.dev records introduced=0, last_affected=3.0.3, and 3.0.3 is the newest braces
-# on npm. No upgrade removes the path: the newest micromatch (4.0.8), fast-glob (3.3.3),
-# @next/eslint-plugin-next (16.3.8, which pins fast-glob 3.3.1), semantic-release (26.0.1)
-# and @semantic-release/commit-analyzer (13.0.1) all still reach braces.
-#
-# Who reaches it: only micromatch@4.0.8, and only from the root importer `.` through
-# devDependencies (@next/eslint-plugin-next -> fast-glob, semantic-release,
-# @semantic-release/commit-analyzer). No console image contains it: ts/Dockerfile installs
-# with --filter "@paigasus/${APP}...", which excludes the root importer, and the image ships
-# only .next/standalone and .next/static.
-#
-# Threat model: micromatch calls braces only to expand a glob pattern, and fast-glob expands
-# only the patterns it gets. These tools expand only patterns that the repo's own config
-# holds (for example the ESLint config's settings.next.rootDir). A fork PR can change those
-# patterns. The worst result is then a stack exhaustion that stops that PR's own CI job,
-# which has no write credentials. No workflow runs semantic-release, so no release job runs
-# braces on untrusted input.
-#
-# Guard: ci/osv/shipped_reachability.py fails `repo:osv` when a shipped importer (apps/* and
-# the workspace packages they link) reaches braces. Residual: nothing reds if someone
-# deletes the guard call from ci/osv/run.sh (SMA-733 spec section 4.5).
-[[IgnoredVulns]]
-id = "GHSA-vfj7-8cjw-p6xm"
-ignoreUntil = 2027-01-02
-reason = "No fixed braces release. Only root dev tooling (ESLint Next plugin, semantic-release) reaches it, on repo-authored glob patterns; no shipped package does, and ci/osv/shipped_reachability.py enforces that (SMA-733)."
-
-# GHSA-fc5q-39xc-vjpf (CVE-2026-112366, severity 8.7): "picomatch vulnerable to ReDoS
-# through single-branch repeated extglobs". It affects picomatch@2.3.2 and picomatch@4.0.7
-# in ts/pnpm-lock.yaml. An attacker must control the GLOB PATTERN, for example `+(*)`.
-#
-# No fix: the GitHub advisory lists no patched version for <= 4.0.7, and 4.0.7 is the newest
-# picomatch on npm (checked 2026-11-17). No pnpm override can raise it.
-#
-# Who reaches it: only devDependencies and root tooling. picomatch@4.0.7 comes through
-# vitest, vite (fdir, tinyglobby), msw, typescript-eslint and semantic-release.
-# picomatch@2.3.2 comes only through micromatch@4.0.8 under root devDependencies.
-# No app production dependency reaches either version.
-#
-# Why this waiver is NOT in SHIPPED_FREE_WAIVERS: ci/osv/shipped_reachability.py counts app
-# devDependencies as shipped, and apps/gateway-console > vitest > picomatch@4.0.7 makes it
-# exit 3. The guard is right that ts/Dockerfile installs those devDependencies in the BUILDER
-# stage. The final distroless stage copies only /app, which holds the Next.js standalone
-# output (an nft trace of the files that app code requires). Nothing measured the final image
-# contents for this waiver; that fact comes from ts/Dockerfile.
-#
-# Threat model: no source file in ts/apps or ts/packages imports picomatch, micromatch,
-# tinyglobby, fast-glob or minimatch. The test and build tools match only repo-authored
-# patterns. Next.js ships its own vendored picomatch (next/dist/compiled/picomatch, version
-# unknown). At runtime it compiles only images.remotePatterns and images.localPatterns from
-# next.config, and this repo sets neither. A request controls only the string that is
-# matched, never the pattern.
-#
-# Residual: nothing reds if an app later passes an untrusted pattern to a glob library, or
-# adds a production dependency that does. The short ignoreUntil makes someone re-check this
-# within 30 days. When upstream ships a fix, delete this waiver and add a range-scoped
-# override in ts/pnpm-workspace.yaml (SMA-778).
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2026-12-17
-reason = "No fixed picomatch release. Only devDependencies and root tooling (vitest, vite, msw, ESLint, semantic-release) reach it, on repo-authored patterns; the final image copies only the Next standalone output, and no runtime code passes an untrusted glob pattern (SMA-778)."
+# There is no waiver now. The two earlier ones, GHSA-vfj7-8cjw-p6xm (braces, SMA-733) and
+# GHSA-fc5q-39xc-vjpf (picomatch, SMA-778), were removed because GitHub withdrew both
+# advisories (SMA-734).
