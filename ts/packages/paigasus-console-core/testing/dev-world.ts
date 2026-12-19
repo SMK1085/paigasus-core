@@ -371,7 +371,7 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
 
 /**
  * The agent host the DEV STACK talks to: the registry reads for the three sample agents. A call
- * for another organization gets an empty list. An unknown agent gets PermissionDenied with the reason
+ * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
 export function devAgentsWorld(): FakeAgentsHandlers {
@@ -383,6 +383,9 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { agent };
     },
-    listInboxes: (req) => ({ inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) }),
+    listInboxes: (req) => {
+      if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+    },
   };
 }

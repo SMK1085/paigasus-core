@@ -25,6 +25,11 @@ export const PAGE_2_TOKEN = 'p2+/=&cursor';
 export const agentId = (index: number): string => `0190a1f0-0000-7000-8000-${String(index).padStart(12, '0')}`;
 export const agentPrn = (id: string): string => `prn:pgs:agents::${ORG_ID}:agent/${id}`;
 export const agentName = (index: number): string => `agent-${String(index).padStart(2, '0')}`;
+/** A name and a model id with no space, about 120 characters: a table cell cannot wrap them at a space. */
+export const LONG_NAME = `long-${'n'.repeat(115)}`;
+export const LONG_MODEL = `long-${'m'.repeat(115)}`;
+/** The agent that has the long name and the long model id when `WorldOptions.longText` is set. */
+export const LONG_TEXT_AGENT_INDEX = 1;
 /** An agent id that the host does not know. */
 export const UNKNOWN_AGENT_ID = '0190a1f0-0000-7000-8000-00000000ffff';
 
@@ -37,6 +42,8 @@ export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.
 export type WorldOptions = {
   /** The instructions of every agent. */
   readonly instructions?: string;
+  /** Give the first agent a name and a model id of 120 characters with no space (LONG_NAME, LONG_MODEL). */
+  readonly longText?: boolean;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
 };
@@ -62,8 +69,8 @@ export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
   const agents = Array.from({ length: AGENT_COUNT }, (_, index) => ({
     agentPrn: agentPrn(agentId(index + 1)),
     orgPrn: ORG_PRN,
-    name: agentName(index + 1),
-    model: 'claude-sonnet-5-5',
+    name: options.longText === true && index + 1 === LONG_TEXT_AGENT_INDEX ? LONG_NAME : agentName(index + 1),
+    model: options.longText === true && index + 1 === LONG_TEXT_AGENT_INDEX ? LONG_MODEL : 'claude-sonnet-5-5',
     instructions: options.instructions ?? 'Answer in short sentences.',
     tools: ['search'],
     version: 1n,

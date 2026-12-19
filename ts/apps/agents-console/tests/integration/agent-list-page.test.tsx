@@ -153,11 +153,12 @@ describe('the agent list page', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
   });
 
-  it('lets a long name and a long model id wrap', async () => {
+  it('renders a long name and a long model id whole, with no cut', async () => {
+    // The wrap itself is proven in a real browser: tests/e2e/layout.spec.ts. A class string proves nothing here.
     env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1, { name: 'n'.repeat(120), model: 'm'.repeat(120) })] }) });
     const html = await renderPage();
-    expect(html).toContain(`<td class="p-2 align-middle min-w-40 break-words">`);
-    expect(html).toContain(`<td class="p-2 align-middle min-w-32 break-words">${'m'.repeat(120)}</td>`);
+    expect(html).toContain('n'.repeat(120));
+    expect(html).toContain('m'.repeat(120));
   });
 
   it('calls forbidden() when the host denies ReadAgents', async () => {

@@ -41,6 +41,17 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
+  it('answers ListInboxes for an unknown agent as PermissionDenied with the reason `forbidden`, not an empty list', () => {
+    let thrown: unknown;
+    try {
+      devAgentsWorld().listInboxes?.({ agentPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:agent/0190a1f0-0000-7000-8000-00000000ffff' } as never);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(ConnectError.from(thrown).code).toBe(Code.PermissionDenied);
+    expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
+  });
+
   it('reports the registry capability', () => {
     expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry'] });
   });

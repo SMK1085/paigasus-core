@@ -6,7 +6,8 @@
 // host, and PageError turns it into forbidden(). An agent of another organization is not found, and
 // the page shows no text of it. That answer is for a caller who can read both organizations. A caller
 // without rights in the other organization gets PermissionDenied from the host, and sees the 403
-// page. When ListInboxes fails, the definition still shows and the inbox section shows the error. Runs arrive with a later change.
+// page. When ListInboxes fails, the definition still shows and the inbox section shows the error.
+// Runs arrive with a later change.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { Breadcrumbs } from '@paigasus/app-shell';

@@ -26,7 +26,7 @@ export function AgentTable({ orgId, agents }: { readonly orgId: string; readonly
           const updated = timeOf(agent.updateTime);
           return (
             <TableRow key={agent.agentPrn}>
-              <TableCell className="min-w-40 break-words">
+              <TableCell className="min-w-40 wrap-anywhere">
                 {/* No prefetch: a prefetch of each row calls the agent host once for each agent. */}
                 {id === null ? (
                   agent.name
@@ -42,7 +42,7 @@ export function AgentTable({ orgId, agents }: { readonly orgId: string; readonly
                   </>
                 )}
               </TableCell>
-              <TableCell className="min-w-32 break-words">{agent.model}</TableCell>
+              <TableCell className="min-w-32 wrap-anywhere">{agent.model}</TableCell>
               <TableCell>{String(agent.version)}</TableCell>
               <TableCell>{updated === null ? '' : <time dateTime={updated.iso}>{updated.text}</time>}</TableCell>
             </TableRow>
