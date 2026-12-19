@@ -8,8 +8,8 @@ export const REPLAY_COPY = {
   title: 'Replay this event?',
   // A tool call of an earlier attempt can run again.
   confirm: 'A tool call that already ran can run again.',
-  // A screened event did not reach a tool.
-  confirmScreened: 'No tool ran. The screen checks the event again.',
+  // A screened event: no claim on tools. The console cannot prove that no tool ran.
+  confirmScreened: 'The screen checks the event again. A tool call that already ran can run again.',
   secondTitle: 'End the approval request?',
   secondConfirm: 'This replay ends your open approval request.',
   secondButton: 'Replay and end the request',
@@ -19,6 +19,7 @@ export const REPLAY_COPY = {
   waitsOnApproval: 'The event waits for an approval in its thread.',
   notDead: 'The event is not dead any more. Reload to see its state.',
   reload: 'Reload',
+  openEvent: 'Open the event',
   endsApprovalRefused: 'This replay ends an approval request of the owner. Only the owner can confirm it.',
   failure: {
     archived: 'The agent is archived. The event cannot be replayed.',

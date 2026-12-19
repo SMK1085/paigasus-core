@@ -443,12 +443,6 @@ const DEV_OPERATED_INBOX = {
   agentArchived: false,
 };
 
-/**
- * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
- * owns the one inbox, which has one dead event, one run and one open approval. A call
- * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
- * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
- */
 /** What a browser test can ask of the dev agent host. Each option is one path that Task 12 drives. */
 export type DevAgentsOptions = {
   /** The dev user is an ADMINISTRATOR of the org, not the owner of the inbox: no private field, no decision. */
@@ -463,6 +457,12 @@ export type DevAgentsOptions = {
   readonly secondDeath?: boolean;
 };
 
+/**
+ * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
+ * owns the one inbox, which has one dead event, one run and one open approval. A call
+ * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
+ * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
+ */
 export function devAgentsWorld(options: DevAgentsOptions = {}): FakeAgentsHandlers {
   // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
   //

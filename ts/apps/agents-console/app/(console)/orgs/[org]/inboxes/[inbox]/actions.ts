@@ -14,9 +14,8 @@
 // state is lost (an action result can be lost on a remount). The page shows the result in place.
 // The inbox PRN, the event id and the approval id are never logged here.
 //
-// WHAT THE QUEUE OF NEXT DOES. Server Actions of one client run one after the other. A progress
-// read that hangs would block a decision on the same page, so each progress read has a short
-// deadline (PROGRESS_TIMEOUT_MS in commands.ts).
+// DEADLINE. Each progress read has a short deadline (PROGRESS_TIMEOUT_MS in commands.ts), so a host
+// that hangs ends the request and the poller shows a failure.
 import { agentClientsForAction } from '../../../../../../lib/agents';
 import { decideApproval, eventProgress, replayEvent } from './commands';
 import type { DecideState } from '@paigasus/ui';

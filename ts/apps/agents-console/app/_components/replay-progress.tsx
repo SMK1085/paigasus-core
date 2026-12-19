@@ -44,6 +44,8 @@ export function ReplayProgress({
   owner,
   approvalsHref,
   reloadHref,
+  moveHref,
+  moveLabel,
   returnTo,
 }: {
   readonly inboxPrn: string;
@@ -52,6 +54,9 @@ export function ReplayProgress({
   readonly owner: boolean;
   readonly approvalsHref: string;
   readonly reloadHref: string;
+  /** The link after the limit: the event page in a list with the filter `dead`, else the page itself. */
+  readonly moveHref: string;
+  readonly moveLabel: string;
   readonly returnTo: string;
 }): ReactElement {
   const [view, setView] = useState<View>({ progress: null, limit: false });
@@ -114,8 +119,8 @@ export function ReplayProgress({
       {reload ? (
         <p>
           {limit ? `${REPLAY_COPY.progress.limit} ` : null}
-          <a href={reloadHref} className="underline" data-testid="replay-reload">
-            {REPLAY_COPY.progress.reload}
+          <a href={limit ? moveHref : reloadHref} className="underline" data-testid="replay-reload">
+            {limit ? moveLabel : REPLAY_COPY.progress.reload}
           </a>
         </p>
       ) : null}

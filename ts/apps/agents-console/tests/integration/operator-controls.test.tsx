@@ -80,20 +80,19 @@ describe('the Replay button on the event page', () => {
     const flight = (await flightOf(await eventElement())).text;
     expect(flight).toContain(`"inboxPrn":"${inboxPrnOf()}"`);
     expect(flight).toContain(`"eventId":"${EVENT}"`);
-    expect(flight).toMatch(/"noToolRan":false,"owner":true,"archived":false/);
-  });
-
-  it('says that no tool ran only for a screened event at its first attempt that was never replayed', async () => {
-    serveEvent({ summary: { deadReason: EventDeadReason.SCREENED, attempts: 1, replayCount: 0 } });
-    expect((await flightOf(await eventElement())).text).toMatch(/"noToolRan":true/);
+    expect(flight).toMatch(/"screened":false,"owner":true,"archived":false/);
   });
 
   it.each([
-    ['more than one attempt (an earlier claim passed the screen)', { attempts: 3, replayCount: 0 }],
-    ['an earlier replay (an earlier life may have run a tool)', { attempts: 1, replayCount: 1 }],
-  ])('does not say that no tool ran for a screened event with %s', async (_label, over) => {
+    ['first attempt', { attempts: 1, replayCount: 0 }],
+    ['more attempts', { attempts: 3, replayCount: 0 }],
+    ['an earlier replay', { attempts: 1, replayCount: 1 }],
+  ])('passes screened for a screened event with %s, and the page makes no claim that no tool ran', async (_label, over) => {
     serveEvent({ summary: { deadReason: EventDeadReason.SCREENED, ...over } });
-    expect((await flightOf(await eventElement())).text).toMatch(/"noToolRan":false/);
+    const flight = (await flightOf(await eventElement())).text;
+    expect(flight).toMatch(/"screened":true/);
+    expect(flight).not.toContain('noToolRan');
+    expect(flight).not.toMatch(/No tool ran/);
   });
 
   it('decides "screened" from the stored reason of the host, not from a text', async () => {
@@ -101,7 +100,7 @@ describe('the Replay button on the event page', () => {
       getOperatedInbox: () => ({ inbox: operatedInbox() }),
       getInboxEvent: () => ({ event: eventSummary({ attempts: 1 }), access: InboxAccess.OWNER, content: content({ lastError: 'screened: blocked', dataJson: 'screened' }), runs: [] }),
     });
-    expect((await flightOf(await eventElement())).text).toMatch(/"noToolRan":false/);
+    expect((await flightOf(await eventElement())).text).toMatch(/"screened":false/);
   });
 
   it('does not offer the owner flag to an administrator, also for a service account', async () => {

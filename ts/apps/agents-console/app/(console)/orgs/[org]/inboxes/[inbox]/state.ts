@@ -4,10 +4,12 @@
 // 'use client' or 'server-only' marker, so a server module and a client component can both import it.
 // A result is fixed data. It never holds a message of the agent host, an id or the text of an event.
 
-/** The failures of a replay. `not-found` is an addition: the event is not in this inbox. */
 /**
- * `unknown-result`: the answer was lost (a timeout or a transport error), so nobody knows if the replay
- * happened. A refusal of the host with a known reason is never `unknown-result`.
+ * The failures of a replay. `not-found` is an addition: the event is not in this inbox.
+ * `unknown-result`: nobody knows if the replay happened. It is a lost answer (a timeout or a transport
+ * error), or `store-unavailable` or `internal` from the write, which can follow a lost COMMIT. Any other
+ * refusal with a known reason keeps its own text, and the reasons `iam-unavailable` and
+ * `service-migrating` stay `unavailable`.
  */
 export type ReplayFailure = 'archived' | 'ends-approval' | 'forbidden' | 'not-found' | 'relogin' | 'unavailable' | 'unknown-result';
 

@@ -87,11 +87,12 @@ export function EventTable({
                   key={`${event.eventId}:${String(event.replayCount)}:${event.status}`}
                   inboxPrn={replay.inboxPrn}
                   eventId={event.eventId.toLowerCase()}
-                  noToolRan={event.noToolRan}
+                  screened={event.screened}
                   owner={replay.owner}
                   archived={replay.archived}
                   approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
                   reloadHref={reloadHref}
+                  openEventHref={eventPath(orgId, inboxId, event.eventId)}
                 />
               ) : null}
             </TableCell>

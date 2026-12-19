@@ -15,12 +15,13 @@
 // close button, Escape and a click outside do nothing. Focus moves into a dialog (Radix) and goes back to
 // the button when a dialog closes. The live region (role=status) is always mounted, so a screen reader
 // announces the text that arrives in it. A failure has role=alert.
-import { useActionState, useRef, useState, type ReactElement } from 'react';
+import { useActionState, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { REPLAY_COPY } from './replay-copy';
+import { startPendingGuard } from './pending-guard';
 import { ReplayForm, replayStage } from './replay-model';
 import { ReplayProgress } from './replay-progress';
 import { useHydrated } from './use-hydrated';
@@ -28,19 +29,26 @@ import { useHydrated } from './use-hydrated';
 export type ReplayButtonProps = {
   readonly inboxPrn: string;
   readonly eventId: string;
-  /** True only when no tool can have run: a screened event, at its first attempt, never replayed before. */
-  readonly noToolRan: boolean;
+  /** The event died because the screen stopped it. The dialog makes no claim on tools. */
+  readonly screened: boolean;
   /** The caller is the owner of the inbox, as the host says. */
   readonly owner: boolean;
   readonly archived: boolean;
   readonly approvalsHref: string;
+  /** This very page, with its page token. For a dead or failed progress, where the filter still shows the event. */
   readonly reloadHref: string;
+  /**
+   * The page of the event, when the page is a list with the filter `dead`: the filter hides an event that is
+   * not dead any more, so a Reload there would not show it. `null` on the event page, where Reload is right.
+   */
+  readonly openEventHref: string | null;
 };
 
-function Reload({ href }: { readonly href: string }): ReactElement {
+/** The link for a state that the filter `dead` can hide: not-dead, an unknown result. */
+function Reload({ props }: { readonly props: ReplayButtonProps }): ReactElement {
   return (
-    <a href={href} className="underline" data-testid="replay-reload">
-      {REPLAY_COPY.reload}
+    <a href={props.openEventHref ?? props.reloadHref} className="underline" data-testid="replay-reload">
+      {props.openEventHref === null ? REPLAY_COPY.reload : REPLAY_COPY.openEvent}
     </a>
   );
 }
@@ -55,6 +63,8 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
         owner={props.owner}
         approvalsHref={props.approvalsHref}
         reloadHref={props.reloadHref}
+        moveHref={props.openEventHref ?? props.reloadHref}
+        moveLabel={props.openEventHref === null ? REPLAY_COPY.reload : REPLAY_COPY.openEvent}
         returnTo={props.reloadHref}
       />
     );
@@ -62,7 +72,7 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
   if (state?.kind === 'not-dead') {
     return (
       <p data-testid="replay-not-dead">
-        {REPLAY_COPY.notDead} <Reload href={props.reloadHref} />
+        {REPLAY_COPY.notDead} <Reload props={props} />
       </p>
     );
   }
@@ -76,7 +86,7 @@ function Failure({ state, props }: { readonly state: ReplayState; readonly props
       <p>{REPLAY_COPY.failure[state.failure]}</p>
       {state.failure === 'relogin' ? <SignInAgain returnTo={props.reloadHref} /> : null}
       {state.failure === 'unavailable' || state.failure === 'unknown-result' ? <CorrelationReference id={state.correlationId} /> : null}
-      {state.failure === 'unknown-result' ? <Reload href={props.reloadHref} /> : null}
+      {state.failure === 'unknown-result' ? <Reload props={props} /> : null}
     </div>
   );
 }
@@ -86,7 +96,22 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
   const [state, submit, pending] = useActionState(replayEventAction, null);
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [slow, setSlow] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // A submit that does not end after 20 seconds: the answer may be lost, so say that nothing is known.
+  useEffect(() => {
+    if (!pending) return undefined;
+    const stop = startPendingGuard(
+      () => {
+        setSlow(true);
+      },
+      { setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: (handle) => window.clearTimeout(handle as number) },
+    );
+    return () => {
+      stop();
+      setSlow(false);
+    };
+  }, [pending]);
   const backToTrigger = (event: Event): void => {
     event.preventDefault();
     triggerRef.current?.focus();
@@ -119,7 +144,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
           <DialogContent onCloseAutoFocus={backToTrigger} closeDisabled={pending}>
             <DialogHeader>
               <DialogTitle>{REPLAY_COPY.title}</DialogTitle>
-              <DialogDescription data-testid="replay-confirm-text">{props.noToolRan ? REPLAY_COPY.confirmScreened : REPLAY_COPY.confirm}</DialogDescription>
+              <DialogDescription data-testid="replay-confirm-text">{props.screened ? REPLAY_COPY.confirmScreened : REPLAY_COPY.confirm}</DialogDescription>
             </DialogHeader>
             <ReplayForm
               stage="first"
@@ -170,16 +195,24 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
           />
         </DialogContent>
       </Dialog>
-      <div role="status" data-testid="replay-status" className="text-sm">
+      <div role="status" aria-live="polite" data-testid="replay-status" className="text-sm">
         <Status state={state} props={props} />
+        {pending && slow ? (
+          <p data-testid="replay-slow">
+            {REPLAY_COPY.failure['unknown-result']} <Reload props={props} />
+          </p>
+        ) : null}
       </div>
-      {stage === 'refused' ? (
-        <p role="alert" data-testid="replay-failure" data-failure="ends-approval" className="text-sm">
-          {REPLAY_COPY.endsApprovalRefused}
-        </p>
-      ) : (
-        <Failure state={state} props={props} />
-      )}
+      {/* Mounted before a failure arrives, so a screen reader announces the text that comes into it. */}
+      <div aria-live="assertive" data-testid="replay-failure-region">
+        {stage === 'refused' ? (
+          <p role="alert" data-testid="replay-failure" data-failure="ends-approval" className="text-sm">
+            {REPLAY_COPY.endsApprovalRefused}
+          </p>
+        ) : (
+          <Failure state={state} props={props} />
+        )}
+      </div>
     </div>
   );
 }

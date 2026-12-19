@@ -15,7 +15,16 @@ const { ReplayProgress } = await import('../../app/_components/replay-progress')
 const html = (props: { owner: boolean; initialWaiting: boolean }): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
-      <ReplayProgress inboxPrn="prn:pgs:agents::o:inbox/i" eventId="e" approvalsHref="/agents/orgs/o/inboxes/i?tab=approvals" reloadHref="/agents/orgs/o/inboxes/i" returnTo="/agents/x" {...props} />
+      <ReplayProgress
+        inboxPrn="prn:pgs:agents::o:inbox/i"
+        eventId="e"
+        approvalsHref="/agents/orgs/o/inboxes/i?tab=approvals"
+        reloadHref="/agents/orgs/o/inboxes/i"
+        moveHref="/agents/orgs/o/inboxes/i/events/e"
+        moveLabel="Open the event"
+        returnTo="/agents/x"
+        {...props}
+      />
     </ZoneProvider>,
   );
 
@@ -40,5 +49,13 @@ describe('ReplayProgress, first render', () => {
     const out = html({ owner: false, initialWaiting: true });
     expect(out).toContain('The event waits for an approval in its thread.');
     expect(out).not.toContain('tab=approvals');
+  });
+});
+
+describe('the replay copy', () => {
+  it('makes no claim that no tool ran, also for a screened event', async () => {
+    const { REPLAY_COPY } = await import('../../app/_components/replay-copy');
+    expect(REPLAY_COPY.confirmScreened).toBe('The screen checks the event again. A tool call that already ran can run again.');
+    expect(JSON.stringify(REPLAY_COPY)).not.toMatch(/No tool ran/);
   });
 });

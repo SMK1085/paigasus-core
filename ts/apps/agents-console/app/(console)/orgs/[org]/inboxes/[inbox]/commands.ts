@@ -16,8 +16,8 @@ import { callAgents } from '../../../../../../lib/agents';
 import type { EventProgress, ReplayFailure, ReplayState } from './state';
 
 /**
- * The deadline of a progress read, in milliseconds. Server Actions run one after the other, so a
- * read that hangs would block a decision of the same page. A read that is late is a failure.
+ * The deadline of a progress read, in milliseconds. A read that is late is a failure. The page asks
+ * again only after an answer, so a hanging host holds one request, not a queue of them.
  */
 export const PROGRESS_TIMEOUT_MS = 4_000;
 
@@ -40,11 +40,15 @@ const inboxField = z.unknown().transform((value, ctx) => {
 const uuidField = z.string().refine((value) => isUuid(value));
 
 /**
- * The answer of a write was lost: the error has no reason of the host, and it is no refusal that the
- * console can read. A timeout and a transport error are such errors. `Unimplemented` is not: the host
- * said that it does not serve the call, so nothing happened.
+ * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
+ * host, and it is no refusal that the console can read (a timeout, a transport error). It is also so for
+ * `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
+ * (approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating` come before any write,
+ * so they stay `unavailable`. `Unimplemented` is no unknown result: the host said that it does not serve
+ * the call, so nothing happened.
  */
 function resultUnknown(error: PaigasusError): boolean {
+  if (error.reason === ErrorReason.STORE_UNAVAILABLE || error.reason === ErrorReason.INTERNAL) return true;
   if (error.reason !== null) return false;
   if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
   return !(error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented');

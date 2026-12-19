@@ -120,11 +120,12 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             key={`${summary.eventId}:${String(summary.replayCount)}:${summary.status}`}
             inboxPrn={inboxPrn(orgId, inboxId)}
             eventId={eventId}
-            noToolRan={summary.noToolRan}
+            screened={summary.screened}
             owner={access.owner}
             archived={data.agentArchived}
             approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
             reloadHref={eventPath(orgId, inboxId, eventId)}
+            openEventHref={null}
           />
         </section>
       ) : null}

@@ -97,7 +97,12 @@ describe('replayEventAction', () => {
     ['agent-archived', Code.FailedPrecondition, 'archived'],
     ['forbidden', Code.PermissionDenied, 'forbidden'],
     ['not-found', Code.NotFound, 'not-found'],
-    ['store-unavailable', Code.Unavailable, 'unavailable'],
+    // A write that fails with these reasons can follow a COMMIT whose answer was lost.
+    ['store-unavailable', Code.Unavailable, 'unknown-result'],
+    ['internal', Code.Internal, 'unknown-result'],
+    // These come before any write.
+    ['iam-unavailable', Code.Unavailable, 'unavailable'],
+    ['service-migrating', Code.Unavailable, 'unavailable'],
   ] as const)('maps the host reason %s to the failure %s', async (reason, code, failure) => {
     env.agents.setHandlers({ replayInboxEvent: fail(reason, code) });
     expect(await replayEventAction(null, replayForm())).toMatchObject({ kind: 'failure', failure });
@@ -258,6 +263,26 @@ describe('eventProgressAction', () => {
   });
 });
 
+describe('eventProgress, the read of the count', () => {
+  it('gives the second read (GetOperatedInbox) a deadline too: a host that hangs gives null at the deadline', async () => {
+    env.agents.setHandlers({
+      getInboxEvent: () => ({ event: eventSummary({ status: InboxEventStatus.DONE }), runs: [] }),
+      getOperatedInbox: (() =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({ inbox: operatedInbox({ openApprovals: 2n }) });
+          }, 2_500);
+        })) as never,
+    });
+    const { eventProgress } = await import('../../app/(console)/orgs/[org]/inboxes/[inbox]/commands');
+    const operator = createOperatorServiceClient({ baseUrl: env.agents.grpcUrl }, { bearer: 'tok-integration' });
+    const started = Date.now();
+    const result = await eventProgress({ operator, timeoutMs: 300 }, INBOX_PRN, EVENT);
+    expect(result).toMatchObject({ kind: 'done', openApprovals: null });
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});
+
 describe('decidePendingApprovalAction', () => {
   const approvalOf = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     tool: 'send_refund',
@@ -303,7 +328,10 @@ describe('decidePendingApprovalAction', () => {
 
   it.each([
     ['approval-expired', Code.FailedPrecondition, 'expired'],
-    ['store-unavailable', Code.Unavailable, 'unavailable'],
+    ['store-unavailable', Code.Unavailable, 'unknown-result'],
+    ['internal', Code.Internal, 'unknown-result'],
+    ['iam-unavailable', Code.Unavailable, 'unavailable'],
+    ['service-migrating', Code.Unavailable, 'unavailable'],
     ['approval-not-found', Code.NotFound, 'closed'],
   ] as const)('maps %s to the failure %s', async (reason, code, failure) => {
     env.agents.setHandlers({ decidePendingApproval: fail(reason, code) });
@@ -370,8 +398,8 @@ describe('decidePendingApprovalAction', () => {
       expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unknown-result' });
     });
 
-    it('keeps the text of a clean refusal with a known reason', async () => {
-      env.agents.setHandlers({ decidePendingApproval: fail('store-unavailable', Code.Unavailable) });
+    it('keeps the text of a refusal with a known reason that comes before the write', async () => {
+      env.agents.setHandlers({ decidePendingApproval: fail('iam-unavailable', Code.Unavailable) });
       expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unavailable' });
     });
 

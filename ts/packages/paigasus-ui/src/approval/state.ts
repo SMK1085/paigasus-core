@@ -50,9 +50,9 @@ export const APPROVAL_COPY = {
   relogin: 'Your session ended. Sign in again to decide.',
   unavailable: 'The approval service is not available. Try again later.',
   invalidInput: 'Choose Approve or Deny.',
-  // The caller owns the inbox, but the token does not come from an approver client (SMA-954). A wrong configuration.
   // A write whose answer was lost (a timeout or a transport error): nothing is known about the decision.
   unknownResult: 'The result is not known. Reload to see the state.',
+  // The caller owns the inbox, but the token does not come from an approver client (SMA-954). A wrong configuration.
   approverClientRequired: 'This console is not an approver client of the agent host. Ask your administrator.',
   expiresUnknown: 'Unknown',
   argsLabel: 'Arguments, written by the agent. Secrets are removed. Check them before you approve.',
