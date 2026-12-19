@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A fake agent host ApprovalService (SMA-795). HTTP/2 cleartext with connectNodeAdapter, like the
+// A fake agent host: ApprovalService (SMA-795), AgentService and OperatorService reads (SMA-799). HTTP/2 cleartext with connectNodeAdapter, like the
 // gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
 // (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
 // (`forbidden` for the AgentService reads).
@@ -26,6 +26,19 @@ import {
   type DecideApprovalResponseSchema,
   type GetApprovalRequest,
   type GetApprovalResponseSchema,
+  type GetInboxEventRequest,
+  type GetInboxEventResponseSchema,
+  type GetOperatedInboxRequest,
+  type GetOperatedInboxResponseSchema,
+  type ListInboxEventsRequest,
+  type ListInboxEventsResponseSchema,
+  type ListOperatedInboxesRequest,
+  type ListOperatedInboxesResponseSchema,
+  type ListPendingApprovalsRequest,
+  type ListPendingApprovalsResponseSchema,
+  type ListRunsRequest,
+  type ListRunsResponseSchema,
+  OperatorService,
 } from '@paigasus/proto/agents';
 
 const AGENTS_ERROR_DOMAIN = 'agents.paigasus.io';
@@ -44,6 +57,14 @@ export type FakeAgentsRegistryCall = {
   readonly request: unknown;
 };
 
+/** One call of OperatorService, or of the two list RPCs of ApprovalService that the console reads (SMA-799). */
+export type FakeAgentsOperatorCall = {
+  readonly method: 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ListPendingApprovals';
+  readonly authorization: string | null;
+  /** The decoded request message. A test asserts on its fields. */
+  readonly request: unknown;
+};
+
 /** Scripted answers. A handler throws a ConnectError (use `agentsError`) for an error answer. */
 export type FakeAgentsHandlers = {
   getApproval?: (req: GetApprovalRequest) => MessageInitShape<typeof GetApprovalResponseSchema>;
@@ -51,6 +72,13 @@ export type FakeAgentsHandlers = {
   listAgents?: (req: ListAgentsRequest) => MessageInitShape<typeof ListAgentsResponseSchema>;
   getAgent?: (req: GetAgentRequest) => MessageInitShape<typeof GetAgentResponseSchema>;
   listInboxes?: (req: ListInboxesRequest) => MessageInitShape<typeof ListInboxesResponseSchema>;
+  // OperatorService and the pending-approval list (SMA-799). No handler: the host answers `forbidden`.
+  listOperatedInboxes?: (req: ListOperatedInboxesRequest) => MessageInitShape<typeof ListOperatedInboxesResponseSchema>;
+  getOperatedInbox?: (req: GetOperatedInboxRequest) => MessageInitShape<typeof GetOperatedInboxResponseSchema>;
+  listInboxEvents?: (req: ListInboxEventsRequest) => MessageInitShape<typeof ListInboxEventsResponseSchema>;
+  getInboxEvent?: (req: GetInboxEventRequest) => MessageInitShape<typeof GetInboxEventResponseSchema>;
+  listRuns?: (req: ListRunsRequest) => MessageInitShape<typeof ListRunsResponseSchema>;
+  listPendingApprovals?: (req: ListPendingApprovalsRequest) => MessageInitShape<typeof ListPendingApprovalsResponseSchema>;
 };
 
 export type FakeAgents = {
@@ -58,6 +86,8 @@ export type FakeAgents = {
   readonly calls: FakeAgentsCall[];
   /** The AgentService reads. Kept apart from `calls`, so the approval tests keep their type. */
   readonly registryCalls: FakeAgentsRegistryCall[];
+  /** The OperatorService reads and ListPendingApprovals (SMA-799), kept apart for the same reason. */
+  readonly operatorCalls: FakeAgentsOperatorCall[];
   /** Replaces the whole map, as `FakeIam.setHandlers` does. */
   setHandlers(handlers: FakeAgentsHandlers): void;
   close(): Promise<void>;
@@ -72,6 +102,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   let handlers: FakeAgentsHandlers = opts.handlers ?? {};
   const calls: FakeAgentsCall[] = [];
   const registryCalls: FakeAgentsRegistryCall[] = [];
+  const operatorCalls: FakeAgentsOperatorCall[] = [];
   const notFound = (): ConnectError => agentsError(Code.NotFound, 'approval-not-found');
 
   // The real agent host answers an unknown id with PermissionDenied and the reason `forbidden`, so a
@@ -99,7 +130,40 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             return handlers.listInboxes(req);
           },
         });
+        // Only the reads have a handler. ReplayInboxEvent answers Unimplemented.
+        router.service(OperatorService, {
+          listOperatedInboxes(req: ListOperatedInboxesRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListOperatedInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listOperatedInboxes === undefined) throw registryForbidden();
+            return handlers.listOperatedInboxes(req);
+          },
+          getOperatedInbox(req: GetOperatedInboxRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'GetOperatedInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getOperatedInbox === undefined) throw registryForbidden();
+            return handlers.getOperatedInbox(req);
+          },
+          listInboxEvents(req: ListInboxEventsRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListInboxEvents', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listInboxEvents === undefined) throw registryForbidden();
+            return handlers.listInboxEvents(req);
+          },
+          getInboxEvent(req: GetInboxEventRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'GetInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getInboxEvent === undefined) throw registryForbidden();
+            return handlers.getInboxEvent(req);
+          },
+          listRuns(req: ListRunsRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListRuns', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listRuns === undefined) throw registryForbidden();
+            return handlers.listRuns(req);
+          },
+        });
         router.service(ApprovalService, {
+          listPendingApprovals(req: ListPendingApprovalsRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListPendingApprovals', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listPendingApprovals === undefined) throw registryForbidden();
+            return handlers.listPendingApprovals(req);
+          },
           getApproval(req: GetApprovalRequest, ctx: HandlerContext) {
             calls.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });
             if (handlers.getApproval === undefined) throw notFound();
@@ -135,6 +199,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
     grpcUrl,
     calls,
     registryCalls,
+    operatorCalls,
     setHandlers(next) {
       handlers = next;
     },

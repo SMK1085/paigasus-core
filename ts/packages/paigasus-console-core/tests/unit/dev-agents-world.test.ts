@@ -52,7 +52,33 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the registry capability', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry'] });
+  it('reports the three capabilities', () => {
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] });
+  });
+
+  it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
+    const handlers = devAgentsWorld();
+    const { inboxes } = handlers.listOperatedInboxes?.({ orgPrn: ORG_PRN, needsAttention: true, pageSize: 50, pageToken: '' } as never) as {
+      inboxes: { inboxPrn: string; deadEvents: bigint; openApprovals: bigint; access: number }[];
+    };
+    expect(inboxes).toHaveLength(1);
+    expect(inboxes[0]).toMatchObject({ deadEvents: 1n, openApprovals: 1n, access: 1 });
+    const inboxPrn = inboxes[0]?.inboxPrn ?? '';
+    const events = handlers.listInboxEvents?.({ inboxPrn, status: 3, pageSize: 50, pageToken: '' } as never) as { events: { eventId: string; status: number }[] };
+    expect(events.events.map((event) => event.status)).toEqual([3]);
+    const detail = handlers.getInboxEvent?.({ inboxPrn, eventId: events.events[0]?.eventId } as never) as { content: { subject: string }; runs: unknown[] };
+    expect(detail.content.subject).not.toBe('');
+    expect(detail.runs).toHaveLength(1);
+    const pending = handlers.listPendingApprovals?.({ orgPrn: ORG_PRN, pageSize: 50, pageToken: '' } as never) as { approvals: { approval?: { tool: string } }[] };
+    expect(pending.approvals).toHaveLength(1);
+    expect(pending.approvals[0]?.approval?.tool).toBe('calendar');
+  });
+
+  it('lists nothing for another organization, and refuses an unknown inbox', () => {
+    const handlers = devAgentsWorld();
+    const other = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000ffff';
+    expect((handlers.listOperatedInboxes?.({ orgPrn: other } as never) as { inboxes: unknown[] }).inboxes).toEqual([]);
+    expect((handlers.listPendingApprovals?.({ orgPrn: other } as never) as { approvals: unknown[] }).approvals).toEqual([]);
+    expect(() => handlers.getOperatedInbox?.({ inboxPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000ffff' } as never)).toThrow();
   });
 });

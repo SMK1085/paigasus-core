@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
@@ -57,9 +58,10 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
 
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
- * list and the agent page of the agents console.
+ * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
+ * pages. `agents.approvals` turns on the approval list.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -325,6 +327,10 @@ export function devWorld(): FakeIamHandlers {
     }),
     'outbox.replayDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
     'outbox.discardDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
+    // The agents console names the principal of an inbox. Only the dev user is a user.
+    'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
+      users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],
+    }),
   };
 }
 
@@ -369,8 +375,66 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
   },
 ];
 
+const INBOX_PRN = `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`;
+const EVENT_ID = '0190a1f2-0000-7000-8000-00000000c001';
+const DEAD_EVENT = {
+  eventId: EVENT_ID,
+  type: 'ticket.created',
+  source: 'dev-stack',
+  receivedAt: AGENT_UPDATED,
+  status: InboxEventStatus.DEAD,
+  attempts: 5,
+  deadReason: EventDeadReason.MAX_ATTEMPTS,
+  waitingOnApproval: false,
+  replayCount: 0,
+};
+const DEV_RUN = {
+  runId: '0190a1f4-0000-7000-8000-00000000e001',
+  inboxPrn: INBOX_PRN,
+  status: 'failed',
+  report: '',
+  errorClass: 'tool_error',
+  startedAt: AGENT_UPDATED,
+  finishedAt: { seconds: 1_700_086_460n, nanos: 0 },
+  inputTokens: 120n,
+  outputTokens: 30n,
+  access: InboxAccess.OWNER,
+  error: 'The tool search did not answer.',
+};
+// The expiry is far in the future, so the dev approval stays open.
+const DEV_APPROVAL = {
+  approvalId: '0190a1f3-0000-7000-8000-00000000d001',
+  inboxPrn: INBOX_PRN,
+  agentName: 'sample-inbox',
+  createdAt: AGENT_UPDATED,
+  expiresAt: { seconds: 4_102_444_800n, nanos: 0 },
+  access: InboxAccess.OWNER,
+  approval: {
+    deferralId: '0190a1f3-0000-7000-8000-00000000d002',
+    tool: 'calendar',
+    prompt: 'Book the room for Friday?',
+    displayArgs: '{"room":"A1","day":"Friday"}',
+    argsHash: 'sha256:dev',
+    expiresAt: { seconds: 4_102_444_800n, nanos: 0 },
+    state: ApprovalState.OPEN,
+    agentName: 'sample-inbox',
+    inboxPrn: INBOX_PRN,
+  },
+};
+const DEV_OPERATED_INBOX = {
+  inboxPrn: INBOX_PRN,
+  agentPrn: AGENT_PRN(AGENT_IDS.withInbox),
+  agentName: 'sample-inbox',
+  principalPrn: PRINCIPAL_PRN,
+  access: InboxAccess.OWNER,
+  deadEvents: 1n,
+  openApprovals: 1n,
+  agentArchived: false,
+};
+
 /**
- * The agent host the DEV STACK talks to: the registry reads for the three sample agents. A call
+ * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
+ * owns the one inbox, which has one dead event, one run and one open approval. A call
  * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
@@ -387,5 +451,29 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
     },
+    listOperatedInboxes: (req) => ({ inboxes: req.orgPrn === ORG_PRN ? [DEV_OPERATED_INBOX] : [] }),
+    getOperatedInbox: (req) => {
+      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { inbox: DEV_OPERATED_INBOX };
+    },
+    listInboxEvents: (req) => {
+      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === InboxEventStatus.DEAD;
+      return { events: wanted ? [DEAD_EVENT] : [], access: InboxAccess.OWNER };
+    },
+    getInboxEvent: (req) => {
+      if (req.inboxPrn !== INBOX_PRN || req.eventId !== EVENT_ID) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return {
+        event: DEAD_EVENT,
+        access: InboxAccess.OWNER,
+        content: { subject: 'Printer on fire', dataJson: '{"ticket":42}', dataTruncated: false, lastError: 'the agent timed out' },
+        runs: [DEV_RUN],
+      };
+    },
+    listRuns: (req) => {
+      if (req.scope.case !== 'inboxPrn' || req.scope.value !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { runs: [DEV_RUN] };
+    },
+    listPendingApprovals: (req) => ({ approvals: req.orgPrn === ORG_PRN ? [DEV_APPROVAL] : [] }),
   };
 }
