@@ -4,7 +4,8 @@
 //! `DeliveryAdmin`, which owns the authorization and the rules. This module authenticates the
 //! caller (the code of ingress, not a copy) and maps the request and the answer.
 //!
-//! The order of a call: authentication (a middleware, before any store read), the path
+//! The order of a call: the agent marker check and the authentication (a middleware, before any
+//! store read), the path
 //! segments, the body, then `DeliveryAdmin`. A webhook target is never logged here.
 
 pub mod dto;
@@ -26,7 +27,7 @@ use uuid::Uuid;
 use self::dto::{ChannelBody, SettingsBody, channel_value, dead_json, kind_of, settings_of, view_json};
 use super::agents::dto::{JsonBody, PageQuery, page_json, page_size};
 use super::agents::error::AgentApiError;
-use super::auth::authenticate_request;
+use super::auth::{authenticate_request, refuses_marked_write};
 use super::query::EnvelopeQuery;
 use crate::application::agents::AdminError;
 use crate::application::auth::Caller;
@@ -53,7 +54,12 @@ pub fn delivery_routes(admin: Arc<DeliveryAdmin>) -> Router {
         .route_layer(from_fn_with_state(admin, authenticate_middleware))
 }
 
+/// Authenticate through IAM. A marked request that is not a read is refused first (SMA-954 spec
+/// §6.9): a rotated secret, a changed channel or a redrive is a write of the agent host.
 async fn authenticate_middleware(State(admin): Admin, req: Request, next: Next) -> Response {
+    if refuses_marked_write(&req) {
+        return AgentApiError(AdminError::Forbidden).into_response();
+    }
     authenticate_request(admin.iam().as_ref(), req, next).await
 }
 

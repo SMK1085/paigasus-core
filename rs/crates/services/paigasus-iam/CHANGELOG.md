@@ -37,9 +37,9 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   login and ignore the invitation (SMA-930).
 - A request with the header `paigasus-agent-egress` is refused (403 / `PERMISSION_DENIED`) for
   `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies`,
-  `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog` and
-  `ManageCredentials`. The deny audit
-  names `agent_egress` (SMA-954).
+  `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog`,
+  `ManageCredentials` and `ManageMcpServers`. An MCP server registration chooses which server a
+  tool call reaches. The deny audit names `agent_egress` (SMA-954).
 
 ## [0.6.0] - 2026-12-12
 
