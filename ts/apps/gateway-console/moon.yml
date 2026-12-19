@@ -409,6 +409,8 @@ tasks:
       - 'next.config.ts'
       - 'postcss.config.mjs'
       - 'playwright.config.ts'
+      # The CI reporter of playwright.config.ts (T4). A change of it must re-run this tier.
+      - '/ts/scripts/playwright-outcome-reporter.mjs'
       - '/ts/pnpm-lock.yaml'
       - '/ts/tsconfig.base.json'
       - '/ts/packages/paigasus-next-config/src/**/*'

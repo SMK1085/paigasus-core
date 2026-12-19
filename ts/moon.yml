@@ -68,8 +68,13 @@ tasks:
   # `node --test`, not vitest: the script is plain Node ESM with no dependencies, and this
   # configuration root has no vitest config. The name is `test` so that ci.yml's `:test` target
   # selects it; another name would never run in CI. The inputs are the script and its test only.
+  #
+  # T4 added the tests of the Playwright outcome reporter (scripts/playwright-outcome-reporter.mjs),
+  # which the three console apps use in CI.
   test:
-    command: 'node --test scripts/check-installed-bindings.test.mjs'
+    command: 'node --test scripts/check-installed-bindings.test.mjs scripts/playwright-outcome-reporter.test.mjs'
     inputs:
       - 'scripts/check-installed-bindings.mjs'
       - 'scripts/check-installed-bindings.test.mjs'
+      - 'scripts/playwright-outcome-reporter.mjs'
+      - 'scripts/playwright-outcome-reporter.test.mjs'
