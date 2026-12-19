@@ -126,6 +126,37 @@ describe('config.matcher', () => {
   });
 });
 
+describe('Cache-Control: no-store (SMA-799)', () => {
+  it.each(['/agents/overview', '/agents/orgs/0190a100-0000-7000-8000-0000000000e1', '/agents/auth/login', '/agents/'])('is on the allow response for %s', (path) => {
+    expect(proxy(request(path, { cookie: true })).headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('is on the allow response of a public path with no cookie', () => {
+    expect(proxy(request('/agents/auth/login')).headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('is on the login redirect', () => {
+    const res = proxy(request('/agents/overview'));
+    expect(res.headers.get('location')).not.toBeNull();
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('is on the 403 for a marked request', () => {
+    const res = proxy(request('/agents/overview', { cookie: true, headers: { 'paigasus-agent-egress': '1' } }));
+    expect(res.status).toBe(403);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('is on the response for an action POST', () => {
+    const res = proxy(request('/agents/orgs/0190a100-0000-7000-8000-0000000000e1', { cookie: true, method: 'POST', headers: { 'next-action': 'x' } }));
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each(['/agents/healthz', '/agents/readyz'])('is NOT set for the probe %s: the route keeps its own header', (path) => {
+    expect(proxy(request(path)).headers.has('cache-control')).toBe(false);
+  });
+});
+
 describe('the agent marker (SMA-954)', () => {
   it.each(['/auth/login', '/auth/callback', '/overview'])('answers a marked request for %s with 403 and no continue header', (path) => {
     const res = proxy(request(`/agents${path}`, { cookie: true, headers: { 'paigasus-agent-egress': '1' } }));

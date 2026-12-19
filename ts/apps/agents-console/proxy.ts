@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The proxy of this zone (Next 16's name for middleware). It has two jobs:
+// The proxy of this zone (Next 16's name for middleware). It has three jobs:
 //
 // 1. COOKIE PRESENCE ONLY (ADR-0017 decision 7). It imports @paigasus/auth/middleware, never /server
 //    and never the sdk (paigasus/boundaries/app-middleware). A forged or expired cookie passes here,
@@ -27,7 +27,19 @@ const authMiddleware = createAuthMiddleware({
   loginPath: '/auth/login',
 });
 
+// The two probes keep the header of their own route handler. Every other response is dynamic: it
+// depends on the session, and it can hold the text of an agent. The paths are relative to the basePath.
+const PROBE_PATHS: ReadonlySet<string> = new Set(['/healthz', '/readyz']);
+
 export function proxy(req: NextRequest): NextResponse {
+  const response = decide(req);
+  // `no-store` on each response of the proxy: an allow, a login redirect, the 403 and an action POST.
+  // The browser tests read the header on the real response too, because Next can replace it.
+  if (!PROBE_PATHS.has(req.nextUrl.pathname)) response.headers.set('cache-control', 'no-store');
+  return response;
+}
+
+function decide(req: NextRequest): NextResponse {
   const decision = authMiddleware(req);
   // A decision is final unless it continues (SMA-954). A login redirect, and the 403 for a request
   // with the agent marker, have no x-middleware-next header.
