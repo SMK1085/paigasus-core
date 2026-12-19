@@ -11,6 +11,7 @@
 // Use it from playwright.config.ts: `[path, { outputFile }]`.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, relative } from 'node:path';
+import process from 'node:process';
 
 /**
  * The summary of the tests. `tests` is a list of Playwright `TestCase` objects, or any object with
