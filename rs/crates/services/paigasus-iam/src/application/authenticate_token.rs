@@ -18,6 +18,7 @@ use metrics::counter;
 use paigasus_observability::names;
 
 use crate::application::dpop::{DpopProofVerifier, DpopRequest};
+use crate::application::first_login::FirstLogin;
 use crate::application::log_rate_limit::{LOG_RATE_LIMIT_INTERVAL, LogRateLimiter};
 
 /// Whether `resolve` may just-in-time provision an unknown `(issuer, subject)` identity.
@@ -165,6 +166,9 @@ pub struct AuthenticateToken<A, E, P, M, I, C> {
     /// SMA-700: the DPoP proof verifier, or `None` when `authn.dpop.enabled` is false. An `Arc`,
     /// so every `AppState` clone shares the one replay store behind it (D3).
     dpop: Option<Arc<DpopProofVerifier>>,
+    /// SMA-930: the write of a first login, which also applies the invites of the email. `None`
+    /// means a plain `ExternalIdentityRepository::provision`. `AppState::new` always sets it.
+    first_login: Option<Arc<dyn FirstLogin>>,
 }
 
 impl<A, E, P, M, I, C> AuthenticateToken<A, E, P, M, I, C>
@@ -190,6 +194,7 @@ where
             provisioning_log: Arc::new(LogRateLimiter::new(LOG_RATE_LIMIT_INTERVAL)),
             not_provisioned_log: Arc::new(LogRateLimiter::new(LOG_RATE_LIMIT_INTERVAL)),
             dpop: None,
+            first_login: None,
         }
     }
 
@@ -304,6 +309,14 @@ where
         self
     }
 
+    /// SMA-930: attaches the first-login write that applies the invites. `AppState::new` calls this
+    /// in all cases.
+    #[must_use]
+    pub fn with_first_login(mut self, first_login: Arc<dyn FirstLogin>) -> Self {
+        self.first_login = Some(first_login);
+        self
+    }
+
     /// Whether DPoP is on: `AuthEnforce` accepts the follow-up scheme only then.
     #[must_use]
     pub fn dpop_enabled(&self) -> bool {
@@ -340,8 +353,8 @@ where
     /// Just-in-time provisioning (§6.2). `email` is required (absent, or unparseable ->
     /// `ProvisioningFailed(MissingEmail)`); `display_name` is the `name` claim, falling back
     /// to the email's local part; `locale`/`zoneinfo` pass through untouched. One call to
-    /// `ExternalIdentityRepository::provision` spans principal + user + external_identity in
-    /// a single transaction (D9). A lost race re-reads the winner's row and proceeds with it — no
+    /// `FirstLogin::provision` spans principal + user + external_identity, and the pending invites
+    /// of the email (SMA-930), in a single transaction (D9). A lost race re-reads the winner's row and proceeds with it — no
     /// orphan principal/user. The race has two forms: `Conflict(ExternalIdentityExists)`, and
     /// `Conflict(EmailTaken)` with the identity present at the re-read (SMA-698 D1). No
     /// auto-linking by email (D5): an email conflict with the identity absent fails provisioning.
@@ -369,7 +382,11 @@ where
             updated_at: now,
         };
 
-        match self.identities.provision(&principal, &user, &identity).await {
+        let written = match &self.first_login {
+            Some(first_login) => first_login.provision(&principal, &user, &identity, claims.email_verification).await,
+            None => self.identities.provision(&principal, &user, &identity).await,
+        };
+        match written {
             Ok(()) => Ok(principal_id),
             Err(RepositoryError::Conflict(ConflictKind::ExternalIdentityExists)) => self
                 .identities

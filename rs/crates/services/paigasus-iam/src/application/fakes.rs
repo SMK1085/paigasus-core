@@ -1684,6 +1684,14 @@ impl EntityGenBumper for BumpSnapshotBumper {
     }
 }
 
+/// The policy twin, for a use case that bumps `policy_gen` (SMA-930).
+#[async_trait]
+impl PolicyGenBumper for BumpSnapshotBumper {
+    async fn bump(&self) {
+        EntityGenBumper::bump(self).await;
+    }
+}
+
 /// In-memory [`IdentityLinkStore`] for `user_identities.rs` unit tests (SMA-712). Like every fake
 /// here it ignores the `&dyn Transaction` and mutates at once (see [`FakeUnitOfWork`]), so a
 /// write that the service later abandons is NOT rolled back here. `tests/user_identities_pg.rs`
@@ -1852,6 +1860,7 @@ pub struct InMemoryInvitations {
     user_keys: Arc<Mutex<Vec<String>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     lose_next_delete: Arc<AtomicBool>,
+    arrivals: Arc<Mutex<VecDeque<Invitation>>>,
 }
 
 impl InMemoryInvitations {
@@ -1880,12 +1889,19 @@ impl InMemoryInvitations {
         self.lose_next_delete.store(true, Ordering::SeqCst);
     }
 
+    /// Queues a row for one later `lock_email_in`, as when another admin commits an invite while
+    /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
+    pub fn arrive_at_lock(&self, invitation: Invitation) {
+        self.arrivals.lock().unwrap().push_back(invitation);
+    }
+
     /// The `_in` methods that were called, in call order.
     pub fn calls(&self) -> Vec<&'static str> {
         self.calls.lock().unwrap().clone()
     }
 
-    fn record(&self, name: &'static str) {
+    /// Adds `name` to [`Self::calls`]. Another fake uses it to take its place in the same order.
+    pub fn record(&self, name: &'static str) {
         self.calls.lock().unwrap().push(name);
     }
 
@@ -1930,6 +1946,8 @@ impl InvitationStore for InMemoryInvitations {
 
     async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
         self.record("lock_email_in");
+        let arrived = self.arrivals.lock().unwrap().pop_front();
+        self.rows.lock().unwrap().extend(arrived);
         Ok(())
     }
 

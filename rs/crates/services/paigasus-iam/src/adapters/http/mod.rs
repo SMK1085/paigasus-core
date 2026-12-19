@@ -50,6 +50,7 @@ use axum::{Json, Router, extract::State, http::StatusCode, response::IntoRespons
 use paigasus_iam_core::{Authenticator, AuthnError, Authorizer, Issuer, TokenScheme, ValidatedClaims};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
@@ -84,6 +85,7 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
+use crate::application::first_login::{FirstLoginDeps, FirstLoginService};
 use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
 use crate::application::organizations::{OrganizationService, OrganizationServiceDeps};
@@ -101,8 +103,8 @@ use crate::application::user_identities::{UserIdentityDeps, UserIdentityService}
 use crate::config::{ApiKeyCacheBackend, AuthnConfig, AuthzCacheBackend, IamConfig, JwksCacheBackend, RedactedUrl, ToolPoliciesConfig};
 use paigasus_iam_core::tool_policy::{CatalogLimits, PolicyCompiler};
 use paigasus_iam_core::{
-    ApiKeyRepository, AuditLog, AuditSink, DecisionCache, EntityGenBumper, EntitySliceLoader, OrganizationRepository, Outbox, PolicyGenBumper, PolicyStore, ProjectRepository, RoleGrantStore,
-    SystemPolicyReconciler, SystemRoleReconciler, TeamRepository, UnitOfWork,
+    ApiKeyRepository, AuditLog, AuditSink, DecisionCache, EntityGenBumper, EntitySliceLoader, InvitationStore, OrganizationRepository, Outbox, PolicyGenBumper, PolicyStore, ProjectRepository,
+    RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler, TeamRepository, UnitOfWork,
 };
 use paigasus_redis::RedisHandle;
 
@@ -923,6 +925,31 @@ impl AppState {
             SystemClock,
             JitPolicy::from_issuers(&jit_flags),
         );
+        // SMA-930: the write of a first login, which also applies the pending invites of the email.
+        // It shares the uow/outbox/audit/gen_bumper instances of `roles`, so a grant from an invite
+        // is written and audited like an operator-issued one, and its bump moves the counter that
+        // `authz` polls. `issuers` holds only the issuers that can accept invites (spec 8.1).
+        let invitation_store: Arc<dyn InvitationStore> = Arc::new(PgInvitationStore::new(db.clone()));
+        let invitation_issuers = authn_cfg
+            .invitation_issuers()
+            .into_iter()
+            .map(|issuer_cfg| Issuer::parse(&issuer_cfg.issuer))
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| AuthnError::Backend(e.to_string().into()))?;
+        let authn = authn.with_first_login(Arc::new(FirstLoginService::new(FirstLoginDeps {
+            writer: Arc::new(PgExternalIdentityRepository::new(db.clone())),
+            invitations: invitation_store.clone(),
+            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
+            grants: role_grant_store.clone(),
+            authorize: authorize.clone(),
+            uow: role_uow.clone(),
+            outbox: role_outbox.clone(),
+            audit: audit_log.clone(),
+            gen_bumper: role_gen_bumper.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+            issuers: invitation_issuers,
+        })));
         // SMA-700: ONE replay store for the whole process, shared by every `AppState` clone through
         // the verifier's `Arc` (D3). Correct only with one IAM replica (R2).
         let authn = if authn_cfg.dpop.enabled {
@@ -980,7 +1007,7 @@ impl AppState {
         let invitations = InvitationService::new(InvitationDeps {
             authorize: authorize.clone(),
             nodes: tenancy_nodes,
-            invitations: Arc::new(PgInvitationStore::new(db.clone())),
+            invitations: invitation_store,
             uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),

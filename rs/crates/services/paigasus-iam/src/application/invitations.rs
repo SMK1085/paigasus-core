@@ -14,7 +14,7 @@
 //!
 //! 1. `AttachMembership` on the stored node.
 //! 2. The role must be the admin or member role of the level (`UnknownRole`, `InvalidScope`).
-//!    Then `GrantRole` for it at the node (`authorize_grant_of`).
+//!    Then `GrantRole` for it at the node (`grant_rights`).
 //! 3. For a team or a project, `AttachMembership` on the stored organization too.
 //! 4. Refuse when no issuer can accept invites (`InvitationsUnavailable`). A denied caller never
 //!    reaches this step, so a denied caller does not learn that invites are off.
@@ -34,8 +34,8 @@
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
-use crate::application::roles::authorize_grant_of;
-use crate::application::tenancy_nodes::TenancyNodes;
+use crate::application::roles::grant_rights;
+use crate::application::tenancy_nodes::{TenancyNodes, node_prn};
 use crate::application::user_identities::parse_email;
 use chrono::{DateTime, TimeDelta, Utc};
 use paigasus_iam_core::authz::roles as authz_roles;
@@ -98,12 +98,26 @@ fn parse_node(raw: &str) -> Result<TenancyNodeRef, TenancyError> {
 }
 
 /// The organization of a team or a project node. `None` for an organization.
-fn parent_org(node: &TenancyNodeRef) -> Option<TenancyNodeRef> {
+pub(crate) fn parent_org(node: &TenancyNodeRef) -> Option<TenancyNodeRef> {
     match node {
         TenancyNodeRef::Organization(_) => None,
         TenancyNodeRef::Team(id) => Some(TenancyNodeRef::Organization(OrganizationId::from_uuid(id.org_uuid()))),
         TenancyNodeRef::Project(id) => Some(TenancyNodeRef::Organization(OrganizationId::from_uuid(id.org_uuid()))),
     }
+}
+
+/// The rights that a person needs to invite into `node` with `role_key` (spec 7.1, steps 1 to 3):
+/// attach at the node, give the role at the node ([`grant_rights`]), and for a team or a project
+/// attach at the organization. This is the one rule. `create` checks it for the caller, and the
+/// first login decides it again for the inviter, so an old invite never gives what the inviter
+/// cannot give directly. `node` must be the STORED node.
+pub(crate) fn required_rights(node: &TenancyNodeRef, role_key: &str) -> Vec<(Action, Prn)> {
+    let mut rights = vec![(Action::AttachMembership, node_prn(node).clone())];
+    rights.extend(grant_rights(role_key, &GrantScope::Node(node.clone())));
+    if let Some(org) = parent_org(node) {
+        rights.push((Action::AttachMembership, node_prn(&org).clone()));
+    }
+    rights
 }
 
 impl InvitationService {
@@ -135,9 +149,10 @@ impl InvitationService {
         if !authz_roles::is_level_role(&role.key, scope.kind()) {
             return Err(TenancyError::InvalidScope(stored.canonical()));
         }
-        authorize_grant_of(&self.authorize, actor, &role.key, &scope).await?;
-        if let Some(org) = parent_org(&stored) {
-            self.nodes.resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, &org, CREATE_AUDIT_ACTION).await?;
+        // `resolve_and_authorize` checked the attach right at the node.
+        let checked = (Action::AttachMembership, node_prn(&stored).clone());
+        for (action, resource) in required_rights(&stored, &role.key).into_iter().filter(|right| *right != checked) {
+            self.authorize.check(actor, action, &resource).await?;
         }
         Ok(stored)
     }

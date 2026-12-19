@@ -54,7 +54,7 @@ pub struct TenancyNodes {
 }
 
 /// The PRN a tenancy node represents as an authorization resource.
-fn node_prn(node: &TenancyNodeRef) -> &Prn {
+pub(crate) fn node_prn(node: &TenancyNodeRef) -> &Prn {
     match node {
         TenancyNodeRef::Organization(id) => id.prn(),
         TenancyNodeRef::Team(id) => id.prn(),
