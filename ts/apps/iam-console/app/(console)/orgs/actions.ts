@@ -10,7 +10,7 @@ import { revalidatePath } from 'next/cache';
 import { formFields, invalidFormInput, type ActionState, type IamResult } from '@paigasus/console-core';
 import { currentPrincipal, iamClientsForAction } from '../../../lib/console';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
-import { addMember, addMemberForm, changeRole, changeRoleForm, removeMember, removeMemberForm } from './_members/commands';
+import { addMember, addMemberForm, cancelInvite, cancelInviteForm, changeRole, changeRoleForm, removeMember, removeMemberForm } from './_members/commands';
 import { createOrganization, createOrganizationForm, lookupUserForNode, lookupUserInput, searchUsersForNode, searchUsersInput, type PickerUser } from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
@@ -54,6 +54,18 @@ export async function removeMemberAction(_previous: ActionState, form: FormData)
   const principal = await currentPrincipal();
   const callerPrn = principal.ok ? principal.value.prn : null;
   const result = await removeMember({ tenancy: clients.value.tenancy, authz: clients.value.authz, callerPrn }, parsed.data);
+  revalidatePath(TENANCY_PATH, 'layout');
+  return result;
+}
+
+// SMA-930: cancel an invite, or remove a row that is not pending. Revalidates after EVERY run, `not-found`
+// included: the invite is gone then, and the refresh removes its row.
+export async function cancelInviteAction(_previous: ActionState, form: FormData): Promise<ActionState> {
+  const clients = await iamClientsForAction();
+  if (!clients.ok) return clients;
+  const parsed = cancelInviteForm.safeParse(formFields(form, ['invitationId']));
+  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  const result = await cancelInvite({ invitations: clients.value.invitations }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   return result;
 }

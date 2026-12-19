@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The three member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. A command takes its IAM
+// The member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. SMA-930 adds the cancel of an invite. A command takes its IAM
 // clients as ports and takes NO mayI: IAM decides. Each command first rebuilds the canonical node PRN and
 // principal PRN (plan D4), so a form that spells a UUID in upper case still finds its grants, and a PRN
 // that does not parse reaches IAM not at all.
@@ -31,6 +31,7 @@ import {
   type IamResult,
 } from '@paigasus/console-core';
 import { readBounded } from '../../../../lib/bounded-read';
+import { INVITES_COPY } from './invites';
 import { CONSOLE_RULE_KEY, LEVEL_ROLE_KEYS, MEMBERS_COPY, type ConsoleRule, type NodeLevel } from './roles';
 
 type Authz = IamClients['authz'];
@@ -200,4 +201,18 @@ export async function removeMember(
   const failure = await revokeAll(deps.authz, held);
   if (failure !== null) return { ok: false, error: failure };
   return detach();
+}
+
+/** An invite id is a UUID from IAM. IAM checks it: the console only bounds the text. */
+export const cancelInviteForm = z.object({ invitationId: z.string().trim().min(1).max(64) });
+export type CancelInviteInput = z.infer<typeof cancelInviteForm>;
+
+/**
+ * SMA-930 spec § 7.2: cancel an invite, or remove a row that is not pending. `not-found` means that a login
+ * or another admin was faster. IAM wrote no audit record then, so the admin reads the reason, not "cancelled".
+ */
+export async function cancelInvite(deps: { readonly invitations: Pick<IamClients['invitations'], 'cancelInvitation'> }, input: CancelInviteInput): Promise<ActionResult> {
+  const cancelled = await callIam(() => deps.invitations.cancelInvitation({ id: input.invitationId }));
+  if (!cancelled.ok && cancelled.error.presentation === 'not-found') return { ok: false, error: withRule({ ...cancelled.error, message: INVITES_COPY.gone }, 'invite-gone') };
+  return toActionResult(cancelled);
 }

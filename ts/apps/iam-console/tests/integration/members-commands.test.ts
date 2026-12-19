@@ -8,7 +8,7 @@ import { callIam, organizationPrn, projectPrn, teamPrn } from '@paigasus/console
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { addMember, addMemberForm, changeRole, changeRoleForm, lastAdminError, removeMember, removeMemberForm } from '../../app/(console)/orgs/_members/commands';
+import { addMember, addMemberForm, cancelInvite, cancelInviteForm, changeRole, changeRoleForm, lastAdminError, removeMember, removeMemberForm } from '../../app/(console)/orgs/_members/commands';
 import { MEMBERS_COPY, consoleRuleOf } from '../../app/(console)/orgs/_members/roles';
 import { IDS, callsSince, clientsFor } from './support';
 
@@ -64,7 +64,7 @@ function world({ grants = [], handlers = {}, ignoreFilters = false }: Overrides 
 function deps() {
   const clients = clientsFor(iam);
   // A removal needs a known caller; OTHER is neither the target nor an admin of it.
-  return { tenancy: clients.tenancy, authz: clients.authz, callerPrn: OTHER as string | null };
+  return { tenancy: clients.tenancy, authz: clients.authz, invitations: clients.invitations, callerPrn: OTHER as string | null };
 }
 
 /** The methods the fake saw from now on, in order, writes only. */
@@ -605,5 +605,55 @@ describe('the node and principal PRN', () => {
     expect(error.presentation).toBe('conflict');
     expect(error.transport).toEqual({ kind: 'http', status: 409 });
     expect(error.message).toBe('This is the only admin of this project. Make another member admin first.');
+  });
+});
+
+describe('cancelInvite', () => {
+  const GONE = 'This invite no longer exists. It was cancelled, or the person has logged in.';
+
+  it('sends_the_id_and_succeeds', async () => {
+    iam.setHandlers({ 'invitations.cancelInvitation': () => ({}) });
+    const calls = callsSince(iam);
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    expect(result).toEqual({ ok: true });
+    expect(bodies(calls('invitations.cancelInvitation'))).toEqual([expect.objectContaining({ id: 'inv-1' })]);
+  });
+
+  it('gives_the_gone_text_on_not_found', async () => {
+    iam.setHandlers({
+      'invitations.cancelInvitation': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    });
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('not-found');
+    expect(result.error.message).toBe(GONE);
+    expect(consoleRuleOf(result.error)).toBe('invite-gone');
+  });
+
+  it('keeps_any_other_error_as_it_is', async () => {
+    iam.setHandlers({
+      'invitations.cancelInvitation': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const result = await cancelInvite(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(consoleRuleOf(result.error)).toBeNull();
+  });
+
+  it('the_form_takes_one_trimmed_id', () => {
+    expect(cancelInviteForm.safeParse({ invitationId: ' inv-1 ' })).toMatchObject({ success: true, data: { invitationId: 'inv-1' } });
+    expect(cancelInviteForm.safeParse({ invitationId: '' }).success).toBe(false);
+    expect(cancelInviteForm.safeParse({ invitationId: 'x'.repeat(65) }).success).toBe(false);
+    expect(cancelInviteForm.safeParse({}).success).toBe(false);
   });
 });

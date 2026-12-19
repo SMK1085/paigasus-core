@@ -18,6 +18,7 @@ vi.mock('next/link', () => ({
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
 vi.mock('../../app/(console)/orgs/actions', () => ({
   addMemberAction: vi.fn(),
+  cancelInviteAction: vi.fn(),
   changeRoleAction: vi.fn(),
   removeMemberAction: vi.fn(),
   searchUsersAction: vi.fn(),
@@ -51,7 +52,8 @@ function page(over: Partial<MembersPageView> = {}): MembersPageView {
     total: 1,
     roleChoices: ['team_admin', 'agent_host'],
     notices: { truncated: false, rolesUnavailable: false, namesUnavailable: false },
-    add: { allowed: true, withRole: true },
+    add: { allowed: true, withRole: true, invite: false },
+    invites: null,
     canSearchAll: false,
     level: 'team',
     query: { q: '', role: { kind: 'all' }, offset: 0 },
@@ -154,12 +156,37 @@ describe('MembersView', () => {
     mount(page());
     expect(screen.getByRole('button', { name: 'Add a member' })).toBeTruthy();
     cleanup();
-    mount(page({ add: { allowed: false, withRole: false } }));
+    mount(page({ add: { allowed: false, withRole: false, invite: false } }));
     expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
   });
 
   it('shows_the_row_menu_only_when_the_row_has_an_action', () => {
     mount(page({ rows: [row({ principalPrn: 'prn:x/1', actions: { remove: true } }), row({ principalPrn: 'prn:x/2', actions: {} })], total: 2 }));
     expect(screen.getAllByRole('button', { name: /^Actions for/ })).toHaveLength(1);
+  });
+});
+
+describe('MembersView: the Invited section', () => {
+  const INVITE = { id: 'inv-1', email: 'new@example.com', roleKey: 'team_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending' as const, failure: null };
+  const INVITES = { rows: [INVITE], unavailable: false, truncated: false, canCancel: true };
+
+  it('shows_no_section_for_an_IAM_without_the_capability', () => {
+    mount(page({ invites: null }));
+    expect(screen.queryByRole('heading', { name: 'Invited' })).toBeNull();
+  });
+
+  it('shows_the_section_above_the_member_table', () => {
+    mount(page({ invites: INVITES }));
+    const tables = screen.getAllByRole('table');
+    expect(tables).toHaveLength(2);
+    expect(within(tables[0] as HTMLElement).getByRole('row', { name: /new@example.com/ })).toBeTruthy();
+    expect(within(tables[1] as HTMLElement).getByRole('row', { name: /Ann Lee/ })).toBeTruthy();
+    expect(screen.getByRole('table', { name: 'Invited' })).toBe(tables[0]);
+  });
+
+  it('shows_the_section_beside_an_empty_member_list', () => {
+    mount(page({ rows: [], total: 0, invites: INVITES }));
+    expect(screen.getByRole('heading', { name: 'Invited' })).toBeTruthy();
+    expect(screen.getByText(MEMBERS_COPY.noMembers)).toBeTruthy();
   });
 });

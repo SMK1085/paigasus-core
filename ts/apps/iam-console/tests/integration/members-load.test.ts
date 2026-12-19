@@ -18,6 +18,12 @@ const ORG = organizationPrn(IDS.orgA);
 const NODE: MembersNode = { level: 'organization', prn: ORG, name: 'Acme', path: `/iam/orgs/${IDS.orgA}` };
 const CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar'] }, capabilities: ['iam.authz.cedar'] };
 const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
+const INVITES: ServiceState = {
+  state: 'available',
+  service: 'iam',
+  descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar', 'iam.invitations'] },
+  capabilities: ['iam.authz.cedar', 'iam.invitations'],
+};
 
 let iam: FakeIam;
 
@@ -65,7 +71,7 @@ function world(w: World): FakeIamHandlers {
 
 function deps(iamState: ServiceState = CEDAR, allowed: Parameters<typeof scriptedMayI>[0] = {}): MembersPageDeps {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, authz: clients.authz, users: clients.users, iam: iamState, mayI: scriptedMayI(allowed), callerPrn: null };
+  return { tenancy: clients.tenancy, authz: clients.authz, users: clients.users, invitations: clients.invitations, iam: iamState, mayI: scriptedMayI(allowed), callerPrn: null };
 }
 
 const QUERY = { q: '', role: { kind: 'all' } as const, offset: 0 };
@@ -293,7 +299,7 @@ describe('loadMembersPage', () => {
     const result = await loadMembersPage(base, NODE, QUERY);
 
     if (!result.ok) return failed();
-    expect(result.value.add).toEqual({ allowed: true, withRole: true });
+    expect(result.value.add).toEqual({ allowed: true, withRole: true, invite: false });
     expect(result.value.canSearchAll).toBe(true);
     const asked = (base.mayI as ReturnType<typeof scriptedMayI>).asked;
     expect(asked).toEqual(
@@ -308,7 +314,7 @@ describe('loadMembersPage', () => {
 
     const noRoles = await loadMembersPage(deps(NO_CEDAR, { AttachMembership: true, GrantRole: true }), NODE, QUERY);
     if (!noRoles.ok) return failed();
-    expect(noRoles.value.add).toEqual({ allowed: true, withRole: false });
+    expect(noRoles.value.add).toEqual({ allowed: true, withRole: false, invite: false });
   });
 });
 
@@ -344,5 +350,119 @@ describe('the role filter of loadMembersPage', () => {
     if (!page.ok) return failed();
     expect(page.value.rows.map((row) => row.principalPrn)).toEqual([a]);
     expect(page.value.query.role).toEqual({ kind: 'role', roleKey: 'org_admin' });
+  });
+});
+
+// SMA-930 spec § 9.2: the invites of the node, read with the memberships.
+type Invite = { readonly id: string; readonly email: string; readonly roleKey: string; readonly state?: number; readonly failure?: number };
+const invite = (n: number, over: Partial<Invite> = {}): Invite => ({ id: `inv-${n}`, email: `person${n}@acme.test`, roleKey: 'org_member', state: 1, ...over });
+
+function inviteWorld(invites: readonly Invite[], w: World = {}): FakeIamHandlers {
+  return { ...world(w), 'invitations.listInvitations': (req) => ({ invitations: slice(invites, req) }) };
+}
+
+describe('the invites of loadMembersPage', () => {
+  it('does_not_call_IAM_for_invites_without_the_capability', async () => {
+    iam.setHandlers(inviteWorld([invite(1)], { users: [membership(userPrn(1))] }));
+    const calls = callsSince(iam);
+
+    const page = await loadMembersPage(deps(CEDAR, { DetachMembership: true }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.invites).toBeNull();
+    expect(page.value.add.invite).toBe(false);
+    expect(calls('invitations.listInvitations')).toHaveLength(0);
+  });
+
+  it('reads_the_invites_of_the_node_with_the_capability', async () => {
+    iam.setHandlers(inviteWorld([invite(1), invite(2, { state: 3, failure: 1 })]));
+    const calls = callsSince(iam);
+
+    const page = await loadMembersPage(deps(INVITES, { DetachMembership: true, GrantRole: true, AttachMembership: true }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(calls('invitations.listInvitations')[0]?.request).toMatchObject({ nodePrn: ORG, limit: 200, offset: 0n });
+    expect(page.value.invites).toMatchObject({ unavailable: false, truncated: false, canCancel: true });
+    expect(page.value.invites?.rows.map((r) => [r.id, r.status, r.failure])).toEqual([
+      ['inv-1', 'pending', null],
+      ['inv-2', 'failed', 'email_not_verified'],
+    ]);
+    expect(page.value.add.invite).toBe(true);
+  });
+
+  it('reads_invites_to_the_cap_of_1000', async () => {
+    iam.setHandlers(inviteWorld(Array.from({ length: 1001 }, (_, n) => invite(n))));
+    const calls = callsSince(iam);
+
+    const page = await loadMembersPage(deps(INVITES), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    const reads = calls('invitations.listInvitations');
+    expect(reads).toHaveLength(6);
+    expect(reads[5]?.request).toMatchObject({ limit: 1, offset: 1000n });
+    expect(page.value.invites?.rows).toHaveLength(1000);
+    expect(page.value.invites?.truncated).toBe(true);
+  });
+
+  it('keeps_the_member_table_when_the_invite_read_fails', async () => {
+    iam.setHandlers({ ...world({ users: [membership(userPrn(1))] }), 'invitations.listInvitations': () => fail(Code.Unavailable) });
+
+    const page = await loadMembersPage(deps(INVITES), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.invites).toMatchObject({ rows: [], unavailable: true, truncated: false });
+    expect(page.value.rows).toHaveLength(1);
+    expect(page.value.total).toBe(1);
+  });
+
+  it('offers_a_role_filter_for_a_role_that_only_an_invite_has', async () => {
+    iam.setHandlers(inviteWorld([invite(1, { roleKey: 'org_admin' }), invite(2)], { users: [membership(userPrn(1))], userGrants: [grant(userPrn(1), 'org_member')] }));
+
+    const page = await loadMembersPage(deps(INVITES), NODE, { q: '', role: { kind: 'role', roleKey: 'org_admin' }, offset: 0 });
+
+    if (!page.ok) return failed();
+    expect(page.value.roleChoices).toEqual(['org_admin', 'org_member']);
+    expect(page.value.query.role).toEqual({ kind: 'role', roleKey: 'org_admin' });
+    expect(page.value.invites?.rows.map((r) => r.id)).toEqual(['inv-1']);
+    expect(page.value.rows).toHaveLength(0);
+  });
+
+  it('filters_the_invites_by_the_email_search', async () => {
+    iam.setHandlers(inviteWorld([invite(1), invite(2)]));
+
+    const page = await loadMembersPage(deps(INVITES), NODE, { q: 'PERSON2', role: { kind: 'all' }, offset: 0 });
+
+    if (!page.ok) return failed();
+    expect(page.value.invites?.rows.map((r) => r.id)).toEqual(['inv-2']);
+  });
+
+  it('does_not_count_invites_in_the_total', async () => {
+    iam.setHandlers(inviteWorld([invite(1), invite(2), invite(3)], { users: [membership(userPrn(1))] }));
+
+    const page = await loadMembersPage(deps(INVITES), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.total).toBe(1);
+    expect(page.value.nextOffset).toBeNull();
+    expect(page.value.notices.truncated).toBe(false);
+  });
+
+  it('hides_the_actions_without_DetachMembership', async () => {
+    iam.setHandlers(inviteWorld([invite(1)]));
+
+    const page = await loadMembersPage(deps(INVITES, { DetachMembership: false }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.invites?.canCancel).toBe(false);
+    expect(page.value.invites?.rows).toHaveLength(1);
+  });
+
+  it('turns_the_add_invite_flag_off_when_the_role_cannot_be_given', async () => {
+    iam.setHandlers(inviteWorld([]));
+
+    const page = await loadMembersPage(deps(INVITES, { AttachMembership: true, GrantRole: false }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.add).toMatchObject({ allowed: true, withRole: false, invite: false });
   });
 });
