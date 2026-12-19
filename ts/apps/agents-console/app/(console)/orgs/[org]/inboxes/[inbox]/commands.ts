@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The commands behind the three actions (SMA-799 Task 11). Each one is ONE host call through
-// callAgents, after a zod check. A result is fixed data and never holds a message of the agent host.
-// The host decides on access: the console sends the caller's own token, and the host refuses what the
-// caller may not do. No id or text of a content goes into a log line here.
+// The commands behind the three actions (SMA-799 Task 11). Each host call goes through callAgents, after
+// a zod check. A replay is one call. A progress read is one call, and one more when the event is done. A
+// decision is one call, and one read more after `approval-forbidden`. A result is fixed data and never
+// holds a message of the agent host. The host decides on access: the console sends the caller's own
+// token, and the host refuses what the caller may not do. No id or text of a content goes into a log
+// line here.
 import 'server-only';
 import { z } from 'zod';
-import { formFields, inboxPrn as buildInboxPrn, isUuid, organizationPrn, parseInboxPrn } from '@paigasus/console-core';
-import { ApprovalDecisionKind, InboxEventStatus, PendingApprovalHidden, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
+import { approvalFailureOf, formFields, inboxPrn as buildInboxPrn, isUuid, parseInboxPrn, toApprovalView, type ApprovalFailure } from '@paigasus/console-core';
+import { ApprovalDecisionKind, InboxAccess, InboxEventStatus, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { DecideState } from '@paigasus/ui';
-import { toApprovalView } from '@paigasus/console-core';
 import { callAgents } from '../../../../../../lib/agents';
 import type { EventProgress, ReplayFailure, ReplayState } from './state';
 
@@ -19,9 +20,6 @@ import type { EventProgress, ReplayFailure, ReplayState } from './state';
  * read that hangs would block a decision of the same page. A read that is late is a failure.
  */
 export const PROGRESS_TIMEOUT_MS = 4_000;
-
-/** The most pending approvals that one count reads. */
-const APPROVAL_PAGE = 100;
 
 /** An inbox PRN in the canonical form, or null. The grammar is the kernel's: see lib/inbox-prn.ts. */
 function canonicalInbox(value: unknown): { readonly prn: string; readonly orgId: string } | null {
@@ -41,6 +39,17 @@ const inboxField = z.unknown().transform((value, ctx) => {
 });
 const uuidField = z.string().refine((value) => isUuid(value));
 
+/**
+ * The answer of a write was lost: the error has no reason of the host, and it is no refusal that the
+ * console can read. A timeout and a transport error are such errors. `Unimplemented` is not: the host
+ * said that it does not serve the call, so nothing happened.
+ */
+function resultUnknown(error: PaigasusError): boolean {
+  if (error.reason !== null) return false;
+  if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
+  return !(error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented');
+}
+
 const replayForm = z.object({
   inboxPrn: inboxField,
   eventId: uuidField,
@@ -53,7 +62,7 @@ function replayFailure(error: PaigasusError): ReplayFailure {
   if (error.reason === ErrorReason.AGENT_ARCHIVED) return 'archived';
   if (error.reason === ErrorReason.NOT_FOUND || (error.transport.kind === 'grpc' && error.transport.codeName === 'NotFound')) return 'not-found';
   if (error.reason === ErrorReason.FORBIDDEN || error.presentation === 'forbidden') return 'forbidden';
-  return 'unavailable';
+  return resultUnknown(error) ? 'unknown-result' : 'unavailable';
 }
 
 export async function replayEvent(deps: { readonly operator: OperatorServiceClient }, form: FormData): Promise<ReplayState> {
@@ -70,16 +79,17 @@ export async function replayEvent(deps: { readonly operator: OperatorServiceClie
     return confirmEndApproval ? { kind: 'failure', failure: 'ends-approval', correlationId: null } : { kind: 'confirm-end-approval' };
   }
   const failure = replayFailure(error);
-  return { kind: 'failure', failure, correlationId: failure === 'unavailable' ? error.correlationId : null };
+  return { kind: 'failure', failure, correlationId: failure === 'unavailable' || failure === 'unknown-result' ? error.correlationId : null };
 }
 
 const STATUS_WORD = /^[a-z][a-z_-]{0,31}$/;
 
-export async function eventProgress(deps: { readonly operator: OperatorServiceClient; readonly approval: ApprovalClient }, inboxPrnValue: string, eventIdValue: string): Promise<EventProgress> {
+export async function eventProgress(deps: { readonly operator: OperatorServiceClient; readonly timeoutMs?: number }, inboxPrnValue: string, eventIdValue: string): Promise<EventProgress> {
   const inbox = canonicalInbox(inboxPrnValue);
   if (inbox === null || typeof eventIdValue !== 'string' || !isUuid(eventIdValue)) return { kind: 'failure', relogin: false };
   const eventId = eventIdValue.toLowerCase();
-  const read = await callAgents('GetInboxEvent', () => deps.operator.getInboxEvent({ inboxPrn: inbox.prn, eventId }, { timeoutMs: PROGRESS_TIMEOUT_MS }));
+  const timeoutMs = deps.timeoutMs ?? PROGRESS_TIMEOUT_MS;
+  const read = await callAgents('GetInboxEvent', () => deps.operator.getInboxEvent({ inboxPrn: inbox.prn, eventId }, { timeoutMs }));
   if (!read.ok) return { kind: 'failure', relogin: read.error.presentation === 'relogin' };
   const event = read.value.event;
   if (event === undefined || event.eventId.toLowerCase() !== eventId) return { kind: 'failure', relogin: false };
@@ -93,12 +103,11 @@ export async function eventProgress(deps: { readonly operator: OperatorServiceCl
   const base = { waitingOnApproval: event.waitingOnApproval, runStatus };
   if (event.status === InboxEventStatus.DEAD) return { kind: 'dead', ...base, openApprovals: 0 };
   if (event.status !== InboxEventStatus.DONE) return { kind: 'pending', ...base, openApprovals: 0 };
-  // The event is done. The count of open approvals of the inbox is a second read. Its failure is not a
-  // failure of the progress: the page then shows no count.
-  const list = await callAgents('ListPendingApprovals', () =>
-    deps.approval.listPendingApprovals({ orgPrn: organizationPrn(inbox.orgId), inboxPrn: inbox.prn, pageSize: APPROVAL_PAGE }, { timeoutMs: PROGRESS_TIMEOUT_MS }),
-  );
-  const openApprovals = list.ok ? list.value.approvals.filter((row) => row.inboxPrn === inbox.prn).length : 0;
+  // The event is done. The exact count of open approvals is the one of the inbox, from GetOperatedInbox.
+  // A failure of this read is not a failure of the progress: the count is then not known (`null`).
+  const inboxRead = await callAgents('GetOperatedInbox', () => deps.operator.getOperatedInbox({ inboxPrn: inbox.prn }, { timeoutMs }));
+  const counted = inboxRead.ok ? inboxRead.value.inbox : undefined;
+  const openApprovals = counted === undefined ? null : Number(counted.openApprovals);
   return { kind: 'done', ...base, openApprovals };
 }
 
@@ -108,15 +117,29 @@ const decideForm = z.object({
   decision: z.enum(['approve', 'deny']),
 });
 
-/** Is the row of `approvalId` hidden because this console is no approver client? One read of the open rows. */
-async function approverClientMissing(approval: ApprovalClient, inbox: { readonly prn: string; readonly orgId: string }, approvalId: string): Promise<boolean> {
-  const list = await callAgents('ListPendingApprovals', () => approval.listPendingApprovals({ orgPrn: organizationPrn(inbox.orgId), inboxPrn: inbox.prn, pageSize: APPROVAL_PAGE }));
-  if (!list.ok) return false;
-  const row = list.value.approvals.find((entry) => entry.approvalId.toLowerCase() === approvalId && entry.inboxPrn === inbox.prn);
-  return row?.hidden === PendingApprovalHidden.APPROVER_CLIENT_REQUIRED;
+type DecideFailure = Extract<DecideState, { kind: 'failure' }>;
+
+/**
+ * The refusal `approval-forbidden`. The host gives it to a caller who is no owner AND to an owner whose
+ * token is no approver client (spec § 5.3). The ACCESS of the inbox tells which one it is, and the
+ * inbox read is not an open-row read, so it works also when the row is closed now. An owner is told
+ * about the approver client, never that only the owner can decide.
+ */
+async function forbiddenFailure(deps: { readonly operator: OperatorServiceClient }, inbox: { readonly prn: string }): Promise<DecideFailure> {
+  const read = await callAgents('GetOperatedInbox', () => deps.operator.getOperatedInbox({ inboxPrn: inbox.prn }));
+  if (read.ok) return { kind: 'failure', failure: read.value.inbox?.access === InboxAccess.OWNER ? 'approver-client-required' : 'forbidden', correlationId: null };
+  if (read.error.reason === ErrorReason.FORBIDDEN || read.error.presentation === 'forbidden') return { kind: 'failure', failure: 'forbidden', correlationId: null };
+  return { kind: 'failure', failure: 'unavailable', correlationId: read.error.correlationId };
 }
 
-export async function decideApproval(deps: { readonly approval: ApprovalClient }, form: FormData): Promise<DecideState> {
+function failureOf(error: PaigasusError): DecideFailure {
+  const failure: ApprovalFailure = approvalFailureOf(error);
+  // A lost answer: the decision may be stored, so the page must not say that nothing happened.
+  if (failure === 'unavailable' && resultUnknown(error)) return { kind: 'failure', failure: 'unknown-result', correlationId: error.correlationId };
+  return { kind: 'failure', failure, correlationId: failure === 'unavailable' ? error.correlationId : null };
+}
+
+export async function decideApproval(deps: { readonly operator: OperatorServiceClient; readonly approval: ApprovalClient }, form: FormData): Promise<DecideState> {
   const fields = formFields(form, ['inboxPrn', 'approvalId', 'decision']);
   const parsed = decideForm.safeParse(fields);
   if (!parsed.success) {
@@ -143,13 +166,8 @@ export async function decideApproval(deps: { readonly approval: ApprovalClient }
   // The by-id path has no token, and ListPendingApprovals lists open rows only. A closed row cannot be
   // read again here, so the page shows the neutral text and makes no claim on the tool.
   if (error.reason === ErrorReason.APPROVAL_CLOSED) return { kind: 'closed', approval: null };
-  if (error.reason === ErrorReason.APPROVAL_EXPIRED) return { kind: 'failure', failure: 'expired', correlationId: null };
+  // On the queue path a row that is gone is a closed row, not an invalid link (there is no link).
   if (error.reason === ErrorReason.APPROVAL_NOT_FOUND) return { kind: 'failure', failure: 'closed', correlationId: null };
-  if (error.presentation === 'relogin') return { kind: 'failure', failure: 'relogin', correlationId: null };
-  if (error.reason === ErrorReason.APPROVAL_FORBIDDEN || error.reason === ErrorReason.FORBIDDEN || error.presentation === 'forbidden') {
-    // The host answers `approval-forbidden` for a caller who is no owner AND for a console that is no
-    // approver client. The open row tells which one it is.
-    return { kind: 'failure', failure: (await approverClientMissing(deps.approval, inbox, approvalId)) ? 'approver-client-required' : 'forbidden', correlationId: null };
-  }
-  return { kind: 'failure', failure: 'unavailable', correlationId: error.correlationId };
+  if (error.reason === ErrorReason.APPROVAL_FORBIDDEN) return await forbiddenFailure(deps, inbox);
+  return failureOf(error);
 }

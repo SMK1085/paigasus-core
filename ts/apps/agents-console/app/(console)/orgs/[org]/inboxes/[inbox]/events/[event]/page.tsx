@@ -117,9 +117,10 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
       {summary.status === 'dead' ? (
         <section aria-label="Replay" data-testid="event-replay">
           <ReplayButton
+            key={`${summary.eventId}:${String(summary.replayCount)}:${summary.status}`}
             inboxPrn={inboxPrn(orgId, inboxId)}
             eventId={eventId}
-            screened={summary.screened}
+            noToolRan={summary.noToolRan}
             owner={access.owner}
             archived={data.agentArchived}
             approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}

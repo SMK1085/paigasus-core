@@ -60,7 +60,7 @@ export function DecisionForm({ fields, action, failureTail, disabled = false }: 
     );
   }
   return (
-    <section data-testid="approval-failure" data-failure={state.failure}>
+    <section role="alert" data-testid="approval-failure" data-failure={state.failure}>
       <p>{failureCopy(state.failure)}</p>
       {failureTail === undefined ? null : failureTail(state)}
     </section>

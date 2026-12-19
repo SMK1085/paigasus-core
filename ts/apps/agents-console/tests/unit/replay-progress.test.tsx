@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The first render of the replay progress (SMA-799 Task 11): the text while the poller runs, and the
+// link to the approvals. The poller itself has its own test (progress-poller.test.ts). A DOM test of the
+// effects is not possible here: this app has no jsdom.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ZoneProvider } from '@paigasus/app-shell';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions', () => ({ eventProgressAction: vi.fn() }));
+vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children?: unknown }) => <a href={href}>{children as string}</a> }));
+
+const { ReplayProgress } = await import('../../app/_components/replay-progress');
+
+const html = (props: { owner: boolean; initialWaiting: boolean }): string =>
+  renderToStaticMarkup(
+    <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
+      <ReplayProgress inboxPrn="prn:pgs:agents::o:inbox/i" eventId="e" approvalsHref="/agents/orgs/o/inboxes/i?tab=approvals" reloadHref="/agents/orgs/o/inboxes/i" returnTo="/agents/x" {...props} />
+    </ZoneProvider>,
+  );
+
+describe('ReplayProgress, first render', () => {
+  it('shows the full pending text while the poller runs', () => {
+    expect(html({ owner: true, initialWaiting: false })).toContain('The event is pending. The page updates until the run ends.');
+  });
+
+  it('can take the focus: it has tabindex -1, and no live region of its own', () => {
+    const out = html({ owner: true, initialWaiting: false });
+    expect(out).toContain('tabindex="-1"');
+    expect(out).not.toContain('role="status"');
+  });
+
+  it('shows the link to the approvals to an owner when the thread waits', () => {
+    const out = html({ owner: true, initialWaiting: true });
+    expect(out).toContain('The event waits for an approval in its thread.');
+    expect(out).toContain('href="/agents/orgs/o/inboxes/i?tab=approvals"');
+  });
+
+  it('shows no link to an administrator', () => {
+    const out = html({ owner: false, initialWaiting: true });
+    expect(out).toContain('The event waits for an approval in its thread.');
+    expect(out).not.toContain('tab=approvals');
+  });
+});

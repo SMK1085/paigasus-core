@@ -5,7 +5,7 @@
 // a dismissed dialog can leave behind.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ReplayFields, replayStage } from '../../app/_components/replay-model';
+import { ReplayFields, ReplayForm, replayStage } from '../../app/_components/replay-model';
 
 const html = (stage: 'first' | 'second'): string => renderToStaticMarkup(<ReplayFields stage={stage} inboxPrn="prn:pgs:agents::o:inbox/i" eventId="e" />);
 
@@ -49,5 +49,33 @@ describe('replayStage', () => {
     for (const state of [null, { kind: 'replayed', waitingOnApproval: false }, { kind: 'not-dead' }] as const) {
       expect(replayStage(state, { owner: true, dismissed: false })).toBe('closed');
     }
+  });
+});
+
+describe('ReplayForm', () => {
+  const form = (pending: boolean): string =>
+    renderToStaticMarkup(
+      <ReplayForm
+        stage="second"
+        inboxPrn="prn:pgs:agents::o:inbox/i"
+        eventId="e"
+        pending={pending}
+        submitLabel="Go"
+        submitTestId="go"
+        cancelLabel="Cancel"
+        onCancel={() => undefined}
+        action={() => undefined}
+      />,
+    );
+  const buttons = (html: string): string[] => html.match(/<button[^>]*>/g) ?? [];
+
+  it('disables Cancel and the submit button while a submit runs', () => {
+    const [cancel, submit] = buttons(form(true));
+    expect(cancel).toContain('disabled=""');
+    expect(submit).toContain('disabled=""');
+  });
+
+  it('enables both when no submit runs', () => {
+    for (const button of buttons(form(false))) expect(button).not.toContain('disabled=""');
   });
 });

@@ -26,10 +26,12 @@ export type ApprovalViewData = {
   readonly decidedAt: string | null;
 };
 
-// `approver-client-required` is never returned by approvalFailureOf: the host answers `approval-forbidden` for
-// it too. The agents console finds it from the open row (SMA-799 Task 11). The kind is here so the type
-// test of each console can keep the two unions equal.
-export type ApprovalFailure = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input' | 'approver-client-required';
+// `approver-client-required` and `unknown-result` are never returned by approvalFailureOf. The host answers
+// `approval-forbidden` for a missing approver client too, so the agents console finds that kind from the
+// access of the inbox (SMA-799 Task 11). The agents console also makes `unknown-result` itself, for a
+// write whose answer was lost. Both kinds are here so that the type test of each console (GC and AC,
+// tests/unit/approval-types.test.ts) keeps the two unions equal.
+export type ApprovalFailure = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input' | 'approver-client-required' | 'unknown-result';
 
 const STATE_NAME: Readonly<Record<number, ApprovalStateName>> = {
   [ApprovalState.OPEN]: 'open',

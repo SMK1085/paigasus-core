@@ -21,6 +21,7 @@ export function EventTable({
   events,
   labels,
   replay,
+  reloadHref,
 }: {
   readonly orgId: string;
   readonly inboxId: string;
@@ -28,6 +29,8 @@ export function EventTable({
   readonly labels: ReadonlyMap<string, string>;
   /** What the Replay button of a dead event needs. The host decides on access: `owner` only chooses what the page offers. */
   readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean };
+  /** The link to this very page, with its page token, for the Reload links of the replay. */
+  readonly reloadHref: string;
 }): ReactElement {
   return (
     <Table data-testid="event-table">
@@ -81,13 +84,14 @@ export function EventTable({
             <TableCell className="min-w-40">
               {event.status === 'dead' ? (
                 <ReplayButton
+                  key={`${event.eventId}:${String(event.replayCount)}:${event.status}`}
                   inboxPrn={replay.inboxPrn}
                   eventId={event.eventId.toLowerCase()}
-                  screened={event.screened}
+                  noToolRan={event.noToolRan}
                   owner={replay.owner}
                   archived={replay.archived}
                   approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
-                  reloadHref={`${inboxPath(orgId, inboxId)}?tab=events&status=dead`}
+                  reloadHref={reloadHref}
                 />
               ) : null}
             </TableCell>

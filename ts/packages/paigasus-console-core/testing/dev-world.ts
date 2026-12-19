@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
-import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus } from '@paigasus/proto/agents';
+import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
@@ -414,13 +414,24 @@ const DEV_APPROVAL = {
     tool: 'calendar',
     prompt: 'Book the room for Friday?',
     displayArgs: '{"room":"A1","day":"Friday"}',
-    argsHash: 'sha256:dev',
+    argsHash: 'ab'.repeat(32),
     expiresAt: { seconds: 4_102_444_800n, nanos: 0 },
     state: ApprovalState.OPEN,
     agentName: 'sample-inbox',
     inboxPrn: INBOX_PRN,
   },
 };
+// The runs of a replay, newer than DEV_RUN. The old run stays in the list, below the new one.
+const SECOND_RUN_DEFERRED = {
+  ...DEV_RUN,
+  runId: '0190a1f4-0000-7000-8000-00000000e002',
+  status: 'deferred',
+  errorClass: '',
+  startedAt: { seconds: 1_700_090_000n, nanos: 0 },
+  finishedAt: { seconds: 1_700_090_060n, nanos: 0 },
+  error: undefined,
+};
+const SECOND_RUN_FAILED = { ...DEV_RUN, runId: '0190a1f4-0000-7000-8000-00000000e003', startedAt: { seconds: 1_700_090_000n, nanos: 0 }, finishedAt: { seconds: 1_700_090_060n, nanos: 0 } };
 const DEV_OPERATED_INBOX = {
   inboxPrn: INBOX_PRN,
   agentPrn: AGENT_PRN(AGENT_IDS.withInbox),
@@ -438,22 +449,62 @@ const DEV_OPERATED_INBOX = {
  * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
-export function devAgentsWorld(): FakeAgentsHandlers {
+/** What a browser test can ask of the dev agent host. Each option is one path that Task 12 drives. */
+export type DevAgentsOptions = {
+  /** The dev user is an ADMINISTRATOR of the org, not the owner of the inbox: no private field, no decision. */
+  readonly admin?: boolean;
+  /** The agent of the inbox is archived, so a replay gives `agent-archived`. */
+  readonly archived?: boolean;
+  /** The thread of the dead event has an open approval. A replay without the confirmation gives `replay-ends-approval`. */
+  readonly replayEndsApproval?: boolean;
+  /** A replay answers `waiting_on_approval`, and the event waits until its run is done. */
+  readonly waitingOnApproval?: boolean;
+  /** The replayed event dies again at the third read: the run fails and the replay count is 1. */
+  readonly secondDeath?: boolean;
+};
+
+export function devAgentsWorld(options: DevAgentsOptions = {}): FakeAgentsHandlers {
   // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
-  // A replay sets the event to `pending`. The third read of the event (the progress asks) sets it to
-  // `done` with a deferred run, and the open approval then waits. A decision removes the approval.
-  const state = { status: InboxEventStatus.DEAD as InboxEventStatus, replays: 0, reads: 0, decision: undefined as ApprovalDecisionKind | undefined };
+  //
+  // WHICH READS MOVE THE STATE. Only GetInboxEvent: it is the read of the progress and of the event page.
+  // The third read of a pending event ends the run: `done` with a deferred run, or `dead` again with
+  // `secondDeath`. ListInboxEvents, GetOperatedInbox, ListRuns and ListPendingApprovals never move the
+  // state, so the progress count (GetOperatedInbox) and the list agree in each state.
+  const owner = options.admin !== true;
+  const access = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+  const state = {
+    status: InboxEventStatus.DEAD as InboxEventStatus,
+    replays: 0,
+    reads: 0,
+    decision: undefined as ApprovalDecisionKind | undefined,
+    ended: false,
+    // The newest run first, as the host lists them.
+    runs: [DEV_RUN] as Record<string, unknown>[],
+  };
+  const approvalOpen = (): boolean => state.decision === undefined && !state.ended;
   const eventNow = (): Record<string, unknown> => ({
     ...DEAD_EVENT,
     status: state.status,
     replayCount: state.replays,
     deadReason: state.status === InboxEventStatus.DEAD ? DEAD_EVENT.deadReason : EventDeadReason.UNSPECIFIED,
+    waitingOnApproval: options.waitingOnApproval === true && state.status === InboxEventStatus.PENDING,
   });
   const operated = (): Record<string, unknown> => ({
     ...DEV_OPERATED_INBOX,
+    access,
+    agentArchived: options.archived === true,
     deadEvents: state.status === InboxEventStatus.DEAD ? 1n : 0n,
-    openApprovals: state.decision === undefined && state.status !== InboxEventStatus.PENDING ? 1n : 0n,
+    openApprovals: approvalOpen() ? 1n : 0n,
   });
+  // An administrator gets no private field of a run.
+  const runView = (run: Record<string, unknown>): Record<string, unknown> => {
+    if (owner) return { ...run, access };
+    return { ...run, finalOutput: undefined, error: undefined, access };
+  };
+  const pendingRow = (): Record<string, unknown> => {
+    if (owner) return DEV_APPROVAL;
+    return { ...DEV_APPROVAL, approval: undefined, access, hidden: PendingApprovalHidden.NOT_OWNER };
+  };
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
@@ -480,43 +531,55 @@ export function devAgentsWorld(): FakeAgentsHandlers {
     listInboxEvents: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === state.status;
-      return { events: wanted ? [eventNow()] : [], access: InboxAccess.OWNER };
+      return { events: wanted ? [eventNow()] : [], access };
     },
     getInboxEvent: (req) => {
       // An unknown inbox is `forbidden`. An event id that the inbox does not hold is NotFound, as the host answers it.
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
-      if (state.status === InboxEventStatus.PENDING && (state.reads += 1) >= 3) state.status = InboxEventStatus.DONE;
+      // The only read that moves the state: the run of a replayed event ends at the third read.
+      if (state.status === InboxEventStatus.PENDING && (state.reads += 1) >= 3) {
+        const died = options.secondDeath === true;
+        state.status = died ? InboxEventStatus.DEAD : InboxEventStatus.DONE;
+        state.runs = [died ? SECOND_RUN_FAILED : SECOND_RUN_DEFERRED, ...state.runs];
+      }
       return {
         event: eventNow(),
-        access: InboxAccess.OWNER,
-        content: { subject: 'Printer on fire', dataJson: '{"ticket":42}', dataTruncated: false, lastError: 'the agent timed out' },
-        runs: [state.status === InboxEventStatus.DONE ? { ...DEV_RUN, status: 'deferred', report: 'deferred', errorClass: '' } : DEV_RUN],
+        access,
+        content: owner ? { subject: 'Printer on fire', dataJson: '{"ticket":42}', dataTruncated: false, lastError: 'the agent timed out' } : undefined,
+        runs: state.runs.map(runView),
       };
     },
     listRuns: (req) => {
       if (req.scope.case !== 'inboxPrn' || req.scope.value !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { runs: [DEV_RUN] };
+      return { runs: state.runs.map(runView) };
     },
     // The host filters on `inbox_prn` when the request has one.
     listPendingApprovals: (req) => ({
-      approvals: state.decision === undefined && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [DEV_APPROVAL] : [],
+      approvals: approvalOpen() && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [pendingRow()] : [],
     }),
-    // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`.
+    // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
     replayInboxEvent: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
       if (state.status !== InboxEventStatus.DEAD) throw agentsError(Code.FailedPrecondition, 'event-not-dead');
+      if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      if (options.replayEndsApproval === true && approvalOpen()) {
+        // Only the owner can confirm. The flag counts for the owner only.
+        if (!owner || !req.confirmEndApproval) throw agentsError(Code.FailedPrecondition, 'replay-ends-approval');
+        state.ended = true;
+      }
       state.status = InboxEventStatus.PENDING;
       state.replays += 1;
       state.reads = 0;
-      return { event: eventNow(), waitingOnApproval: false };
+      return { event: eventNow(), waitingOnApproval: options.waitingOnApproval === true };
     },
-    // The dev user owns the inbox, so the decision is recorded once. A second decision is `approval-closed`.
+    // The dev user owns the inbox, so the decision is recorded once. A second, different decision is `approval-closed`.
+    // An administrator, and a caller of another inbox, get `approval-forbidden`, as the real host answers (step 4).
     decidePendingApproval: (req) => {
-      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      if (req.inboxPrn !== INBOX_PRN || !owner) throw agentsError(Code.PermissionDenied, 'approval-forbidden');
       if (req.approvalId !== DEV_APPROVAL.approvalId) throw agentsError(Code.NotFound, 'approval-not-found');
-      if (state.decision !== undefined && state.decision !== req.decision) throw agentsError(Code.FailedPrecondition, 'approval-closed');
+      if (state.ended || (state.decision !== undefined && state.decision !== req.decision)) throw agentsError(Code.FailedPrecondition, 'approval-closed');
       state.decision = req.decision;
       return { approval: { ...DEV_APPROVAL.approval, state: ApprovalState.DECIDED, decision: req.decision, decidedAt: AGENT_UPDATED } };
     },

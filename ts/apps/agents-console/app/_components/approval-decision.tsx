@@ -21,7 +21,13 @@ export function ApprovalDecision({ inboxPrn, approvalId, returnTo }: { readonly 
       failureTail={(state) => (
         <>
           {state.failure === 'relogin' ? <SignInAgain returnTo={returnTo} /> : null}
-          {state.failure === 'unavailable' ? <CorrelationReference id={state.correlationId} /> : null}
+          {state.failure === 'unavailable' || state.failure === 'unknown-result' ? <CorrelationReference id={state.correlationId} /> : null}
+          {state.failure === 'unknown-result' ? (
+            // A plain anchor: a real document load, so no client state survives it.
+            <a href={returnTo} className="mt-2 text-sm underline" data-testid="decision-reload">
+              Reload
+            </a>
+          ) : null}
         </>
       )}
     />

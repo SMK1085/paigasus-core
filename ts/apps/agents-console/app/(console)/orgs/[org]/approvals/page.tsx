@@ -51,7 +51,11 @@ export default async function ApprovalsPage({ params, searchParams }: Props): Pr
       ) : null}
       {data.kind === 'ok' ? (
         <>
-          {data.items.length === 0 ? <EmptyState title="No approval waits for a decision." /> : <PendingApprovals orgId={orgId} items={data.items} headingLevel={2} linkInbox={data.operations} />}
+          {data.items.length === 0 ? (
+            <EmptyState title="No approval waits for a decision." />
+          ) : (
+            <PendingApprovals orgId={orgId} items={data.items} headingLevel={2} linkInbox={data.operations} reloadHref={nextHref(path, pageToken) ?? path} />
+          )}
           <Pager label="Approvals pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, data.nextPageToken)} prefetch={false} />
         </>
       ) : null}

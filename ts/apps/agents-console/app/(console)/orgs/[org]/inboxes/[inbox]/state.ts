@@ -5,7 +5,11 @@
 // A result is fixed data. It never holds a message of the agent host, an id or the text of an event.
 
 /** The failures of a replay. `not-found` is an addition: the event is not in this inbox. */
-export type ReplayFailure = 'archived' | 'ends-approval' | 'forbidden' | 'not-found' | 'relogin' | 'unavailable';
+/**
+ * `unknown-result`: the answer was lost (a timeout or a transport error), so nobody knows if the replay
+ * happened. A refusal of the host with a known reason is never `unknown-result`.
+ */
+export type ReplayFailure = 'archived' | 'ends-approval' | 'forbidden' | 'not-found' | 'relogin' | 'unavailable' | 'unknown-result';
 
 export type ReplayState =
   | null
@@ -21,7 +25,7 @@ export type EventProgress =
       readonly waitingOnApproval: boolean;
       /** The status word of the newest run, or null. Only a short lower-case word passes. */
       readonly runStatus: string | null;
-      /** The approvals that wait in the inbox. Set only when the event is done. */
-      readonly openApprovals: number;
+      /** The approvals that wait in the inbox, from GetOperatedInbox. Set only when the event is done. `null`: not known. */
+      readonly openApprovals: number | null;
     }
   | { readonly kind: 'failure'; readonly relogin: boolean };

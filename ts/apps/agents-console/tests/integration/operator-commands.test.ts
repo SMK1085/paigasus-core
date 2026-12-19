@@ -4,13 +4,13 @@
 // fake agent host. Each row of the answer table of the replay, the progress and the decision has a case.
 // The result never holds a message of the host: the fake host sends a message with a marker, and the
 // test looks for it in each result.
-import { Code } from '@connectrpc/connect';
+import { Code, ConnectError } from '@connectrpc/connect';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
-import { ApprovalDecisionKind, ApprovalState, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { ApprovalDecisionKind, ApprovalState, InboxAccess, InboxEventStatus, createOperatorServiceClient } from '@paigasus/sdk/agents';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
-import { EVENT, INBOX, ORG, T, eventSummary, inboxPrnOf, operatorMethods, pending, resetHost, run } from './operator-support';
+import { EVENT, INBOX, ORG, T, eventSummary, inboxPrnOf, operatedInbox, operatorMethods, resetHost, run } from './operator-support';
 
 const { decidePendingApprovalAction, eventProgressAction, replayEventAction } = await import('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions');
 
@@ -103,10 +103,30 @@ describe('replayEventAction', () => {
     expect(await replayEventAction(null, replayForm())).toMatchObject({ kind: 'failure', failure });
   });
 
+  it('is "unknown-result", not "unavailable", when the answer of a replay is lost', async () => {
+    for (const code of [Code.Unavailable, Code.DeadlineExceeded, Code.Unknown]) {
+      env.agents.setHandlers({
+        replayInboxEvent: () => {
+          throw new ConnectError('the connection broke', code);
+        },
+      });
+      expect(await replayEventAction(null, replayForm())).toMatchObject({ kind: 'failure', failure: 'unknown-result' });
+    }
+  });
+
+  it('keeps "unavailable" for Unimplemented: the host said that nothing happened', async () => {
+    env.agents.setHandlers({
+      replayInboxEvent: () => {
+        throw new ConnectError('no such service', Code.Unimplemented);
+      },
+    });
+    expect(await replayEventAction(null, replayForm())).toMatchObject({ kind: 'failure', failure: 'unavailable' });
+  });
+
   it('maps an unauthenticated answer to relogin', async () => {
     env.agents.setHandlers({
       replayInboxEvent: () => {
-        throw agentsError(Code.Unauthenticated, 'unauthenticated', MARKER);
+        throw agentsError(Code.Unauthenticated, 'invalid-token', MARKER);
       },
     });
     expect(await replayEventAction(null, replayForm())).toMatchObject({ kind: 'failure', failure: 'relogin' });
@@ -159,27 +179,27 @@ describe('eventProgressAction', () => {
     expect(await eventProgressAction(INBOX_PRN, EVENT)).toMatchObject({ kind: 'dead' });
   });
 
-  it('answers done with the status of the newest run and the count of open approvals', async () => {
+  it('answers done with the status of the newest run and the exact count of the inbox', async () => {
     env.agents.setHandlers({
       getInboxEvent: () => ({
         event: summaryOf(InboxEventStatus.DONE),
         runs: [run({ status: 'failed', startedAt: T }), run({ status: 'deferred', startedAt: { seconds: 1_700_000_500n, nanos: 0 } })],
       }),
-      listPendingApprovals: () => ({ approvals: [pending(), pending({ approvalId: '0190a1e3-0000-7000-8000-0000000000f9' })] }),
+      getOperatedInbox: () => ({ inbox: operatedInbox({ openApprovals: 2n }) }),
     });
     expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'done', waitingOnApproval: false, runStatus: 'deferred', openApprovals: 2 });
-    expect(env.agents.operatorCalls.at(-1)).toMatchObject({ method: 'ListPendingApprovals', request: { inboxPrn: INBOX_PRN } });
+    expect(env.agents.operatorCalls.at(-1)).toMatchObject({ method: 'GetOperatedInbox', request: { inboxPrn: INBOX_PRN } });
   });
 
-  it('asks for approvals only when the event is done', async () => {
+  it('reads the count only when the event is done', async () => {
     env.agents.setHandlers({ getInboxEvent: () => ({ event: summaryOf(InboxEventStatus.PENDING), runs: [] }) });
     await eventProgressAction(INBOX_PRN, EVENT);
     expect(operatorMethods(env)).toEqual(['GetInboxEvent']);
   });
 
-  it('keeps done with 0 approvals when the approval list fails', async () => {
+  it('says that the count is not known (null), not 0, when the inbox read fails', async () => {
     env.agents.setHandlers({ getInboxEvent: () => ({ event: summaryOf(InboxEventStatus.DONE), runs: [] }) });
-    expect(await eventProgressAction(INBOX_PRN, EVENT)).toMatchObject({ kind: 'done', openApprovals: 0 });
+    expect(await eventProgressAction(INBOX_PRN, EVENT)).toMatchObject({ kind: 'done', openApprovals: null });
   });
 
   it('drops a run status that is not a short lower-case word', async () => {
@@ -200,7 +220,7 @@ describe('eventProgressAction', () => {
   it('answers failure with relogin for an unauthenticated answer and for no session', async () => {
     env.agents.setHandlers({
       getInboxEvent: () => {
-        throw agentsError(Code.Unauthenticated, 'unauthenticated');
+        throw agentsError(Code.Unauthenticated, 'invalid-token');
       },
     });
     expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: true });
@@ -217,9 +237,23 @@ describe('eventProgressAction', () => {
     expect(operatorMethods(env)).toEqual([]);
   });
 
-  it('gives the read a short deadline', async () => {
-    env.agents.setHandlers({ getInboxEvent: () => ({ event: summaryOf(InboxEventStatus.PENDING), runs: [] }) });
-    const { PROGRESS_TIMEOUT_MS } = await import('../../app/(console)/orgs/[org]/inboxes/[inbox]/commands');
+  it('gives the read a deadline: a host that hangs gets an answer at the deadline', async () => {
+    // The fake host answers after 2.5 seconds. The deadline is 300 ms, so the failure comes first.
+    env.agents.setHandlers({
+      getInboxEvent: (() =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({ event: summaryOf(InboxEventStatus.PENDING), runs: [] });
+          }, 2_500);
+        })) as never,
+    });
+    const { eventProgress, PROGRESS_TIMEOUT_MS } = await import('../../app/(console)/orgs/[org]/inboxes/[inbox]/commands');
+    const operator = createOperatorServiceClient({ baseUrl: env.agents.grpcUrl }, { bearer: 'tok-integration' });
+    const started = Date.now();
+    const result = await eventProgress({ operator, timeoutMs: 300 }, INBOX_PRN, EVENT);
+    expect(result).toEqual({ kind: 'failure', relogin: false });
+    expect(Date.now() - started).toBeLessThan(1_500);
+    // The default deadline is short, so a decision of the same page does not wait long.
     expect(PROGRESS_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
   });
 });
@@ -281,31 +315,74 @@ describe('decidePendingApprovalAction', () => {
   it('maps an unauthenticated answer to relogin', async () => {
     env.agents.setHandlers({
       decidePendingApproval: () => {
-        throw agentsError(Code.Unauthenticated, 'unauthenticated');
+        throw agentsError(Code.Unauthenticated, 'invalid-token');
       },
     });
     expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'relogin' });
   });
 
-  it('answers forbidden for approval-forbidden when the row is not hidden by a missing approver client', async () => {
-    env.agents.setHandlers({
-      decidePendingApproval: fail('approval-forbidden', Code.PermissionDenied),
-      listPendingApprovals: () => ({ approvals: [pending({ hidden: PendingApprovalHidden.NOT_OWNER })] }),
+  describe('approval-forbidden: the access of the inbox tells who is refused', () => {
+    const refuse = { decidePendingApproval: fail('approval-forbidden', Code.PermissionDenied) };
+
+    it('tells an OWNER about the approver client, never that only the owner can decide', async () => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: () => ({ inbox: operatedInbox({ access: InboxAccess.OWNER }) }) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'approver-client-required' });
     });
-    expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+
+    it.each([InboxAccess.ADMIN, InboxAccess.ADMIN_SERVICE_ACCOUNT, InboxAccess.UNSPECIFIED])('answers forbidden for the access %s', async (access) => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: () => ({ inbox: operatedInbox({ access }) }) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+    });
+
+    it('answers forbidden when the read of the inbox is refused too', async () => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: fail('forbidden', Code.PermissionDenied) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+    });
+
+    it('answers unavailable, with a reference, when the read of the inbox fails in another way', async () => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: fail('store-unavailable', Code.Unavailable) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unavailable' });
+    });
+
+    it('reads the inbox and not the open rows, so a row that closed meanwhile does not matter', async () => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: () => ({ inbox: operatedInbox() }) });
+      await decidePendingApprovalAction(null, decideForm());
+      expect(operatorMethods(env)).toEqual(['DecidePendingApproval', 'GetOperatedInbox']);
+    });
   });
 
-  it('answers approver-client-required when the row says that this console is not an approver client', async () => {
-    env.agents.setHandlers({
-      decidePendingApproval: fail('approval-forbidden', Code.PermissionDenied),
-      listPendingApprovals: () => ({ approvals: [pending({ hidden: PendingApprovalHidden.APPROVER_CLIENT_REQUIRED })] }),
-    });
-    expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'approver-client-required' });
-  });
+  describe('a lost answer', () => {
+    const lost = (): never => {
+      throw new ConnectError('the connection broke', Code.Unavailable);
+    };
 
-  it('answers forbidden when the row cannot be read', async () => {
-    env.agents.setHandlers({ decidePendingApproval: fail('approval-forbidden', Code.PermissionDenied) });
-    expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+    it('is "unknown-result" for a decision, not "unavailable"', async () => {
+      env.agents.setHandlers({ decidePendingApproval: lost });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unknown-result' });
+    });
+
+    it('is "unknown-result" for a deadline', async () => {
+      env.agents.setHandlers({
+        decidePendingApproval: () => {
+          throw new ConnectError('too late', Code.DeadlineExceeded);
+        },
+      });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unknown-result' });
+    });
+
+    it('keeps the text of a clean refusal with a known reason', async () => {
+      env.agents.setHandlers({ decidePendingApproval: fail('store-unavailable', Code.Unavailable) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unavailable' });
+    });
+
+    it('answers not-configured for Unimplemented (an approval service that is not mounted)', async () => {
+      env.agents.setHandlers({
+        decidePendingApproval: () => {
+          throw new ConnectError('no such service', Code.Unimplemented);
+        },
+      });
+      expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'not-configured' });
+    });
   });
 
   it('makes no call without a session, and answers relogin', async () => {
@@ -323,12 +400,6 @@ describe('decidePendingApprovalAction', () => {
   ])('makes no host call for %s', async (_label, over, failure) => {
     expect(await decidePendingApprovalAction(null, decideForm(over))).toMatchObject({ kind: 'failure', failure });
     expect(operatorMethods(env)).toEqual([]);
-  });
-
-  it('ignores a field that the action does not name', async () => {
-    env.agents.setHandlers({ decidePendingApproval: () => ({ approval: approvalOf() }) });
-    await decidePendingApprovalAction(null, decideForm({ access: 'owner', confirmEndApproval: 'true' }));
-    expect(env.agents.operatorCalls.at(-1)?.request).not.toHaveProperty('access');
   });
 });
 

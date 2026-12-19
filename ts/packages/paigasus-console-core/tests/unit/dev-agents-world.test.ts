@@ -118,4 +118,86 @@ describe('devAgentsWorld', () => {
       expect(fresh.event.status).toBe(3);
     });
   });
+
+  describe('as the real host answers', () => {
+    const inboxPrn = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000b001';
+    const otherInbox = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000ffff';
+    const eventId = '0190a1f2-0000-7000-8000-00000000c001';
+    const approvalId = '0190a1f3-0000-7000-8000-00000000d001';
+    const reasonOf = (fn: () => unknown): string | undefined => {
+      try {
+        fn();
+      } catch (error) {
+        return (ConnectError.from(error).details[0] as { value?: { reason?: string } } | undefined)?.value?.reason;
+      }
+      return undefined;
+    };
+    const countAndList = (handlers: ReturnType<typeof devAgentsWorld>): [bigint, number] => [
+      (handlers.getOperatedInbox?.({ inboxPrn } as never) as { inbox: { openApprovals: bigint } }).inbox.openApprovals,
+      (handlers.listPendingApprovals?.({ orgPrn: ORG_PRN, inboxPrn } as never) as { approvals: unknown[] }).approvals.length,
+    ];
+
+    it('answers a decision in another inbox with approval-forbidden', () => {
+      expect(reasonOf(() => devAgentsWorld().decidePendingApproval?.({ inboxPrn: otherInbox, approvalId, decision: 1 } as never))).toBe('approval-forbidden');
+    });
+
+    it('keeps both runs after a replay, the newest first', () => {
+      const handlers = devAgentsWorld();
+      handlers.replayInboxEvent?.({ inboxPrn, eventId } as never);
+      for (let i = 0; i < 3; i += 1) handlers.getInboxEvent?.({ inboxPrn, eventId } as never);
+      const detail = handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { runs: { status: string; startedAt: { seconds: bigint } }[] };
+      expect(detail.runs.map((run) => run.status)).toEqual(['deferred', 'failed']);
+      expect(detail.runs[0]?.startedAt.seconds).toBeGreaterThan(detail.runs[1]?.startedAt.seconds ?? 0n);
+      expect((handlers.listRuns?.({ scope: { case: 'inboxPrn', value: inboxPrn } } as never) as { runs: unknown[] }).runs).toHaveLength(2);
+    });
+
+    it('makes the open count and the open list agree in each state, and reads of the count move nothing', () => {
+      const handlers = devAgentsWorld();
+      expect(countAndList(handlers)).toEqual([1n, 1]);
+      handlers.replayInboxEvent?.({ inboxPrn, eventId } as never);
+      for (let i = 0; i < 5; i += 1) expect(countAndList(handlers)).toEqual([1n, 1]);
+      expect((handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { event: { status: number } }).event.status).toBe(1);
+      handlers.decidePendingApproval?.({ inboxPrn, approvalId, decision: 1 } as never);
+      expect(countAndList(handlers)).toEqual([0n, 0]);
+    });
+
+    it('has an argsHash of 64 hex characters', () => {
+      const row = (devAgentsWorld().listPendingApprovals?.({ orgPrn: ORG_PRN } as never) as { approvals: { approval: { argsHash: string } }[] }).approvals[0];
+      expect(row?.approval.argsHash).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('can ask for the confirmation: replay-ends-approval, then the owner confirms', () => {
+      const handlers = devAgentsWorld({ replayEndsApproval: true });
+      expect(reasonOf(() => handlers.replayInboxEvent?.({ inboxPrn, eventId, confirmEndApproval: false } as never))).toBe('replay-ends-approval');
+      handlers.replayInboxEvent?.({ inboxPrn, eventId, confirmEndApproval: true } as never);
+      expect(countAndList(handlers)).toEqual([0n, 0]);
+    });
+
+    it('refuses an archived agent, and answers waiting_on_approval when asked', () => {
+      expect(reasonOf(() => devAgentsWorld({ archived: true }).replayInboxEvent?.({ inboxPrn, eventId } as never))).toBe('agent-archived');
+      expect((devAgentsWorld({ archived: true }).getOperatedInbox?.({ inboxPrn } as never) as { inbox: { agentArchived: boolean } }).inbox.agentArchived).toBe(true);
+      expect(devAgentsWorld({ waitingOnApproval: true }).replayInboxEvent?.({ inboxPrn, eventId } as never)).toMatchObject({ waitingOnApproval: true, event: { waitingOnApproval: true } });
+    });
+
+    it('can let the event die again at the third read, with replay count 1', () => {
+      const handlers = devAgentsWorld({ secondDeath: true });
+      handlers.replayInboxEvent?.({ inboxPrn, eventId } as never);
+      for (let i = 0; i < 2; i += 1) handlers.getInboxEvent?.({ inboxPrn, eventId } as never);
+      expect(handlers.getInboxEvent?.({ inboxPrn, eventId } as never)).toMatchObject({ event: { status: 3, replayCount: 1 } });
+    });
+
+    it('can make the dev user an administrator: no private field, no decision, the confirmation is refused', () => {
+      const handlers = devAgentsWorld({ admin: true, replayEndsApproval: true });
+      const detail = handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { access: number; content?: unknown; runs: { finalOutput?: string; error?: string }[] };
+      expect(detail.access).toBe(2);
+      expect(detail.content).toBeUndefined();
+      expect(detail.runs[0]?.finalOutput).toBeUndefined();
+      expect(detail.runs[0]?.error).toBeUndefined();
+      const row = (handlers.listPendingApprovals?.({ orgPrn: ORG_PRN } as never) as { approvals: { approval?: unknown; hidden: number }[] }).approvals[0];
+      expect(row?.approval).toBeUndefined();
+      expect(row?.hidden).toBe(1);
+      expect(reasonOf(() => handlers.decidePendingApproval?.({ inboxPrn, approvalId, decision: 1 } as never))).toBe('approval-forbidden');
+      expect(reasonOf(() => handlers.replayInboxEvent?.({ inboxPrn, eventId, confirmEndApproval: true } as never))).toBe('replay-ends-approval');
+    });
+  });
 });

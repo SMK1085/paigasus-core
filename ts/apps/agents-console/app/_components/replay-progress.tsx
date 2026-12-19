@@ -6,7 +6,11 @@
 // does not ask. The rules live in progress-poller.ts, which a test drives with fake timers.
 //
 // The row stays on the page with its progress although the filter is `dead`, until the user reloads.
-import { useEffect, useState, type ReactElement } from 'react';
+// The Reload links are plain anchors: a real document load, so no client state survives it.
+//
+// FOCUS AND ANNOUNCEMENT. The live region (role=status) is in replay-button.tsx and is mounted before
+// this component. This component takes the focus when it mounts: a keyboard user lands on the progress.
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link } from '@paigasus/ui';
 import { eventProgressAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { EventProgress } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
@@ -51,6 +55,11 @@ export function ReplayProgress({
   readonly returnTo: string;
 }): ReactElement {
   const [view, setView] = useState<View>({ progress: null, limit: false });
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    rootRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const poller = startPoller<EventProgress>({
@@ -71,42 +80,43 @@ export function ReplayProgress({
     return poller.stop;
   }, [inboxPrn, eventId]);
 
-  const progress = view.progress;
+  const { progress, limit } = view;
   const waiting = progress !== null && progress.kind !== 'failure' ? progress.waitingOnApproval : initialWaiting;
+  const done = progress?.kind === 'done' ? progress : null;
+  const count = done === null ? null : done.openApprovals;
+  // The owner gets the link when a call waits, when the thread waits, and when the count is not known.
+  const ownerLink = owner && ((done === null && waiting) || (done !== null && (count === null || count > 0)));
+  const reload = limit || progress?.kind === 'dead' || (progress?.kind === 'failure' && !progress.relogin);
   return (
-    <div className="flex flex-col gap-1 text-sm" data-testid="replay-progress" data-kind={progress === null ? 'pending' : progress.kind}>
-      <p role="status" data-testid="replay-progress-text">
-        {progress === null || progress.kind === 'pending' ? REPLAY_COPY.progress.pending : null}
+    <div ref={rootRef} tabIndex={-1} className="flex flex-col gap-1 text-sm" data-testid="replay-progress" data-kind={progress === null ? 'pending' : progress.kind}>
+      <p data-testid="replay-progress-text">
+        {progress === null || progress.kind === 'pending' ? (limit ? REPLAY_COPY.progress.pending : REPLAY_COPY.pending) : null}
         {progress?.kind === 'done' ? REPLAY_COPY.progress.done : null}
         {progress?.kind === 'dead' ? REPLAY_COPY.progress.dead : null}
         {progress?.kind === 'failure' ? (progress.relogin ? REPLAY_COPY.progress.relogin : REPLAY_COPY.progress.failure) : null}
       </p>
       {waiting && progress?.kind !== 'done' ? <p>{REPLAY_COPY.waitsOnApproval}</p> : null}
-      {progress?.kind === 'done' && progress.runStatus !== null ? (
+      {done !== null && done.runStatus !== null ? (
         <p data-testid="replay-run-status">
-          Run status: <code>{progress.runStatus}</code>
+          Run status: <code>{done.runStatus}</code>
         </p>
       ) : null}
-      {progress?.kind === 'done' && progress.openApprovals > 0 ? (
-        <p data-testid="replay-approvals">
-          {owner ? waitsForYouText(progress.openApprovals) : waitsForOwnerText(progress.openApprovals)}
-          {owner ? (
-            <>
-              {'. '}
-              <Link prefetch={false} href={approvalsHref} className="underline">
-                {REPLAY_COPY.progress.approvalsLink}
-              </Link>
-            </>
-          ) : null}
+      {done !== null && count !== null && count > 0 ? <p data-testid="replay-approvals">{owner ? waitsForYouText(count) : waitsForOwnerText(count)}</p> : null}
+      {done !== null && count === null && owner ? <p data-testid="replay-approvals-unknown">{REPLAY_COPY.progress.approvalsUnknown}</p> : null}
+      {ownerLink ? (
+        <p data-testid="replay-approvals-link">
+          <Link prefetch={false} href={approvalsHref} className="underline">
+            {REPLAY_COPY.progress.approvalsLink}
+          </Link>
         </p>
       ) : null}
       {progress?.kind === 'failure' && progress.relogin ? <SignInAgain returnTo={returnTo} /> : null}
-      {view.limit || progress?.kind === 'dead' || (progress?.kind === 'failure' && !progress.relogin) ? (
+      {reload ? (
         <p>
-          {view.limit ? `${REPLAY_COPY.progress.limit} ` : null}
-          <Link prefetch={false} href={reloadHref} className="underline" data-testid="replay-reload">
+          {limit ? `${REPLAY_COPY.progress.limit} ` : null}
+          <a href={reloadHref} className="underline" data-testid="replay-reload">
             {REPLAY_COPY.progress.reload}
-          </Link>
+          </a>
         </p>
       ) : null}
     </div>

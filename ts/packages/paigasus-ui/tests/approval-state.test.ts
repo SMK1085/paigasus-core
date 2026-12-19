@@ -44,6 +44,7 @@ describe('failureCopy', () => {
     ['unavailable', APPROVAL_COPY.unavailable],
     ['invalid-input', APPROVAL_COPY.invalidInput],
     ['approver-client-required', APPROVAL_COPY.approverClientRequired],
+    ['unknown-result', APPROVAL_COPY.unknownResult],
   ])('%s', (kind, text) => {
     expect(failureCopy(kind)).toBe(text);
   });

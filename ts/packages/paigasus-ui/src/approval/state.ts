@@ -23,7 +23,7 @@ export type ApprovalView = {
 
 export type Phase = 'open' | 'expired' | 'decided' | 'closed';
 
-export type FailureKind = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input' | 'approver-client-required';
+export type FailureKind = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input' | 'approver-client-required' | 'unknown-result';
 
 export type DecideState =
   | null
@@ -51,6 +51,8 @@ export const APPROVAL_COPY = {
   unavailable: 'The approval service is not available. Try again later.',
   invalidInput: 'Choose Approve or Deny.',
   // The caller owns the inbox, but the token does not come from an approver client (SMA-954). A wrong configuration.
+  // A write whose answer was lost (a timeout or a transport error): nothing is known about the decision.
+  unknownResult: 'The result is not known. Reload to see the state.',
   approverClientRequired: 'This console is not an approver client of the agent host. Ask your administrator.',
   expiresUnknown: 'Unknown',
   argsLabel: 'Arguments, written by the agent. Secrets are removed. Check them before you approve.',
@@ -90,6 +92,8 @@ export function failureCopy(kind: FailureKind): string {
       return APPROVAL_COPY.invalidInput;
     case 'approver-client-required':
       return APPROVAL_COPY.approverClientRequired;
+    case 'unknown-result':
+      return APPROVAL_COPY.unknownResult;
   }
 }
 

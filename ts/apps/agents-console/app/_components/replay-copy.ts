@@ -27,24 +27,29 @@ export const REPLAY_COPY = {
     'not-found': 'This inbox has no such event.',
     relogin: 'Your session ended. Sign in again to replay.',
     unavailable: 'The agent host is not available. Try again later.',
+    // The answer was lost, so the replay may have happened.
+    'unknown-result': 'The result is not known. Reload to see the state.',
   } satisfies Record<ReplayFailure, string>,
   progress: {
+    // The short text of the poller that has stopped. While the poller runs, REPLAY_COPY.pending is shown.
     pending: 'The event is pending.',
     done: 'The run ended.',
     dead: 'The event is dead again. Reload to see the reason.',
     failure: 'The progress is not available. Reload to see the state.',
     relogin: 'Your session ended. Sign in again to see the progress.',
-    limit: 'The page stopped to ask for the progress. Reload to see the state.',
+    limit: 'The page does not ask for the progress any more. Reload to see the state.',
     reload: 'Reload',
     approvalsLink: 'Go to the approvals',
+    approvalsUnknown: 'Calls can wait for your approval.',
   },
 } as const;
 
-/** "1 call waits for your approval", "2 calls wait for your approval". The owner decides. */
+/** "1 call waits for the owner.", "2 calls wait for the owner." This is the text for an administrator, who does not decide. */
 export function waitsForOwnerText(count: number): string {
   return count === 1 ? '1 call waits for the owner.' : `${String(count)} calls wait for the owner.`;
 }
 
+/** "1 call waits for your approval", "2 calls wait for your approval". This is the text for the owner. */
 export function waitsForYouText(count: number): string {
   return count === 1 ? '1 call waits for your approval' : `${String(count)} calls wait for your approval`;
 }

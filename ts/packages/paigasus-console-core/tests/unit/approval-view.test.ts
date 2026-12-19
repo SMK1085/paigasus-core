@@ -113,8 +113,19 @@ describe('approvalFailureOf', () => {
 });
 
 describe('the failure kinds', () => {
-  it('are the eight fixed kinds', () => {
-    const kinds: readonly ApprovalFailure[] = ['not-configured', 'invalid-link', 'forbidden', 'expired', 'closed', 'relogin', 'unavailable', 'invalid-input'];
-    expect(new Set(kinds).size).toBe(8);
+  it('are the ten fixed kinds', () => {
+    const kinds: readonly ApprovalFailure[] = [
+      'not-configured',
+      'invalid-link',
+      'forbidden',
+      'expired',
+      'closed',
+      'relogin',
+      'unavailable',
+      'invalid-input',
+      'approver-client-required',
+      'unknown-result',
+    ];
+    expect(new Set(kinds).size).toBe(10);
   });
 });

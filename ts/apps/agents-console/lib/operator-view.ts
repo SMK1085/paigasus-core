@@ -60,6 +60,13 @@ export type EventSummaryView = {
   readonly deadReason: string | null;
   /** The event died because the screen stopped it. This is the STORED reason of the host, never a text. */
   readonly screened: boolean;
+  /**
+   * True only when no tool can have run. The host counts an attempt at each claim, before the screen, and a
+   * replay sets the attempts to 0. So a screened event with one attempt and no earlier replay died at its
+   * first claim. With more attempts, or after a replay, an earlier claim passed the screen and a tool
+   * may have run.
+   */
+  readonly noToolRan: boolean;
   readonly waitingOnApproval: boolean;
   readonly replayCount: number;
   readonly replayedAt: TimeView;
@@ -95,6 +102,7 @@ export function toEventSummary(event: InboxEventSummary): EventSummaryView {
     attempts: event.attempts,
     deadReason: status === 'dead' ? deadReasonText(event.deadReason) : null,
     screened: status === 'dead' && event.deadReason === EventDeadReason.SCREENED,
+    noToolRan: status === 'dead' && event.deadReason === EventDeadReason.SCREENED && event.attempts <= 1 && event.replayCount === 0,
     waitingOnApproval: event.waitingOnApproval,
     replayCount: event.replayCount,
     replayedAt: timeOf(event.replayedAt),

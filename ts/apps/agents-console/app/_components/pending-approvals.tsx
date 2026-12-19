@@ -7,7 +7,7 @@
 // refused there.
 import type { ReactElement } from 'react';
 import { ApprovalDetails, Link } from '@paigasus/ui';
-import { approvalsPath, inboxPath } from '../../lib/nav';
+import { inboxPath } from '../../lib/nav';
 import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
 import { ApprovalDecision } from './approval-decision';
 import { Time } from './event-table';
@@ -30,11 +30,14 @@ export function PendingApprovals({
   items,
   headingLevel,
   linkInbox,
+  reloadHref,
 }: {
   readonly orgId: string;
   readonly items: readonly PendingApprovalView[];
   readonly headingLevel: 2 | 3;
   readonly linkInbox: boolean;
+  /** The link to this very page, with its page token: where Sign in again and Reload of a decision lead. */
+  readonly reloadHref: string;
 }): ReactElement {
   return (
     <ul className="flex flex-col gap-6" data-testid="pending-approvals">
@@ -64,7 +67,7 @@ export function PendingApprovals({
           ) : (
             <>
               <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />
-              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={approvalsPath(orgId)} /> : null}
+              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={reloadHref} /> : null}
             </>
           )}
         </li>
