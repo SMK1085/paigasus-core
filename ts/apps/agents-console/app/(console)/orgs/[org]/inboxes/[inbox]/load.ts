@@ -15,6 +15,7 @@ import { approvalClient, callAgents, operatorClient } from '../../../../../../li
 import { agentsCapabilities } from '../../../../../../lib/capabilities';
 import { loadOperatedInbox } from '../../../../../../lib/operated-inbox';
 import { PAGE_SIZE } from '../../../../../../lib/page-token';
+import { RUN_TEXT_LIST_MAX } from '../../../../../../lib/text';
 import { principalLabels } from '../../../../../../lib/principals';
 import { accessOf, toEventSummary, toPendingView, toRunView, type AccessView, type EventSummaryView, type PendingApprovalView, type RunView } from '../../../../../../lib/operator-view';
 import type { EventFilter, InboxTab } from '../../../../../_components/inbox-tabs';
@@ -78,6 +79,10 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   if (found.kind !== 'ok') return found;
   const { inbox, prn } = found;
   const client = await operatorClient();
+  // The principal of the inbox is known now, so its label loads while the tab loads.
+  const principalLabel = principalLabels([inbox.principalPrn], input.orgId);
+  // A throw in the tab must not leave this promise unhandled. The `await` below still sees its own error.
+  principalLabel.catch(() => undefined);
 
   let content: TabContent;
   if (input.tab === 'events') {
@@ -96,7 +101,7 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
       section: await section(
         callAgents('ListRuns', () => client.listRuns({ scope: { case: 'inboxPrn', value: prn }, pageSize: PAGE_SIZE, pageToken: input.pageToken })),
         // A run of another inbox is a host defect. The page drops it.
-        (value) => ({ value: value.runs.filter((run) => run.inboxPrn === prn).map(toRunView), nextPageToken: value.nextPageToken }),
+        (value) => ({ value: value.runs.filter((run) => run.inboxPrn === prn).map((run) => toRunView(run, { maxText: RUN_TEXT_LIST_MAX })), nextPageToken: value.nextPageToken }),
       ),
     };
   } else if (!caps.approvals) {
@@ -115,9 +120,12 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
     content = { tab: 'approvals', section: value };
   }
 
-  const prns = [inbox.principalPrn];
-  if (content.tab === 'events' && content.section.kind === 'ok') for (const event of content.section.value) if (event.replayedBy !== '') prns.push(event.replayedBy);
-  const labels = await principalLabels(prns, input.orgId);
+  // A replayer is known only with the events. It gets a second call, and only for the principals that the first call did not cover.
+  const labels = new Map(await principalLabel);
+  if (content.tab === 'events' && content.section.kind === 'ok') {
+    const missing = content.section.value.map((event) => event.replayedBy).filter((prn) => prn !== '' && !labels.has(prn));
+    if (missing.length > 0) for (const [prn, label] of await principalLabels(missing, input.orgId)) labels.set(prn, label);
+  }
   return {
     kind: 'ok',
     registry: caps.registry,

@@ -9,11 +9,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { operatorHost, tokenOf } from './host-fake';
+import { cutText } from '../../lib/text';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import {
   AGENT,
-  ALL_CAPABILITIES,
-  EVENT,
   INBOX,
   ORG,
   OTHER_ORG,
@@ -21,7 +21,6 @@ import {
   REPLAYER,
   SECRET,
   SECRETS,
-  content as _content,
   eventSummary,
   flightOf,
   hiddenPending,
@@ -33,8 +32,6 @@ import {
   resetHost,
   run,
 } from './operator-support';
-
-void _content;
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
@@ -96,7 +93,7 @@ describe('the inbox page: the events tab', () => {
 
   it('shows the header, the dead events by default, and reads only the data of its tab', async () => {
     const html = await renderPage();
-    expect(html).toContain('data-testid="inbox-title">support<');
+    expect(html).toContain('data-testid="inbox-title"><bdi>support</bdi><');
     // The principal is the email from BatchGetUsers.
     expect(html).toContain('data-testid="inbox-principal">owner@example.test<');
     expect(html).toContain('data-testid="inbox-access">Owner<');
@@ -242,11 +239,11 @@ describe('the inbox page: the events tab', () => {
   });
 
   it('links the agent to its page when the host has the registry, and shows plain text when it has not', async () => {
-    expect(await renderPage()).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT}">support</a>`);
+    expect(await renderPage()).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT}"><bdi>support</bdi></a>`);
     resetDiscoveryForTest();
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.operations'] });
     const html = await renderPage();
-    expect(html).toContain('data-testid="inbox-agent">support<');
+    expect(html).toContain('data-testid="inbox-agent"><bdi>support</bdi><');
   });
 });
 
@@ -513,9 +510,136 @@ describe('what an admin sees', () => {
   });
 });
 
-describe('the capability list', () => {
-  it('has the three capabilities that the tests use', () => {
-    expect(ALL_CAPABILITIES).toEqual(['agents.registry', 'agents.operations', 'agents.approvals']);
-    expect(EVENT).toMatch(/^0190a1e1/);
+describe('the inbox page: a long run text in the list of runs', () => {
+  const LIMIT = 20_000;
+  const showRuns = async (finalOutput: string): Promise<string> => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ finalOutput, error: '' })] }) });
+    return await renderPage({ tab: 'runs' });
+  };
+
+  it('shows an output of exactly 20 000 characters whole, with no note', async () => {
+    const html = await showRuns(`${'a'.repeat(LIMIT - 3)}END`);
+    expect(html).toContain('END');
+    expect(html).not.toContain('The output is cut.');
+  });
+
+  it('cuts an output of 20 001 characters and says so', async () => {
+    const html = await showRuns(`${'a'.repeat(LIMIT)}END`);
+    expect(html).not.toContain('END');
+    expect(html).toContain('data-testid="run-cut">The output is cut.<');
+    expect(html.match(/a/g)?.length ?? 0).toBeGreaterThanOrEqual(LIMIT);
+  });
+
+  it('never cuts in the middle of a surrogate pair', async () => {
+    // The emoji is two UTF-16 units at the places 19 999 and 20 000.
+    const text = `${'a'.repeat(LIMIT - 1)}\u{1F600}TAIL-MARK`;
+    const cut = cutText(text, LIMIT);
+    expect(cut.cut).toBe(true);
+    expect(cut.text).toBe('a'.repeat(LIMIT - 1));
+    const html = await showRuns(text);
+    expect(html).not.toContain('\u{1F600}');
+    expect(html).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+    expect(html).toContain('The output is cut.');
+  });
+
+  it('keeps a whole pair that ends exactly at the border', async () => {
+    const text = `${'a'.repeat(LIMIT - 2)}\u{1F600}TAIL-MARK`;
+    const html = await showRuns(text);
+    expect(html).toContain('\u{1F600}');
+    expect(html).not.toContain('TAIL-MARK');
+  });
+
+  it('cuts the text of the server, not only the page: the prop has no more than 20 000 characters', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ finalOutput: 'b'.repeat(500_000) })] }) });
+    const flight = await flightOf(await element({ tab: 'runs' }));
+    expect(flight.text).not.toContain('b'.repeat(LIMIT + 1));
+    expect(flight.text.length).toBeLessThan(150_000);
+  });
+});
+
+describe('the inbox page: the facts of a run, an approval and an inbox', () => {
+  it('shows the report of a run in the list', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ report: 'Report of the run.' })] }) });
+    expect(await renderPage({ tab: 'runs' })).toContain('data-testid="run-report"><bdi>Report of the run.</bdi>');
+  });
+
+  it('shows each error class of the host: transient, deterministic and host_fault', async () => {
+    const runs = ['transient', 'deterministic', 'host_fault'].map((errorClass, i) => run({ runId: `0190a1e2-0000-7000-8000-00000000020${i}`, errorClass }));
+    env.agents.setHandlers(operatorHost({ inboxes: [operatedInbox()], runs }));
+    const html = await renderPage({ tab: 'runs' });
+    for (const errorClass of ['transient', 'deterministic', 'host_fault']) expect(html).toContain(`<bdi>${errorClass}</bdi>`);
+  });
+
+  it('shows the creation time and the access of a pending approval', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()] }) });
+    const html = await renderPage({ tab: 'approvals' });
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">');
+    expect(html).toContain('data-testid="pending-access">Your access: Owner<');
+  });
+
+  it('shows "Archived" in the header of an inbox of an archived agent, and only then', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox({ agentArchived: true }) }), listInboxEvents: () => ({ events: [] }) });
+    expect(await renderPage()).toContain('data-testid="inbox-archived"');
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
+    expect(await renderPage()).not.toContain('data-testid="inbox-archived"');
+  });
+});
+
+describe('the inbox page against a host that behaves as the real one', () => {
+  const OTHER = '0190a1e0-0000-7000-8000-0000000000b9';
+  const data = {
+    inboxes: [operatedInbox()],
+    events: Array.from({ length: 3 }, (_, i) => ({ inboxPrn: inboxPrnOf(), summary: eventSummary({ eventId: `0190a1e1-0000-7000-8000-00000000010${i}` }) })),
+    runs: Array.from({ length: 3 }, (_, i) => run({ runId: `0190a1e2-0000-7000-8000-00000000010${i}` })),
+    pending: [pending()],
+  };
+
+  it('shows the first page link for a runs token that is of another list, and for one of another inbox', async () => {
+    env.agents.setHandlers(operatorHost(data));
+    for (const token of [tokenOf('events', [inboxPrnOf(), '3'], 1), tokenOf('runs-inbox', [inboxPrnOf(OTHER)], 1), 'v2.junk', 'x']) {
+      const html = await renderPage({ tab: 'runs', pageToken: token });
+      expect(html, token).toContain('data-testid="bad-token"');
+      expect(html, token).not.toContain('data-testid="run-table"');
+    }
+    expect(await renderPage({ tab: 'runs', pageToken: tokenOf('runs-inbox', [inboxPrnOf()], 1) })).toContain('data-testid="run-table"');
+  });
+
+  it('shows the first page link for an approvals token that the host refuses', async () => {
+    env.agents.setHandlers(operatorHost(data));
+    const html = await renderPage({ tab: 'approvals', pageToken: tokenOf('approvals', [`prn:pgs:iam:::organization/${ORG}`, inboxPrnOf(OTHER)], 1) });
+    expect(html).toContain('data-testid="bad-token"');
+    expect(html).not.toContain('data-testid="pending-approvals"');
+  });
+
+  it('filters the approvals by inbox, as the host does', async () => {
+    env.agents.setHandlers(
+      operatorHost({ ...data, pending: [pending(), pending({ approvalId: '0190a1e3-0000-7000-8000-0000000000f9', inboxPrn: inboxPrnOf(OTHER), agentName: 'other-inbox-agent' })] }),
+    );
+    const html = await renderPage({ tab: 'approvals' });
+    expect(html).toContain('data-testid="pending-approvals"');
+    expect(html).not.toContain('other-inbox-agent');
+  });
+
+  it('refuses an events token of another status filter, so a change of filter starts at the first page', async () => {
+    env.agents.setHandlers(operatorHost(data));
+    const dead = tokenOf('events', [inboxPrnOf(), String(InboxEventStatus.DEAD)], 1);
+    expect(await renderPage({ tab: 'events', status: 'done', pageToken: dead })).toContain('data-testid="bad-token"');
+  });
+});
+
+describe('an unauthenticated answer inside a tab', () => {
+  const expired = (): never => {
+    throw new ConnectError('token', Code.Unauthenticated);
+  };
+
+  it.each([
+    ['events', { listInboxEvents: expired }],
+    ['runs', { listRuns: expired }],
+    ['approvals', { listPendingApprovals: expired }],
+  ] as const)('shows the sign-in link in the %s tab, once', async (tab, handler) => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), ...handler });
+    const html = await renderPage({ tab });
+    expect(html).toContain('data-presentation="relogin"');
+    expect(html.match(/>Sign in again</g)).toHaveLength(1);
   });
 });

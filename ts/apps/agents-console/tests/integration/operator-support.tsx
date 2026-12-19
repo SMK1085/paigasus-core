@@ -81,7 +81,7 @@ export function run(over: Record<string, unknown> = {}): Record<string, unknown>
     inboxPrn: inboxPrnOf(),
     status: 'failed',
     report: '',
-    errorClass: 'tool_error',
+    errorClass: 'deterministic',
     startedAt: T,
     finishedAt: { seconds: 1_700_000_060n, nanos: 0 },
     inputTokens: 120n,
@@ -153,25 +153,54 @@ export type Flight = { readonly text: string; readonly protoMessages: number };
 const REACT_FRAGMENT = Symbol.for('react.fragment');
 
 /**
+ * The error of a client component that a plain call cannot run: it calls a hook outside a render, so
+ * React has no dispatcher. Any other error from a component is a defect and the walk throws it again.
+ */
+const HOOK_ERROR = /Invalid hook call|Cannot read properties of null \(reading 'use\w*'\)/;
+
+/** A JSON-able copy of `value`: a Map is its entries, a Set is its items, a bigint is a string. An element is not copied. */
+function plain(value: unknown, seen: Set<unknown>): unknown {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value !== 'object' || value === null) return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
+  if (isValidElement(value) || seen.has(value)) return undefined;
+  seen.add(value);
+  if (value instanceof Map) return { $map: [...value.entries()].map(([k, v]) => [plain(k, seen), plain(v, seen)]) };
+  if (value instanceof Set) return { $set: [...value.values()].map((v) => plain(v, seen)) };
+  if (Array.isArray(value)) return value.map((v) => plain(v, seen));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v, seen)]));
+}
+
+/** Every element that sits in `value`, at any depth: in an object, an array, a Map or a Set. */
+function elementsIn(value: unknown, seen: Set<unknown>, out: ReactElement[]): void {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return;
+  if (isValidElement(value)) {
+    out.push(value);
+    return;
+  }
+  seen.add(value);
+  const children = value instanceof Map ? [...value.keys(), ...value.values()] : value instanceof Set ? [...value.values()] : Object.values(value);
+  for (const child of children) elementsIn(child, seen, out);
+}
+
+/** The number of objects with a `$typeName` in `value`: whole proto messages. Maps and sets are walked. */
+function protoCount(value: unknown, seen: Set<unknown>): number {
+  if (typeof value !== 'object' || value === null || seen.has(value) || isValidElement(value)) return 0;
+  seen.add(value);
+  const children = value instanceof Map ? [...value.keys(), ...value.values()] : value instanceof Set ? [...value.values()] : Object.values(value);
+  return ('$typeName' in value ? 1 : 0) + children.reduce<number>((sum, child) => sum + protoCount(child, seen), 0);
+}
+
+/**
  * What a server render hands to the RSC payload, approximated. It walks the element tree that a page
  * returns and calls each function component, as a server render does. It records every prop of every
  * element, also of a component that it cannot call (a client component that needs a hook), so a prop
- * that holds a secret is seen even when the component is opaque. `protoMessages` counts the objects with
- * a `$typeName`: a whole proto message that was passed as a prop.
+ * that holds a secret is seen even when the component is opaque. A prop may be a Map, a Set, or an
+ * element: all of them are walked. `protoMessages` counts the objects with a `$typeName`: a whole proto
+ * message that was passed as a prop. An error that is not a hook error is thrown again.
  */
 export async function flightOf(root: ReactNode): Promise<Flight> {
   const parts: string[] = [];
   let protoMessages = 0;
-  const record = (value: unknown): void => {
-    parts.push(JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : typeof v === 'function' || typeof v === 'symbol' || isValidElement(v) ? undefined : v)) ?? '');
-  };
-  const countProto = (value: unknown, seen: Set<unknown>): void => {
-    if (typeof value !== 'object' || value === null || seen.has(value)) return;
-    seen.add(value);
-    if ('$typeName' in value) protoMessages += 1;
-    if (isValidElement(value)) return;
-    for (const child of Object.values(value)) countProto(child, seen);
-  };
   async function walk(node: ReactNode): Promise<void> {
     if (node === null || node === undefined || typeof node === 'boolean') return;
     if (typeof node === 'string' || typeof node === 'number' || typeof node === 'bigint') {
@@ -185,17 +214,23 @@ export async function flightOf(root: ReactNode): Promise<Flight> {
     if (!isValidElement(node)) return;
     const element = node as ReactElement<Record<string, unknown>>;
     const { children, ...rest } = element.props;
-    record(rest);
-    countProto(rest, new Set());
+    parts.push(JSON.stringify(plain(rest, new Set())) ?? '');
+    protoMessages += protoCount(rest, new Set());
+    // An element in a prop (not in `children`) is part of the payload too: walk it.
+    const inProps: ReactElement[] = [];
+    elementsIn(rest, new Set(), inProps);
+    for (const nested of inProps) await walk(nested);
     const type = element.type as unknown;
     if (typeof type === 'string' || type === REACT_FRAGMENT) return await walk(children as ReactNode);
     if (typeof type === 'function') {
+      let out: unknown;
       try {
-        const out = await (type as (props: unknown) => unknown)(element.props);
-        return await walk(out as ReactNode);
-      } catch {
+        out = await (type as (props: unknown) => unknown)(element.props);
+      } catch (error) {
+        if (!(error instanceof Error) || !HOOK_ERROR.test(error.message)) throw error;
         return await walk(children as ReactNode);
       }
+      return await walk(out as ReactNode);
     }
     return await walk(children as ReactNode);
   }

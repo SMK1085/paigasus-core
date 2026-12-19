@@ -22,6 +22,7 @@ import {
 } from '@paigasus/sdk/agents';
 import { toApprovalView, type ApprovalViewData } from '@paigasus/console-core';
 import { parseInboxPrn } from './inbox-prn';
+import { cutText } from './text';
 import { timeOf } from './time';
 
 /** What the caller may read of the private fields of an inbox. */
@@ -110,6 +111,9 @@ export function toContentView(access: AccessView, content: InboxEventContent | u
   return { subject: content.subject, dataJson: content.dataJson, dataTruncated: content.dataTruncated, lastError: content.lastError };
 }
 
+/** The most runs that the host returns for one event (`EVENT_RUNS_MAX` of the host). */
+export const EVENT_RUNS_MAX = 20;
+
 export type RunView = {
   readonly runId: string;
   readonly status: string;
@@ -123,11 +127,26 @@ export type RunView = {
   /** `null` when the field is not readable, and when the host has no value. */
   readonly finalOutput: string | null;
   readonly error: string | null;
+  /** True when `finalOutput` or `error` was cut at `maxText` characters. */
+  readonly cut: boolean;
 };
 
-export function toRunView(run: OperatorRun): RunView {
+/**
+ * The view of one run. The host has no size limit for `final_output` and `error`, and a list holds up to 50
+ * runs, so the loader of a list passes `maxText`. The loader of one event passes none and shows all.
+ */
+export function toRunView(run: OperatorRun, options: { readonly maxText?: number } = {}): RunView {
   const { privateState } = accessOf(run.access);
   const visible = privateState === 'visible';
+  const max = options.maxText;
+  const limit = (value: string | undefined): { text: string | null; cut: boolean } => {
+    if (!visible || value === undefined) return { text: null, cut: false };
+    if (max === undefined) return { text: value, cut: false };
+    const result = cutText(value, max);
+    return { text: result.text, cut: result.cut };
+  };
+  const output = limit(run.finalOutput);
+  const error = limit(run.error);
   return {
     runId: run.runId,
     status: run.status,
@@ -138,8 +157,9 @@ export function toRunView(run: OperatorRun): RunView {
     inputTokens: run.inputTokens === undefined ? null : String(run.inputTokens),
     outputTokens: run.outputTokens === undefined ? null : String(run.outputTokens),
     privateState,
-    finalOutput: visible ? (run.finalOutput ?? null) : null,
-    error: visible ? (run.error ?? null) : null,
+    finalOutput: output.text,
+    error: error.text,
+    cut: output.cut || error.cut,
   };
 }
 

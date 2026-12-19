@@ -5,7 +5,8 @@
 // A path segment that is not a UUID is not found, with no call to the agent host. The event must belong
 // to the inbox of the URL (load.ts). The body, the subject, the last error and the output and error of
 // each run are private. For an admin the page shows "Only the owner can see this" for each of them, from
-// the ACCESS value of the answer. An owner with an empty field sees "None".
+// the ACCESS value of the answer. An owner with an empty field sees "None". An owner whose answer has no
+// content at all sees "Not available": the page does not show "None" for a value that it never got.
 //
 // The body of an event is untrusted text from outside. It is plain text in a <pre>: no HTML, no
 // Markdown, no link. The host cuts a large body and says so: the page shows its note. A body that is not
@@ -19,16 +20,15 @@ import { AgentsUnavailable } from '../../../../../../../_components/agents-unava
 import { Time } from '../../../../../../../_components/event-table';
 import { OperationsNotConfigured } from '../../../../../../../_components/operations-not-configured';
 import { PageError } from '../../../../../../../_components/page-error';
-import { PrivateField } from '../../../../../../../_components/private-field';
-import { RunPrivateFields } from '../../../../../../../_components/run-table';
+import { BODY_CUT_NOTE, PrivateField } from '../../../../../../../_components/private-field';
+import { RunFacts, RunPrivateFields } from '../../../../../../../_components/run-table';
+import { Untrusted } from '../../../../../../../_components/untrusted';
 import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../../../lib/nav';
 import { myScopes } from '../../../../../../../../lib/console';
+import { EVENT_RUNS_MAX } from '../../../../../../../../lib/operator-view';
 import { loadEvent } from './load';
 
 type Props = { params: Promise<{ org: string; inbox: string; event: string }> };
-
-export const BODY_CUT_NOTE = 'The agent host cut this body. The text below is only the first part.';
-export const NO_BODY_TEXT = 'This event has no body.';
 
 const STATUS_TEXT = { pending: 'Pending', done: 'Done', dead: 'Dead', unknown: 'Unknown' } as const;
 
@@ -57,22 +57,29 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
   }
 
   const { event: summary, access, content, runs, labels } = data;
-  const state = access.privateState;
+  // An owner (or an admin of a service account) with no content in the answer: the value is not available, which is not "None".
+  const state = access.privateState === 'visible' && content === null ? 'unknown' : access.privateState;
   return (
     <div className="flex flex-col gap-6 p-8" data-testid="event-page">
       <Breadcrumbs items={[...base, { label: data.agentName, href: inboxPath(orgId, inboxId) }, { label: 'Event' }]} />
       <h1 className="break-words text-2xl font-semibold">Event</h1>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="event-facts">
         <dt className="font-medium">Agent</dt>
-        <dd className="min-w-0 break-words">{data.agentName}</dd>
+        <dd className="min-w-0 break-words">
+          <Untrusted>{data.agentName}</Untrusted>
+        </dd>
         <dt className="font-medium">Principal</dt>
         <dd className="min-w-0 break-all">{labels.get(data.principalPrn) ?? data.principalPrn}</dd>
         <dt className="font-medium">Your access</dt>
         <dd data-testid="event-access">{access.label}</dd>
         <dt className="font-medium">Type</dt>
-        <dd className="min-w-0 break-words">{summary.type}</dd>
+        <dd className="min-w-0 break-words">
+          <Untrusted>{summary.type}</Untrusted>
+        </dd>
         <dt className="font-medium">Source</dt>
-        <dd className="min-w-0 break-words">{summary.source}</dd>
+        <dd className="min-w-0 break-words">
+          <Untrusted>{summary.source}</Untrusted>
+        </dd>
         <dt className="font-medium">Received</dt>
         <dd>
           <Time value={summary.receivedAt} />
@@ -136,19 +143,21 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
         {runs.length === 0 ? (
           <EmptyState title="No run has claimed this event." />
         ) : (
-          <ul className="flex flex-col gap-4">
-            {runs.map((run) => (
-              <li key={run.runId} className="flex flex-col gap-2 rounded border p-4" data-testid="event-run">
-                <p className="text-sm">
-                  <span className="font-medium">{run.status}</span>
-                  {run.errorClass === '' ? null : <> · {run.errorClass}</>}
-                  {' · '}
-                  <Time value={run.startedAt} />
-                </p>
-                <RunPrivateFields run={run} />
-              </li>
-            ))}
-          </ul>
+          <>
+            {runs.length >= EVENT_RUNS_MAX ? (
+              <p className="text-sm" data-testid="event-runs-limit">
+                {`Only the last ${EVENT_RUNS_MAX} runs are shown.`}
+              </p>
+            ) : null}
+            <ul className="flex flex-col gap-4">
+              {runs.map((run) => (
+                <li key={run.runId} className="flex flex-col gap-2 rounded border p-4" data-testid="event-run">
+                  <RunFacts run={run} />
+                  <RunPrivateFields run={run} />
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
       <p className="text-sm">

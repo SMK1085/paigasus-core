@@ -8,8 +8,12 @@ import { parseInboxPrn } from '../../lib/inbox-prn';
 import { inboxPath } from '../../lib/nav';
 import { timeOf } from '../../lib/time';
 
-/** `linkOrgId`: set when the host has `agents.operations`. The principal of a row then links to the page of its inbox in that organization. */
-export function InboxTable({ inboxes, linkOrgId }: { readonly inboxes: readonly Inbox[]; readonly linkOrgId?: string }): ReactElement {
+/**
+ * `linkOrgId` is set when the host has `agents.operations`. `openable` holds the PRNs of the inboxes that
+ * the caller may open. The principal of a row links to the page of its inbox only when the inbox is in
+ * `openable` and in that organization: a caller with ReadAgents may list an inbox that is not theirs.
+ */
+export function InboxTable({ inboxes, linkOrgId, openable = [] }: { readonly inboxes: readonly Inbox[]; readonly linkOrgId?: string; readonly openable?: readonly string[] }): ReactElement {
   return (
     <Table data-testid="inbox-table">
       <TableHeader>
@@ -25,7 +29,7 @@ export function InboxTable({ inboxes, linkOrgId }: { readonly inboxes: readonly 
           return (
             <TableRow key={inbox.inboxPrn}>
               <TableCell className="break-all">
-                {linkOrgId === undefined || ref === null || ref.orgId.toLowerCase() !== linkOrgId ? (
+                {linkOrgId === undefined || ref === null || ref.orgId.toLowerCase() !== linkOrgId || !openable.includes(inbox.inboxPrn) ? (
                   inbox.principalPrn
                 ) : (
                   <Link prefetch={false} href={inboxPath(linkOrgId, ref.inboxId.toLowerCase())}>

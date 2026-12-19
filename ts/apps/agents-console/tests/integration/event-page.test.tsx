@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { EventDeadReason, InboxAccess, InboxEventStatus } from '@paigasus/sdk/agents';
+import { operatorHost } from './host-fake';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import {
   EVENT,
@@ -289,5 +290,141 @@ describe('the checks of the event page', () => {
 
   it('calls forbidden() when the host refuses the inbox', async () => {
     await expect(renderPage()).rejects.toThrow('called forbidden()');
+  });
+});
+
+describe('the facts of a run on the event page', () => {
+  it('shows the finish time, the tokens and the report of each run', async () => {
+    serve({ runs: [run({ report: 'Sent the reply to the customer.' })] });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="run-finished"><time dateTime="2023-11-14T22:14:20Z">2023-11-14 22:14 UTC</time>');
+    expect(html).toContain('data-testid="run-tokens">120 in, 30 out<');
+    expect(html).toContain('data-testid="run-report"><bdi>Sent the reply to the customer.</bdi>');
+  });
+
+  it('shows "None" for the tokens that the host does not give, and no report row for an empty report', async () => {
+    serve({ runs: [run({ inputTokens: undefined, outputTokens: undefined, report: '' })] });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="run-tokens">None<');
+    expect(html).not.toContain('data-testid="run-report"');
+  });
+
+  it('shows the whole output of a run, also a very long one', async () => {
+    const long = `${'x'.repeat(30_000)}END-OF-OUTPUT`;
+    serve({ runs: [run({ finalOutput: long })] });
+    const html = await renderPage();
+    expect(html).toContain('END-OF-OUTPUT');
+    expect(html).not.toContain('data-testid="run-cut"');
+  });
+});
+
+describe('the number of runs on the event page', () => {
+  const runs = (count: number): Record<string, unknown>[] => Array.from({ length: count }, (_, i) => run({ runId: `0190a1e2-0000-7000-8000-0000000001${String(i).padStart(2, '0')}` }));
+
+  it('says that only the last 20 runs are shown when the host sent 20', async () => {
+    serve({ runs: runs(20) });
+    const html = await renderPage();
+    expect(html).toContain('Only the last 20 runs are shown.');
+    expect(html.match(/data-testid="event-run"/g)).toHaveLength(20);
+  });
+
+  it('has no such note for 19 runs', async () => {
+    serve({ runs: runs(19) });
+    expect(await renderPage()).not.toContain('Only the last 20 runs are shown.');
+  });
+
+  it('gets at most 20 runs from a host that holds more, and says so', async () => {
+    env.agents.setHandlers(
+      operatorHost({
+        inboxes: [operatedInbox()],
+        events: [{ inboxPrn: inboxPrnOf(), summary: eventSummary(), content: content(), runs: runs(25) }],
+      }),
+    );
+    const html = await renderPage();
+    expect(html.match(/data-testid="event-run"/g)).toHaveLength(20);
+    expect(html).toContain('Only the last 20 runs are shown.');
+  });
+});
+
+describe('a content that is missing from the answer', () => {
+  it('shows "Not available", and not "None", for an owner whose answer has no content', async () => {
+    serve({ content: undefined });
+    const html = await renderPage();
+    for (const id of ['event-subject', 'event-body', 'event-last-error']) expect(html).toMatch(new RegExp(`data-testid="${id}"[^>]*><span data-testid="private-unknown">Not available</span>`));
+    expect(html).not.toContain('>None<');
+    expect(html).not.toContain('Only the owner can see this');
+  });
+});
+
+describe('the event page against a host that behaves as the real one', () => {
+  const OTHER_EVENT = '0190a1e1-0000-7000-8000-0000000000c9';
+
+  it('calls notFound() for an event id of the right inbox that the host does not hold (NotFound)', async () => {
+    env.agents.setHandlers(operatorHost({ inboxes: [operatedInbox()], events: [{ inboxPrn: inboxPrnOf(), summary: eventSummary(), content: content() }] }));
+    expect(await renderPage()).toContain('data-testid="event-page"');
+    await expect(renderPage(ORG, INBOX, OTHER_EVENT)).rejects.toThrow('called notFound()');
+  });
+
+  it('shows the sign-in link when GetInboxEvent is unauthenticated', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      getInboxEvent: () => {
+        throw new ConnectError('token', Code.Unauthenticated);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-presentation="relogin"');
+    expect(html.match(/>Sign in again</g)).toHaveLength(1);
+  });
+
+  it('shows the sign-in link when GetOperatedInbox is unauthenticated', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => {
+        throw new ConnectError('token', Code.Unauthenticated);
+      },
+    });
+    expect(await renderPage()).toContain('data-presentation="relogin"');
+  });
+});
+
+describe('the labels of the event page', () => {
+  it('asks IAM for the principal of the inbox, and again only for a replayer who is another principal', async () => {
+    serve({ event: eventSummary({ replayCount: 1, replayedAt: { seconds: 1_700_000_100n, nanos: 0 }, replayedBy: REPLAYER }) });
+    const before = env.iam.callsTo('users.batchGetUsers').length;
+    await renderPage();
+    const calls = env.iam
+      .callsTo('users.batchGetUsers')
+      .slice(before)
+      .map((call) => (call.request as { principalPrns: string[] }).principalPrns);
+    expect(calls).toEqual([[PRINCIPAL], [REPLAYER]]);
+  });
+
+  it('asks IAM once when nobody replayed the event', async () => {
+    serve();
+    const before = env.iam.callsTo('users.batchGetUsers').length;
+    await renderPage();
+    expect(env.iam.callsTo('users.batchGetUsers').length - before).toBe(1);
+  });
+
+  it('shows the PRN, and the page, when IAM is slow: the call has a deadline', async () => {
+    serve();
+    env.iam.setHandlers({
+      'users.batchGetUsers': async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2600));
+        return { users: [{ prn: PRINCIPAL, email: 'late@example.test', displayName: 'Late', status: 'active' }] };
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain(PRINCIPAL);
+    expect(html).not.toContain('late@example.test');
+  }, 10_000);
+});
+
+describe('the agent text on the event page is isolated', () => {
+  it('puts the type, the source and the agent name in <bdi>, and the body in a block with its own bidirectional run', async () => {
+    serve({ event: eventSummary({ type: 'a\u202Eb', source: 'c\u202Ed' }), content: content({ dataJson: 'x\u202Ey' }) }, operatedInbox({ agentName: 'e\u202Ef' }));
+    const html = await renderPage();
+    for (const text of ['a\u202Eb', 'c\u202Ed', 'e\u202Ef']) expect(html).toContain(`<bdi>${text}</bdi>`);
+    expect(html).toMatch(/<pre style="unicode-bidi:isolate"[^>]*>x\u202Ey<\/pre>/);
   });
 });

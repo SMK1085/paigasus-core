@@ -10,8 +10,10 @@ import { inboxPath } from '../../lib/nav';
 import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
 import { Time } from './event-table';
 import { OWNER_ONLY_TEXT } from './private-field';
+import { Untrusted } from './untrusted';
 
 export const APPROVER_CLIENT_TEXT = 'This console is not an approver client of the agent host. Ask your administrator.';
+export const APPROVALS_NOT_CONFIGURED = 'Approvals are not configured on this host';
 export const APPROVAL_UNKNOWN_TEXT = 'The details of this request are not available.';
 
 const HIDDEN_TEXT: Readonly<Record<ApprovalHidden, string>> = {
@@ -36,18 +38,24 @@ export function PendingApprovals({
     <ul className="flex flex-col gap-6" data-testid="pending-approvals">
       {items.map((item) => (
         <li key={item.approvalId} className="flex flex-col gap-2 rounded border p-4" data-testid="pending-approval">
-          <p className="text-sm">
+          <p className="break-words text-sm" data-testid="pending-row">
             {linkInbox ? (
               <Link prefetch={false} href={inboxPath(orgId, item.inboxId)}>
-                {item.agentName}
+                <Untrusted>{item.agentName}</Untrusted>
               </Link>
             ) : (
-              item.agentName
+              <Untrusted>{item.agentName}</Untrusted>
             )}
+            {' · '}
+            <span data-testid="pending-created">
+              Created <Time value={item.createdAt} />
+            </span>
             {' · '}
             <span data-testid="pending-expires">
               Expires <Time value={item.expiresAt} />
             </span>
+            {' · '}
+            <span data-testid="pending-access">Your access: {item.accessLabel}</span>
           </p>
           {item.approval === null ? <p data-testid="approval-hidden">{HIDDEN_TEXT[item.hidden ?? 'unknown']}</p> : <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />}
         </li>

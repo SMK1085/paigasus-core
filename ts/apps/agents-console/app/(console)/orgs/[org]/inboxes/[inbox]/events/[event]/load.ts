@@ -37,13 +37,17 @@ export async function loadEvent(input: { orgId: string; inboxId: string; eventId
   const found = await loadOperatedInbox(input.orgId, input.inboxId);
   if (found.kind !== 'ok') return found;
   const client = await operatorClient();
-  const result = await callAgents('GetInboxEvent', () => client.getInboxEvent({ inboxPrn: found.prn, eventId: input.eventId }));
+  // The principal of the inbox is known now, so its label loads while the event loads. The replayer is
+  // known only with the event: it gets a second call, and only when it is another principal.
+  const principal = principalLabels([found.inbox.principalPrn], input.orgId);
+  const [result, labelsOfPrincipal] = await Promise.all([callAgents('GetInboxEvent', () => client.getInboxEvent({ inboxPrn: found.prn, eventId: input.eventId })), principal]);
   if (!result.ok) return { kind: 'error', error: result.error };
   const raw = result.value.event;
   if (raw === undefined || raw.eventId.toLowerCase() !== input.eventId) return { kind: 'not-found' };
   const event = toEventSummary(raw);
   const access = accessOf(result.value.access);
-  const runs = result.value.runs.filter((run) => run.inboxPrn === found.prn).map(toRunView);
-  const labels = await principalLabels([found.inbox.principalPrn, ...(event.replayedBy === '' ? [] : [event.replayedBy])], input.orgId);
+  const runs = result.value.runs.filter((run) => run.inboxPrn === found.prn).map((run) => toRunView(run));
+  const labels = new Map(labelsOfPrincipal);
+  if (event.replayedBy !== '' && !labels.has(event.replayedBy)) for (const [prn, label] of await principalLabels([event.replayedBy], input.orgId)) labels.set(prn, label);
   return { kind: 'ok', agentName: found.inbox.agentName, principalPrn: found.inbox.principalPrn, labels, event, access, content: toContentView(access, result.value.content), runs };
 }

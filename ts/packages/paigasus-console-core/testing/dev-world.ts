@@ -393,7 +393,7 @@ const DEV_RUN = {
   inboxPrn: INBOX_PRN,
   status: 'failed',
   report: '',
-  errorClass: 'tool_error',
+  errorClass: 'deterministic',
   startedAt: AGENT_UPDATED,
   finishedAt: { seconds: 1_700_086_460n, nanos: 0 },
   inputTokens: 120n,

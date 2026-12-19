@@ -13,7 +13,7 @@ import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { operatorHost, tokenOf } from './host-fake';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
-import { ALL_CAPABILITIES, INBOX, OTHER_ORG, PRINCIPAL as OWNER_PRINCIPAL, flightOf, operatedInbox, operatorMethods, inboxPrnOf, resetHost, SECRETS } from './operator-support';
+import { INBOX, OTHER_ORG, PRINCIPAL as OWNER_PRINCIPAL, flightOf, operatedInbox, operatorMethods, inboxPrnOf, resetHost, SECRETS } from './operator-support';
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
@@ -247,7 +247,7 @@ describe('the organization page with a host that has operations', () => {
     const html = await renderPage();
     expect(html.indexOf('data-testid="attention-section"')).toBeGreaterThan(0);
     expect(html.indexOf('data-testid="attention-section"')).toBeLessThan(html.indexOf('data-testid="agents-section"'));
-    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${INBOX}">support</a>`);
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${INBOX}"><bdi>support</bdi></a>`);
     expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=events&amp;status=dead">2</a>`);
     expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals">1</a>`);
     expect(html).toContain('owner@example.test');
@@ -401,7 +401,6 @@ describe('the organization page with a host that has only agents.registry (the r
     expect(html).not.toContain('/approvals"');
     expect(env.agents.operatorCalls).toEqual([]);
     expect(operatorMethods(env)).toEqual([]);
-    expect(ALL_CAPABILITIES).toHaveLength(3);
   });
 
   it('shows a page error for a failed ListAgents, as before', async () => {
@@ -509,5 +508,65 @@ describe('the inbox filter of the organization page', () => {
     expect(await renderPage()).toContain('You have no inboxes in this organization.');
     env.agents.setHandlers({ ...operatorHost({ inboxes: [] }), listAgents: () => ({ agents: [] }) });
     expect(await renderPage(ORG, { inboxes: 'all' })).toContain('No inbox in this organization.');
+  });
+});
+
+describe('the organization page when ListAgents is forbidden', () => {
+  const forbiddenAgents = (): never => {
+    throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+
+  beforeEach(() => {
+    resetHost(env);
+  });
+
+  it('answers 200 with the text for no inboxes when the inbox list is ok and empty (the real host case)', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [] }), listAgents: forbiddenAgents });
+    const html = await renderPage();
+    expect(html).toContain('You have no inboxes in this organization.');
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(html).not.toContain('data-testid="page-error"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the error of the inbox section, and no agent section and no 403, when the inbox list fails', async () => {
+    env.agents.setHandlers({
+      listAgents: forbiddenAgents,
+      listOperatedInboxes: () => {
+        throw new ConnectError('upstream text 4711', Code.Unavailable);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toMatch(/data-testid="attention-section".*data-testid="section-error"/s);
+    expect(html).not.toContain('upstream text 4711');
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+  });
+
+  it('offers the first page, and no 403, for an inbox page token that the host refuses', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [operatedInbox()] }), listAgents: forbiddenAgents });
+    const html = await renderPage(ORG, { inboxPageToken: 'stale' });
+    expect(html).toContain('data-testid="attention-bad-token"');
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('the organization page with operations and no registry', () => {
+  it('has no agent section, no call to ListAgents, and the inbox section', async () => {
+    resetHost(env, ['agents.operations', 'agents.approvals']);
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [operatedInbox()] }), listAgents: () => ({ agents: [agent(AGENT_1)] }) });
+    const html = await renderPage();
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(html).not.toContain('Agents are not available');
+    expect(html).toContain('data-testid="attention-table"');
+    expect(env.agents.registryCalls).toEqual([]);
+  });
+
+  it('keeps the agent section, with its text, for a host that has neither capability', async () => {
+    resetHost(env, []);
+    const html = await renderPage();
+    expect(html).toContain('data-testid="agents-section"');
+    expect(html).toContain('Agents are not available');
   });
 });

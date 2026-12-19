@@ -13,7 +13,7 @@ import { mapError, type PaigasusError } from '@paigasus/sdk/errors';
 import { getRuntimeConfig } from './config';
 import { currentSession } from './console';
 
-/** The RPCs of AgentService that this app calls. The name goes into the log line. */
+/** The RPCs of AgentService, OperatorService and ApprovalService that this app calls. The name goes into the log line. */
 export type AgentsMethod = 'ListAgents' | 'GetAgent' | 'ListInboxes' | 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ListPendingApprovals';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };

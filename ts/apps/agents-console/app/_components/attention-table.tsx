@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { inboxPath } from '../../lib/nav';
 import type { AttentionRow } from '../../lib/operator-view';
+import { Untrusted } from './untrusted';
 
 export function AttentionTable({
   orgId,
@@ -38,7 +39,7 @@ export function AttentionTable({
               <TableCell className="min-w-40 wrap-anywhere">
                 {/* No prefetch: a prefetch of each row calls the agent host once for each inbox. */}
                 <Link prefetch={false} href={path}>
-                  {row.agentName}
+                  <Untrusted>{row.agentName}</Untrusted>
                 </Link>
                 {row.agentArchived ? (
                   <>

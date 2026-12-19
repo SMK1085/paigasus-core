@@ -4,7 +4,7 @@
 import { Code, ConnectError } from '@connectrpc/connect';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { organizationPrn } from '@paigasus/console-core';
-import { principalLabels } from '../../lib/principals';
+import { LABEL_TIMEOUT_MS, principalLabels } from '../../lib/principals';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -63,5 +63,22 @@ describe('principalLabels', () => {
     const before = env.iam.callsTo('users.batchGetUsers').length;
     expect((await principalLabels([], ORG)).size).toBe(0);
     expect(env.iam.callsTo('users.batchGetUsers')).toHaveLength(before);
+  });
+
+  it('gives the PRN when IAM is slower than the timeout, and does not wait for it', async () => {
+    env.iam.setHandlers({
+      'users.batchGetUsers': async () => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return { users: [{ prn: P1, email: 'a@example.test', displayName: 'A', status: 'active' }] };
+      },
+    });
+    const started = Date.now();
+    const labels = await principalLabels([P1], ORG, 50);
+    expect(labels.get(P1)).toBe(P1);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('has a default deadline of 2 seconds', () => {
+    expect(LABEL_TIMEOUT_MS).toBe(2000);
   });
 });

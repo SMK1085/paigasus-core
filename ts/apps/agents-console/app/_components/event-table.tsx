@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { eventPath } from '../../lib/nav';
 import type { EventSummaryView, TimeView } from '../../lib/operator-view';
+import { Untrusted } from './untrusted';
 
 export function Time({ value }: { readonly value: TimeView }): ReactElement | null {
   return value === null ? null : <time dateTime={value.iso}>{value.text}</time>;
@@ -45,8 +46,12 @@ export function EventTable({
                 {event.receivedAt === null ? 'Event' : <Time value={event.receivedAt} />}
               </Link>
             </TableCell>
-            <TableCell className="min-w-32 wrap-anywhere">{event.type}</TableCell>
-            <TableCell className="min-w-32 wrap-anywhere">{event.source}</TableCell>
+            <TableCell className="min-w-32 wrap-anywhere">
+              <Untrusted>{event.type}</Untrusted>
+            </TableCell>
+            <TableCell className="min-w-32 wrap-anywhere">
+              <Untrusted>{event.source}</Untrusted>
+            </TableCell>
             <TableCell>
               {STATUS_TEXT[event.status]}
               {event.deadReason === null ? null : <span data-testid="dead-reason"> ({event.deadReason})</span>}

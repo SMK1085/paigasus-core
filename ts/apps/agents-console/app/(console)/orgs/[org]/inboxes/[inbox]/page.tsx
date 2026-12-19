@@ -18,8 +18,10 @@ import { AgentsUnavailable } from '../../../../../_components/agents-unavailable
 import { EventTable } from '../../../../../_components/event-table';
 import { EventStatusFilter, InboxTabs } from '../../../../../_components/inbox-tabs';
 import { PageError } from '../../../../../_components/page-error';
-import { PendingApprovals } from '../../../../../_components/pending-approvals';
+import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
 import { RunTable } from '../../../../../_components/run-table';
+import { Untrusted } from '../../../../../_components/untrusted';
+import { Badge } from '@paigasus/ui';
 import { SectionError } from '../../../../../_components/section-error';
 import { OperationsNotConfigured } from '../../../../../_components/operations-not-configured';
 import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav';
@@ -31,8 +33,6 @@ type Props = {
   params: Promise<{ org: string; inbox: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
-
-export const APPROVALS_NOT_CONFIGURED = 'Approvals are not configured on this host';
 
 function BadToken({ first }: { readonly first: string }): ReactElement {
   return (
@@ -86,17 +86,25 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
     <div className="flex flex-col gap-6 p-8" data-testid="inbox-page">
       <Breadcrumbs items={[...crumbs.slice(0, 2), { label: header.agentName }]} />
       <h1 className="break-words text-2xl font-semibold" data-testid="inbox-title">
-        {header.agentName}
+        <Untrusted>{header.agentName}</Untrusted>
+        {header.agentArchived ? (
+          <>
+            {' '}
+            <span data-testid="inbox-archived">
+              <Badge tone="muted">Archived</Badge>
+            </span>
+          </>
+        ) : null}
       </h1>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="inbox-header">
         <dt className="font-medium">Agent</dt>
         <dd className="min-w-0 break-words" data-testid="inbox-agent">
           {data.registry && header.agentId !== null ? (
             <Link prefetch={false} href={`${orgPath(orgId)}/agents/${header.agentId}`}>
-              {header.agentName}
+              <Untrusted>{header.agentName}</Untrusted>
             </Link>
           ) : (
-            header.agentName
+            <Untrusted>{header.agentName}</Untrusted>
           )}
         </dd>
         <dt className="font-medium">Principal</dt>

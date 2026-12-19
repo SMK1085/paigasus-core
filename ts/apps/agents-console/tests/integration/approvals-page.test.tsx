@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { InboxAccess, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { operatorHost, tokenOf } from './host-fake';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { INBOX, ORG, OTHER_ORG, SECRET, SECRETS, flightOf, hiddenPending, inZone, inboxPrnOf, operatorMethods, pending, resetHost } from './operator-support';
 
@@ -84,7 +85,7 @@ describe('the approvals page', () => {
 
   it('links the agent name to its inbox when the host has operations, and shows text when it has not', async () => {
     env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending()] }) });
-    expect(await renderPage()).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${INBOX}">support</a>`);
+    expect(await renderPage()).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${INBOX}"><bdi>support</bdi></a>`);
     resetDiscoveryForTest();
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.approvals'] });
     const html = await renderPage();
@@ -234,5 +235,31 @@ describe('the approvals page', () => {
   it('calls notFound(), with no call, for an org that is not a UUID', async () => {
     await expect(renderPage({}, 'x')).rejects.toThrow('called notFound()');
     expect(env.agents.operatorCalls).toEqual([]);
+  });
+});
+
+describe('the facts of a pending approval', () => {
+  it('shows the creation time and the access of the caller, with the agent name isolated', async () => {
+    env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending({ agentName: 'a\u202Eb' })] }) });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">2023-11-14 22:13 UTC</time>');
+    expect(html).toContain('data-testid="pending-access">Your access: Owner<');
+    expect(html).toContain('<bdi>a\u202Eb</bdi>');
+  });
+
+  it('breaks a long word in the row text', async () => {
+    env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending({ agentName: 'x'.repeat(300) })] }) });
+    expect(await renderPage()).toMatch(/<p class="break-words text-sm" data-testid="pending-row">/);
+  });
+});
+
+describe('the approvals page against a host that behaves as the real one', () => {
+  it('shows the first page link for a token of another list or another inbox filter, and the page for its own token', async () => {
+    const rows = Array.from({ length: 3 }, (_, i) => pending({ approvalId: `0190a1e3-0000-7000-8000-00000000010${i}` }));
+    env.agents.setHandlers(operatorHost({ pending: rows }));
+    const org = `prn:pgs:iam:::organization/${ORG}`;
+    expect(await renderPage({ pageToken: tokenOf('approvals', [org, inboxPrnOf()], 1) })).toContain('data-testid="bad-token"');
+    expect(await renderPage({ pageToken: tokenOf('runs-inbox', [org, ''], 1) })).toContain('data-testid="bad-token"');
+    expect(await renderPage({ pageToken: tokenOf('approvals', [org, ''], 1) })).toContain('data-testid="pending-approvals"');
   });
 });

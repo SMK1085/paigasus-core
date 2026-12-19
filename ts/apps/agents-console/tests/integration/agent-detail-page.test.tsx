@@ -11,6 +11,8 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
+import { operatorHost } from './host-fake';
+import { operatedInbox } from './operator-support';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
@@ -54,6 +56,7 @@ beforeEach(async () => {
   env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry'] });
   env.agents.setHandlers({});
   env.agents.registryCalls.length = 0;
+  env.agents.operatorCalls.length = 0;
   env.iam.setHandlers({});
 });
 afterEach(() => {
@@ -219,11 +222,62 @@ describe('the agent detail page', () => {
     expect(env.agents.registryCalls).toEqual([]);
   });
 
-  it('links each inbox to its page when the host has agents.operations', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry', 'agents.operations'] });
-    env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [inbox('0190a1e0-0000-7000-8000-000000000001', PRINCIPAL_1)] }) });
-    const html = await renderPage();
-    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/0190a1e0-0000-7000-8000-000000000001">${PRINCIPAL_1}</a>`);
+  describe('with agents.operations', () => {
+    const ID_1 = '0190a1e0-0000-7000-8000-000000000001';
+    const ID_2 = '0190a1e0-0000-7000-8000-000000000002';
+    const row = (id: string, principal: string): Record<string, unknown> =>
+      operatedInbox({ inboxPrn: `prn:pgs:agents::${ORG}:inbox/${id}`, agentPrn: agentPrn(ORG, AGENT), principalPrn: principal, access: 1 });
+    const link = (id: string, principal: string): string => `<a href="/agents/orgs/${ORG}/inboxes/${id}">${principal}</a>`;
+
+    beforeEach(() => {
+      env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry', 'agents.operations'] });
+    });
+
+    it('links each inbox that the caller may open, and asks for the inboxes of this agent, all of them', async () => {
+      env.agents.setHandlers({
+        getAgent: () => ({ agent: agent() }),
+        listInboxes: () => ({ inboxes: [inbox(ID_1, PRINCIPAL_1)] }),
+        ...operatorHost({ inboxes: [row(ID_1, PRINCIPAL_1)] }),
+      });
+      const html = await renderPage();
+      expect(html).toContain(link(ID_1, PRINCIPAL_1));
+      const sent = env.agents.operatorCalls.filter((call) => call.method === 'ListOperatedInboxes').map((call) => call.request as { agentPrn: string; needsAttention: boolean; orgPrn: string });
+      expect(sent).toEqual([expect.objectContaining({ agentPrn: agentPrn(ORG, AGENT), needsAttention: false, orgPrn: organizationPrn(ORG) })]);
+    });
+
+    it('shows a plain principal, with no link, for an inbox that an org_admin may list and may not open', async () => {
+      // ReadAgents lists both inboxes. The caller owns one. GetOperatedInbox refuses the other.
+      env.agents.setHandlers({
+        getAgent: () => ({ agent: agent() }),
+        listInboxes: () => ({ inboxes: [inbox(ID_1, PRINCIPAL_1), inbox(ID_2, PRINCIPAL_2)] }),
+        ...operatorHost({ inboxes: [row(ID_1, PRINCIPAL_1)] }),
+      });
+      const html = await renderPage();
+      expect(html).toContain(link(ID_1, PRINCIPAL_1));
+      expect(html).toContain(PRINCIPAL_2);
+      expect(html).not.toContain(link(ID_2, PRINCIPAL_2));
+      expect(html).not.toContain(`/inboxes/${ID_2}`);
+    });
+
+    it('shows the rows with no link, and the page, when ListOperatedInboxes fails', async () => {
+      env.agents.setHandlers({
+        getAgent: () => ({ agent: agent() }),
+        listInboxes: () => ({ inboxes: [inbox(ID_1, PRINCIPAL_1)] }),
+        listOperatedInboxes: () => {
+          throw new ConnectError('down', Code.Unavailable);
+        },
+      });
+      const html = await renderPage();
+      expect(html).toContain(PRINCIPAL_1);
+      expect(html).not.toContain('/inboxes/');
+      expect(html).not.toContain('data-testid="page-error"');
+    });
+
+    it('makes no call to OperatorService for an agent with no inbox', async () => {
+      env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
+      await renderPage();
+      expect(env.agents.operatorCalls).toEqual([]);
+    });
   });
 
   it('shows the inboxes as text, with no link, for a host with only agents.registry', async () => {

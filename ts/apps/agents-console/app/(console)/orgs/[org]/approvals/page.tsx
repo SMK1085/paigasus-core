@@ -14,7 +14,7 @@ import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
 import { PageError } from '../../../../_components/page-error';
-import { PendingApprovals } from '../../../../_components/pending-approvals';
+import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../_components/pending-approvals';
 import { AGENTS_BASE_PATH, approvalsPath, orgPath } from '../../../../../lib/nav';
 import { myScopes } from '../../../../../lib/console';
 import { nextHref, parsePageToken } from '../../../../../lib/page-token';
@@ -24,8 +24,6 @@ type Props = {
   params: Promise<{ org: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
-
-export const APPROVALS_NOT_CONFIGURED = 'Approvals are not configured on this host';
 
 export default async function ApprovalsPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);

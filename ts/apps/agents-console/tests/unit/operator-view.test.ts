@@ -105,3 +105,24 @@ describe('toPendingView', () => {
     expect(toPendingView('0190a100-0000-7000-8000-00000000000b', pendingOf())).toBeNull();
   });
 });
+
+describe('toRunView: the cut of a long text', () => {
+  it('cuts the output and the error at maxText, and says so', () => {
+    const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o'.repeat(30), error: 'e'.repeat(5) }), { maxText: 10 });
+    expect(view.finalOutput).toBe('o'.repeat(10));
+    expect(view.error).toBe('e'.repeat(5));
+    expect(view.cut).toBe(true);
+  });
+
+  it('cuts nothing without maxText, and says nothing', () => {
+    const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o'.repeat(30) }));
+    expect(view.finalOutput).toBe('o'.repeat(30));
+    expect(view.cut).toBe(false);
+  });
+
+  it('has no text and no cut note for an admin', () => {
+    const view = toRunView(run(InboxAccess.ADMIN, { finalOutput: 'o'.repeat(30) }), { maxText: 10 });
+    expect(view.finalOutput).toBeNull();
+    expect(view.cut).toBe(false);
+  });
+});

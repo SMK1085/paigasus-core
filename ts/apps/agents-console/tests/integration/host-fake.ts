@@ -77,7 +77,7 @@ export function operatorHost(data: HostData): FakeAgentsHandlers {
     getOperatedInbox: (req) => ({ inbox: inboxOf(req.inboxPrn) }),
     listInboxEvents: (req) => {
       const inbox = inboxOf(req.inboxPrn);
-      const rows = events.filter((event) => event.inboxPrn === req.inboxPrn && (req.status === 0 || event.summary['status'] === req.status)).map((event) => event.summary);
+      const rows = events.filter((event) => event.inboxPrn === req.inboxPrn && (Number(req.status) === 0 || Number(event.summary['status']) === Number(req.status))).map((event) => event.summary);
       const page = pageOf(rows, 'events', [req.inboxPrn, String(req.status)], req);
       return { events: page.items, nextPageToken: page.nextPageToken, access: inbox['access'] as number };
     },

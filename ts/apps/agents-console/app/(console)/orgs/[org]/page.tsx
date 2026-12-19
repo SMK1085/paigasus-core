@@ -76,6 +76,10 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
   // A host with no operations has one section, so its error is the error of the page.
   if (attention.kind === 'absent' && agents.kind === 'error') return await PageError({ error: agents.error });
 
+  // A host that has operations and no registry has no agent list: the page has no agent section (spec 5.6).
+  // A host that has neither keeps the section, with its "not available" text.
+  const hideAgents = agentsForbidden || (caps.reachable && !caps.registry && caps.operations);
+
   const name = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
   return (
     <div className="flex flex-col gap-6 p-8" data-testid="agent-list">
@@ -121,7 +125,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
           )}
         </section>
       )}
-      {agentsForbidden ? null : (
+      {hideAgents ? null : (
         <section aria-labelledby="agents-title" className="flex flex-col gap-4" data-testid="agents-section">
           <h2 id="agents-title" className="text-lg font-semibold">
             Agents
