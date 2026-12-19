@@ -161,6 +161,10 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_SERVER_LIMIT_EXCEEDED]: 'from-transport',
   [ErrorReason.MCP_SERVER_DUPLICATE_LABEL]: 'from-transport',
   [ErrorReason.LAST_ADMIN]: 'from-transport',
+  // SMA-930. A 409, a 409 and a 409 as a failed precondition: the transport table's answer applies.
+  [ErrorReason.USER_ALREADY_EXISTS]: 'from-transport',
+  [ErrorReason.INVITATION_ALREADY_EXISTS]: 'from-transport',
+  [ErrorReason.INVITATIONS_UNAVAILABLE]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',

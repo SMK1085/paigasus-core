@@ -160,6 +160,10 @@ enum Capability {
 
   // "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
   CAPABILITY_GATEWAY_DECISION_TRACE = 8;
+
+  // "iam.invitations" — an admin can invite a person by email before the first login
+  // (InvitationService, SMA-930). Absent when the issuer of the service cannot accept invites.
+  CAPABILITY_IAM_INVITATIONS = 9;
 }
 
 message GetServiceInfoRequest {}

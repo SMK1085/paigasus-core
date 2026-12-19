@@ -294,6 +294,15 @@ enum ErrorReason {
   // "last-admin" — the revoke would remove the last active org_admin, team_admin or project_admin of
   // a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_LAST_ADMIN = 70;
+  // "user-already-exists" — an invite names an email that a user already holds. gRPC
+  // ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_USER_ALREADY_EXISTS = 71;
+  // "invitation-already-exists" — a live invite for the same email and node exists. An expired or
+  // failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_INVITATION_ALREADY_EXISTS = 72;
+  // "invitations-unavailable" — the issuer of the caller cannot accept invites. gRPC
+  // FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_INVITATIONS_UNAVAILABLE = 73;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

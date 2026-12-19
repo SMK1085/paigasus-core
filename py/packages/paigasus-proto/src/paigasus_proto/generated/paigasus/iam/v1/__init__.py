@@ -29,6 +29,8 @@ __all__ = (
     "BatchGetUsersResponse",
     "BulkReplayDeadLettersRequest",
     "BulkReplayDeadLettersResponse",
+    "CancelInvitationRequest",
+    "CancelInvitationResponse",
     "CatalogWriteAccepted",
     "ChangeUserEmailRequest",
     "ChangeUserEmailResponse",
@@ -39,6 +41,8 @@ __all__ = (
     "ComparisonOp",
     "CompiledToolPolicySet",
     "CountWithinShape",
+    "CreateInvitationRequest",
+    "CreateInvitationResponse",
     "CreateOrganizationRequest",
     "CreateOrganizationResponse",
     "CreateProjectRequest",
@@ -106,6 +110,10 @@ __all__ = (
     "IntrospectApiKeyResponse",
     "IntrospectRequest",
     "IntrospectResponse",
+    "Invitation",
+    "InvitationFailure",
+    "InvitationServiceStub",
+    "InvitationState",
     "IsAuthorizedRequest",
     "IsAuthorizedResponse",
     "IssueApiKeyRequest",
@@ -120,6 +128,8 @@ __all__ = (
     "ListDeadLettersResponse",
     "ListHeldToolPolicyVersionsRequest",
     "ListHeldToolPolicyVersionsResponse",
+    "ListInvitationsRequest",
+    "ListInvitationsResponse",
     "ListMcpServersRequest",
     "ListMcpServersResponse",
     "ListMembershipsRequest",
@@ -397,6 +407,92 @@ class HistoryScope(betterproto2.Enum):
             "HISTORY_SCOPE_SESSION": 1,
             "HISTORY_SCOPE_PRINCIPAL": 2,
             "HISTORY_SCOPE_KEY": 3,
+        }
+
+
+class InvitationFailure(betterproto2.Enum):
+    """
+    Why the first login could not apply an invite.
+    """
+
+    UNSPECIFIED = 0
+
+    EMAIL_NOT_VERIFIED = 1
+
+    EMAIL_VERIFICATION_UNKNOWN = 2
+
+    NODE_ARCHIVED = 3
+
+    INVITER_NOT_PERMITTED = 4
+
+    INTERNAL = 5
+
+    USER_EXISTS = 6
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "INVITATION_FAILURE_UNSPECIFIED",
+            1: "INVITATION_FAILURE_EMAIL_NOT_VERIFIED",
+            2: "INVITATION_FAILURE_EMAIL_VERIFICATION_UNKNOWN",
+            3: "INVITATION_FAILURE_NODE_ARCHIVED",
+            4: "INVITATION_FAILURE_INVITER_NOT_PERMITTED",
+            5: "INVITATION_FAILURE_INTERNAL",
+            6: "INVITATION_FAILURE_USER_EXISTS",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "INVITATION_FAILURE_UNSPECIFIED": 0,
+            "INVITATION_FAILURE_EMAIL_NOT_VERIFIED": 1,
+            "INVITATION_FAILURE_EMAIL_VERIFICATION_UNKNOWN": 2,
+            "INVITATION_FAILURE_NODE_ARCHIVED": 3,
+            "INVITATION_FAILURE_INVITER_NOT_PERMITTED": 4,
+            "INVITATION_FAILURE_INTERNAL": 5,
+            "INVITATION_FAILURE_USER_EXISTS": 6,
+        }
+
+
+class InvitationState(betterproto2.Enum):
+    """
+    SMA-930: an admin invites a person by email before the first login. IAM sends no email and
+    makes no account in the identity provider. The role is applied at the first login.
+    """
+
+    UNSPECIFIED = 0
+
+    PENDING = 1
+    """
+    Live: not expired and not failed.
+    """
+
+    EXPIRED = 2
+    """
+    Older than 14 days after `created_at`.
+    """
+
+    FAILED = 3
+    """
+    The first login could not apply it. See `failure`.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "INVITATION_STATE_UNSPECIFIED",
+            1: "INVITATION_STATE_PENDING",
+            2: "INVITATION_STATE_EXPIRED",
+            3: "INVITATION_STATE_FAILED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "INVITATION_STATE_UNSPECIFIED": 0,
+            "INVITATION_STATE_PENDING": 1,
+            "INVITATION_STATE_EXPIRED": 2,
+            "INVITATION_STATE_FAILED": 3,
         }
 
 
@@ -1154,6 +1250,26 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class CancelInvitationRequest(betterproto2.Message):
+    id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CancelInvitationRequest", CancelInvitationRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CancelInvitationResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CancelInvitationResponse", CancelInvitationResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class CatalogWriteAccepted(betterproto2.Message):
     catalog_revision: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
 
@@ -1354,6 +1470,32 @@ class CountWithinShape(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "CountWithinShape", CountWithinShape
+)
+
+
+@dataclass(eq=False, repr=False)
+class CreateInvitationRequest(betterproto2.Message):
+    node_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    email: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    role_key: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CreateInvitationRequest", CreateInvitationRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CreateInvitationResponse(betterproto2.Message):
+    invitation: "Invitation | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "CreateInvitationResponse", CreateInvitationResponse
 )
 
 
@@ -2544,6 +2686,47 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class Invitation(betterproto2.Message):
+    id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    email: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    node_prn: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    role_key: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    invited_by_prn: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    expires_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    state: "InvitationState" = betterproto2.field(
+        8, betterproto2.TYPE_ENUM, default_factory=lambda: InvitationState(0)
+    )
+
+    failure: "InvitationFailure" = betterproto2.field(
+        9, betterproto2.TYPE_ENUM, default_factory=lambda: InvitationFailure(0)
+    )
+    """
+    Set only when `state` is FAILED.
+    """
+
+
+default_message_pool.register_message("paigasus.iam.v1", "Invitation", Invitation)
+
+
+@dataclass(eq=False, repr=False)
 class IsAuthorizedRequest(betterproto2.Message):
     principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -2834,6 +3017,32 @@ default_message_pool.register_message(
     "paigasus.iam.v1",
     "ListHeldToolPolicyVersionsResponse",
     ListHeldToolPolicyVersionsResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListInvitationsRequest(betterproto2.Message):
+    node_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+    offset: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListInvitationsRequest", ListInvitationsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListInvitationsResponse(betterproto2.Message):
+    invitations: "list[Invitation]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListInvitationsResponse", ListInvitationsResponse
 )
 
 
@@ -4869,6 +5078,62 @@ class AuthorizationServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.AuthorizationService/CheckPrincipalBind",
             message,
             CheckPrincipalBindResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
+    async def create_invitation(
+        self,
+        message: "CreateInvitationRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CreateInvitationResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/CreateInvitation",
+            message,
+            CreateInvitationResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_invitations(
+        self,
+        message: "ListInvitationsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListInvitationsResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/ListInvitations",
+            message,
+            ListInvitationsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def cancel_invitation(
+        self,
+        message: "CancelInvitationRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CancelInvitationResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/CancelInvitation",
+            message,
+            CancelInvitationResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

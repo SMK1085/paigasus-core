@@ -13,6 +13,7 @@ export {
   AuditService,
   AuthnService,
   AuthorizationService,
+  InvitationService,
   OutboxService,
   ServiceAccountService,
   ServiceInfoService,

@@ -107,6 +107,12 @@ class Capability(betterproto2.Enum):
     "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
     """
 
+    IAM_INVITATIONS = 9
+    """
+    "iam.invitations" — an admin can invite a person by email before the first login
+    (InvitationService, SMA-930). Absent when the issuer of the service cannot accept invites.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -119,6 +125,7 @@ class Capability(betterproto2.Enum):
             6: "CAPABILITY_IAM_AUTHN_GRANTS",
             7: "CAPABILITY_IAM_TOOL_POLICIES",
             8: "CAPABILITY_GATEWAY_DECISION_TRACE",
+            9: "CAPABILITY_IAM_INVITATIONS",
         }
 
     @classmethod
@@ -133,6 +140,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_AUTHN_GRANTS": 6,
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
             "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
+            "CAPABILITY_IAM_INVITATIONS": 9,
         }
 
 
@@ -659,6 +667,24 @@ class ErrorReason(betterproto2.Enum):
     a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
+    USER_ALREADY_EXISTS = 71
+    """
+    "user-already-exists" — an invite names an email that a user already holds. gRPC
+    ALREADY_EXISTS, HTTP 409.
+    """
+
+    INVITATION_ALREADY_EXISTS = 72
+    """
+    "invitation-already-exists" — a live invite for the same email and node exists. An expired or
+    failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
+    """
+
+    INVITATIONS_UNAVAILABLE = 73
+    """
+    "invitations-unavailable" — the issuer of the caller cannot accept invites. gRPC
+    FAILED_PRECONDITION, HTTP 409.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1132,6 +1158,9 @@ class ErrorReason(betterproto2.Enum):
             68: "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED",
             69: "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL",
             70: "ERROR_REASON_LAST_ADMIN",
+            71: "ERROR_REASON_USER_ALREADY_EXISTS",
+            72: "ERROR_REASON_INVITATION_ALREADY_EXISTS",
+            73: "ERROR_REASON_INVITATIONS_UNAVAILABLE",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1269,6 +1298,9 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED": 68,
             "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL": 69,
             "ERROR_REASON_LAST_ADMIN": 70,
+            "ERROR_REASON_USER_ALREADY_EXISTS": 71,
+            "ERROR_REASON_INVITATION_ALREADY_EXISTS": 72,
+            "ERROR_REASON_INVITATIONS_UNAVAILABLE": 73,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

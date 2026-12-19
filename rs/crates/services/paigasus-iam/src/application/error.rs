@@ -243,6 +243,15 @@ pub enum TenancyError {
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
+    /// SMA-930. An invite names an email that a user already holds.
+    #[error("a user with this email already exists")]
+    UserAlreadyExists,
+    /// SMA-930. A live invite for the same email and node exists.
+    #[error("a live invitation for this email and node exists")]
+    InvitationAlreadyExists,
+    /// SMA-930. The issuer of the caller cannot accept invites.
+    #[error("invitations are not available for this issuer")]
+    InvitationsUnavailable,
     #[error("internal server error")]
     Internal,
 }
@@ -305,6 +314,9 @@ impl TenancyError {
             Self::McpServerLimitExceeded => "mcp-server-limit-exceeded",
             Self::McpServerDuplicateLabel => "mcp-server-duplicate-label",
             Self::LastAdmin => "last-admin",
+            Self::UserAlreadyExists => "user-already-exists",
+            Self::InvitationAlreadyExists => "invitation-already-exists",
+            Self::InvitationsUnavailable => "invitations-unavailable",
             Self::Internal => "internal",
         }
     }
@@ -347,7 +359,9 @@ impl TenancyError {
             | Self::PolicyConflict(_)
             | Self::ExternalIdentityConflict
             | Self::ToolCatalogConflict
-            | Self::McpServerDuplicateLabel => ErrorClass::Conflict,
+            | Self::McpServerDuplicateLabel
+            | Self::UserAlreadyExists
+            | Self::InvitationAlreadyExists => ErrorClass::Conflict,
             Self::ParentArchived
             | Self::NodeArchived
             | Self::MissingOrgMembership
@@ -359,7 +373,8 @@ impl TenancyError {
             | Self::ToolPolicyHeldNotAcceptable
             | Self::ToolPolicyModeTransitionInvalid
             | Self::McpServerLimitExceeded
-            | Self::LastAdmin => ErrorClass::Precondition,
+            | Self::LastAdmin
+            | Self::InvitationsUnavailable => ErrorClass::Precondition,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
@@ -441,6 +456,9 @@ impl TenancyError {
             | Self::McpServerLimitExceeded
             | Self::McpServerDuplicateLabel
             | Self::LastAdmin
+            | Self::UserAlreadyExists
+            | Self::InvitationAlreadyExists
+            | Self::InvitationsUnavailable
             | Self::Internal => None,
         }
     }
@@ -599,6 +617,20 @@ mod tests {
             assert_eq!(err.code(), code);
             assert_eq!(err.class(), class, "{code}");
             assert_eq!(err.field(), field, "{code}");
+        }
+    }
+
+    /// SMA-930: the three invitation errors.
+    #[test]
+    fn the_invitation_errors_have_their_codes_and_classes() {
+        for (err, code, class) in [
+            (TenancyError::UserAlreadyExists, "user-already-exists", ErrorClass::Conflict),
+            (TenancyError::InvitationAlreadyExists, "invitation-already-exists", ErrorClass::Conflict),
+            (TenancyError::InvitationsUnavailable, "invitations-unavailable", ErrorClass::Precondition),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.class(), class, "{code}");
+            assert_eq!(err.field(), None, "{code}");
         }
     }
 
