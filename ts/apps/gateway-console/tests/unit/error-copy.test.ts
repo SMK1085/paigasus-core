@@ -53,4 +53,20 @@ describe('the error copy', () => {
     expect(message).toBe(PRESENTATION_COPY.degraded.body);
     expect(message).not.toContain('IAM text');
   });
+
+  // SMA-917: a page refresh follows each tool grant answer, so the sentence says the page is current.
+  it('tells the user to make the change again after a tool policy version conflict', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.TOOL_POLICY_VERSION_CONFLICT))).toBe(
+      'Someone changed these tools after you opened the page. The page now shows the current tools. Make your change again.',
+    );
+    for (const reason of [
+      ErrorReason.TOOL_GRANT_EXCEEDS_PARENT,
+      ErrorReason.TOOL_GRANT_UNKNOWN_TOOL,
+      ErrorReason.TOOL_GRANT_SUBJECT_INVALID,
+      ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED,
+      ErrorReason.TOOL_GRANT_SET_TOO_LARGE,
+    ]) {
+      expect(FORM_REASON_COPY[reason]).toBeDefined();
+    }
+  });
 });
