@@ -82,36 +82,26 @@ function keyRow(key: KeyMessage, ownerPrn: string, accountActive: boolean, now: 
 type KeysAndTools = { readonly keys: KeysView; readonly tools: KeyToolsView };
 
 async function loadKeys(deps: SectionDeps, saPrn: string, params: SectionParams, accountActive: boolean, writable: boolean): Promise<KeysAndTools> {
+  const capable = toolPoliciesCapabilityOf(deps.iam);
   const listed = await callIam(() => deps.serviceAccounts.listApiKeys({ serviceAccountPrn: saPrn, limit: REQUEST_LIMIT, offset: BigInt(params.keyOffset) }));
-  if (!listed.ok) return { keys: { kind: 'error', error: listed.error }, tools: toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam)) };
+  // A failed list cannot say that the key is absent: show no Tools view, not "not on this page".
+  if (!listed.ok) return { keys: { kind: 'error', error: listed.error }, tools: { kind: 'none' } };
   const now = deps.now();
   const page = pageOf(
     listed.value.apiKeys.map((key) => keyRow(key, params.ownerPrn, accountActive, now)),
     params.keyOffset,
   );
-  // The Tools link and the selected grant do not depend on each other: ask together. One question
-  // per distinct scope PRN, which is one for the usual single scope.
-  const capable = toolPoliciesCapabilityOf(deps.iam);
-  const reads = new Map<string, Promise<boolean>>();
-  const mayRead = (prn: string): Promise<boolean> => {
-    const known = reads.get(prn);
-    if (known !== undefined) return known;
-    const asked = capable ? deps.mayI('ReadToolGrants', prn) : Promise.resolve(false);
-    reads.set(prn, asked);
-    return asked;
-  };
+  // The Tools link and the selected grant do not depend on each other: ask together. mayI is
+  // memoized per PRN in production (createMayI), so the usual single scope costs one question.
+  // The grant read below does not wait for the link answer: IAM alone gates a typed `?tools=` URL
+  // of a listed key (as on the iam-console Tools pages). mayI fails open and only controls the link.
   const selectedRow = params.tools === null || !capable ? undefined : page.rows.find((row) => row.id.toLowerCase() === params.tools);
   const [flags, tools] = await Promise.all([
-    Promise.all(page.rows.map((row) => mayRead(row.scopePrn))),
-    selectedRow === undefined ? Promise.resolve(toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam))) : loadKeyTools(deps, selectedRow, writable),
+    Promise.all(page.rows.map((row) => (capable ? deps.mayI('ReadToolGrants', row.scopePrn) : Promise.resolve(false)))),
+    selectedRow !== undefined ? loadKeyTools(deps, selectedRow, writable) : Promise.resolve<KeyToolsView>(params.tools === null || !capable ? { kind: 'none' } : { kind: 'not-listed' }),
   ]);
   const rows = page.rows.map((row, index): ApiKeyRowView => ({ ...row, tools: flags[index] === true }));
   return { keys: { kind: 'ok', rows, page: { offset: page.offset, nextOffset: page.nextOffset } }, tools };
-}
-
-/** `none` when `?tools=` is absent or the capability is off (no panel, no call); else the key is not in the shown page. */
-function toolsNotListed(params: SectionParams, capable: boolean): KeyToolsView {
-  return params.tools === null || !capable ? { kind: 'none' } : { kind: 'not-listed' };
 }
 
 async function loadKeyTools(deps: SectionDeps, row: Omit<ApiKeyRowView, 'tools'>, writable: boolean): Promise<KeyToolsView> {
@@ -132,9 +122,7 @@ async function loadSelected(deps: SectionDeps, params: SectionParams, sa: string
   const live = flags.writable && row.active;
   const [modelCalls, loaded] = await Promise.all([
     modelCallState(deps.authz, account.prn, params.ownerPrn, account.status),
-    flags.apiKeys
-      ? loadKeys(deps, account.prn, params, row.active, live)
-      : Promise.resolve<KeysAndTools>({ keys: { kind: 'hidden' }, tools: toolsNotListed(params, toolPoliciesCapabilityOf(deps.iam)) }),
+    flags.apiKeys ? loadKeys(deps, account.prn, params, row.active, live) : Promise.resolve<KeysAndTools>({ keys: { kind: 'hidden' }, tools: { kind: 'none' } }),
   ]);
   return {
     kind: 'ok',

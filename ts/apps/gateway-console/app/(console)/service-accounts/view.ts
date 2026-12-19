@@ -4,8 +4,7 @@
 // its actions (§ 5.2, § 5.4) and their labels. PLAIN DATA ONLY: a server loader builds it and a
 // client component receives it, so it never holds a proto message. No `server-only` import and no
 // runtime import: a client component may import it. The type imports are erased.
-import type { ActionState, FormAction } from '@paigasus/console-core';
-import type { ToolGrantView } from '@paigasus/console-core';
+import type { ActionState, FormAction, ToolGrantView } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 
 /** Spec § 4.3. */

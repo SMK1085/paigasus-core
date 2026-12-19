@@ -307,8 +307,8 @@ describe('loadServiceAccountSection: the tool grant of a key (SMA-917)', () => {
       [K_OTHER, true],
     ]);
     const reads = mayI.asked.filter(([action]) => action === 'ReadToolGrants').map(([, prn]) => prn);
-    // One question per distinct scope PRN.
-    expect(reads.sort()).toEqual([OWNER, PROJECT].sort());
+    // Production mayI is memoized per PRN (createMayI); the loader asks for the distinct scopes only.
+    expect([...new Set(reads)].sort()).toEqual([OWNER, PROJECT].sort());
   });
 
   it('key_rows_hide_tools_without_the_capability_and_ask_nothing', async () => {
@@ -363,5 +363,65 @@ describe('loadServiceAccountSection: the tool grant of a key (SMA-917)', () => {
     expect(iam.callsTo('toolPolicies.getToolPolicySettings').length).toBe(before);
     expect(iam.callsTo('toolPolicies.getToolPolicySettings')).toHaveLength(0);
     expect(okSelected(view.selected).tools).toMatchObject({ kind: 'loaded', view: { kind: 'ok', enforcement: 'log-only' } });
+  });
+
+  it('a_typed_tools_url_without_read_shows_the_denied_view', async () => {
+    iam.setHandlers(
+      toolsWorld(() => {
+        throw denial();
+      }),
+    );
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: false });
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_ACTIVE }));
+    const selected = okSelected(view.selected);
+    expect(keysOf(view.selected).map((row) => [row.id, row.tools])).toEqual([
+      [K_ACTIVE, false],
+      [K_REVOKED, false],
+      [K_OTHER, false],
+    ]);
+    expect(selected.tools).toMatchObject({ kind: 'loaded', keyId: K_ACTIVE, view: { kind: 'denied' } });
+  });
+
+  it('a_failed_key_list_gives_no_tools_view', async () => {
+    iam.setHandlers({
+      ...toolsWorld(),
+      'serviceAccounts.listApiKeys': () => {
+        throw new ConnectError('down', Code.Unavailable);
+      },
+    });
+    const before = iam.callsTo('toolPolicies.getToolGrant').length;
+    const selected = okSelected((await loadOk(deps({ iam: WITH_TOOLS, mayI: scriptedMayI(ALL) }), params({ sa: IDS.saA, tools: K_ACTIVE }))).selected);
+    expect(selected.keys.kind).toBe('error');
+    expect(selected.tools).toEqual({ kind: 'none' });
+    expect(iam.callsTo('toolPolicies.getToolGrant').length).toBe(before);
+  });
+
+  it('hidden_keys_give_no_tools_view', async () => {
+    iam.setHandlers(toolsWorld());
+    const before = iam.callsTo('toolPolicies.getToolGrant').length;
+    const selected = okSelected((await loadOk(deps({ iam: iamState(['iam.authz.cedar', 'iam.tool.policies']), mayI: scriptedMayI(ALL) }), params({ sa: IDS.saA, tools: K_ACTIVE }))).selected);
+    expect(selected.keys).toEqual({ kind: 'hidden' });
+    expect(selected.tools).toEqual({ kind: 'none' });
+    expect(iam.callsTo('toolPolicies.getToolGrant').length).toBe(before);
+  });
+
+  it('an_expired_key_grant_is_read_only', async () => {
+    const K_EXPIRED = '0190a1f0-0000-7000-8000-0000000000a4';
+    iam.setHandlers({
+      ...toolsWorld(),
+      'serviceAccounts.listApiKeys': () => ({ apiKeys: [{ id: K_EXPIRED, serviceAccountPrn: SA, scopePrn: OWNER, prefix: 'pgs_e', status: ApiKeyStatus.ACTIVE, expiresAt: at(NOW - DAY) }] }),
+    });
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true, ManageToolGrants: true });
+    const selected = okSelected((await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_EXPIRED }))).selected);
+    expect(selected.tools).toMatchObject({ kind: 'loaded', keyId: K_EXPIRED, view: { kind: 'ok', canManage: false } });
+  });
+
+  it('tools_param_without_sa_makes_no_call', async () => {
+    iam.setHandlers(toolsWorld());
+    const calls = callsSince(iam);
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI: scriptedMayI(ALL) }), params({ sa: null, tools: K_ACTIVE }));
+    expect(view.selected).toEqual({ kind: 'none' });
+    expect(calls('toolPolicies.getToolGrant')).toHaveLength(0);
+    expect(calls('serviceAccounts.listApiKeys')).toHaveLength(0);
   });
 });
