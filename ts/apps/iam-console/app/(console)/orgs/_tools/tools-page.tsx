@@ -21,7 +21,7 @@ export type ToolsPageProps = {
   readonly header: ReactElement;
 };
 
-function Body({ view, noun }: { readonly view: ToolGrantView; readonly noun: 'team' | 'project' }): ReactElement {
+function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly noun: 'team' | 'project' }): ReactElement {
   switch (view.kind) {
     case 'denied':
       return <p>{TOOLS_COPY.denied}</p>;
@@ -41,7 +41,7 @@ export function ToolsPage({ view, noun, breadcrumbs, header }: ToolsPageProps): 
     <div className="flex flex-col gap-8 p-6">
       <Breadcrumbs items={[...breadcrumbs]} />
       {header}
-      {Body({ view, noun })}
+      {renderBody({ view, noun })}
     </div>
   );
 }

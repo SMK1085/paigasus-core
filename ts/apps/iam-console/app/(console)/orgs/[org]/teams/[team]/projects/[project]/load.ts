@@ -32,19 +32,19 @@ export async function loadProject(
 }
 
 export async function loadProjectOverview(deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships'>; readonly mayI: MayI }, node: ProjectNode): Promise<OverviewData> {
-  const [rename, archive, restore, canListMembers] = await Promise.all([
+  const [rename, archive, restore, canListMembers, tools] = await Promise.all([
     deps.mayI('RenameProject', node.prn),
     deps.mayI('ArchiveProject', node.prn),
     deps.mayI('RestoreProject', node.prn),
     deps.mayI('ListMemberships', node.prn),
+    // Without the capability the row is hidden and IAM gets no question.
+    toolPoliciesCapabilityOf(deps.iam) ? deps.mayI('ReadToolGrants', node.prn) : false,
   ]);
   let memberCount: string | null = null;
   if (canListMembers) {
     const loaded = await loadMemberRows(deps, node.prn);
     if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
   }
-  // Without the capability the row is hidden and IAM gets no question.
-  const tools = toolPoliciesCapabilityOf(deps.iam) && (await deps.mayI('ReadToolGrants', node.prn));
   return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { shown: false, count: null }, tools };
 }
 

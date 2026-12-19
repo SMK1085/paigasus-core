@@ -295,6 +295,32 @@ describe('the Tools tab and row', () => {
     expect(view.subject).toEqual({ kind: 'node', prn: PROJECT_A1 });
   });
 
+  it('the_loaders_send_the_node_prn_as_the_grant_subject', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
+    const calls = callsSince(iam);
+
+    await loadTeamTools(toolDeps(), TEAM_NODE);
+    await loadProjectTools(toolDeps(), PROJECT_NODE);
+
+    const subjects = calls('toolPolicies.getToolGrant').map((call) => (call.request as { subject: { subject: unknown } }).subject.subject);
+    expect(subjects).toEqual([
+      { case: 'nodePrn', value: TEAM_A1 },
+      { case: 'nodePrn', value: PROJECT_A1 },
+    ]);
+  });
+
+  it('a_project_in_an_archived_team_is_read_only', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
+    const inArchivedTeam: ProjectNode = { ...PROJECT_NODE, lifecycle: { own: 'active', effective: 'archived' } };
+    const d = toolDeps({ ManageToolGrants: true });
+
+    const view = await loadProjectTools(d, inArchivedTeam);
+
+    expect(d.mayI.asked).toEqual(expect.arrayContaining([['ManageToolGrants', TEAM_A1]]));
+    if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
+    expect(view.canManage).toBe(false);
+  });
+
   it('an_archived_team_is_read_only', async () => {
     iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
     const archived: TeamNode = { ...TEAM_NODE, lifecycle: { own: 'active', effective: 'archived' } };

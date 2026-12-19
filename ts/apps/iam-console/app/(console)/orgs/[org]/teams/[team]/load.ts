@@ -47,13 +47,15 @@ export async function loadTeamOverview(
   deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listProjects' | 'listMemberships'>; readonly mayI: MayI },
   node: TeamNode,
 ): Promise<OverviewData> {
-  const [rename, archive, restore, canListMembers, canListProjects, canCreateProject] = await Promise.all([
+  const [rename, archive, restore, canListMembers, canListProjects, canCreateProject, tools] = await Promise.all([
     deps.mayI('RenameTeam', node.prn),
     deps.mayI('ArchiveTeam', node.prn),
     deps.mayI('RestoreTeam', node.prn),
     deps.mayI('ListMemberships', node.prn),
     deps.mayI('ListProjects', node.prn),
     deps.mayI('CreateProject', node.prn),
+    // Without the capability the row is hidden and IAM gets no question.
+    toolPoliciesCapabilityOf(deps.iam) ? deps.mayI('ReadToolGrants', node.prn) : false,
   ]);
   const projectsShown = canListProjects || canCreateProject;
   // A hidden row reads no list. A count that fails shows no count, and the row stays.
@@ -67,8 +69,7 @@ export async function loadTeamOverview(
     general: rename || archive || restore,
     members: { shown: canListMembers, count: memberCount },
     children: { shown: projectsShown, count: projects?.ok === true ? childCountLabel(projects.value.projects.length, 'project') : null },
-    // Without the capability the row is hidden and IAM gets no question.
-    tools: toolPoliciesCapabilityOf(deps.iam) && (await deps.mayI('ReadToolGrants', node.prn)),
+    tools,
   };
 }
 
