@@ -5,6 +5,7 @@
 // form submission against stub actions. It checks what the user sees and the FormData that the
 // action receives, not the internal state.
 import type { ReactNode } from 'react';
+import { renderToString } from 'react-dom/server';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -27,10 +28,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // No test may cause a React warning.
-  expect(errorSpy).not.toHaveBeenCalled();
-  errorSpy.mockRestore();
+  // Unmount first, so an unmount warning counts. No test may cause a React warning.
   cleanup();
+  try {
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 const TEAM_PRN = 'prn:pgs:iam::0190a100-0000-7000-8000-0000000000e1:team/0190a1b2-0000-7000-8000-0000000000e2';
@@ -71,7 +75,7 @@ function restrictedView(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
   });
 }
 
-const UNREACHED_ERROR: PaigasusError = {
+const CONFLICT_ERROR: PaigasusError = {
   presentation: 'conflict',
   domain: ErrorDomain.IAM,
   reason: ErrorReason.TOOL_POLICY_VERSION_CONFLICT,
@@ -316,12 +320,14 @@ describe('ToolGrantPanel', () => {
 
   it('a_failed_save_keeps_the_selection', async () => {
     const user = userEvent.setup();
-    const s = stubs({ ok: false, error: UNREACHED_ERROR });
-    render(panel(restrictedView(), s.actions));
+    const s = stubs({ ok: false, error: CONFLICT_ERROR });
+    const { rerender } = render(panel(restrictedView(), s.actions));
     await user.click(checkbox('files.write'));
     await user.click(checkbox('files.read'));
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
     await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
+    // The refreshed page: a new view object with the same revision.
+    await refresh(rerender, panel(restrictedView(), s.actions));
     expect(checkbox('files.write').checked).toBe(true);
     expect(checkbox('files.read').checked).toBe(false);
     expect(checkbox('web.fetch').checked).toBe(true);
@@ -352,7 +358,8 @@ describe('ToolGrantPanel', () => {
     expect(s.save).not.toHaveBeenCalled();
   });
 
-  it('all_controls_are_disabled_while_the_action_is_pending', async () => {
+  // The search box stays enabled on purpose: it holds no grant data. The checkboxes and the buttons are disabled.
+  it('the_checkboxes_and_buttons_are_disabled_while_the_action_is_pending', async () => {
     const user = userEvent.setup();
     let release: (state: ActionState) => void = () => undefined;
     const s = stubs();
@@ -375,5 +382,76 @@ describe('ToolGrantPanel', () => {
     });
     await screen.findByText(TOOLS_COPY.saved);
     expect(screen.getByRole('button', { name: TOOLS_COPY.save }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('shows_a_parent_tool_that_a_refresh_adds_to_an_unrestricted_list', async () => {
+    const s = stubs();
+    const { rerender } = render(panel(view(), s.actions));
+    const more = view({ parentEffective: [...view().parentEffective, { name: 'zip.pack', newNotSelected: false }] });
+    await refresh(rerender, panel(more, s.actions));
+    for (const name of ['files.read', 'files.write', 'web.fetch', 'zip.pack']) expect(checkbox(name).checked).toBe(true);
+  });
+
+  it('the_saved_message_goes_away_when_the_admin_changes_a_checkbox', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await screen.findByText(TOOLS_COPY.saved);
+    // The refresh remounts the editor. That is not an edit.
+    await refresh(rerender, panel(restrictedView({ revision: '4' }), s.actions));
+    expect(screen.getByText(TOOLS_COPY.saved)).toBeDefined();
+    await user.click(checkbox('files.read'));
+    expect(screen.queryByText(TOOLS_COPY.saved)).toBeNull();
+  });
+
+  it('the_saved_message_goes_away_after_restrict', async () => {
+    const user = userEvent.setup();
+    const s = stubs({ ok: true }, { ok: true });
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.confirm }));
+    await screen.findByText(TOOLS_COPY.inherited);
+    await refresh(rerender, panel(view({ revision: '0' }), s.actions));
+    expect(screen.getByText(TOOLS_COPY.inherited)).toBeDefined();
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.restrict }));
+    expect(screen.queryByText(TOOLS_COPY.inherited)).toBeNull();
+  });
+
+  it('an_old_error_is_hidden_while_the_next_save_is_pending', async () => {
+    const user = userEvent.setup();
+    const s = stubs({ ok: false, error: CONFLICT_ERROR });
+    render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
+    s.save.mockImplementation(() => new Promise<ActionState>(() => undefined));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: TOOLS_COPY.save }).hasAttribute('disabled')).toBe(true);
+    });
+    expect(screen.queryByTestId('form-error')).toBeNull();
+  });
+
+  it('the_server_render_disables_save_and_inherit_until_hydration', () => {
+    const html = renderToString(panel(restrictedView(), stubs().actions));
+    const save = /<button[^>]*>Save tools<\/button>/.exec(html);
+    const inherit = /<button[^>]*>Inherit all<\/button>/.exec(html);
+    expect(save?.[0]).toMatch(/ disabled=""/);
+    expect(inherit?.[0]).toMatch(/ disabled=""/);
+    expect(html).toMatch(/<input[^>]*type="checkbox"[^>]* disabled=""/);
+  });
+
+  it('without_manage_the_picker_is_not_inside_a_form', () => {
+    render(panel(restrictedView({ canManage: false }), stubs().actions));
+    expect(screen.getByRole('searchbox').closest('form')).toBeNull();
+  });
+
+  it('shows_the_empty_warning_when_only_names_outside_the_items_are_selected', async () => {
+    // Every stored name is an item, so the warning follows the items that are selected.
+    const user = userEvent.setup();
+    render(panel(restrictedView({ names: [{ name: 'files.read', state: 'effective', blockedAt: null }] }), stubs().actions));
+    expect(screen.queryByText(TOOLS_COPY.emptyWarning)).toBeNull();
+    await user.click(checkbox('files.read'));
+    expect(screen.getByText(TOOLS_COPY.emptyWarning)).toBeDefined();
   });
 });

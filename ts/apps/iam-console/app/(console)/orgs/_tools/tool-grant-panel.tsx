@@ -36,7 +36,7 @@ type Control = 'save' | 'inherit';
 type PanelCommand = { readonly control: Control; readonly form: FormData };
 type PanelState = null | { readonly control: Control; readonly result: ActionResult; readonly unreached: boolean };
 
-/** A client-built error for a rejected action. It never reached IAM, so it has no correlation id. */
+/** A client-built error for a rejected action. It has no correlation id. A rejection does not prove that the write failed: it can be complete. */
 function unreachedError(): PaigasusError {
   return {
     presentation: 'generic',
@@ -71,19 +71,32 @@ export function ToolGrantPanel({ view, noun, actions }: { readonly view: ToolGra
     }
   }
   const [state, dispatch, pending] = useActionState(run, null);
+  // An edit dismisses the result that shows now. A new result is a new object, so it shows. The
+  // remount of the editor after a refresh does not call onEdit, so "Tools saved." survives it.
+  const [dismissed, setDismissed] = useState<PanelState>(null);
+  const shown = pending || state === dismissed ? null : state;
 
   return (
     <section aria-label={TOOLS_COPY.title} data-testid="tool-grant-panel" className="flex flex-col gap-3">
       <div data-testid="tool-grant-result">
-        {state === null ? null : state.result.ok ? (
+        {shown === null ? null : shown.result.ok ? (
           <p role="status" className="text-sm">
-            {state.control === 'save' ? TOOLS_COPY.saved : TOOLS_COPY.inherited}
+            {shown.control === 'save' ? TOOLS_COPY.saved : TOOLS_COPY.inherited}
           </p>
         ) : (
-          <FormError error={state.result.error} message={state.unreached ? TOOLS_COPY.unreached : undefined} />
+          <FormError error={shown.result.error} message={shown.unreached ? TOOLS_COPY.unreached : undefined} />
         )}
       </div>
-      <ToolGrantEditor key={view.revision} view={view} noun={noun} pending={pending} dispatch={dispatch} />
+      <ToolGrantEditor
+        key={view.revision}
+        view={view}
+        noun={noun}
+        pending={pending}
+        dispatch={dispatch}
+        onEdit={() => {
+          setDismissed(state);
+        }}
+      />
     </section>
   );
 }
@@ -106,15 +119,23 @@ function ToolGrantEditor({
   noun,
   pending,
   dispatch,
+  onEdit,
 }: {
   readonly view: ToolGrantOk;
   readonly noun: SubjectNoun;
   readonly pending: boolean;
   readonly dispatch: (command: PanelCommand) => void;
+  readonly onEdit: () => void;
 }): ReactElement {
   const hydrated = useHydrated();
   const [editing, setEditing] = useState(view.restricted);
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => (view.restricted ? new Set(view.names.map((entry) => entry.name)) : new Set(view.parentEffective.map((entry) => entry.name))));
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => (view.restricted ? new Set(view.names.map((entry) => entry.name)) : new Set<string>()));
+  const changeSelected = (next: ReadonlySet<string>): void => {
+    setSelected(next);
+    onEdit();
+  };
+  // The read-only list follows the page, so a refresh that adds a parent tool shows it checked.
+  const allParents: ReadonlySet<string> = new Set(view.parentEffective.map((entry) => entry.name));
   const items = pickerItems(view);
   const fields = subjectFields(view);
   const emptyMessage = items.length === 0 ? TOOLS_COPY.emptyCatalog : undefined;
@@ -132,7 +153,7 @@ function ToolGrantEditor({
       <div className="flex flex-col gap-3">
         {header}
         <p className="text-sm">{TOOLS_COPY.inherits(noun)}</p>
-        <ChecklistPicker items={items} selected={selected} onSelectedChange={setSelected} label={TOOLS_COPY.title} readOnly emptyMessage={emptyMessage} />
+        <ChecklistPicker items={items} selected={allParents} onSelectedChange={setSelected} label={TOOLS_COPY.title} readOnly emptyMessage={emptyMessage} />
         {view.canManage && hydrated ? (
           <div>
             <button
@@ -140,8 +161,9 @@ function ToolGrantEditor({
               disabled={pending}
               className={SECONDARY_BUTTON_CLASS}
               onClick={() => {
-                setSelected(new Set(view.parentEffective.map((entry) => entry.name)));
+                setSelected(allParents);
                 setEditing(true);
+                onEdit();
               }}
             >
               {TOOLS_COPY.restrict}
@@ -156,30 +178,36 @@ function ToolGrantEditor({
     <div className="flex flex-col gap-3">
       {header}
       {view.restricted && view.setBy !== null ? <p className="text-muted-foreground text-sm">{TOOLS_COPY.setBy(view.setBy, view.setAtLevel, view.updatedAt)}</p> : null}
-      {view.canManage ? null : <p className="text-sm">{TOOLS_COPY.readOnly}</p>}
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const form = new FormData(event.currentTarget);
-          startTransition(() => {
-            dispatch({ control: 'save', form });
-          });
-        }}
-      >
-        <input type="hidden" name="subjectKind" value={fields.subjectKind} />
-        <input type="hidden" name="subject" value={fields.subject} />
-        <input type="hidden" name="expectedRevision" value={fields.expectedRevision} />
-        <ChecklistPicker items={items} selected={selected} onSelectedChange={setSelected} label={TOOLS_COPY.title} name="names" readOnly={!view.canManage || pending} emptyMessage={emptyMessage} />
-        {selected.size === 0 ? <p className="text-sm">{TOOLS_COPY.emptyWarning}</p> : null}
-        {view.canManage ? (
+      {view.canManage ? null : (
+        <>
+          <p className="text-sm">{TOOLS_COPY.readOnly}</p>
+          <ChecklistPicker items={items} selected={selected} onSelectedChange={changeSelected} label={TOOLS_COPY.title} readOnly emptyMessage={emptyMessage} />
+        </>
+      )}
+      {!view.canManage ? null : (
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            startTransition(() => {
+              dispatch({ control: 'save', form });
+            });
+          }}
+        >
+          <input type="hidden" name="subjectKind" value={fields.subjectKind} />
+          <input type="hidden" name="subject" value={fields.subject} />
+          <input type="hidden" name="expectedRevision" value={fields.expectedRevision} />
+          <ChecklistPicker items={items} selected={selected} onSelectedChange={changeSelected} label={TOOLS_COPY.title} name="names" readOnly={pending || !hydrated} emptyMessage={emptyMessage} />
+          {items.some((item) => selected.has(item.value)) ? null : <p className="text-sm">{TOOLS_COPY.emptyWarning}</p>}
           <div>
-            <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
+            {/* A native submit before hydration is a GET that puts the names in the URL. */}
+            <button type="submit" disabled={pending || !hydrated} className={PRIMARY_BUTTON_CLASS}>
               {TOOLS_COPY.save}
             </button>
           </div>
-        ) : null}
-      </form>
+        </form>
+      )}
       {view.canManage && view.restricted ? (
         <ConfirmButton
           testId="tool-grant-inherit"
@@ -187,7 +215,7 @@ function ToolGrantEditor({
           confirmLabel={TOOLS_COPY.confirm}
           confirmation={TOOLS_COPY.inheritConfirm(noun)}
           hidden={fields}
-          disabled={pending}
+          disabled={pending || !hydrated}
           onConfirm={(form) => {
             startTransition(() => {
               dispatch({ control: 'inherit', form });
