@@ -24,7 +24,7 @@ afterEach(() => {
   cleanup();
 });
 
-const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { shown: true, count: '2 teams' } };
+const DATA: OverviewData = { general: true, members: { shown: true, count: '3 members' }, children: { shown: true, count: '2 teams' }, tools: false };
 const CHILDREN = { title: 'Teams', description: 'Teams in this organization' } as const;
 
 function view(data: OverviewData, childList: typeof CHILDREN | null = CHILDREN): void {
@@ -75,6 +75,16 @@ describe('OverviewRows', () => {
     view({ ...DATA, members: { shown: true, count: null }, children: { shown: true, count: null } });
     const list = screen.getByRole('list', { name: 'Organization settings' });
     expect(list.textContent).not.toMatch(/\d/);
+  });
+
+  it('shows_the_tools_row_only_when_data_tools', () => {
+    view(DATA);
+    expect(within(screen.getByRole('list', { name: 'Organization settings' })).queryByText('Tools')).toBeNull();
+    cleanup();
+    view({ ...DATA, tools: true });
+    const links = within(screen.getByRole('list', { name: 'Organization settings' })).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toContain('/iam/orgs/o1/tools');
+    expect(links.at(-1)?.getAttribute('href')).toBe('/iam/orgs/o1/tools');
   });
 
   it('shows no child row when the node has no children', () => {

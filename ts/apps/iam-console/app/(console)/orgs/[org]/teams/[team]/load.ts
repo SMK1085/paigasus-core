@@ -6,11 +6,24 @@
 // no such node (ruling T18.a). `sameNode` is a second guard for the organization.
 import 'server-only';
 import { PAGE_SIZE, childCountLabel, nextOffset } from '../../../../../../lib/paging';
-import { callIam, isUuid, parseTenancyPrn, teamPrn, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import {
+  callIam,
+  isUuid,
+  loadToolGrant,
+  organizationPrn,
+  parseTenancyPrn,
+  teamPrn,
+  toolPoliciesCapabilityOf,
+  type IamClients,
+  type IamResult,
+  type MayI,
+  type ToolGrantDeps,
+  type ToolGrantView,
+} from '@paigasus/console-core';
 import { loadMemberRows, type MemberRowsDeps } from '../../../_members/load';
 import { memberCountLabel } from '../../../_members/model';
 import { sameNode, type NodeResult } from '../../../node-ref';
-import { lifecycleOf, type NodeLifecycle } from '../../../../node-status';
+import { lifecycleOf, lifecycleView, type NodeLifecycle } from '../../../../node-status';
 import type { OrganizationNode, OverviewData } from '../../load';
 
 export type TeamNode = OrganizationNode & { readonly teamId: string };
@@ -54,7 +67,14 @@ export async function loadTeamOverview(
     general: rename || archive || restore,
     members: { shown: canListMembers, count: memberCount },
     children: { shown: projectsShown, count: projects?.ok === true ? childCountLabel(projects.value.projects.length, 'project') : null },
+    // Without the capability the row is hidden and IAM gets no question.
+    tools: toolPoliciesCapabilityOf(deps.iam) && (await deps.mayI('ReadToolGrants', node.prn)),
   };
+}
+
+/** The Tools tab of a team (SMA-917). ManageToolGrants is asked at the PARENT, the organization. */
+export async function loadTeamTools(deps: ToolGrantDeps, node: TeamNode): Promise<ToolGrantView> {
+  return loadToolGrant(deps, { subject: { kind: 'node', prn: node.prn }, managePrn: organizationPrn(node.orgId), writable: lifecycleView(node.lifecycle) === 'active' });
 }
 
 export async function loadTeamGeneral(deps: { readonly mayI: MayI }, node: TeamNode): Promise<{ canRename: boolean; canArchive: boolean; canRestore: boolean }> {

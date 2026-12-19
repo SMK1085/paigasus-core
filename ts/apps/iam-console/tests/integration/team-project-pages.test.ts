@@ -12,8 +12,8 @@ import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject, createProjectForm } from '../../app/(console)/orgs/[org]/teams/[team]/commands';
-import { loadProjectList, loadTeam, loadTeamGeneral, loadTeamOverview, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
-import { loadProject, loadProjectGeneral, loadProjectOverview, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
+import { loadProjectList, loadTeam, loadTeamGeneral, loadTeamOverview, loadTeamTools, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
+import { loadProject, loadProjectGeneral, loadProjectOverview, loadProjectTools, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -80,16 +80,24 @@ function projects(count: number, status: StatusPair) {
   }));
 }
 
+const WITH_TOOLS: ServiceState = {
+  state: 'available',
+  service: 'iam',
+  descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.tool.policies'] },
+  capabilities: ['iam.tool.policies'],
+};
 const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
 const TEAM_NODE: TeamNode = { orgId: IDS.orgA, teamId: IDS.teamA1, prn: TEAM_A1, name: 'Platform', slug: 'platform', lifecycle: { own: 'active', effective: 'active' } };
 const PROJECT_NODE: ProjectNode = { ...TEAM_NODE, projectId: IDS.projectA1, prn: PROJECT_A1, name: 'Models', slug: 'models' };
 
 const deps = () => ({ tenancy: clientsFor(iam).tenancy });
 const listDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI(allowed) });
-const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => {
+const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}, state: ServiceState = NO_CEDAR) => {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR, mayI: scriptedMayI(allowed) };
+  return { tenancy: clients.tenancy, authz: clients.authz, iam: state, mayI: scriptedMayI(allowed) };
 };
+const toolDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ toolPolicies: clientsFor(iam).toolPolicies, iam: WITH_TOOLS, mayI: scriptedMayI(allowed) });
+const GRANT = () => ({ restricted: false, names: [], revision: 0n, parentEffective: [] });
 
 describe('loadTeam', () => {
   const params = { org: IDS.orgA, team: IDS.teamA1 };
@@ -167,7 +175,7 @@ describe('loadTeamOverview', () => {
 
     const data = await loadTeamOverview(d, TEAM_NODE);
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: true, count: '3 projects' } });
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: true, count: '3 projects' }, tools: false });
     expect(d.mayI.asked).toEqual(
       expect.arrayContaining([
         ['RenameTeam', TEAM_A1],
@@ -186,7 +194,7 @@ describe('loadTeamOverview', () => {
 
     const data = await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE);
 
-    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: true, count: '1 project' } });
+    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: true, count: '1 project' }, tools: false });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 
@@ -235,6 +243,66 @@ describe('loadTeamOverview', () => {
     for (const action of ['RenameTeam', 'ArchiveTeam', 'RestoreTeam'] as const) {
       expect((await loadTeamOverview(overviewDeps({ [action]: true }), TEAM_NODE)).general).toBe(true);
     }
+  });
+});
+
+describe('the Tools tab and row', () => {
+  it('team_overview_shows_tools_with_read_tool_grants_and_the_capability', async () => {
+    iam.setHandlers(world());
+    const d = overviewDeps({ ReadToolGrants: true }, WITH_TOOLS);
+
+    expect((await loadTeamOverview(d, TEAM_NODE)).tools).toBe(true);
+    expect(d.mayI.asked).toEqual(expect.arrayContaining([['ReadToolGrants', TEAM_A1]]));
+  });
+
+  it('team_overview_hides_tools_without_the_capability_and_asks_nothing', async () => {
+    iam.setHandlers(world());
+    const d = overviewDeps({ ReadToolGrants: true });
+
+    expect((await loadTeamOverview(d, TEAM_NODE)).tools).toBe(false);
+    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([]);
+  });
+
+  it('project_overview_asks_read_tool_grants_at_the_project', async () => {
+    iam.setHandlers(world());
+    const d = overviewDeps({ ReadToolGrants: true }, WITH_TOOLS);
+
+    expect((await loadProjectOverview(d, PROJECT_NODE)).tools).toBe(true);
+    expect(d.mayI.asked).toEqual(expect.arrayContaining([['ReadToolGrants', PROJECT_A1]]));
+    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([['ReadToolGrants', PROJECT_A1]]);
+  });
+
+  it('team_tools_checks_manage_at_the_org', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
+    const d = toolDeps({ ManageToolGrants: true });
+
+    const view = await loadTeamTools(d, TEAM_NODE);
+
+    expect(d.mayI.asked.filter(([action]) => action === 'ManageToolGrants')).toEqual([['ManageToolGrants', ORG_A]]);
+    if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
+    expect(view.subject).toEqual({ kind: 'node', prn: TEAM_A1 });
+    expect(view.canManage).toBe(true);
+  });
+
+  it('project_tools_checks_manage_at_the_team', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
+    const d = toolDeps({ ManageToolGrants: true });
+
+    const view = await loadProjectTools(d, PROJECT_NODE);
+
+    expect(d.mayI.asked.filter(([action]) => action === 'ManageToolGrants')).toEqual([['ManageToolGrants', TEAM_A1]]);
+    if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
+    expect(view.subject).toEqual({ kind: 'node', prn: PROJECT_A1 });
+  });
+
+  it('an_archived_team_is_read_only', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
+    const archived: TeamNode = { ...TEAM_NODE, lifecycle: { own: 'active', effective: 'archived' } };
+
+    const view = await loadTeamTools(toolDeps({ ManageToolGrants: true }), archived);
+
+    if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
+    expect(view.canManage).toBe(false);
   });
 });
 
@@ -366,7 +434,7 @@ describe('loadProjectOverview', () => {
 
     const data = await loadProjectOverview(d, PROJECT_NODE);
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: false, count: null } });
+    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: false, count: null }, tools: false });
     expect(calls('tenancy.listProjects')).toHaveLength(0);
     expect(d.mayI.asked).toEqual(
       expect.arrayContaining([
@@ -382,7 +450,7 @@ describe('loadProjectOverview', () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
 
-    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null } });
+    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null }, tools: false });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 });
