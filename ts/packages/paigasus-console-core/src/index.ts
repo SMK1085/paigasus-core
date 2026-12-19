@@ -20,3 +20,22 @@ export { whoAmI, type Principal } from './principal';
 export { IAM_ACTIONS, createMayI, type IamAction, type MayI } from './authorize';
 export { SCOPE_CAP, cedarCapabilityOf, loadMyScopes, switcherOrgs, type MyScopes, type ScopeEntry, type ScopeLifecycle } from './scopes';
 export { createAppDiscovery, descriptorCacheFor, resetDiscoveryForTest } from './discovery';
+export {
+  TOOL_POLICIES_CAPABILITY,
+  enforcementOf,
+  grantViewOf,
+  levelOf,
+  loadToolGrant,
+  subjectToPb,
+  toolPoliciesCapabilityOf,
+  type EnforcementView,
+  type GetToolGrantResponseShape,
+  type ParentNameView,
+  type StoredNameView,
+  type ToolGrantDeps,
+  type ToolGrantLevelView,
+  type ToolGrantOk,
+  type ToolGrantParams,
+  type ToolGrantSubjectRef,
+  type ToolGrantView,
+} from './tool-grants';
