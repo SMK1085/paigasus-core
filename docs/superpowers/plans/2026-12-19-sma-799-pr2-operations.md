@@ -247,7 +247,7 @@ pub async fn replay(&self, caller: &Caller, inbox: &InboxId, event: Uuid, confir
 The transaction (READ COMMITTED), in this order. Threads come before events, as in the claim:
 1. Read the event by id and inbox with no lock. None gives `NotFound`.
 2. `resolve` the end of the thread chain. Lock that thread row `FOR NO KEY UPDATE`, also when it is not deferred. Run `resolve` again. When the end changed, roll back and start again, at most three times, then a store error.
-3. Lock the agent row of the inbox `FOR KEY SHARE`, and refuse an archived agent. First read how `archive` in `agent_registry.rs` orders its locks, and take this lock at the place that gives the same order.
+3. Lock the agent row of the inbox `FOR SHARE`, and refuse an archived agent. `FOR KEY SHARE` is not enough: it does not wait for the update of `archived_at`. First read how `archive` in `agent_registry.rs` orders its locks, and take this lock at the place that gives the same order. A test runs a replay against an archive.
 4. Lock the event row `FOR UPDATE`. `status <> 'dead'` gives `NotDead`.
 5. Build `EventFacts` with the shared code and call `classify_event`. `Superseding` with one or more rows of the thread in `state = 'open' AND expires_at > statement_timestamp()` gives `EndsApproval`, unless `may_end_approval`. A decided row does not count: `plan_resolution` supersedes only open rows.
 6. Update the row: `status = 'pending'`, `attempts = 0`, `not_before = now()`, `claimed_run_id`, `parked_on`, `last_error` and `dead_reason` NULL, `replay_count + 1`, `replayed_at = now()`, `replayed_by`. Keep `thread_id`.
