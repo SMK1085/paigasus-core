@@ -382,8 +382,7 @@ async fn fixture() -> Option<Fixture> {
     // has it in `OTHER_ORG` only. An answer for the wrong org is a refusal.
     fake.grant_action_in_org(ADMIN, MANAGE_AGENTS_ACTION, ORG);
     fake.grant_action_in_org(OTHER_ORG_ADMIN, MANAGE_AGENTS_ACTION, OTHER_ORG);
-    // The `org_admin` has `ReadAgents` only. The `org_admin` has `ReadAgents`
-    // only. Nobody else has a role, and the owner needs none.
+    // The `org_admin` has `ReadAgents` only. Nobody else has a role, and the owner needs none.
     for principal in [OWNER, OTHER_USER, ORG_ADMIN, FOREIGN] {
         fake.deny_action_for(principal, MANAGE_AGENTS_ACTION);
     }

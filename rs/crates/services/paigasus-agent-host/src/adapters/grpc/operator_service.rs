@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The gRPC `OperatorService` (SMA-799 spec §5.1). It maps each request and calls `OperatorAdmin`,
-//! which owns the access rule and the removal of private fields. This module adds no rule.
+//! which owns the access rule and the removal of private fields. This module adds only the early
+//! refusal of an API key.
 //!
 //! The order of a call: the slot, the agent marker, the credential, the refusal of an API key, and
 //! only then the fields of the message. A bad id cannot answer before the caller is checked, and
-//! an API key gets `forbidden` before any id is parsed. `OperatorAdmin` refuses a key again. No method of this service is in `AGENT_EGRESS_ALLOWED_METHODS`, so a marked
-//! request is refused before the authentication. No log line here holds a caller value.
+//! an API key gets `forbidden` before any id is parsed. `OperatorAdmin` refuses a key again. No
+//! method of this service is in `AGENT_EGRESS_ALLOWED_METHODS`, so a marked request is refused
+//! before the authentication. No log line here holds a caller value.
 
 use std::future::Future;
 use std::sync::Arc;
