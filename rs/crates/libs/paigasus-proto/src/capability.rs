@@ -172,8 +172,8 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=9. Registering a tenth value fails here,
+        // ALL covers discriminants 1..=10. Registering an eleventh value fails here,
         // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(10).is_err());
+        assert!(Capability::try_from(11).is_err());
     }
 }
