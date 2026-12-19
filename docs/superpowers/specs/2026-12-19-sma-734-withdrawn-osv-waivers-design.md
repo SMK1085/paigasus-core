@@ -1,6 +1,6 @@
 # SMA-734 — remove the two withdrawn osv waivers, keep the shipped-path guard
 
-Status: draft, 2026-12-19. Linear: SMA-734. Related: SMA-733 (the braces waiver and the
+Status: revised after the spec challenge, 2026-12-19. Linear: SMA-734. Related: SMA-733 (the braces waiver and the
 guard), SMA-778 (the picomatch waiver).
 
 ## 1. Problem
@@ -29,6 +29,12 @@ GitHub's text for braces: "it's not a practically exploitable vulnerability".
 - F5. `SHIPPED_FREE_WAIVERS` in `ci/osv/shipped_reachability.py` holds only the braces entry.
   The self-test runs its 14 fixtures against this same table. With an empty table, the fixtures
   that expect a failure from the table would pass, so the self-test would fail.
+- F6. osv-scanner 2.7.1 prints `osv-scanner.toml has unused ignores:` and both IDs on stderr.
+  An expired entry and an entry with a future date both appear. `run.sh` writes stderr to a
+  temporary file and prints it only on an error path, so a green run hides this message.
+- F7. osv-scanner 2.7.1 prints that `ignoreUntil` is deprecated in favor of `effectiveUntil`.
+  Measured on `minimist@1.2.5` with GHSA-xvch-5gv4-984h: `effectiveUntil` with a future date
+  gives rc 0, and with a past date gives rc 1 and the finding.
 
 ## 3. Goals and non-goals
 
@@ -57,14 +63,20 @@ Sven also decided to remove the picomatch waiver in this change.
 - Keep the policy, the format and the `SHIPPED_FREE_WAIVERS` rule in the header.
 - Replace the paragraph "The first waiver is ..." with: there is no waiver now; the two earlier
   ones were removed because GitHub withdrew the advisories (SMA-734).
-- Add a rule: before you renew a waiver, read the `withdrawn` field at
-  `https://api.osv.dev/v1/vulns/<id>`. If it is set, delete the waiver.
+- Add a rule: when you re-check a waiver, run osv-scanner directly with this config. If it lists
+  the ID under "unused ignores" while the waiver has not expired, the advisory no longer
+  matches, so delete the waiver. Also read the `withdrawn` field at
+  `https://api.osv.dev/v1/vulns/<id>`. A withdrawn advisory never reds the gate, also after the
+  waiver expires.
+- In the format example, replace `ignoreUntil` with `effectiveUntil` (F7). The fixture configs
+  keep `ignoreUntil`: the guard reads only their `id` lines.
 
 ### 5.2 `ci/osv/shipped_reachability.py`
 
 - `SHIPPED_FREE_WAIVERS: dict[str, str] = {}`.
 - New constant `FIXTURE_WAIVERS = {"GHSA-vfj7-8cjw-p6xm": "braces"}`, used only by the
-  self-test. The fixtures keep their IDs.
+  self-test. The fixtures keep their IDs. A comment says that the ID is test data and not a live
+  waiver, and that its withdrawn state does not matter.
 - `check` and `_check` take the table as a required parameter, with no default. `main` passes
   `SHIPPED_FREE_WAIVERS`. `self_test` passes `FIXTURE_WAIVERS`.
 - `_check` with an empty table returns one line,
@@ -78,6 +90,8 @@ Sven also decided to remove the picomatch waiver in this change.
   `EXPECTED_FIXTURES` (15 fixtures).
 - The self-test also fails a fixture that returns no output line, so an empty-table run can
   never be silent.
+- Correct the text that becomes false: the docstring's exit code 0 also covers an empty table,
+  and `fixtures/table-stale.yaml` names `FIXTURE_WAIVERS`.
 
 ### 5.3 `ci/osv/run.sh`
 
@@ -91,16 +105,21 @@ says so and passes.
 ## 6. Verification
 
 1. `ci/osv/run.sh` returns rc 0 and prints the empty-table line.
-2. `--self-test` returns rc 0 with 15 fixtures, under the pinned Python and `/usr/bin/python3`.
+2. `--self-test` returns rc 0 with 15 fixtures, under the `python3` on PATH and under
+   `/usr/bin/python3` (3.9, the floor).
 3. Mutation: remove the early return. The self-test reds on `empty-table.yaml`.
 4. Mutation: pass `SHIPPED_FREE_WAIVERS` to the fixtures. The self-test reds.
-5. Temporary probe: add a live table entry with no waiver in `osv-scanner.toml`. `run.sh` exits
+5. Mutation: the early return gives `[]`. The self-test reds on `empty-table.yaml`. This proves
+   the "no output line" rule.
+6. Temporary probe: add a live table entry with no waiver in `osv-scanner.toml`. `run.sh` exits
    2 with `table-stale`. This proves that `main` uses the live table. Restore it.
-6. `repo:ruff-ci`, `repo:affected-smoke` and `repo:actionlint` pass.
+7. After every mutation and the probe are restored, run steps 1 and 2 again.
+8. `repo:ruff-ci`, `repo:affected-smoke` and `repo:actionlint` pass.
 
 ## 7. Residuals
 
 - If GitHub reinstates an advisory, `repo:osv` fails again. That is the correct result.
-- Nothing finds a withdrawn waiver automatically. `ignoreUntil` and the new header rule are the
-  controls.
+- Nothing reports a withdrawn waiver automatically. An expiry date gives no signal for one (F3),
+  and `run.sh` hides the scanner's "unused ignores" message on a green run (F6). Only a manual
+  re-check finds it.
 - Nothing reds if someone deletes the guard calls from `run.sh` (SMA-733 spec section 4.5).
