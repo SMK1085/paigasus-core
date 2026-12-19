@@ -358,6 +358,36 @@ fn one_call() -> Vec<Vec<ScriptedCall>> {
     vec![vec![("call-1".to_owned(), TEST_EXTERNAL_TOOL_NAME.to_owned(), json!({"to": SECRET_ARGS}))]]
 }
 
+/// The admin reads the event and the list of done events. Both answers go into the scan.
+async fn admin_reads(r: &mut Rig, inbox_prn: &str, event: Uuid, admin: &mut Seen) {
+    let detail =
+        r.op.get_inbox_event(as_user(
+            pb::GetInboxEventRequest {
+                inbox_prn: inbox_prn.to_owned(),
+                event_id: event.to_string(),
+            },
+            ADMIN_TOKEN,
+        ))
+        .await
+        .expect("the admin reads the event")
+        .into_inner();
+    assert!(detail.content.is_none(), "the admin gets no event body");
+    admin.add(&detail);
+    let done =
+        r.op.list_inbox_events(as_user(
+            pb::ListInboxEventsRequest {
+                inbox_prn: inbox_prn.to_owned(),
+                status: pb::InboxEventStatus::Done.into(),
+                ..Default::default()
+            },
+            ADMIN_TOKEN,
+        ))
+        .await
+        .expect("the admin lists the done events")
+        .into_inner();
+    admin.add(&done);
+}
+
 /// The done-when test of SMA-799: an operator finds a dead event, replays it, and the inbox owner
 /// approves the deferred call that it made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -374,6 +404,7 @@ async fn a_replayed_event_defers_a_call_and_the_owner_approves_it_by_id() {
     // Step 1: the scripted model fails for each attempt. The real worker path kills the event.
     let event = Uuid::new_v4();
     insert_pending_event_with_data(&r.db, r.inbox, event, 5, json!({"note": SECRET_BODY})).await;
+    // The failure budget equals MAX_ATTEMPTS, so the replayed run does not fail: it follows the script.
     let pool = Pool::start(&r.url, MAX_ATTEMPTS as usize, one_call()).await;
     let mut serves = 0;
     while r.event_text(event, "status").await != "dead" {
@@ -487,11 +518,36 @@ async fn a_replayed_event_defers_a_call_and_the_owner_approves_it_by_id() {
     assert!(r.b(&format!("SELECT replayed_at IS NOT NULL AND not_before <= now() AS v FROM inbox_event WHERE id = '{event}'")).await);
     assert_eq!(r.event_text(event, "thread_id").await, thread_before, "the replay keeps the thread");
 
+    admin_reads(&mut r, &inbox_prn, event, &mut admin).await;
+
     // Step 4: the worker claims the replayed event. The model now calls the tool, and the run
     // defers the call. The event is done, and the tool did not run.
     assert_eq!(pool.serve(r.inbox).await, LeaseEnd::Released);
     r.wait_for("the replayed event is done", &format!("SELECT status = 'done' AS v FROM inbox_event WHERE id = '{event}'"))
         .await;
+    // The call belongs to the replayed event. The link is `run_event`: `claimed_run_id` is
+    // cleared by the replay, and the last run of the event is the run that the replay made.
+    let replay_run = r
+        .text(&format!(
+            "SELECT re.run_id::text AS v FROM run_event re JOIN run x ON x.id = re.run_id WHERE re.event_id = '{event}' \
+             ORDER BY x.started_at DESC, x.id DESC LIMIT 1"
+        ))
+        .await;
+    let call_thread = r.text("SELECT thread_id::text AS v FROM pending_tool_call WHERE inbox_id = '$INBOX'").await;
+    assert_eq!(
+        r.text("SELECT run_id::text AS v FROM pending_tool_call WHERE inbox_id = '$INBOX'").await,
+        replay_run,
+        "the deferred call comes from the run of the replayed event"
+    );
+    assert_eq!(
+        r.text(&format!("SELECT thread_id::text AS v FROM run WHERE id = '{replay_run}'")).await,
+        call_thread,
+        "the run and the call share a thread"
+    );
+    assert_eq!(r.event_text(event, "thread_id").await, call_thread, "the call is on the thread of the replayed event");
+    if thread_before != "NULL" {
+        assert_eq!(call_thread, thread_before, "the replay keeps the thread of the event");
+    }
     assert_eq!(
         r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX' AND state = 'open'").await,
         1,
@@ -594,17 +650,29 @@ async fn a_replayed_event_defers_a_call_and_the_owner_approves_it_by_id() {
 
     // Step 8: the tool ran exactly once, by the counter and by the stored state. A second serve
     // finds nothing, and the count stays at one.
+    // The last state write is done. Serve again: nothing is left. Only then read the counters.
+    assert_eq!(pool.serve(r.inbox).await, LeaseEnd::NothingToClaim);
     assert_eq!(TestExternalTool::invocations(), calls_before + 1, "the tool ran once");
     assert_eq!(
         r.text(&format!("SELECT state || '/' || coalesce(outcome, '-') AS v FROM pending_tool_call WHERE id = '{approval_id}'"))
             .await,
         "resolved/executed"
     );
-    assert_eq!(r.n("SELECT count(*) AS n FROM session_event WHERE kind = 'tool_returned' AND payload::text LIKE '%ran%'").await, 1);
-    assert_eq!(pool.serve(r.inbox).await, LeaseEnd::NothingToClaim);
-    assert_eq!(TestExternalTool::invocations(), calls_before + 1, "the tool count stays at one");
+    assert_eq!(
+        r.n(&format!(
+            "SELECT count(*) AS n FROM session_event WHERE thread_id = '{call_thread}' AND kind = 'tool_returned' AND payload::text LIKE '%call-1%'"
+        ))
+        .await,
+        1,
+        "one tool result of the call on this thread"
+    );
+    assert_eq!(r.n("SELECT count(*) AS n FROM session_event WHERE kind = 'tool_returned'").await, 1, "one tool result in all");
     assert_eq!(r.event_text(event, "status").await, "done", "the replayed event is done");
     assert_eq!(r.n("SELECT count(*) AS n FROM inbox_event WHERE inbox_id = '$INBOX' AND status <> 'done'").await, 0);
     assert_eq!(r.n("SELECT count(*) AS n FROM pending_tool_call WHERE inbox_id = '$INBOX' AND state = 'open'").await, 0);
+    admin_reads(&mut r, &inbox_prn, event, &mut admin).await;
+    for secret in [SECRET_BODY, SECRET_ERROR, SECRET_ARGS, stored_prompt.as_str()] {
+        assert!(!admin.has(secret), "a secret reached the admin at the end");
+    }
     pool.stop().await;
 }
