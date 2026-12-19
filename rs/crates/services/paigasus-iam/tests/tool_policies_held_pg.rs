@@ -568,6 +568,16 @@ fn service_with(db: &DatabaseConnection, compiler: GatedCompiler) -> paigasus_ia
         audit: std::sync::Arc::new(PgAuditLog::new(db.clone())),
         outbox: std::sync::Arc::new(PgOutbox::new(false)),
         recompile_lock: std::sync::Arc::new(PgRecompileLock::new(db.clone())),
+        grants: std::sync::Arc::new(paigasus_iam::application::tool_policies::grants::GrantRegenerator::new(
+            std::sync::Arc::new(paigasus_iam::adapters::persistence::PgToolGrants::new(db.clone())),
+            std::sync::Arc::new(PgOutbox::new(false)),
+            paigasus_iam::application::tool_policies::grants::GrantLimits {
+                max_grant_bytes: 524_288,
+                max_names: 500,
+            },
+            paigasus_iam::adapters::id::KernelIdGenerator,
+            paigasus_iam::adapters::clock::SystemClock,
+        )),
         limits: ToolPolicyLimits {
             catalog: CatalogLimits::default(),
             max_source_bytes: 65_536,

@@ -904,6 +904,37 @@ mod tests {
         );
     }
 
+    /// SMA-917: the grant level probe is an uncached, unaudited decision, and the audited `check`
+    /// after it must still write exactly one event. A probe that fills the cache (`decide_unaudited`)
+    /// would make that `check` a cache-hit Allow, which is not audited, so the save would leave no
+    /// decision in the trail. This runs the same probe-then-check sequence as `manage_level`
+    /// through the real authorizer with its cache on.
+    #[tokio::test]
+    async fn a_probe_then_check_writes_exactly_one_audit_event_for_an_allow() {
+        use crate::application::authorize::Authorize;
+
+        let fx = fixture();
+        let policies: Arc<dyn PolicyStore> = Arc::new(FakePolicyStore::new(starter_policies(), Generations::memory()));
+        let grants: Arc<dyn RoleGrantStore> = Arc::new(FakeRoleGrantStore::new(vec![org_admin_grant(u(501), &fx.principal, &fx.org)]));
+        let snapshot = Arc::new(PolicySnapshot::new(policies, grants).await.expect("snapshot builds"));
+        let audit = Arc::new(CapturingAuditSink::default());
+        let authorizer = CedarAuthorizer::new(
+            snapshot,
+            Arc::new(FixtureSliceLoader::new(fx.slice.clone())) as Arc<dyn EntitySliceLoader>,
+            Arc::new(MemoryDecisionCache::new()) as Arc<dyn DecisionCache>,
+            Arc::new(Generations::memory()) as Arc<dyn GenerationsReader>,
+            audit.clone() as Arc<dyn AuditSink>,
+        );
+        let authorize = Authorize::new(Arc::new(authorizer));
+        let req = base_request(&fx, Action::CreateProject);
+
+        let probe = authorize.decide_uncached_unaudited(&req).await.expect("the probe decides");
+        assert_eq!(probe.effect, Effect::Allow);
+        assert!(audit.events.lock().unwrap().is_empty(), "the probe writes no event");
+        authorize.check(&req.principal, req.action, &req.resource).await.expect("the check allows");
+        assert_eq!(audit.events.lock().unwrap().len(), 1, "the audited check writes exactly one event");
+    }
+
     /// D11/D12 fail-open: when the generation counters can't be read at all (a
     /// `Generations::Redis` outage, simulated here without any real Redis), `is_authorized`
     /// must still evaluate and return a correct `Decision` — it just can't accelerate future

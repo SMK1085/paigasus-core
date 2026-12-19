@@ -596,6 +596,11 @@ A rejection is a successful response with the rejected list. An error uses the s
 | `tool-policy-mode-transition-invalid` | error | 409 `FAILED_PRECONDITION` | The first enable must go to `log_only` (reason 61). |
 | `tool-policy-history-unsupported` | rejection | - | The set has a history rule (reason 62). Not yet available. |
 | `invalid-webhook-opt-in` | error | 400 `INVALID_ARGUMENT` | A webhook name is not `[a-z0-9_]{1,64}`, or the list has more than 16 distinct names (reason 64). The field is `webhooks`. |
+| `tool-grant-unknown-tool` | rejection | - | A name that the save adds is not in the tool catalog (reason 71). |
+| `tool-grant-exceeds-parent` | rejection | - | A name that the save adds is not allowed by the grants above the subject (reason 72). |
+| `tool-grant-subject-invalid` | rejection | - | The subject does not exist, or is a revoked API key (reason 73). A team, project or key of another organization gets `PermissionDenied`, because the caller has no rights there. |
+| `tool-grant-subject-archived` | rejection | - | A team or project is archived, and its parent is live (reason 74). A key whose scope node is archived, or a subject whose parent is archived, gets `PermissionDenied`. |
+| `tool-grant-set-too-large` | rejection | - | The generated grant rules are over `max_grant_bytes`, or a grant names more tools than `max_tools` (reason 75). On `CreateProject` and on a catalog write it is an error with 409 `FAILED_PRECONDITION`. |
 
 ## 7. MCP servers (SMA-756)
 
@@ -828,3 +833,90 @@ The registry calls of IAM can give these rejections:
 | `mcp-server-url-invalid` | 400 `INVALID_ARGUMENT` | The URL breaks the URL rules (reason 67). |
 | `mcp-server-limit-exceeded` | 409 `FAILED_PRECONDITION` | The organization has the maximum number of servers (reason 68). |
 | `mcp-server-duplicate-label` | 409 `ALREADY_EXISTS` | The label differs from an existing label only in letter case (reason 69). |
+
+## 8. Tool grants (SMA-917)
+
+A tool grant limits the tools that an API key can call. You set a grant on a team, on a project
+or on a key. IAM turns each grant into a Cedar `forbid` rule. The gateway enforces the rule with
+your tenant policies. The gateway code does not change.
+
+### What a grant does
+
+- A grant limits API keys only. It does not limit a person who signs in. A person who signs in
+  always has the organization as the scope, so no grant applies.
+- A grant lists the tools that stay allowed. A tool that is not on the list is blocked.
+- A grant can only remove tools. It cannot permit a tool that your tenant policies forbid.
+- A subject with no grant inherits the tools of the level above.
+- An empty grant blocks all tools for that subject.
+- A new catalog tool is blocked for a subject with a grant until an admin selects it.
+- A save that adds a tool which the level above does not allow gets `tool-grant-exceeds-parent`.
+- A save that removes a tool always works. A stored name that a level above now blocks does not
+  cause a rejection.
+- A save that adds a name that is not in the catalog gets `tool-grant-unknown-tool`.
+
+### Who edits which grant
+
+An admin of the level above the subject edits the grant of the subject.
+
+| Subject | Who can edit, with the starter roles |
+|---|---|
+| team | `org_admin` |
+| project | `org_admin`, and `team_admin` of that team |
+| key | admins of the org, the team or the project of the key |
+
+The reason is this. A team admin must not delete the restriction that an org admin set on the
+team. Only an org admin restricts a team. The actions are `ManageToolGrants` (write) and
+`ReadToolGrants` (read). The roles `org_admin`, `team_admin` and `project_admin` have both
+actions. The role `org_member` has neither.
+
+A lower admin can edit a grant that a higher admin saved. For example, a `team_admin` can edit
+the grant of a project in the team, also when an org admin saved it. The grant of the level above
+still binds, so the lower admin cannot exceed it. Each grant shows `set_by` and `set_at_level`.
+The value `set_at_level` is the level at which the save was authorized, found from the top down.
+An org admin who saves a project grant shows `org`.
+
+When an admin reads a grant, the answer lists the catalog tools that the parent levels allow. For a team, this is the full catalog.
+
+A save of a grant for a team or project that is itself archived gets `tool-grant-subject-archived`.
+This holds only when its parent is live. A save for a key whose scope node is archived gets
+`PermissionDenied`. A save for any subject whose parent is archived gets `PermissionDenied` too.
+The audited check at the parent node runs first, and `forbid-archived-writes` denies there.
+Archived status is the effective status. A save for a
+revoked key gets `tool-grant-subject-invalid`. A key id that does not exist gets
+`PermissionDenied`, not a subject error. So a caller cannot probe key ids.
+
+A delete returns revision 0. Grants have gRPC calls and console screens only. They have no REST
+routes.
+
+### The generated rules
+
+The rule ids are `grant/team/<uuid>`, `grant/project/<uuid>` and `grant/keys/<hash>`. The
+`<hash>` is 16 hex characters of a blake3 hash of the tool name list. Keys with the same list share
+one rule. A hash collision adds the suffix `-2`. The decision
+trace shows these ids with the origin `tenant`. The id prefix `grant/` is reserved. A tenant
+policy with an `@id` that starts with `grant/` gets `tool-policy-id-invalid`. The compiler
+already refuses a `/` in an `@id`. So the reservation is a second protection.
+
+An empty list of tool names gives a rule with no `unless` clause. The rule then blocks every tool.
+
+The hand-written examples in section 7 stay valid. They do not use the `grant/` prefix.
+
+### Modes and fail modes
+
+- Grants follow the mode of your tool policy set. In mode `off` the gateway does not enforce a
+  grant. In mode `log_only` the gateway records the grant decision and does not block the call.
+- Without a live tenant set, IAM serves no grant rules, whatever the stored mode is. The grant
+  answer then reports `NO_TENANT_SET`. Turn on your tool policy set first.
+- With fail mode `open`, the gateway uses its last known list for at most `max_stale_secs`. After
+  that, the gateway stops the grants and the tenant set together.
+
+### When a change takes effect
+
+A grant save publishes the event `iam.policy.tool_set.published`. The gateway drops its cached
+sets on this event only when it has the `[tool_policy.nats]` subscription. Then the next request
+loads the new rules. Without the subscription, the change arrives at the next refresh. The
+setting is `tool_policy.refresh_secs` and the default is 30 seconds. So a change takes effect at
+the next load, not at the moment of the save.
+
+A grant save does not change the version of your tenant set. A policy editor does not get a
+version conflict after a grant edit.

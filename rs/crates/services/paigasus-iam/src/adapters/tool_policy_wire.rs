@@ -3,13 +3,15 @@
 //! Conversions that the gRPC and the HTTP tool policy adapters both use (SMA-774): the stored
 //! version as the wire message, and the wire answer of a read with no live set.
 
+use paigasus_iam_core::tool_grant::served_version;
 use paigasus_iam_core::tool_policy::{HeldReport, HeldResult, HeldStatus, HeldVersion, NameDiff, ToolPolicySetKey, ToolPolicyVersion, VersionOrigin, VersionStatus};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use prost::Message;
+use uuid::Uuid;
 
 use crate::adapters::grpc::convert;
 use crate::application::error::TenancyError;
-use crate::application::tool_policies::{RecompileOutcome, RecompileRun, SetRecompile};
+use crate::application::tool_policies::{CompiledTenant, RecompileOutcome, RecompileRun, SetRecompile};
 
 /// The stored version as the wire message. Bytes that do not decode are a storage defect.
 pub(crate) fn version_to_pb(v: &ToolPolicyVersion) -> Result<pb::ToolPolicySetVersion, TenancyError> {
@@ -75,6 +77,25 @@ pub(crate) fn compiled_or_empty(found: Option<&ToolPolicyVersion>, key: ToolPoli
             ..Default::default()
         }),
     }
+}
+
+/// The compiled tenant message as the gateway reads it: the tenant set plus the grant rules, with
+/// the served version `(tenant << 32) | grants`. With no live tenant set the answer is unchanged:
+/// version 0, an empty `org_id` and no rules, even when grants exist.
+pub(crate) fn served_compiled(fetched: &CompiledTenant, org: Uuid) -> Result<pb::CompiledToolPolicySet, TenancyError> {
+    let mut compiled = compiled_or_empty(fetched.set.as_ref(), ToolPolicySetKey::Tenant(org))?;
+    let Some(set) = fetched.set.as_ref() else {
+        return Ok(compiled);
+    };
+    let grants_version = fetched.grants.as_ref().map_or(0, |g| g.version);
+    compiled.version = served_version(set.version, grants_version).ok_or_else(|| {
+        tracing::error!(tenant = set.version, grants = grants_version, "a version part of the served tool policy set reached the limit");
+        TenancyError::Internal
+    })?;
+    if let Some(g) = fetched.grants.as_ref().filter(|g| !g.cedar.is_empty()) {
+        compiled.cedar_policies = format!("{}\n{}", compiled.cedar_policies, g.cedar);
+    }
+    Ok(compiled)
 }
 
 fn name_diff_to_pb(d: &NameDiff) -> pb::NameDiff {
@@ -214,5 +235,83 @@ mod tests {
         };
         let wire = held_to_pb(&held).unwrap().report.unwrap().rejections.unwrap().rejections;
         assert_eq!(wire.iter().map(|r| (r.line, r.column)).collect::<Vec<_>>(), vec![(3, 9), (0, 0)]);
+    }
+
+    fn tenant_version(org: Uuid, version: u64, cedar: &str) -> ToolPolicyVersion {
+        use paigasus_iam_core::tool_policy::{VersionOrigin, VersionStatus};
+        let compiled = pb::CompiledToolPolicySet {
+            kind: pb::ToolPolicySetKind::Tenant as i32,
+            org_id: org.to_string(),
+            version,
+            cedar_policies: cedar.to_owned(),
+            ..Default::default()
+        };
+        ToolPolicyVersion {
+            key: ToolPolicySetKey::Tenant(org),
+            version,
+            source: String::new(),
+            compiled: compiled.encode_to_vec(),
+            compiler_generation: 1,
+            schema_revision: 3,
+            catalog_revision: Some(0),
+            status: VersionStatus::Live,
+            origin: VersionOrigin::Save,
+            created_by: "t".into(),
+            created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        }
+    }
+
+    fn grants_version(org: Uuid, version: u64, cedar: &str) -> paigasus_iam_core::tool_grant::ToolGrantSetVersion {
+        paigasus_iam_core::tool_grant::ToolGrantSetVersion {
+            org,
+            version,
+            cedar: cedar.to_owned(),
+            origin: paigasus_iam_core::tool_grant::GrantOrigin::CatalogChange,
+            created_by: "t".into(),
+            created_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+        }
+    }
+
+    fn fetched(set: Option<ToolPolicyVersion>, grants: Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>) -> CompiledTenant {
+        CompiledTenant {
+            set,
+            grants,
+            settings: paigasus_iam_core::tool_policy::ToolPolicySettings::default_for_absent_row(),
+            floor_version: 0,
+            mcp_servers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_served_set_appends_the_grant_rules_and_packs_the_version() {
+        let org = Uuid::from_u128(1);
+        let f = fetched(
+            Some(tenant_version(org, 3, "permit(principal, action, resource);")),
+            Some(grants_version(org, 2, "@id(\"grant/team/x\")\nforbid(principal, action, resource);")),
+        );
+        let c = served_compiled(&f, org).unwrap();
+        assert_eq!(c.version, (3 << 32) | 2);
+        assert!(c.cedar_policies.starts_with("permit(principal, action, resource);\n"), "{}", c.cedar_policies);
+        assert!(c.cedar_policies.ends_with("forbid(principal, action, resource);"), "{}", c.cedar_policies);
+    }
+
+    #[test]
+    fn no_live_tenant_set_serves_version_zero_and_no_grant_rules() {
+        let org = Uuid::from_u128(1);
+        let f = fetched(None, Some(grants_version(org, 1, "forbid(principal, action, resource);")));
+        let c = served_compiled(&f, org).unwrap();
+        assert_eq!((c.version, c.org_id.as_str(), c.cedar_policies.as_str()), (0, "", ""));
+    }
+
+    #[test]
+    fn a_grants_version_alone_changes_the_served_version() {
+        let org = Uuid::from_u128(1);
+        let at = |g: u64, text: &str| served_compiled(&fetched(Some(tenant_version(org, 3, "p;")), Some(grants_version(org, g, text))), org).unwrap();
+        let (a, b) = (at(1, "x;"), at(2, ""));
+        assert_ne!(a.version, b.version);
+        // An empty grants text keeps the tenant text as it is, with no join.
+        assert_eq!(b.cedar_policies, "p;");
+        // No grants at all: grants part 0.
+        assert_eq!(served_compiled(&fetched(Some(tenant_version(org, 3, "p;")), None), org).unwrap().version, 3 << 32);
     }
 }

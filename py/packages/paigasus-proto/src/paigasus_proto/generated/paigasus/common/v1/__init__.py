@@ -667,6 +667,38 @@ class ErrorReason(betterproto2.Enum):
     a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
+    TOOL_GRANT_UNKNOWN_TOOL = 71
+    """
+    "tool-grant-unknown-tool" — rejection: a name that a tool grant save adds is not in the catalog.
+    """
+
+    TOOL_GRANT_EXCEEDS_PARENT = 72
+    """
+    "tool-grant-exceeds-parent" — rejection: a name that a tool grant save adds is not allowed by
+    the grants above the subject.
+    """
+
+    TOOL_GRANT_SUBJECT_INVALID = 73
+    """
+    "tool-grant-subject-invalid" — rejection: the subject does not exist (also a node PRN whose
+    organization segment is not the organization of the node), or is a revoked API key. A subject
+    in another organization gets PermissionDenied, not this reason.
+    """
+
+    TOOL_GRANT_SUBJECT_ARCHIVED = 74
+    """
+    "tool-grant-subject-archived" — rejection: the subject (a team or a project) is itself archived
+    and its parent is live. A key whose scope node is archived, and any subject whose parent is
+    archived, get PermissionDenied: the check at the parent denies the write.
+    """
+
+    TOOL_GRANT_SET_TOO_LARGE = 75
+    """
+    "tool-grant-set-too-large" — the generated tool grant rules exceed tool_policies.max_grant_bytes,
+    or a grant names more tools than tool_policies.max_tools. A rejection on a grant save; gRPC
+    FAILED_PRECONDITION, HTTP 409 on CreateProject and on a catalog write.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1140,6 +1172,11 @@ class ErrorReason(betterproto2.Enum):
             68: "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED",
             69: "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL",
             70: "ERROR_REASON_LAST_ADMIN",
+            71: "ERROR_REASON_TOOL_GRANT_UNKNOWN_TOOL",
+            72: "ERROR_REASON_TOOL_GRANT_EXCEEDS_PARENT",
+            73: "ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID",
+            74: "ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED",
+            75: "ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1277,6 +1314,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MCP_SERVER_LIMIT_EXCEEDED": 68,
             "ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL": 69,
             "ERROR_REASON_LAST_ADMIN": 70,
+            "ERROR_REASON_TOOL_GRANT_UNKNOWN_TOOL": 71,
+            "ERROR_REASON_TOOL_GRANT_EXCEEDS_PARENT": 72,
+            "ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID": 73,
+            "ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED": 74,
+            "ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE": 75,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

@@ -15,6 +15,7 @@
 
 use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
+use paigasus_iam_core::tool_grant::{GrantHookError, ToolGrantsHook};
 use paigasus_iam_core::{
     Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EntityGenBumper, EventType, IdGenerator, NodeStatus, NodeView, Outbox, PrincipalId, Project, ProjectRepository, Slug, Stamp,
     TeamRepository, UnitOfWork, validate_name,
@@ -34,6 +35,8 @@ pub struct ProjectServiceDeps<PR, TR, I, C> {
     pub outbox: Arc<dyn Outbox>,
     pub audit: Arc<dyn AuditLog>,
     pub gen_bumper: Arc<dyn EntityGenBumper>,
+    /// Runs inside the create transaction and binds the new project to its team grant (SMA-917).
+    pub grants_hook: Arc<dyn ToolGrantsHook>,
     pub ids: I,
     pub clock: C,
 }
@@ -50,6 +53,7 @@ pub struct ProjectService<PR, TR, I, C> {
     outbox: Arc<dyn Outbox>,
     audit: Arc<dyn AuditLog>,
     gen_bumper: Arc<dyn EntityGenBumper>,
+    grants_hook: Arc<dyn ToolGrantsHook>,
     ids: I,
     clock: C,
 }
@@ -69,6 +73,7 @@ where
             outbox: deps.outbox,
             audit: deps.audit,
             gen_bumper: deps.gen_bumper,
+            grants_hook: deps.grants_hook,
             ids: deps.ids,
             clock: deps.clock,
         }
@@ -162,6 +167,19 @@ where
 
         let tx = self.uow.begin().await?;
         self.projects.create_in(&*tx, &project, &stamp).await?;
+        // SMA-917: the hook takes the grants lock and regenerates the rules inside this transaction.
+        match self.grants_hook.on_project_created(&*tx, org, team, actor.prn()).await {
+            Ok(()) => {}
+            Err(GrantHookError::SetTooLarge { bytes, limit }) => {
+                tracing::warn!(%org, %team, bytes, limit, "a new project would make the tool grant rules too large");
+                return Err(TenancyError::ToolGrantSetTooLarge);
+            }
+            Err(GrantHookError::Invalid(reason)) => {
+                tracing::error!(%org, %team, %reason, "the generated tool grant rules are not valid");
+                return Err(TenancyError::Internal);
+            }
+            Err(GrantHookError::Repository(e)) => return Err(e.into()),
+        }
         self.outbox.enqueue(&*tx, &ev).await?;
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;
@@ -286,7 +304,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::fakes::{BumpSnapshotBumper, CountingGenBumper, FakeAuditLog, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryProjects, InMemoryTeams, SeqIds, TenancyStore, test_stamp};
+    use crate::application::fakes::{
+        BumpSnapshotBumper, CountingGenBumper, FailingGrantsHook, FakeAuditLog, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryProjects, InMemoryTeams, RecordingGrantsHook, SeqIds, TenancyStore,
+        test_stamp,
+    };
     use chrono::{Duration, TimeZone, Utc};
     use paigasus_iam_core::{Organization, OrganizationId, Team, TeamId};
 
@@ -300,9 +321,15 @@ mod tests {
             outbox: Arc::new(FakeOutbox::default()),
             audit: Arc::new(FakeAuditLog::default()),
             gen_bumper: Arc::new(CountingGenBumper::default()),
+            grants_hook: noop_hook(),
             ids: SeqIds::default(),
             clock,
         })
+    }
+
+    /// A grants hook that does nothing, for the tests that do not look at it.
+    fn noop_hook() -> Arc<dyn ToolGrantsHook> {
+        Arc::new(RecordingGrantsHook::new(FakeUnitOfWork::default()))
     }
 
     fn new_service(store: TenancyStore) -> ProjectService<InMemoryProjects, InMemoryTeams, SeqIds, FixedClock> {
@@ -334,6 +361,7 @@ mod tests {
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
             gen_bumper: Arc::new(gen_bumper.clone()),
+            grants_hook: noop_hook(),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
@@ -838,6 +866,7 @@ mod tests {
             outbox: Arc::new(FakeOutbox::default()),
             audit: Arc::new(FakeAuditLog::default()),
             gen_bumper: Arc::new(bumper.clone()),
+            grants_hook: noop_hook(),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
@@ -876,5 +905,51 @@ mod tests {
 
         let renamed = svc.rename(id, None, Some("  Public API  "), &actor(2)).await.unwrap();
         assert_eq!(renamed.node.name, "Public API");
+    }
+
+    /// SMA-917 Task 14: the grants hook runs inside the transaction, before the commit.
+    #[tokio::test]
+    async fn create_calls_the_grants_hook_inside_the_transaction() {
+        let store = TenancyStore::default();
+        let (org, team) = seed_org_and_team(&store, 9710, 9711, &test_stamp(Utc::now(), 1));
+        let uow = FakeUnitOfWork::default();
+        let hook = Arc::new(RecordingGrantsHook::new(uow.clone()));
+        let svc = ProjectService::new(ProjectServiceDeps {
+            projects: InMemoryProjects(store.clone()),
+            teams: InMemoryTeams(store),
+            uow: Arc::new(uow.clone()),
+            outbox: Arc::new(FakeOutbox::default()),
+            audit: Arc::new(FakeAuditLog::default()),
+            gen_bumper: Arc::new(CountingGenBumper::default()),
+            grants_hook: hook.clone(),
+            ids: SeqIds::default(),
+            clock: FixedClock::default(),
+        });
+        svc.create(team, "web", "Web", &actor(1)).await.unwrap();
+        assert_eq!(hook.calls.lock().unwrap().as_slice(), &[(org, team, 0)]);
+        assert_eq!(uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn create_fails_and_commits_nothing_when_the_grant_set_is_too_large() {
+        let store = TenancyStore::default();
+        let (_org, team) = seed_org_and_team(&store, 9712, 9713, &test_stamp(Utc::now(), 1));
+        let uow = FakeUnitOfWork::default();
+        let outbox = FakeOutbox::default();
+        let svc = ProjectService::new(ProjectServiceDeps {
+            projects: InMemoryProjects(store.clone()),
+            teams: InMemoryTeams(store),
+            uow: Arc::new(uow.clone()),
+            outbox: Arc::new(outbox.clone()),
+            audit: Arc::new(FakeAuditLog::default()),
+            gen_bumper: Arc::new(CountingGenBumper::default()),
+            grants_hook: Arc::new(FailingGrantsHook(|| paigasus_iam_core::tool_grant::GrantHookError::SetTooLarge { bytes: 2, limit: 1 })),
+            ids: SeqIds::default(),
+            clock: FixedClock::default(),
+        });
+        let err = svc.create(team, "web", "Web", &actor(1)).await.unwrap_err();
+        assert!(matches!(err, TenancyError::ToolGrantSetTooLarge), "{err:?}");
+        assert_eq!(uow.commits(), 0);
+        assert!(outbox.0.lock().unwrap().iter().all(|e| e.event_type != EventType::ProjectCreated));
     }
 }

@@ -32,7 +32,8 @@ namespace Pgs::Iam {
          ManageToolPolicyFloor, ReadToolPolicyFloor, ManageToolPolicySettings,
          ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions,
          ScreenToolCalls, CheckAgentPrincipals,
-         ManageCredentials, ReadCredentials
+         ManageCredentials, ReadCredentials,
+         ManageToolGrants, ReadToolGrants
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 }
 "#;
@@ -110,6 +111,14 @@ mod tests {
             "ReadCompiledToolPolicies",
             "ManageToolPolicyRecompile",
         ] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// SMA-917: the two tool grant actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_tool_grant_actions_validate_against_the_embedded_schema() {
+        for name in ["ManageToolGrants", "ReadToolGrants"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

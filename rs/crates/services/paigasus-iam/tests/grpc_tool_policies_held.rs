@@ -212,6 +212,7 @@ async fn list(env: &Env, token: &str, org: &str) -> Vec<HeldToolPolicyVersion> {
     env.client().list_held_tool_policy_versions(authed(list_req(org), token)).await.expect("list").into_inner().versions
 }
 
+/// The served version of the live tenant set: `(tenant << 32) | grants`.
 async fn live_version(env: &Env, org: &str) -> u64 {
     env.client()
         .get_compiled_tool_policies(authed(
@@ -283,7 +284,7 @@ async fn a_platform_admin_run_holds_a_different_result_and_lists_it() {
         assert!(row.compiled.as_ref().expect("compiled").cedar_policies.contains("other"));
     }
     // The live set is unchanged, and a second run proposes nothing new.
-    assert_eq!(live_version(&env, &org).await, 1);
+    assert_eq!(live_version(&env, &org).await, 1 << 32);
     let again = run(&env).await;
     assert_eq!(again.results.len(), 1);
     assert_eq!(again.results[0].outcome, RecompileOutcome::AlreadyProposed as i32);
@@ -307,7 +308,7 @@ async fn an_identical_result_is_applied_and_the_fetch_sees_origin_recompile() {
         .set
         .expect("a set");
     assert_eq!((got.version, got.origin, got.compiler_generation), (2, ToolPolicyVersionOrigin::Recompile as i32, 2));
-    assert_eq!(live_version(&env, &org).await, 2);
+    assert_eq!(live_version(&env, &org).await, 2 << 32);
     assert!(list(&env, &env.admin, "").await.is_empty());
 }
 
@@ -381,7 +382,7 @@ async fn an_org_admin_accepts_its_held_row_and_the_fetch_returns_it() {
         .get_compiled_tool_policies(authed(
             GetCompiledToolPoliciesRequest {
                 org_prn: org.clone(),
-                version: Some(3),
+                version: Some(3 << 32),
             },
             &env.admin,
         ))
@@ -390,8 +391,8 @@ async fn an_org_admin_accepts_its_held_row_and_the_fetch_returns_it() {
         .into_inner()
         .set
         .expect("a set");
-    assert_eq!(fetched.version, 3);
-    assert_eq!(live_version(&env, &org).await, 3);
+    assert_eq!(fetched.version, 3 << 32);
+    assert_eq!(live_version(&env, &org).await, 3 << 32);
     // The accepted row is no longer held, and the set is current: a run finds nothing to do.
     assert!(list(&env, &env.admin, "").await.is_empty());
     assert!(run(&env).await.results.is_empty());
@@ -411,7 +412,7 @@ async fn a_stale_accept_is_aborted_with_version_conflict() {
         .await
         .unwrap_err();
     assert_status(&status, Code::Aborted, "tool-policy-version-conflict");
-    assert_eq!(live_version(&env, &org).await, 1);
+    assert_eq!(live_version(&env, &org).await, 1 << 32);
 }
 
 #[tokio::test]
@@ -601,11 +602,11 @@ async fn a_concurrent_accept_and_discard_has_one_winner() {
     match (accept, discard) {
         (Ok(_), Err(loser)) => {
             assert!(matches!(loser.code(), Code::NotFound | Code::Aborted), "{loser:?}");
-            assert_eq!(live, 3, "the accepted row is live");
+            assert_eq!(live, 3 << 32, "the accepted row is live");
         }
         (Err(loser), Ok(_)) => {
             assert!(matches!(loser.code(), Code::NotFound | Code::Aborted), "{loser:?}");
-            assert_eq!(live, 1, "a discarded row never goes live");
+            assert_eq!(live, 1 << 32, "a discarded row never goes live");
         }
         (a, d) => panic!("exactly one call must win: accept {:?}, discard {:?}", a.map(|_| ()), d.map(|_| ())),
     }
@@ -651,5 +652,5 @@ async fn two_concurrent_accepts_make_one_live_version() {
     assert_eq!((ok.len(), err.len()), (1, 1));
     let loser = err.into_iter().next().unwrap().unwrap_err();
     assert!(matches!(loser.code(), Code::NotFound | Code::Aborted), "{loser:?}");
-    assert_eq!(live_version(&env, &org).await, 3);
+    assert_eq!(live_version(&env, &org).await, 3 << 32);
 }

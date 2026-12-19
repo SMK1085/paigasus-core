@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The decision of one tool call (§ 6.1.5): one Cedar evaluation on the merged floor and tenant set.
 
+use std::borrow::Cow;
 use std::str::FromStr;
 
 use cedar_policy::{AuthorizationError, Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicyId, Request, RestrictedExpression};
@@ -186,7 +187,14 @@ fn sorted(mut refs: Vec<PolicyRef>) -> Vec<PolicyRef> {
 
 /// The Cedar request and the entities for the tool `name`, with the context of `call` (or the
 /// optimistic context for `None`), what the kernel added to it, and the action group. `None` if Cedar cannot build the request.
-pub(crate) fn request(call: Option<&ToolInvocation>, name: &str, facts: &Facts, findings: &Findings, slots: &Slots, policies: &ToolPolicies) -> Option<(Request, Entities, Seen, ActionGroup)> {
+pub(crate) fn request<'p>(
+    call: Option<&ToolInvocation>,
+    name: &str,
+    facts: &Facts,
+    findings: &Findings,
+    slots: &Slots,
+    policies: &'p ToolPolicies,
+) -> Option<(Request, Cow<'p, Entities>, Seen, ActionGroup)> {
     let (action, entities, group) = action_entity(policies, &normalise(name));
     let org = facts.org.as_hyphenated().to_string();
     let principal = uid(&facts.principal.entity_type, &facts.principal.entity_id)?;
@@ -214,7 +222,10 @@ pub fn decide_with_slots(call: &ToolInvocation, facts: &Facts, findings: &Findin
     let Some((request, entities, seen, action_group)) = request(Some(call), &call.name, facts, findings, slots, policies) else {
         return Verdict::unevaluable(findings, action_entity(policies, &normalise(&call.name)).2);
     };
-    let response = Authorizer::new().is_authorized(&request, policies.set(), &entities);
+    // The slice of the (scope, key) gives the same answer as the full set (SMA-917). `is_forbid`
+    // and `origin` read the full set, which holds every policy of the slice.
+    let sets = policies.sets_for(&facts.request);
+    let response = Authorizer::new().is_authorized(&request, sets.merged(), &entities);
     let diagnostics = response.diagnostics();
     let lookup = |id: &PolicyId| {
         let origin = policies.origin(id).cloned();

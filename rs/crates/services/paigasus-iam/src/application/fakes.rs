@@ -932,9 +932,35 @@ impl IdGenerator for SeqIds {
 pub struct FakeAuthorizer {
     allowed: Arc<Mutex<HashSet<(Action, String)>>>,
     checks: Arc<Mutex<Vec<(Action, String)>>>,
+    audited: Arc<Mutex<Vec<(Action, String)>>>,
+    uncached: Arc<Mutex<Vec<(Action, String)>>>,
 }
 
 impl FakeAuthorizer {
+    /// The checks that went through `is_authorized`, the audited path. An unaudited decision
+    /// (`decide_unaudited`, `decide_uncached_unaudited`) is in `checks()` only (SMA-917).
+    pub fn audited_checks(&self) -> Vec<(Action, String)> {
+        self.audited.lock().unwrap().clone()
+    }
+
+    /// The checks that went through `decide_uncached_unaudited` only (SMA-917).
+    pub fn uncached_checks(&self) -> Vec<(Action, String)> {
+        self.uncached.lock().unwrap().clone()
+    }
+
+    fn decide_recorded(&self, req: &AccessRequest, audited: bool) -> Decision {
+        let pair = (req.action, req.resource.canonical());
+        self.checks.lock().unwrap().push(pair.clone());
+        if audited {
+            self.audited.lock().unwrap().push(pair.clone());
+        }
+        let allow = self.allowed.lock().unwrap().contains(&pair);
+        Decision {
+            effect: if allow { Effect::Allow } else { Effect::Deny },
+            determining_policies: Vec::new(),
+        }
+    }
+
     pub fn allow(&self, action: Action, resource: &Prn) {
         self.allowed.lock().unwrap().insert((action, resource.canonical()));
     }
@@ -949,12 +975,16 @@ impl FakeAuthorizer {
 #[async_trait]
 impl Authorizer for FakeAuthorizer {
     async fn is_authorized(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
-        self.checks.lock().unwrap().push((req.action, req.resource.canonical()));
-        let allow = self.allowed.lock().unwrap().contains(&(req.action, req.resource.canonical()));
-        Ok(Decision {
-            effect: if allow { Effect::Allow } else { Effect::Deny },
-            determining_policies: Vec::new(),
-        })
+        Ok(self.decide_recorded(req, true))
+    }
+
+    async fn decide_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        Ok(self.decide_recorded(req, false))
+    }
+
+    async fn decide_uncached_unaudited(&self, req: &AccessRequest) -> Result<Decision, AuthzError> {
+        self.uncached.lock().unwrap().push((req.action, req.resource.canonical()));
+        Ok(self.decide_recorded(req, false))
     }
 }
 
@@ -3024,5 +3054,245 @@ mod policy_compiler_gate_tests {
         gate.add_permits(2);
         first.await.unwrap().unwrap();
         second.await.unwrap().unwrap();
+    }
+}
+
+/// In-memory `ToolGrantRepository` (SMA-917). It ignores `tx` and models no rollback: a unit
+/// test asserts "writes nothing" as no new version, no event, no audit entry and
+/// `uow.commits() == 0`. The unchanged grant row is proved only by the Docker test.
+#[derive(Clone, Default)]
+pub struct FakeToolGrants(Arc<Mutex<FakeToolGrantsState>>);
+
+#[derive(Default)]
+struct FakeToolGrantsState {
+    lock_calls: usize,
+    states: HashMap<Uuid, paigasus_iam_core::tool_grant::ToolGrantState>,
+    grants: std::collections::BTreeMap<(Uuid, paigasus_iam_core::tool_grant::SubjectKind, Uuid), paigasus_iam_core::tool_grant::StoredGrant>,
+    versions: Vec<paigasus_iam_core::tool_grant::ToolGrantSetVersion>,
+    tenant_live: HashMap<Uuid, u64>,
+    catalogs: HashMap<Uuid, (Vec<ToolEntry>, u64)>,
+    team_projects: HashMap<(Uuid, Uuid), Vec<String>>,
+    subjects: Vec<(paigasus_iam_core::tool_grant::SubjectRef, paigasus_iam_core::tool_grant::ResolvedSubject)>,
+    revoked_keys: HashSet<Uuid>,
+    first_seen: HashMap<Uuid, std::collections::BTreeMap<String, u64>>,
+}
+
+impl FakeToolGrants {
+    /// How many times `lock_state_in` ran.
+    pub fn lock_calls(&self) -> usize {
+        self.0.lock().unwrap().lock_calls
+    }
+
+    pub fn seed_team_projects(&self, org: Uuid, team: Uuid, project_prns: Vec<String>) {
+        self.0.lock().unwrap().team_projects.insert((org, team), project_prns);
+    }
+
+    pub fn set_tenant_live(&self, org: Uuid, v: u64) {
+        self.0.lock().unwrap().tenant_live.insert(org, v);
+    }
+
+    pub fn seed_subject(&self, subject: paigasus_iam_core::tool_grant::SubjectRef, resolved: paigasus_iam_core::tool_grant::ResolvedSubject) {
+        let mut s = self.0.lock().unwrap();
+        if resolved.revoked {
+            s.revoked_keys.insert(resolved.key.id);
+        }
+        s.subjects.push((subject, resolved));
+    }
+
+    pub fn set_state(&self, org: Uuid, state: paigasus_iam_core::tool_grant::ToolGrantState) {
+        self.0.lock().unwrap().states.insert(org, state);
+    }
+
+    pub fn seed_catalog(&self, org: Uuid, catalog: Vec<ToolEntry>, catalog_revision: u64) {
+        self.0.lock().unwrap().catalogs.insert(org, (catalog, catalog_revision));
+    }
+}
+
+#[async_trait]
+impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
+    async fn lock_state_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<paigasus_iam_core::tool_grant::ToolGrantState, RepositoryError> {
+        use paigasus_iam_core::tool_grant::ToolGrantState;
+        let mut s = self.0.lock().unwrap();
+        s.lock_calls += 1;
+        Ok(*s.states.entry(org).or_insert(ToolGrantState {
+            live_version: 0,
+            next_revision: 0,
+            generator_revision: 0,
+        }))
+    }
+
+    async fn state(&self, org: Uuid) -> Result<paigasus_iam_core::tool_grant::ToolGrantState, RepositoryError> {
+        use paigasus_iam_core::tool_grant::ToolGrantState;
+        Ok(self.0.lock().unwrap().states.get(&org).copied().unwrap_or(ToolGrantState {
+            live_version: 0,
+            next_revision: 0,
+            generator_revision: 0,
+        }))
+    }
+
+    async fn grant(&self, key: &paigasus_iam_core::tool_grant::GrantKey) -> Result<Option<paigasus_iam_core::tool_grant::StoredGrant>, RepositoryError> {
+        Ok(self.0.lock().unwrap().grants.get(&(key.org, key.kind, key.id)).cloned())
+    }
+
+    async fn grant_in(&self, _tx: &dyn Transaction, key: &paigasus_iam_core::tool_grant::GrantKey) -> Result<Option<paigasus_iam_core::tool_grant::StoredGrant>, RepositoryError> {
+        self.grant(key).await
+    }
+
+    async fn take_revision_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<u64, RepositoryError> {
+        let mut s = self.0.lock().unwrap();
+        let state = s.states.entry(org).or_insert(paigasus_iam_core::tool_grant::ToolGrantState {
+            live_version: 0,
+            next_revision: 0,
+            generator_revision: 0,
+        });
+        state.next_revision += 1;
+        Ok(state.next_revision)
+    }
+
+    async fn put_grant_in(&self, _tx: &dyn Transaction, grant: &paigasus_iam_core::tool_grant::StoredGrant) -> Result<(), RepositoryError> {
+        self.0.lock().unwrap().grants.insert((grant.key.org, grant.key.kind, grant.key.id), grant.clone());
+        Ok(())
+    }
+
+    async fn delete_grant_in(&self, _tx: &dyn Transaction, key: &paigasus_iam_core::tool_grant::GrantKey) -> Result<bool, RepositoryError> {
+        Ok(self.0.lock().unwrap().grants.remove(&(key.org, key.kind, key.id)).is_some())
+    }
+
+    async fn model_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<paigasus_iam_core::tool_grant::GrantModel, RepositoryError> {
+        use paigasus_iam_core::tool_grant::{GrantModel, KeyRuleInput, ProjectRuleInput, SubjectKind, TeamRuleInput};
+        let s = self.0.lock().unwrap();
+        let mut model = GrantModel::default();
+        for ((o, kind, id), grant) in &s.grants {
+            if *o != org {
+                continue;
+            }
+            match kind {
+                SubjectKind::Team => model.teams.push(TeamRuleInput {
+                    team: *id,
+                    team_prn: TeamId::from_parts(org, *id).canonical(),
+                    project_prns: s.team_projects.get(&(org, *id)).cloned().unwrap_or_default(),
+                    names: grant.names.clone(),
+                }),
+                SubjectKind::Project => model.projects.push(ProjectRuleInput {
+                    project: *id,
+                    project_prn: ProjectId::from_parts(org, *id).canonical(),
+                    names: grant.names.clone(),
+                }),
+                SubjectKind::Key => model.keys.push(KeyRuleInput {
+                    key_id: ApiKeyId::from_uuid(*id).to_string(),
+                    revoked: s.revoked_keys.contains(id),
+                    names: grant.names.clone(),
+                }),
+            }
+        }
+        Ok(model)
+    }
+
+    async fn catalog_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<(Vec<ToolEntry>, u64), RepositoryError> {
+        Ok(self.0.lock().unwrap().catalogs.get(&org).cloned().unwrap_or_default())
+    }
+
+    async fn tenant_live_version_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<u64, RepositoryError> {
+        Ok(self.0.lock().unwrap().tenant_live.get(&org).copied().unwrap_or(0))
+    }
+
+    async fn live(&self, org: Uuid) -> Result<Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>, RepositoryError> {
+        let s = self.0.lock().unwrap();
+        let live = s.states.get(&org).map_or(0, |st| st.live_version);
+        Ok(s.versions.iter().find(|v| v.org == org && v.version == live).cloned())
+    }
+
+    async fn live_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>, RepositoryError> {
+        self.live(org).await
+    }
+
+    async fn version(&self, org: Uuid, version: u64) -> Result<Option<paigasus_iam_core::tool_grant::ToolGrantSetVersion>, RepositoryError> {
+        Ok(self.0.lock().unwrap().versions.iter().find(|v| v.org == org && v.version == version).cloned())
+    }
+
+    async fn insert_live_version_in(&self, _tx: &dyn Transaction, v: &paigasus_iam_core::tool_grant::ToolGrantSetVersion) -> Result<(), RepositoryError> {
+        let mut s = self.0.lock().unwrap();
+        let live = s.states.get(&v.org).map_or(0, |st| st.live_version);
+        if v.version != live + 1 || v.version >= paigasus_iam_core::tool_grant::VERSION_PART_LIMIT {
+            return Err(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion));
+        }
+        s.versions.push(v.clone());
+        s.states
+            .entry(v.org)
+            .or_insert(paigasus_iam_core::tool_grant::ToolGrantState {
+                live_version: 0,
+                next_revision: 0,
+                generator_revision: 0,
+            })
+            .live_version = v.version;
+        Ok(())
+    }
+
+    async fn set_generation_in(&self, _tx: &dyn Transaction, org: Uuid, generator_revision: u32) -> Result<(), RepositoryError> {
+        if let Some(state) = self.0.lock().unwrap().states.get_mut(&org) {
+            state.generator_revision = generator_revision;
+        }
+        Ok(())
+    }
+
+    async fn orgs_with_generator_other_than(&self, generator_revision: u32) -> Result<Vec<Uuid>, RepositoryError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .states
+            .iter()
+            .filter(|(_, st)| st.generator_revision != generator_revision)
+            .map(|(org, _)| *org)
+            .collect())
+    }
+
+    async fn resolve_subject(&self, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {
+        Ok(self.0.lock().unwrap().subjects.iter().find(|(s, _)| s == subject).map(|(_, r)| r.clone()))
+    }
+
+    async fn record_first_seen_in(&self, _tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError> {
+        let mut s = self.0.lock().unwrap();
+        let seen = s.first_seen.entry(org).or_default();
+        for name in names {
+            seen.entry(name.clone()).or_insert(catalog_revision);
+        }
+        Ok(())
+    }
+
+    async fn first_seen(&self, org: Uuid) -> Result<std::collections::BTreeMap<String, u64>, RepositoryError> {
+        Ok(self.0.lock().unwrap().first_seen.get(&org).cloned().unwrap_or_default())
+    }
+}
+
+/// Records every `on_project_created` call as `(org, team, commits_at_call)`. `commits_at_call` is
+/// the commit count of the shared `FakeUnitOfWork` at call time, so a test can prove that the hook
+/// runs before the commit (SMA-917).
+pub struct RecordingGrantsHook {
+    uow: FakeUnitOfWork,
+    pub calls: Mutex<Vec<(Uuid, Uuid, usize)>>,
+}
+
+impl RecordingGrantsHook {
+    pub fn new(uow: FakeUnitOfWork) -> Self {
+        Self { uow, calls: Mutex::new(Vec::new()) }
+    }
+}
+
+#[async_trait]
+impl paigasus_iam_core::tool_grant::ToolGrantsHook for RecordingGrantsHook {
+    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        self.calls.lock().unwrap().push((org, team, self.uow.commits()));
+        Ok(())
+    }
+}
+
+/// A grants hook that always fails with the error of the function it holds.
+pub struct FailingGrantsHook(pub fn() -> paigasus_iam_core::tool_grant::GrantHookError);
+
+#[async_trait]
+impl paigasus_iam_core::tool_grant::ToolGrantsHook for FailingGrantsHook {
+    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        Err((self.0)())
     }
 }
