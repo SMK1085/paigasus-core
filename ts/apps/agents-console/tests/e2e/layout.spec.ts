@@ -7,6 +7,7 @@
 import type { Locator } from '@playwright/test';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
+import { APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
 import { agentId, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID } from './support/world';
 
 /** The `Table` of @paigasus/ui wraps the table in a box with `overflow-x: auto`. That box is the parent. */
@@ -38,4 +39,35 @@ test('a long name, model id and instructions wrap on the agent page and do not s
   await expectNoSidewaysScroll(page.getByTestId('inbox-table'));
   const page_ = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
   expect(page_.scrollWidth).toBeLessThanOrEqual(page_.clientWidth);
+});
+
+// The operator pages at a narrow viewport (a phone). Long names with no space sit in the attention table,
+// the event table with its Replay button, the run list, the approvals and the event page. The PAGE must not
+// scroll sideways. A table of seven columns is wider than 360 px by design and scrolls INSIDE its own box
+// (the `Table` of @paigasus/ui), so the page width is the control, and the long words must not widen the page.
+test.describe('a narrow viewport', () => {
+  const PAGES: readonly [string, string][] = [
+    ['the attention table of the organization', `/agents/orgs/${ORG_ID}`],
+    ['the event table of the inbox', EVENTS_TAB_PATH],
+    ['the run list of the inbox', '/agents/orgs/' + ORG_ID + '/inboxes/0190a1f1-0000-7000-8000-00000000b001?tab=runs'],
+    ['the approvals of the inbox', APPROVALS_TAB_PATH],
+    ['the approvals of the organization', ORG_APPROVALS_PATH],
+    ['the event page', EVENT_PATH],
+  ];
+
+  for (const [name, path] of PAGES) {
+    test(`long names with no space on ${name} do not scroll the page sideways`, async ({ page, harness }) => {
+      harness.useWorld({ ops: { longText: true, existingApproval: true, inboxBApproval: true } });
+      // The login runs at the desktop width: the primary nav is collapsed at 360 px, and the login waits for it.
+      await signIn(page, harness, '/agents/overview');
+      await page.setViewportSize({ width: 360, height: 740 });
+      await open(page, harness, path);
+      await expect(page.locator('h1').first()).toBeVisible();
+      // The page holds the long word, so a page that shows nothing cannot pass.
+      expect(await page.locator('body').innerText()).toContain('w'.repeat(100));
+      const sizes = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+      expect(sizes.clientWidth).toBe(360);
+      expect(sizes.scrollWidth).toBeLessThanOrEqual(sizes.clientWidth);
+    });
+  }
 });

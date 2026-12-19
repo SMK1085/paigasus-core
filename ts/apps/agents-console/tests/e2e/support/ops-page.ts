@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Paths and small steps that the specs of the operator pages share.
+import type { Page } from '@playwright/test';
+import type { Harness } from './harness';
+import { waitForHydration } from './hydration';
+import { signIn, type SignedIn } from './login';
+import { EVENT_ID, INBOX_A_ID, INBOX_B_ID } from './ops-world';
+import { ORG_ID } from './ids';
+
+export const ORG_PATH = `/agents/orgs/${ORG_ID}`;
+export const INBOX_A_PATH = `${ORG_PATH}/inboxes/${INBOX_A_ID}`;
+export const INBOX_B_PATH = `${ORG_PATH}/inboxes/${INBOX_B_ID}`;
+export const EVENT_PATH = `${INBOX_A_PATH}/events/${EVENT_ID}`;
+export const EVENTS_TAB_PATH = `${INBOX_A_PATH}?tab=events&status=dead`;
+export const APPROVALS_TAB_PATH = `${INBOX_A_PATH}?tab=approvals`;
+export const ORG_APPROVALS_PATH = `${ORG_PATH}/approvals`;
+
+/** The requests of one method that the fake host got, newest last. */
+export function hostCalls(harness: Harness, method: string): readonly { readonly request: unknown; readonly authorization: string | null }[] {
+  return harness.agents.operatorCalls.filter((call) => call.method === method);
+}
+
+/** Opens a page of the zone and waits for hydration. The user is signed in already. */
+export async function open(page: Page, harness: Harness, path: string): Promise<void> {
+  await page.goto(harness.url(path));
+  await waitForHydration(page);
+}
+
+/** The recorded host requests for a replay: the flag of each. */
+export function replayFlags(harness: Harness): boolean[] {
+  return hostCalls(harness, 'ReplayInboxEvent').map((call) => (call.request as { confirmEndApproval: boolean }).confirmEndApproval);
+}
+
+/** The approval ids of the decisions that the host got, with their decision value. */
+export function decisions(harness: Harness): { approvalId: string; inboxPrn: string; decision: number; authorization: string | null }[] {
+  return hostCalls(harness, 'DecidePendingApproval').map((call) => {
+    const request = call.request as { approvalId: string; inboxPrn: string; decision: number };
+    return { approvalId: request.approvalId, inboxPrn: request.inboxPrn, decision: request.decision, authorization: call.authorization };
+  });
+}
+
+/**
+ * Signs in, then opens `path`, which may carry a query. `signIn` needs a path with no query, because it
+ * compares the path of the page after the login redirect chain.
+ */
+export async function signInAt(page: Page, harness: Harness, path: string): Promise<SignedIn> {
+  const signedIn = await signIn(page, harness, '/agents/overview');
+  await open(page, harness, path);
+  return signedIn;
+}

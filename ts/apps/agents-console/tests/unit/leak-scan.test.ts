@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The needle search of the e2e leak scans (tests/e2e/support/leak.ts). A scan that cannot find an escaped
+// text passes a leak, so the forms are pinned here with no browser.
+import { describe, expect, it } from 'vitest';
+import { expectNothingSkipped, holding, holdingBy, variants } from '../e2e/support/leak';
+import type { Seen } from '../e2e/support/response-scan';
+
+const NEEDLE = `SECRET-<b>&"x'-é`;
+
+function response(text: string, over: Partial<Seen> = {}): Seen {
+  return {
+    url: 'https://x/agents/p',
+    method: 'GET',
+    contentType: 'text/html',
+    action: false,
+    expectsBody: true,
+    redirect: false,
+    bodyRead: true,
+    buffered: true,
+    prefetchRsc: false,
+    body: text,
+    text,
+    ...over,
+  };
+}
+
+describe('variants', () => {
+  it('starts with the raw text', () => {
+    expect(variants(NEEDLE)[0]).toBe(NEEDLE);
+  });
+
+  it.each([
+    ['html', 'SECRET-&lt;b&gt;&amp;&quot;x&#x27;-é'],
+    ['json', 'SECRET-<b>&\\"x\'-é'],
+    ['json unicode', 'SECRET-\\u003cb\\u003e\\u0026\\"x\'-\\u00e9'],
+    ['url', encodeURIComponent(NEEDLE)],
+    ['base64', Buffer.from(NEEDLE, 'utf8').toString('base64')],
+  ])('finds the %s form', (_name, written) => {
+    expect(holding([response(`before ${written} after`)], NEEDLE)).toHaveLength(1);
+  });
+
+  it('says which form matched', () => {
+    const [hit] = holdingBy([response('a SECRET-&lt;b&gt;&amp;&quot;x&#x27;-é b')], NEEDLE);
+    expect(hit?.variant).not.toBe(NEEDLE);
+  });
+
+  it('finds nothing in a text without the needle', () => {
+    expect(holding([response('nothing of it')], NEEDLE)).toEqual([]);
+  });
+});
+
+describe('expectNothingSkipped', () => {
+  it('passes when each body was read, and counts the redirects', () => {
+    expect(expectNothingSkipped([response('a'), response('', { redirect: true, bodyRead: false })])).toEqual({ redirects: 1, scanned: 1 });
+  });
+
+  it('names a response that HTTP lets carry a body and whose body was not read', () => {
+    expect(() => expectNothingSkipped([response('', { bodyRead: false, url: 'https://x/agents/skipped' })])).toThrow(/skipped/);
+  });
+
+  it('names a prefetch of the router that was not read', () => {
+    expect(() => expectNothingSkipped([response('', { bodyRead: false, prefetchRsc: true })])).toThrow(/skipped 1/);
+  });
+
+  it('lets a response with no body by HTTP rule pass', () => {
+    expect(expectNothingSkipped([response('', { expectsBody: false, bodyRead: false })]).redirects).toBe(0);
+  });
+});

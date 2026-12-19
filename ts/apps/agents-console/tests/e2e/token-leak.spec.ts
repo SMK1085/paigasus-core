@@ -4,13 +4,20 @@
 // response of a signed-in session: HTML documents, RSC payloads (Flight), static chunks and redirects.
 // No header and no body may hold a token of the fake IdP or an address of the fake agent host.
 //
+// The walk covers the operator pages too (inbox, event, approvals), by client navigation and by document
+// load. The fake host holds private text there for the owner, and the page shows it, so these pages are the
+// ones where a token could end up next to agent text.
+//
 // The second test is the positive control. It walks the same pages with the same needles, and the fake
 // host puts the needles into the instructions of an agent. The scan must find them in the HTML document
 // AND in the Flight payload. Without it, a scan that searches nothing also passes the first test.
 import type { Page } from '@playwright/test';
+import { holding } from './support/leak';
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
 import { expect, test, type Harness } from './support/harness';
+import { INBOX_A_AGENT_NAME } from './support/ops-world';
+import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, ORG_APPROVALS_PATH } from './support/ops-page';
 import { AGENT_COUNT, agentId, agentName, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
@@ -23,11 +30,6 @@ function hostAddresses(harness: Harness): string[] {
 
 const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
 const isFlight = (response: Seen): boolean => response.contentType.startsWith('text/x-component');
-
-/** The responses that hold `needle`, also in its URL-encoded form. */
-function holding(seen: readonly Seen[], needle: string): Seen[] {
-  return seen.filter((response) => response.text.includes(needle) || response.text.includes(encodeURIComponent(needle)));
-}
 
 /**
  * Walks the flows of this zone and returns every response with the tokens of the session. `afterSignIn`
@@ -46,11 +48,28 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.waitForURL(harness.url(ORG_PATH));
   await page.getByRole('navigation', { name: 'Agents pages' }).getByRole('link', { name: 'Next' }).click();
   await page.waitForURL((url) => url.searchParams.has('pageToken'));
-  await page.getByRole('link', { name: agentName(AGENT_COUNT) }).click();
+  // The agent table only: the attention table above it links an inbox by the name of its agent too.
+  await page
+    .getByTestId('agent-table')
+    .getByRole('link', { name: agentName(AGENT_COUNT) })
+    .click();
   await page.waitForURL(harness.url(AGENT_PATH));
   await expect(page.getByTestId('agent-instructions')).toBeVisible();
+  // The operator pages by client navigation: org -> inbox -> event -> inbox -> approvals tab -> org -> approvals.
+  await page.goto(harness.url(ORG_PATH));
+  await waitForHydration(page);
+  await page.getByTestId('attention-table').getByRole('link', { name: INBOX_A_AGENT_NAME }).click();
+  await page.waitForURL(harness.url(INBOX_A_PATH));
+  await page.getByTestId('event-table').getByRole('link').first().click();
+  await expect(page.getByTestId('event-page')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the inbox' }).click();
+  await page.getByTestId('tab-approvals').click();
+  await expect(page.getByTestId('pending-approval')).toHaveCount(1);
+  await page.getByRole('link', { name: ORG_NAME }).first().click();
+  await page.getByRole('link', { name: 'Pending approvals' }).click();
+  await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Document navigations: the same pages as HTML, and the 403 view.
-  for (const path of [ORG_PATH, AGENT_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`]) {
+  for (const path of [ORG_PATH, AGENT_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }
@@ -68,7 +87,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map((response) => `${response.method} ${response.url}`)).toEqual([]);
   // Each kind of response is in the scan with a body that is not empty.
   expect(seen.some((response) => isHtml(response) && scanned(response))).toBe(true);
-  for (const path of [ORG_PATH, AGENT_PATH]) {
+  for (const path of [ORG_PATH, AGENT_PATH, INBOX_A_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     const flight = seen.filter((response) => isFlight(response) && new URL(response.url).pathname === path);
     expect(
       flight.some((response) => response.buffered && scanned(response)),
@@ -83,6 +102,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
 }
 
 test('no response holds a token or the address of the agent host (ADR-0017)', async ({ page, harness }) => {
+  harness.useWorld({ ops: { existingApproval: true } });
   const { seen, tokens } = await scanFlows(page, harness);
 
   const leaks = [...tokens, ...hostAddresses(harness)].flatMap((needle) => holding(seen, needle).map((response) => `${response.method} ${response.url}`));
@@ -93,7 +113,8 @@ test('the scan finds a token and the address of the agent host that a page shows
   let planted: string[] = [];
   const { seen } = await scanFlows(page, harness, (accessToken) => {
     planted = [accessToken, ...hostAddresses(harness)];
-    harness.useWorld({ instructions: planted.join(' ') });
+    // The instructions of an agent, and the subject, the last error and the approval prompt of the operator pages.
+    harness.useWorld({ instructions: planted.join(' '), ops: { existingApproval: true, plant: planted.join(' ') } });
   });
 
   expect(planted).toHaveLength(3);
@@ -101,7 +122,14 @@ test('the scan finds a token and the address of the agent host that a page shows
     const found = holding(seen, needle);
     expect(found.some(isHtml), 'the scan did not find the planted text in an HTML document').toBe(true);
     expect(found.some(isFlight), 'the scan did not find the planted text in a Flight payload').toBe(true);
-    // Only the pages of the one agent show the instructions.
-    expect([...new Set(found.map((response) => new URL(response.url).pathname))]).toEqual([AGENT_PATH]);
+    // Only the pages that show the planted text: the agent page, and the pages of the event and the approvals.
+    const paths = [...new Set(found.map((response) => new URL(response.url).pathname))].sort();
+    expect(paths).toEqual([AGENT_PATH, EVENT_PATH, INBOX_A_PATH, ORG_APPROVALS_PATH].sort());
+    // Each of those pages has the text in an HTML document AND in a Flight payload.
+    for (const path of paths) {
+      const here = found.filter((response) => new URL(response.url).pathname === path);
+      expect(here.some(isHtml), `${path}: not in an HTML document`).toBe(true);
+      expect(here.some(isFlight), `${path}: not in a Flight payload`).toBe(true);
+    }
   }
 });

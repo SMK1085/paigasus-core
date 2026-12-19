@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// A broken network under the actions of the operator pages. A Server Action call that the browser loses
+// must not give the error page of the console: the user needs a text that tells what is known. For a
+// replay and a decision, the answer may be lost AFTER the host acted, so the text must say that the
+// result is not known, and not that nothing happened.
+//
+// The loss is made in the browser: `route.fetch()` sends the request on, so the HOST ACTS, and then
+// `route.abort()` drops the answer. That is the real case: the write happened, and the page never knew.
+import type { Page, Route } from '@playwright/test';
+import { signIn } from './support/login';
+import { expect, test } from './support/harness';
+import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, replayFlags } from './support/ops-page';
+
+const isAction = (route: Route): boolean => route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined;
+
+/**
+ * Loses the answer of the Server Action calls for which `lose(n)` is true, `n` counting from 1. The call
+ * reaches the host first.
+ */
+async function loseAnswers(page: Page, lose: (n: number) => boolean): Promise<{ readonly count: () => number }> {
+  let n = 0;
+  await page.route('**/agents/**', async (route) => {
+    if (!isAction(route)) {
+      await route.fallback();
+      return;
+    }
+    n += 1;
+    if (!lose(n)) {
+      await route.fallback();
+      return;
+    }
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  return { count: () => n };
+}
+
+const noErrorPage = async (page: Page): Promise<void> => {
+  await expect(page.getByTestId('console-error')).toHaveCount(0);
+  await expect(page.getByTestId('root-error')).toHaveCount(0);
+};
+
+test('a lost progress answer gives the failure text and not the error page', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
+  await page.clock.install();
+  await signIn(page, harness, EVENT_PATH);
+  // The first action is the replay. The second is the first ask of the poller.
+  await loseAnswers(page, (n) => n === 2);
+
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-progress')).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(3_000);
+        return await page.getByTestId('replay-progress').getAttribute('data-kind');
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe('failure');
+  await expect(page.getByTestId('replay-progress-text')).toHaveText('The progress is not available. Reload to see the state.');
+  await expect(page.getByTestId('replay-progress').getByRole('link', { name: 'Reload' })).toBeVisible();
+  await noErrorPage(page);
+  expect(ops.calls('GetInboxEvent').length).toBeGreaterThan(0);
+});
+
+test('a lost replay answer says that the result is not known, with a Reload link, and not the error page', async ({ page, harness }) => {
+  harness.useWorld();
+  await signIn(page, harness, EVENT_PATH);
+  await loseAnswers(page, (n) => n === 1);
+
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+
+  // The host did replay the event: the user must not read that nothing happened.
+  await expect.poll(() => replayFlags(harness)).toEqual([false]);
+  const failure = page.getByTestId('replay-failure');
+  await expect(failure).toContainText('The result is not known. Reload to see the state.');
+  await expect(failure.getByRole('link', { name: 'Reload' })).toBeVisible();
+  await noErrorPage(page);
+  // After the Reload the page shows the true state: the event is not dead any more.
+  await failure.getByRole('link', { name: 'Reload' }).click();
+  await expect(page.getByTestId('event-status')).not.toHaveText('Dead');
+});
+
+test('a lost decision answer says that the result is not known, with a Reload link, and not the error page', async ({ page, harness }) => {
+  harness.useWorld({ ops: { existingApproval: true } });
+  await signIn(page, harness, '/agents/overview');
+  await page.goto(harness.url(APPROVALS_TAB_PATH));
+  await loseAnswers(page, (n) => n === 1);
+
+  const approve = page.getByRole('button', { name: 'Approve' });
+  await expect(approve).toBeEnabled();
+  await approve.click();
+
+  await expect.poll(() => decisions(harness).length).toBe(1);
+  const failure = page.getByTestId('approval-failure');
+  await expect(failure).toContainText('The result is not known. Reload to see the state.');
+  await expect(failure.getByRole('link', { name: 'Reload' })).toBeVisible();
+  await noErrorPage(page);
+});

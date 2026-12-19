@@ -69,23 +69,26 @@ export type FakeAgentsOperatorCall = {
   readonly request: unknown;
 };
 
+/** An answer is a message, or a promise of one: a test holds a call open with a promise (SMA-799 Task 12). */
+export type Answer<T> = T | Promise<T>;
+
 /** Scripted answers. A handler throws a ConnectError (use `agentsError`) for an error answer. */
 export type FakeAgentsHandlers = {
-  getApproval?: (req: GetApprovalRequest) => MessageInitShape<typeof GetApprovalResponseSchema>;
-  decideApproval?: (req: DecideApprovalRequest) => MessageInitShape<typeof DecideApprovalResponseSchema>;
-  listAgents?: (req: ListAgentsRequest) => MessageInitShape<typeof ListAgentsResponseSchema>;
-  getAgent?: (req: GetAgentRequest) => MessageInitShape<typeof GetAgentResponseSchema>;
-  listInboxes?: (req: ListInboxesRequest) => MessageInitShape<typeof ListInboxesResponseSchema>;
+  getApproval?: (req: GetApprovalRequest) => Answer<MessageInitShape<typeof GetApprovalResponseSchema>>;
+  decideApproval?: (req: DecideApprovalRequest) => Answer<MessageInitShape<typeof DecideApprovalResponseSchema>>;
+  listAgents?: (req: ListAgentsRequest) => Answer<MessageInitShape<typeof ListAgentsResponseSchema>>;
+  getAgent?: (req: GetAgentRequest) => Answer<MessageInitShape<typeof GetAgentResponseSchema>>;
+  listInboxes?: (req: ListInboxesRequest) => Answer<MessageInitShape<typeof ListInboxesResponseSchema>>;
   // OperatorService and the pending-approval list (SMA-799). No handler: the host answers `forbidden`.
-  listOperatedInboxes?: (req: ListOperatedInboxesRequest) => MessageInitShape<typeof ListOperatedInboxesResponseSchema>;
-  getOperatedInbox?: (req: GetOperatedInboxRequest) => MessageInitShape<typeof GetOperatedInboxResponseSchema>;
-  listInboxEvents?: (req: ListInboxEventsRequest) => MessageInitShape<typeof ListInboxEventsResponseSchema>;
-  getInboxEvent?: (req: GetInboxEventRequest) => MessageInitShape<typeof GetInboxEventResponseSchema>;
-  listRuns?: (req: ListRunsRequest) => MessageInitShape<typeof ListRunsResponseSchema>;
-  listPendingApprovals?: (req: ListPendingApprovalsRequest) => MessageInitShape<typeof ListPendingApprovalsResponseSchema>;
+  listOperatedInboxes?: (req: ListOperatedInboxesRequest) => Answer<MessageInitShape<typeof ListOperatedInboxesResponseSchema>>;
+  getOperatedInbox?: (req: GetOperatedInboxRequest) => Answer<MessageInitShape<typeof GetOperatedInboxResponseSchema>>;
+  listInboxEvents?: (req: ListInboxEventsRequest) => Answer<MessageInitShape<typeof ListInboxEventsResponseSchema>>;
+  getInboxEvent?: (req: GetInboxEventRequest) => Answer<MessageInitShape<typeof GetInboxEventResponseSchema>>;
+  listRuns?: (req: ListRunsRequest) => Answer<MessageInitShape<typeof ListRunsResponseSchema>>;
+  listPendingApprovals?: (req: ListPendingApprovalsRequest) => Answer<MessageInitShape<typeof ListPendingApprovalsResponseSchema>>;
   // The two writes of the console (SMA-799). No handler: the host answers `forbidden`.
-  replayInboxEvent?: (req: ReplayInboxEventRequest) => MessageInitShape<typeof ReplayInboxEventResponseSchema>;
-  decidePendingApproval?: (req: DecidePendingApprovalRequest) => MessageInitShape<typeof DecidePendingApprovalResponseSchema>;
+  replayInboxEvent?: (req: ReplayInboxEventRequest) => Answer<MessageInitShape<typeof ReplayInboxEventResponseSchema>>;
+  decidePendingApproval?: (req: DecidePendingApprovalRequest) => Answer<MessageInitShape<typeof DecidePendingApprovalResponseSchema>>;
 };
 
 export type FakeAgents = {

@@ -9,12 +9,11 @@ import { Code } from '@connectrpc/connect';
 import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
-export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
-export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
-export const ORG_PRN = `prn:pgs:iam:::organization/${ORG_ID}`;
+import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
+import { createOps, opsHandlers, type Ops, type OpsOptions } from './ops-world';
+
+export { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN };
 export const ORG_NAME = 'Acme Research';
-/** The service principal of the one inbox. */
-export const INBOX_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a9';
 
 /** The page size of the app (lib/page-token.ts). One agent more than that makes a second page. */
 const PAGE_SIZE = 50;
@@ -22,8 +21,6 @@ export const AGENT_COUNT = PAGE_SIZE + 1;
 /** The cursor of the second page. The characters need URL encoding, so a lost encoding gives a bad cursor. */
 export const PAGE_2_TOKEN = 'p2+/=&cursor';
 
-export const agentId = (index: number): string => `0190a1f0-0000-7000-8000-${String(index).padStart(12, '0')}`;
-export const agentPrn = (id: string): string => `prn:pgs:agents::${ORG_ID}:agent/${id}`;
 export const agentName = (index: number): string => `agent-${String(index).padStart(2, '0')}`;
 /** A name and a model id with no space, about 120 characters: a table cell cannot wrap them at a space. */
 export const LONG_NAME = `long-${'n'.repeat(115)}`;
@@ -37,7 +34,7 @@ const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
 export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] };
-export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry'] };
+export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] };
 
 export type WorldOptions = {
   /** The instructions of every agent. */
@@ -46,6 +43,8 @@ export type WorldOptions = {
   readonly longText?: boolean;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
+  /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
+  readonly ops?: OpsOptions;
 };
 
 export function iamHandlers(): FakeIamHandlers {
@@ -65,7 +64,7 @@ export function iamHandlers(): FakeIamHandlers {
   };
 }
 
-export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
+export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(options.ops)): FakeAgentsHandlers {
   const agents = Array.from({ length: AGENT_COUNT }, (_, index) => ({
     agentPrn: agentPrn(agentId(index + 1)),
     orgPrn: ORG_PRN,
@@ -96,6 +95,8 @@ export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
       inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: INBOX_PRINCIPAL_PRN, createTime: CREATED }],
       nextPageToken: '',
     }),
+    ...opsHandlers(ops),
+    // The inbox of an agent is the inbox of the operator world.
     ...options.agents,
   };
 }

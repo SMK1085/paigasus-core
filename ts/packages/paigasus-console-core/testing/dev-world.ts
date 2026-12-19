@@ -458,12 +458,21 @@ export type DevAgentsOptions = {
 };
 
 /**
+ * The handlers of the dev world answer at once. `FakeAgentsHandlers` lets a handler return a promise, so a test
+ * can hold a call open (SMA-799 Task 12). This type keeps the plain answer, so a caller that calls a handler
+ * itself gets the message and not a promise.
+ */
+export type DevAgentsHandlers = {
+  [K in keyof FakeAgentsHandlers]?: (req: Parameters<NonNullable<FakeAgentsHandlers[K]>>[0]) => Awaited<ReturnType<NonNullable<FakeAgentsHandlers[K]>>>;
+};
+
+/**
  * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
  * owns the one inbox, which has one dead event, one run and one open approval. A call
  * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
-export function devAgentsWorld(options: DevAgentsOptions = {}): FakeAgentsHandlers {
+export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandlers {
   // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
   //
   // WHICH READS MOVE THE STATE. Only GetInboxEvent: it is the read of the progress and of the event page.
