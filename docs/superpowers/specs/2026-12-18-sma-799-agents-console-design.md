@@ -60,10 +60,17 @@ Two access levels exist on an inbox. The rule is the rule of the delivery settin
 is then the owner, so nobody could read a body or correct a memory file. For such an
 inbox, an admin gets the owner column, except the approval decision. No personal data is at risk, and
 `ManageAgents` can already change the instructions of the agent. The approval decision stays refused,
-as it is today. When the host cannot learn the kind of the principal from IAM, it treats the
-principal as a person.
+as it is today. The approval prompt (tool, prompt and arguments) of such an inbox also stays hidden
+from an admin: `ListPendingApprovals` gives every admin the reason `not_owner`. No call defers for a
+service account today, so no such row exists, and the stricter rule costs nothing. **Exception:** the
+INFO log line of an owner decision keeps the tool name, because SMA-795 requires it.
+When the host cannot learn the kind of the principal from IAM, it treats the principal as a person.
+**Limit:** the kind comes from the principal check that the worker pool builds. A host with
+`worker.enabled = false` has no such check, so it treats every principal as a person, and an admin of
+a service-account inbox sees the admin view only. The boot writes one info line for this.
 
-A caller who is both is an owner. Any other caller gets `Forbidden`. An unknown inbox gives the same
+A caller who is both is an owner. Any other caller gets `Forbidden`. An admin of an inbox of a
+service account gets `NOT_OWNER` for its approvals, and `approval-forbidden` for a decision. An unknown inbox gives the same
 answer as a refused one (`deny_unknown`). An IAM outage gives `Unavailable`, and never a shorter list.
 
 | Data or action | Owner | Admin **[S]** |
@@ -128,6 +135,7 @@ first one.
 | RPC | PR | Notes |
 |---|---|---|
 | `ListOperatedInboxes(org_prn, agent_prn?, needs_attention?)` | 2 | All inboxes of the org for an admin, else the caller's own. Each has the agent name, the principal, the access level, and the exact counts of dead events and open approvals. `needs_attention` keeps inboxes with one or more of these. One inbox exists per agent and principal. A caller with no access and no inbox gets an empty list |
+| `GetOperatedInbox(inbox)` | 2 | One inbox with the same fields and counts as the list. The access rule of the inbox applies |
 | `ListInboxEvents(inbox, status?)` | 2 | Newest first |
 | `GetInboxEvent(inbox, event)` | 2 | The body for the owner. The runs that claimed it |
 | `ReplayInboxEvent(inbox, event)` | 2 | §5.2 |
@@ -145,8 +153,8 @@ Two RPCs join `ApprovalService` in PR 2, because `ApprovalDesk` owns the approva
 After the access check, an id that belongs to another inbox gives `NotFound`. The query always binds
 the inbox.
 
-New error reasons, each in `error.proto` and the error registry: `event-not-dead`,
-`replay-ends-approval` (both PR 2), `memory-conflict` (PR 3), `timer-not-active` (timer issue).
+New error reasons, each in `error.proto` and the error registry: `event-not-dead` (931),
+`replay-ends-approval` (932) (both PR 2), `memory-conflict` (PR 3), `timer-not-active` (timer issue).
 `agent-archived` and `approval-forbidden` exist.
 
 ### 5.2 Replay
@@ -167,7 +175,7 @@ shows the current state. An archived agent gives `agent-archived`.
 
 **A thread that waits for an approval now.** An event that names this thread supersedes it, and that
 ends the open calls of the owner. The transaction reads the thread first, under its row lock, in the
-lock order of the claim:
+lock order of the claim (the agent `FOR SHARE`, then the thread, then the event):
 
 - The replay would supersede: an admin gets `replay-ends-approval`. The owner must confirm it with an
   explicit flag. Only the owner decides a call, so an admin must not end one. This follows from A1.
@@ -176,8 +184,9 @@ lock order of the claim:
 
 The check holds at the time of the replay. A call that opens later gets the behavior of any new event.
 
-The confirm dialog says that a tool call of an earlier attempt can run again. For a screened event no
-tool ran, so the dialog says that the screen will check the event again. There is no limit on the
+The confirm dialog says that a tool call of an earlier attempt can run again. For a screened event the
+dialog says: "The screen checks the event again. A tool call that already ran can run again." The text
+never says that no tool ran, because the console cannot prove it. There is no limit on the
 number of replays. The page shows `replay_count`. **[C]**
 
 Cases that the plan must prove with a test:
@@ -193,8 +202,21 @@ Cases that the plan must prove with a test:
 `replay_count`, `replayed_at` and `replayed_by`. It adds indexes on `inbox_event (inbox_id, status,
 received_at DESC, id DESC)`, on dead events by inbox, on `run (inbox_id, started_at DESC, id DESC)`
 and on `run_event (event_id)`. Both writers of `dead` set the reason. The column is nullable, and NULL
-shows as "unknown". Old dead rows get `screened` when `last_error` starts with `screened: `, else
-`max_attempts`. The admin sees this word and not the error text.
+shows as "unknown". Old dead rows get `screened` when `last_error` starts with `screened: `. A row with the error
+`rolled back` or with no error gets NULL. Any other row gets `max_attempts`. The admin sees this word and not the error text.
+
+**Metric:** `agent_host_event_replays_total{result}` counts each replay that reaches the store, with
+the results `replayed`, `not_dead`, `archived`, `ends_approval`, `not_found` and `error`.
+
+**Accepted limits of a replay:**
+
+- An admin replay of an event that is bound to a deferred thread can, after five more failed claims
+  (about 7.5 minutes of outage), close the thread and abandon its open approval. This cause existed
+  before this issue.
+- `waiting_on_approval` means that the next claim parks the event. It can be false for such an event.
+- `confirm_end_approval` names no approval id, so a different approval that opened between the two
+  dialogs also ends.
+- The server cannot prove that the owner read the prompt on the by-id path.
 
 Each migration of this issue needs a manual rollback block in the README of the agent host, and a test
 that runs it, as m0013 has.
@@ -210,6 +232,9 @@ the row id replaces the token. All other checks of `ApprovalDesk` stay:
   first, a stranger could test which ids exist.
 - 3: the row exists in this inbox. No MAC, because no token exists. 4a: the agent is not archived.
 - 5 and 6: the same decision, conditional update and event.
+
+The approver client check (step 2a) applies to approvals only. A replay and a private read have no
+such check.
 
 The two entry points must share one implementation of steps 0 to 2a and 4 to 6. The row id alone
 decides nothing. An admin who calls it gets `approval-forbidden`.
@@ -269,8 +294,8 @@ The zone id must be a service slug, and slugs come from the enum `Capability`. N
 only when the gRPC listener serves it:
 
 - `agents.registry` (PR 1): `AgentService`.
-- `agents.operations` (PR 2): `OperatorService` events, inboxes and runs.
-- `agents.approvals` (PR 2): `ApprovalService`.
+- `agents.operations` (PR 2, number 11): `OperatorService` events, inboxes and runs.
+- `agents.approvals` (PR 2, number 12): `ApprovalService`. The number 10 is `iam.invitations`.
 - `agents.memory` (PR 3) and `agents.timers` (timer issue).
 
 The console hides each section on its own when its key is absent. So a new console works with an older
@@ -286,7 +311,7 @@ session. The browser never gets a token or the address of the agent host.
 
 ```
 /agents                                landing (public)
-/agents/orgs/[org]                     agents, inboxes that need attention
+/agents/orgs/[org]                     agents, inboxes that need attention (?inboxes=attention|all)
 /agents/orgs/[org]/agents/[agent]      definition, its inboxes with principal
 /agents/orgs/[org]/inboxes/[inbox]     tabs: Events | Runs | Approvals | Memory
 /agents/orgs/[org]/approvals           every pending approval the caller can see
@@ -311,6 +336,9 @@ Support triage · inbox of ana@example.com                        You are the ow
  tool: send_refund   arguments: {...}   expires in 23 h   [ Approve ]  [ Deny ]
 ```
 
+- The inbox section of the organization page has the filter `?inboxes=attention|all`. The default is
+  `attention`. When `ListAgents` is forbidden for the caller, the default is `all`, and the section is
+  titled "Your inboxes".
 - An admin may not be able to read the email of a principal, because `agent_admin` does not have
   `ListMemberships`. The page then shows the PRN.
 - A memory path never goes into a page URL, because `callIam` logs the request path.

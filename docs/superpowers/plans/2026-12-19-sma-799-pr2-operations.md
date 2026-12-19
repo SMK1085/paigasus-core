@@ -419,7 +419,7 @@ export async function decidePendingApprovalAction(previous: DecideState, form: F
 ```
 
 Rules:
-- The confirm dialog says: "A tool call that already ran can run again." For a screened event it says: "No tool ran. The screen checks the event again." The owner gets a second dialog for `replay-ends-approval`: "This replay ends your open approval request." An admin gets a refusal text and no button.
+- The confirm dialog says: "A tool call that already ran can run again." For a screened event it says: "The screen checks the event again. A tool call that already ran can run again." The owner gets a second dialog for `replay-ends-approval`: "This replay ends your open approval request." An admin gets a refusal text and no button.
 - `event-not-dead` is not an error page: "The event is not dead any more. Reload to see its state." with a link that reloads.
 - The progress component asks every 3 seconds, at most 40 times, with one request at a time. It stops on `done`, on `dead`, on a failure, and when the component unmounts. After the limit it shows a refresh link. A hidden browser tab does not ask.
 - When the run ends with open approvals, it shows "1 call waits for your approval" with a link to the tab. An admin sees "1 call waits for the owner."

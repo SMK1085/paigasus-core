@@ -741,6 +741,8 @@ works at once, with no restart.
 | 409 | `agent-name-taken` | An active agent of the organization has this name. |
 | 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
 | 409 | `agent-archived` | The agent is archived. |
+| 409 | `event-not-dead` | The event is not dead, so a replay is refused. Not retryable. See "Operator API". |
+| 409 | `replay-ends-approval` | The replay ends an approval of the thread, and the owner did not confirm it. Not retryable. |
 | 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
 | 409 | `sandbox-not-configured` | The agent lists the `Bash` tool, and the host has no `[sandbox]` section. The gRPC code is `FAILED_PRECONDITION`. There is no metadata. |
 | 409 | `gateway-org-taken` | The model is a gateway model, and an active agent of another organization is on a gateway model. The gateway serves one organization. There is no metadata. |
@@ -1130,6 +1132,115 @@ manual steps are not measured. The old binary has no code that inserts a row int
 `inbox`. Rows reach it only by SQL. With `inbox_agent_fk` in place, such an insert for an agent
 with no `agent` row fails with `violates foreign key constraint "inbox_agent_fk"`. The old binary
 does not read `agent`, so it serves no agent that was made through the API.
+
+## Operator API
+
+The operator API shows the inboxes of an organization to an owner and to an admin, and it lets them
+replay a dead event (SMA-799). The agents console is its only client. The API is on `grpc_addr`
+only, with no REST mirror. It needs `[iam]`. The service `OperatorService` has these RPCs:
+
+| RPC | Action |
+|---|---|
+| `ListOperatedInboxes` | List the inboxes of an organization with the agent name, the principal, the access level and the counts of dead events and open approvals. The filter `needs_attention` keeps inboxes with one or more of them. |
+| `GetOperatedInbox` | Read one inbox with the same fields. |
+| `ListInboxEvents` | List the events of an inbox by status, newest first. No event body. |
+| `GetInboxEvent` | Read one event with the runs that claimed it. The body is for the owner. |
+| `ReplayInboxEvent` | Set a dead event to `pending` again. |
+| `ListRuns` | List the runs of an inbox or of an agent, newest first. |
+
+`ApprovalService` has two more RPCs for the queue: `ListPendingApprovals` and
+`DecidePendingApproval`. All lists use `page_size` (default 50, maximum 100) and an opaque
+`page_token`. A token of a newest-first list holds a (time, id) pair and is bound to the inbox and
+the filter.
+
+**Who can call it.** Only an OIDC user can call each RPC. An API key gets `forbidden` before any
+IAM call and before any store read. A request with the header `paigasus-agent-egress` is refused.
+No RPC of this service is in `AGENT_EGRESS_ALLOWED_METHODS`. A caller who is the principal of the
+inbox and a member of its org is the owner. A caller with `ManageAgents` on the org is an admin.
+The role `agent_admin` has this action. The role `org_admin` has `ReadAgents` only, so it sees no
+inbox data. An unknown inbox and a refused inbox give the same answer. An IAM outage gives
+`iam-unavailable`, and never a shorter list. A caller who has no access and no inbox gets an empty
+list from `ListOperatedInboxes`.
+
+**Private fields.** The server removes them. It does not send them to an admin. Each answer states
+the access level (`InboxAccess`), so the console can show "Only the owner can see this".
+
+| Data | Owner | Admin |
+|---|---|---|
+| Event type, source, time, status, attempts, dead reason, replay facts | yes | yes |
+| Event subject, body, `last_error` | yes | no |
+| Run status, report, `error_class`, times, tokens | yes | yes |
+| Run `final_output` and `error` | yes | no |
+| Approval row: agent, created and expiry time | yes | yes |
+| Approval tool, prompt and arguments | yes | no |
+| Decide an approval | yes | no |
+
+**Inboxes of a service account.** No person owns such an inbox. An admin of it gets the access
+level `ADMIN_SERVICE_ACCOUNT` and sees the owner column of events and runs. An admin still never
+sees the approval tool, the prompt or the arguments, and never decides (`approval-forbidden`). This
+is stricter than the spec, and it is safe: no call defers for a service account today. The host
+learns the kind of a principal from IAM through the principal check that the worker pool builds
+(`tool_call_policy`). **Limit:** a host with `worker.enabled = false` has no principal check. It
+treats every principal as a person, and an admin of a service-account inbox sees the admin view
+only. The boot writes one `info` line for this. A failed lookup of one call and an unknown kind
+also count as a person. The host keeps the kind in a cache of at most 10 000 entries and runs at
+most 8 lookups at the same time.
+
+**Replay.** One conditional update in one transaction replays the event. It needs `status =
+'dead'` and an agent that is not archived. It sets `status = 'pending'`, `attempts = 0` and
+`not_before = now()`. It clears `claimed_run_id`, `parked_on`, `last_error` and `dead_reason`. It
+keeps `thread_id`, and adds 1 to `replay_count`. It records `replayed_at` and `replayed_by`.
+The store takes the locks in the order of the claim: the agent `FOR SHARE`, the thread `FOR NO KEY
+UPDATE`, then the event `FOR UPDATE`. The normal claim takes the event next. So the screen runs
+again, and each tool call gets the normal permission decision. A tool call that already ran can
+run again.
+
+- Two replays at the same time: one succeeds, and the other gets `event-not-dead`.
+- An archived agent gives `agent-archived`.
+- A thread that waits for an approval, when the replay would supersede it: an admin gets
+  `replay-ends-approval`. The owner can set `confirm_end_approval`. The flag has no effect for an
+  admin. When the claim parks the event instead, the replay is accepted, and the answer says
+  `waiting_on_approval`.
+- There is no limit on the number of replays. `replay_count` shows it.
+- The owner or an admin may replay. The approver client check of an approval does not apply to a
+  replay or to a private read. It applies to a decision and to the private fields of the queue.
+
+**Accepted limits of a replay:**
+
+- An admin replay of an event that is bound to a deferred thread can close the thread. This
+  happens when the event fails five more claims, which is about 7.5 minutes of outage. The close
+  abandons the open approval. This cause existed before SMA-799.
+- `waiting_on_approval` means that the next claim parks the event. It can be false for such an
+  event.
+- `confirm_end_approval` names no approval id. A different approval that opened between the two
+  dialogs also ends.
+- The server cannot prove that the owner read the prompt on the by-id path.
+
+**The queue.** `ListPendingApprovals` lists the open rows that are not expired, earliest expiry
+first, for an org or for one inbox. A row of an admin has no `approval` and says `NOT_OWNER`. A row
+of an owner without an approver client has no `approval` and says `APPROVER_CLIENT_REQUIRED`.
+`DecidePendingApproval` takes the inbox and the row id, and no token. It checks in this order: no
+agent marker, a valid credential, an OIDC user, an approver client, the owner of the inbox, the row
+in this inbox, an agent that is not archived, then the same decision as the token route. An unknown
+inbox and a caller who is not the owner both get `approval-forbidden`, before the row is read.
+The console uses the shared OIDC client `paigasus-console`, so a chart deployment needs no new `approver_clients` entry.
+
+**Writes and logs.** A replay and a decision each write one `info` line with the action, the caller
+PRN, the inbox and the row id. The line of a replay has no content. The line of a decision keeps
+the tool name, as SMA-795 requires. The counter `agent_host_event_replays_total{result}` counts
+the replays (`replayed`, `not_dead`, `archived`, `ends_approval`, `not_found`, `error`). A decision
+uses the counters of the approval routes. The runbook `docs/ops/RUNBOOK-agent-host.md` section 2.12
+lists the labels.
+
+**Capabilities.** `GET /v1/service-info` reports `agents.operations` (number 11) when `grpc_addr` is
+set, and `agents.approvals` (number 12) when the approval desk exists. `CAPABILITY_IAM_INVITATIONS`
+keeps number 10. The console hides each section whose key is absent.
+
+**Migration m0014** adds the dead reason and the replay facts. A dead row from before m0014 gets
+`screened` when `last_error` starts with `screened: `. A row with the error `rolled back` or with
+no error gets NULL, and a row with another error gets `max_attempts`. The console shows NULL as
+"unknown". An admin sees the reason word and not the error text. See "Rollback" for the manual
+rollback block.
 
 ## Credentials
 
@@ -1683,7 +1794,9 @@ The routes exist when `[iam]` and `[approvals]` are set. Without them the routes
 | `POST /v1/approvals/{token}` | Record a decision. The body is `{"decision": "approve"}` or `{"decision": "deny"}`. |
 
 The gRPC listener has the same two calls: `ApprovalService.GetApproval` and
-`ApprovalService.DecideApproval`. The host checks a request in this order:
+`ApprovalService.DecideApproval`. It also has `ListPendingApprovals` and `DecidePendingApproval`
+for the console queue (see "Operator API"). The host checks a request of the token routes in this
+order:
 
 | Status | Code | Cause |
 |---|---|---|

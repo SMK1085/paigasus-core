@@ -6,9 +6,19 @@ always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
 Today it has the sign-in, the console shell, the overview, the page of an organization (your inboxes, with the
-filters "Needs attention" and "All inboxes" in `?inboxes=`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs and
-Approvals), the page of one event and the list of pending approvals of an organization. These pages only read.
+filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs and
+Approvals), the page of one event and the list of pending approvals of an organization.
 The overview shows the state of the agent host and a link for each of your organizations.
+
+The filter `?inboxes=` has the default `attention`. If the host refuses `ListAgents` (a caller with no role),
+the default is `all`, and the section is titled "Your inboxes".
+
+Two actions write. The owner or an admin replays a dead event on the event page. The replay asks for a
+confirmation. A second dialog follows when the replay ends an open approval, and only the owner can confirm it.
+After a replay, the page asks the host for the progress every 3 seconds, at most 40 times, with one request at a
+time. Then it shows a Reload link. The owner approves or denies a pending call in the queue or on the approvals tab.
+An admin sees the row and never the prompt, and has no button. The text of a lost answer says "The result is not
+known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
 events and runs, and `agents.approvals` for the approvals. A host that does not answer is a different state from a
