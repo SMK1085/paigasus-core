@@ -35,7 +35,7 @@ const TOKEN = 'pgs_unit_0123456789abcdef0123456789abcdef';
 
 const ACCOUNT: ServiceAccountRowView = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true };
 const ARCHIVED_ACCOUNT: ServiceAccountRowView = { ...ACCOUNT, active: false };
-const KEY: ApiKeyRowView = { id: 'key-1', prefix: 'pgs_unit_old', status: 'active', created: '2026-09-18', expires: null, lastUsed: null, otherScope: null };
+const KEY: ApiKeyRowView = { id: 'key-1', prefix: 'pgs_unit_old', status: 'active', created: '2026-09-18', expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false };
 const ALL_CONTROLS = { allow: true, issue: true, revoke: true, archive: true };
 const NO_CONTROLS = { allow: false, issue: false, revoke: false, archive: false };
 
@@ -56,7 +56,7 @@ function errorWith(presentation: Presentation, reason: ErrorReason | null = null
 }
 
 function selected(overrides: Partial<Extract<SelectedView, { kind: 'ok' }>> = {}): SelectedView {
-  return { kind: 'ok', account: ACCOUNT, modelCalls: 'no', keys: { kind: 'ok', rows: [KEY], page: { offset: 0, nextOffset: null } }, controls: ALL_CONTROLS, ...overrides };
+  return { kind: 'ok', account: ACCOUNT, modelCalls: 'no', keys: { kind: 'ok', rows: [KEY], page: { offset: 0, nextOffset: null } }, controls: ALL_CONTROLS, tools: { kind: 'none' }, ...overrides };
 }
 
 function view(overrides: Partial<SectionOk> = {}): SectionOk {
@@ -84,6 +84,7 @@ function actions(overrides: Partial<ServiceAccountActions> = {}): ServiceAccount
     issue: () => Promise.resolve({ ok: true, token: TOKEN, prefix: 'pgs_unit_new' }),
     revoke: ok,
     archive: ok,
+    tools: { save: ok, inherit: ok },
     ...overrides,
   };
 }

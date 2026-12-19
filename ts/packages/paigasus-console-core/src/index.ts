@@ -11,7 +11,7 @@ export { ROOT_PRN, isUuid, organizationPrn, parsePrincipalPrn, parseTenancyPrn, 
 export { CORRELATION_HEADER, REQUEST_PATH_HEADER } from './correlation-header';
 export { createJsonLogger, logger, type AppEventFields, type AppEventName, type ConsoleLogger } from './logger';
 export { callIam, neverReachedIam, sessionExpired, type ActionState, type IamResult } from './errors';
-export { MAX_BULK_REPLAY_ROWS, NAME_MAX_CODE_POINTS, formFields, invalidFormInput, nameField, prnField, toActionResult, type ActionResult, type FormAction } from './form';
+export { MAX_BULK_REPLAY_ROWS, NAME_MAX_CODE_POINTS, formFields, formValues, invalidFormInput, nameField, prnField, toActionResult, type ActionResult, type FormAction } from './form';
 export { FORBIDDEN_VIEW_CORRELATION, requestCorrelationId, requestPath } from './correlation';
 export { createIamClients, type IamClients } from './iam-clients';
 export { createPrincipalResolver } from './principal-resolver';
@@ -21,3 +21,32 @@ export { whoAmI, type Principal } from './principal';
 export { IAM_ACTIONS, createMayI, type IamAction, type MayI } from './authorize';
 export { SCOPE_CAP, cedarCapabilityOf, loadMyScopes, switcherOrgs, type MyScopes, type ScopeEntry, type ScopeLifecycle } from './scopes';
 export { createAppDiscovery, descriptorCacheFor, resetDiscoveryForTest } from './discovery';
+export {
+  TOOL_POLICIES_CAPABILITY,
+  enforcementOf,
+  grantViewOf,
+  MAX_GRANT_NAMES,
+  deleteToolGrant,
+  deleteToolGrantForm,
+  putToolGrant,
+  putToolGrantForm,
+  toolGrantFormInput,
+  toolGrantRejection,
+  toolGrantSubjectForm,
+  levelOf,
+  loadToolGrant,
+  subjectToPb,
+  toolPoliciesCapabilityOf,
+  type EnforcementView,
+  type DeleteToolGrantInput,
+  type GetToolGrantResponseShape,
+  type PutToolGrantInput,
+  type ParentNameView,
+  type StoredNameView,
+  type ToolGrantDeps,
+  type ToolGrantLevelView,
+  type ToolGrantOk,
+  type ToolGrantParams,
+  type ToolGrantSubjectRef,
+  type ToolGrantView,
+} from './tool-grants';

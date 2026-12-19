@@ -14,6 +14,15 @@ import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { serviceAccountsBlock } from '../../app/(console)/service-accounts/block';
 import type { SectionOk, SectionView } from '../../app/(console)/service-accounts/view';
 
+const toolActions = vi.hoisted(() => ({
+  save: vi.fn((): Promise<{ ok: true }> => Promise.resolve({ ok: true })),
+  inherit: vi.fn((): Promise<{ ok: true }> => Promise.resolve({ ok: true })),
+}));
+vi.mock('../../app/(console)/tool-grants/actions', () => ({
+  saveToolGrantAction: toolActions.save,
+  inheritToolGrantAction: toolActions.inherit,
+}));
+
 const TOKEN = 'pgs_unit_block_0123456789abcdef0123456789ab';
 
 // The real actions module opens lib/console, which needs a request scope. The block only passes
@@ -68,6 +77,7 @@ const OK_VIEW: SectionOk = {
     modelCalls: 'yes',
     keys: { kind: 'ok', rows: [], page: { offset: 0, nextOffset: null } },
     controls: { allow: false, issue: true, revoke: true, archive: true },
+    tools: { kind: 'none' },
   },
   sa: SA_ID,
   saOffset: 0,
@@ -125,5 +135,58 @@ describe('serviceAccountsBlock keeps the token when the revalidated section fail
     await refresh(rerender, await block({ ...OK_VIEW, ownerPrn: OTHER_OWNER }, OTHER_OWNER));
 
     expect(screen.queryByTestId('token-value')).toBeNull();
+  });
+});
+
+describe('serviceAccountsBlock puts the tool grant actions in their positions', () => {
+  it('runs_save_for_Save_tools_and_inherit_for_Inherit_all', async () => {
+    const user = userEvent.setup();
+    const loaded: SectionOk = {
+      ...OK_VIEW,
+      selected: {
+        kind: 'ok',
+        account: { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true },
+        modelCalls: 'yes',
+        keys: {
+          kind: 'ok',
+          rows: [{ id: 'key-a', prefix: 'pgs_unit_aaa', status: 'active', created: null, expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: true }],
+          page: { offset: 0, nextOffset: null },
+        },
+        controls: { allow: false, issue: true, revoke: true, archive: true },
+        tools: {
+          kind: 'loaded',
+          keyId: 'key-a',
+          prefix: 'pgs_unit_aaa',
+          view: {
+            kind: 'ok',
+            subject: { kind: 'key', id: 'key-a' },
+            restricted: true,
+            revision: '3',
+            names: [{ name: 'files.read', state: 'effective', blockedAt: null }],
+            parentEffective: [{ name: 'files.read', newNotSelected: false }],
+            setBy: null,
+            setAtLevel: null,
+            updatedAt: null,
+            canManage: true,
+            enforcement: 'enforced',
+          },
+        },
+      },
+    };
+    render(await block(loaded));
+    const panel = await screen.findByTestId('tool-grant-panel');
+
+    await user.click(within(panel).getByRole('button', { name: 'Save tools' }));
+    await waitFor(() => {
+      expect(toolActions.save).toHaveBeenCalledTimes(1);
+    });
+    expect(toolActions.inherit).not.toHaveBeenCalled();
+
+    await user.click(within(panel).getByRole('button', { name: 'Inherit all' }));
+    await user.click(within(panel).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => {
+      expect(toolActions.inherit).toHaveBeenCalledTimes(1);
+    });
+    expect(toolActions.save).toHaveBeenCalledTimes(1);
   });
 });

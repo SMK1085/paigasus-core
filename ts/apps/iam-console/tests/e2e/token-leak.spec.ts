@@ -23,7 +23,7 @@
 // on exactly the response class the rule is about; buffering makes it strictly larger, and the
 // prefetch bodies that Chromium never handed over are now scanned too.
 import type { Request, Response } from '@playwright/test';
-import { DEAD_LETTER_A_ID, DEAD_LETTERS_DESCRIPTOR, ORG_ID, ORG_NAME, PROJECT_ID, TEAM_ID } from './support/world';
+import { DEAD_LETTER_A_ID, DEAD_LETTERS_AND_TOOLS_DESCRIPTOR, ORG_ID, ORG_NAME, PROJECT_ID, TEAM_ID } from './support/world';
 import { signIn, waitForHydration } from './support/login';
 import { expect, test } from './support/harness';
 
@@ -123,7 +123,8 @@ function scanned(response: Seen): boolean {
 }
 
 test('R11: no response body, header, RSC payload or action result contains a fake token (ADR-0017)', async ({ page, harness }) => {
-  harness.useWorld({ descriptor: DEAD_LETTERS_DESCRIPTOR });
+  // SMA-917: also the tool policies capability, so the team and project Tools pages show the panel.
+  harness.useWorld({ descriptor: DEAD_LETTERS_AND_TOOLS_DESCRIPTOR });
   // The buffered bodies, keyed by the Request the response carries — the SAME object the route
   // handler saw, so no url or timing match is needed.
   const buffered = new Map<Request, string>();
@@ -173,8 +174,10 @@ test('R11: no response body, header, RSC payload or action result contains a fak
     `/iam/orgs/${ORG_ID}/members`,
     `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`,
     `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/members`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/tools`,
     `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}`,
     `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}/members`,
+    `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}/tools`,
     '/iam/audit',
     '/iam/dead-letters',
     '/iam/orgs',

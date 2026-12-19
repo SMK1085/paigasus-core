@@ -9,12 +9,14 @@
 //
 // The buffering, the quiesce wait and the Seen shape live in ./support/response-scan.ts, shared with
 // Task 19's R16 (controller ruling F5) rather than copied.
-import { ORG_ID } from './support/world';
+import { ORG_ID, SEEDED_KEY_ID, SEEDED_SA_ID } from './support/world';
 import { signIn, waitForHydration } from './support/login';
 import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS } from './support/response-scan';
 import { expect, test } from './support/harness';
 
 test('R5: no response body, header, RSC payload or action result contains a fake token (ADR-0017)', async ({ page, harness }) => {
+  // SMA-917: the world has a key, so the page below can open the Tools panel of that key.
+  harness.useWorld({ seedServiceAccount: true, seedApiKey: true });
   // Only same-origin requests under /gateway/orgs/ (the action) and every same-origin RSC GET are
   // intercepted. Documents and static assets fall through untouched, so the interception cannot
   // change how the page loads.
@@ -30,6 +32,11 @@ test('R5: no response body, header, RSC payload or action result contains a fake
   await create.getByLabel('Name').fill('leak-check');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(page.getByTestId('sa-result').getByRole('status')).toContainText('Service account created.');
+
+  // SMA-917: a page with an open Tools panel is in the scan too.
+  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}?sa=${SEEDED_SA_ID}&tools=${SEEDED_KEY_ID}`));
+  await waitForHydration(page);
+  await expect(page.getByTestId('tool-grant-panel')).toBeVisible();
 
   // A client-side navigation, so the RSC payload path is exercised, not only full documents.
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');

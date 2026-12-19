@@ -25,6 +25,7 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(console)/dead-letters/actions.ts': ['bulkReplayDeadLettersAction', 'discardDeadLetterAction', 'replayDeadLetterAction'],
   '(console)/orgs/actions.ts': ['addMemberAction', 'changeRoleAction', 'createOrganizationAction', 'lookupUserAction', 'removeMemberAction', 'searchUsersAction'],
+  '(console)/orgs/_tools/actions.ts': ['inheritToolGrantAction', 'saveToolGrantAction'],
   '(console)/orgs/[org]/actions.ts': ['archiveOrganizationAction', 'createTeamAction', 'renameOrganizationAction', 'restoreOrganizationAction'],
   '(console)/orgs/[org]/teams/[team]/actions.ts': ['archiveTeamAction', 'createProjectAction', 'renameTeamAction', 'restoreTeamAction'],
   '(console)/orgs/[org]/teams/[team]/projects/[project]/actions.ts': ['archiveProjectAction', 'renameProjectAction', 'restoreProjectAction'],

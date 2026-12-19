@@ -150,6 +150,7 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
         hydrated={hydrated}
         disabled={busy}
         tokenVisible={runner.tokenVisible}
+        tools={actions.tools}
         onAllow={(form) => {
           runner.run('allow', actions.allow, form);
         }}
