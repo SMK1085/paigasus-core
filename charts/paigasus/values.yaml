@@ -117,7 +117,7 @@ zones:
         # (SMA-688). This chart does not render it today; the pin stops a later chart that
         # deploys it from falling back to an older appVersion.
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.4.0"
+        tag: "0.5.0"
       httpPort: 8088
       # Genuinely missing from the original schema (SMA-513 Task 11) — the gateway backend is
       # stateless and horizontally scalable, unlike IAM's SMA-559-pinned single replica, so it

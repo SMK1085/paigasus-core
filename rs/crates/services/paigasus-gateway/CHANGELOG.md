@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-19
 
 ### Added
 
@@ -24,6 +24,41 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   for each rule that fires. The fields are `rule`, `class` and `record`. The event holds no
   record content. At most 256 events are logged for one stream. See
   `docs/ops/RUNBOOK-tool-policies.md` section 13 (SMA-762).
+- The MCP gateway (SMA-756, #614). The gateway forwards MCP streamable HTTP traffic between a client
+  and the MCP servers that an organization registers in IAM. The routes are `POST`, `GET` and
+  `DELETE` on `/mcp/{label}`, and `GET /mcp/{label}/tools` for the tool export. The gateway applies
+  the tool policy of the tenant to `tools/list`, `tools/call` and the results. It refuses private,
+  loopback and link-local server addresses, and it follows no redirect. The MCP routes are off by
+  default. The new table `[mcp]` turns them on with `enabled = true`. This needs
+  `[tool_policy] enabled = true` with `source = { kind = "iam" }`, or the gateway does not start. The
+  gateway resolves its own dependency hosts at boot, and a host that does not resolve stops the
+  boot. A caller needs the IAM action `InvokeMcpTool` (role `mcp_user`). The export needs
+  `ManageToolCatalog`. The new errors are `mcp-server-not-found` (404), `mcp-registry-unavailable`
+  (503), `mcp-upstream-unavailable` (502), `mcp-upstream-unauthorized` (502) and
+  `mcp-protocol-unsupported` (400). There are six new `gateway_mcp_*` metrics and two alerts. See
+  `docs/ops/RUNBOOK-tool-policies.md` section 14.
+- The tool policy of the gateway now receives `context.request.key`. It is the ID of the API key,
+  or an empty string for an OIDC caller. A tenant policy and the tool grants of IAM 0.7.0 can read
+  it. Roll out this gateway before a tenant writes a policy that reads the key. A gateway without
+  this change does not send the key, and such a policy then errors. An errored `forbid` denies the
+  call (SMA-926, #610; SMA-917, #656).
+- The kernel now filters the tool grant rules of IAM (`@id` starts with `grant/`) for each scope
+  and key. A decision with 200 grant rules took about 1.3 ms at p99 on the test machine. The
+  decision does not change.
+  The cache holds at most 4096 pairs of scope and key for each compiled set (SMA-917, #656).
+- The route `POST /v1/agent-tool-calls/screen`. The agent host sends one tool call, and the
+  gateway runs the detectors and the judge for the organization of the key. Only an API key with
+  the IAM action `ScreenToolCalls` (role `agent_host`) can use it. `GET` on the same path answers
+  204 after the same checks. The route is always on. The new optional table `[agent_screen]` has the
+  key `judge_failure_severity` (default `medium`). The judge tokens of a screen are charged to the
+  organization budget, and a screen takes no request slot (SMA-793, #580).
+- The route `GET /v1/decisions/agent` exports the agent decision records of the own organization as
+  JSON lines. It is on when `[decision_log.export]` is present. The query keys are `since`,
+  `until`, `principal` and `agent`. The agent host writes the records to
+  `gateway.decision.<org>.agent`. The export reads them with the same NATS identity as
+  `GET /v1/decisions/trace` (SMA-793, #580). A record can now have the basis `approval` with the
+  PRN of the approver (#647).
+- The gateway logs the TLS provider and the key-exchange groups once at boot (SMA-912, #606).
 
 ### Changed
 
@@ -69,6 +104,28 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   empty array or an empty object. vLLM sends `"tool_calls":null` in every text delta. A text
   record of that kind that fails for another reason is dropped as before. It gives no notice and
   no blocked call (SMA-762).
+- `/readyz` now calls the IAM gRPC health check `grpc.health.v1.Health/Check`. Before, it sent a
+  sentinel `IntrospectApiKey`. Only `SERVING` gives `200`. `NOT_SERVING` and every error give `503`
+  with `{"status":"not_ready","dependency":"iam"}`. This includes `Unauthenticated`,
+  `PermissionDenied` and a DPoP quota refusal, which gave `200` before. The call uses
+  `iam.call_timeout_ms`. The gateway logs one line for each change of the result. IAM 0.7.0 sets
+  `NOT_SERVING` while its database is down, so every gateway replica leaves readiness. An older
+  IAM answers `SERVING` with a database that is down. The check follows the one IAM replica that
+  the connection uses. A proxy in front of IAM must pass the `grpc.health.v1.Health` service
+  (SMA-937, #645).
+- The metric `gateway_tool_policy_decisions_total` and the decision record now give the real
+  `basis` for a tool result that the request side replaces or blocks. The value can be `policy`,
+  `errored_forbid` or `unavailable`. Before, the metric always gave `policy` (SMA-793, #596).
+- The gateway now uses the `aws-lc-rs` TLS provider in place of `ring`. A TLS peer that supports
+  it negotiates the post-quantum group `X25519MLKEM768`. Other peers use a classical group. The
+  first ClientHello grows from about 293 to about 1458 bytes. A middlebox that drops a large
+  ClientHello breaks the connection to IAM, to the upstream, to Redis or to NATS (SMA-912, #606).
+- The warn line `chat request scope names no organization` is now limited to one line for each
+  endpoint in 10 s. It has the new field `suppressed`. The counter
+  `gateway_limit_unscoped_requests_total` still counts every request. A new alert,
+  `GatewayLimitUnscopedRequests`, fires when the counter increases (SMA-729, #600; #616).
+- The default of `tool_policy.detectors.max_scan_bytes` is now the largest request cap of the routes
+  in use. With `[mcp] enabled = true`, this includes `mcp.max_request_bytes` (SMA-756, #614).
 
 ### Fixed
 
@@ -78,15 +135,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   PING is on because the call limit drops the stream before a PING is due. There is no config key.
   A proxy between the gateway and IAM must allow one PING in 10 s. The policy fetches share the
   channel and gain the same recovery.
-- `/readyz` now reads the result of its IAM call with the error mapping of the real requests. Before,
-  an IAM call that ended with `Cancelled`, `Unknown`, `Unimplemented` or a `ResourceExhausted` that
-  is not a DPoP quota refusal gave `200` on `/readyz`. A `PermissionDenied` and a DPoP quota
-  refusal still give `200`, because IAM answered. The probe does not detect a failure of the IAM
-  database.
 - The metric `gateway_iam_calls_total` now uses `result="unavailable"` for the codes `Cancelled` and
   `Unknown`. A call gets one of them when the peer closes the connection during the call.
   The alert `GatewayIamDependencyUnavailable` reads only this label. Before, such a call counted as
   `error` and did not raise the alert.
+- A tool-history result that the gateway observes on the MCP path is now written after its call
+  event. Before, a failed reservation could lose the result (#616).
 
 ## [0.4.0] - 2026-12-04
 

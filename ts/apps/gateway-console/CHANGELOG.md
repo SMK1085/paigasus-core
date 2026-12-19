@@ -22,7 +22,7 @@ A maintainer writes this file by hand. The version source is the `version` field
   `ManageToolGrants` selects the tools that an API key under this level can call. A person with
   `ReadToolGrants` sees the grant. The panel shows a notice when IAM does not enforce the grant
   (organization mode `off` or `log_only`, or no live tenant policy set). IAM 0.7.0 or newer is
-  necessary. Set an API key grant only when every gateway is newer than 0.4.0. Gateway 0.4.0 does
+  necessary. Set an API key grant only when every gateway is 0.5.0 or newer. Gateway 0.4.0 does
   not send the API key to the policy, so the rule of one key grant gives an error, and the gateway
   denies the tool calls of the whole organization.
 
