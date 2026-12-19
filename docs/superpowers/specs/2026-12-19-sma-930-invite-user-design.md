@@ -147,7 +147,7 @@ Refusals and replacements:
   its own transaction. If that write fails, the answer is `store-unavailable`, as in the lookup.
 - **A pending invite exists** for the email and the node: `invitation-already-exists`. To change the
   role, the admin cancels the invite and invites again. (My call.)
-- **An expired invite exists:** the new invite replaces it.
+- **An expired or a failed invite exists:** the new invite replaces it.
 
 ### 7.2 `ListInvitations` and `CancelInvitation`
 
