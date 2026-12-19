@@ -5,15 +5,24 @@ standalone server, beside the other zones of a multi-zone deployment. People use
 always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
-Today it has the sign-in, the console shell, the overview, the agent list of an organization and the
-page of one agent with its inboxes. The overview shows the state of the agent host and a link for each of your organizations.
+Today it has the sign-in, the console shell, the overview, the page of an organization (the inboxes that need
+attention, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs and
+Approvals), the page of one event and the list of pending approvals of an organization. These pages only read.
+The overview shows the state of the agent host and a link for each of your organizations.
+
+A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
+events and runs, and `agents.approvals` for the approvals. A host that does not answer is a different state from a
+host that lacks a capability. A host with only `agents.registry` (release 0.5.0) shows the agent pages, and no page
+calls `OperatorService` on it.
 
 ## Rules that the code depends on
 
 - Every file in `lib/` starts with `import 'server-only'`. A client component that imports one fails the build.
 - The browser never gets an access token or the address of the agent host.
 - Use `callAgents` (`lib/agents.ts`) for every call to the agent host. It logs the event `agents.call_failed`. The log line holds no path and no text of an agent.
-- Show the text of an agent as plain text only.
+- Show the text of an agent as plain text only. This holds for an event body, a prompt, arguments, an output and an error.
+- The server removes the private fields for an admin. A page reads them only through `lib/operator-view.ts`, and only when the ACCESS value of the answer allows it. For an admin the page shows "Only the owner can see this". It never decides from an empty value.
+- A page passes plain views to a component, never a whole proto message.
 - `lib/console.ts` holds the only `createConsoleRuntime()` call. It exports only the accessors that the app uses.
 - `proxy.ts` imports only `@paigasus/auth/middleware` and `next/server`.
 - Relative imports have no file extension (Turbopack, see `ts/CLAUDE.md`).
@@ -63,6 +72,7 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 ## Known limits
 
 - An organization link on the overview opens `/agents/orgs/<org>`, the agent list. A row links to `/agents/orgs/<org>/agents/<agent>`.
+- Each list pages with an opaque token. The inbox list of an organization uses `inboxPageToken`, so it does not clash with the agent list.
 - The agent list pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The loader of /agents/orgs/[org]/inboxes/[inbox]. It checks the capabilities first: a host that does
+// not answer, or that has no `agents.operations`, gets no call. Then it reads the inbox and checks that
+// the answer names the org and the inbox of the URL. Only after that check does it read its tab, and
+// only that tab: one tab costs one list call.
+//
+// It returns views (lib/operator-view.ts), never a proto message, so a private field cannot reach a
+// component by mistake. An IAM outage on the host is an `error` of the section, never an empty list.
+import 'server-only';
+import { approvalFailureOf, organizationPrn, parseAgentPrn } from '@paigasus/console-core';
+import { InboxEventStatus } from '@paigasus/sdk/agents';
+import type { PaigasusError } from '@paigasus/sdk/errors';
+import { approvalClient, callAgents, operatorClient } from '../../../../../../lib/agents';
+import { agentsCapabilities } from '../../../../../../lib/capabilities';
+import { loadOperatedInbox } from '../../../../../../lib/operated-inbox';
+import { PAGE_SIZE } from '../../../../../../lib/page-token';
+import { principalLabels } from '../../../../../../lib/principals';
+import { accessOf, toEventSummary, toPendingView, toRunView, type AccessView, type EventSummaryView, type PendingApprovalView, type RunView } from '../../../../../../lib/operator-view';
+import type { EventFilter, InboxTab } from '../../../../../_components/inbox-tabs';
+
+export function tabOf(raw: string | null): InboxTab {
+  return raw === 'runs' || raw === 'approvals' ? raw : 'events';
+}
+
+export function filterOf(raw: string | null): EventFilter {
+  return raw === 'pending' || raw === 'done' ? raw : 'dead';
+}
+
+const STATUS: Readonly<Record<EventFilter, InboxEventStatus>> = {
+  dead: InboxEventStatus.DEAD,
+  pending: InboxEventStatus.PENDING,
+  done: InboxEventStatus.DONE,
+};
+
+/** One list of a tab. `bad-token`: the host refused the page token. `not-configured`: the host has no approvals. */
+export type Section<T> =
+  | { readonly kind: 'ok'; readonly value: T; readonly nextPageToken: string }
+  | { readonly kind: 'bad-token' }
+  | { readonly kind: 'not-configured' }
+  | { readonly kind: 'error'; readonly error: PaigasusError };
+
+export type TabContent =
+  | { readonly tab: 'events'; readonly filter: EventFilter; readonly section: Section<EventSummaryView[]> }
+  | { readonly tab: 'runs'; readonly section: Section<RunView[]> }
+  | { readonly tab: 'approvals'; readonly section: Section<PendingApprovalView[]> };
+
+export type InboxHeader = {
+  readonly agentName: string;
+  readonly agentId: string | null;
+  readonly agentArchived: boolean;
+  readonly principalPrn: string;
+  readonly access: AccessView;
+  readonly deadEvents: string;
+  readonly openApprovals: string;
+};
+
+export type InboxPage =
+  | { readonly kind: 'ok'; readonly header: InboxHeader; readonly labels: ReadonlyMap<string, string>; readonly content: TabContent; readonly registry: boolean }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'no-operations' }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'error'; readonly error: PaigasusError };
+
+async function section<R, V>(call: Promise<{ ok: true; value: R } | { ok: false; error: PaigasusError }>, view: (value: R) => { value: V; nextPageToken: string }): Promise<Section<V>> {
+  const result = await call;
+  if (result.ok) return { kind: 'ok', ...view(result.value) };
+  // The reason is the only sign of a bad token: another InvalidArgument answer is an error.
+  if (result.error.rawReason === 'invalid-cursor') return { kind: 'bad-token' };
+  return { kind: 'error', error: result.error };
+}
+
+export async function loadInbox(input: { orgId: string; inboxId: string; tab: InboxTab; filter: EventFilter; pageToken: string }): Promise<InboxPage> {
+  const caps = await agentsCapabilities();
+  if (!caps.reachable) return { kind: 'unavailable' };
+  if (!caps.operations) return { kind: 'no-operations' };
+  const found = await loadOperatedInbox(input.orgId, input.inboxId);
+  if (found.kind !== 'ok') return found;
+  const { inbox, prn } = found;
+  const client = await operatorClient();
+
+  let content: TabContent;
+  if (input.tab === 'events') {
+    const filter = input.filter;
+    content = {
+      tab: 'events',
+      filter,
+      section: await section(
+        callAgents('ListInboxEvents', () => client.listInboxEvents({ inboxPrn: prn, status: STATUS[filter], pageSize: PAGE_SIZE, pageToken: input.pageToken })),
+        (value) => ({ value: value.events.map(toEventSummary), nextPageToken: value.nextPageToken }),
+      ),
+    };
+  } else if (input.tab === 'runs') {
+    content = {
+      tab: 'runs',
+      section: await section(
+        callAgents('ListRuns', () => client.listRuns({ scope: { case: 'inboxPrn', value: prn }, pageSize: PAGE_SIZE, pageToken: input.pageToken })),
+        // A run of another inbox is a host defect. The page drops it.
+        (value) => ({ value: value.runs.filter((run) => run.inboxPrn === prn).map(toRunView), nextPageToken: value.nextPageToken }),
+      ),
+    };
+  } else if (!caps.approvals) {
+    content = { tab: 'approvals', section: { kind: 'not-configured' } };
+  } else {
+    const approvals = await approvalClient();
+    const orgPrn = organizationPrn(input.orgId);
+    const result = await callAgents('ListPendingApprovals', () => approvals.listPendingApprovals({ orgPrn, inboxPrn: prn, pageSize: PAGE_SIZE, pageToken: input.pageToken }));
+    let value: Section<PendingApprovalView[]>;
+    if (result.ok) {
+      const items = result.value.approvals.filter((pending) => pending.inboxPrn === prn).flatMap((pending) => toPendingView(input.orgId, pending) ?? []);
+      value = { kind: 'ok', value: items, nextPageToken: result.value.nextPageToken };
+    } else if (result.error.rawReason === 'invalid-cursor') value = { kind: 'bad-token' };
+    else if (approvalFailureOf(result.error) === 'not-configured') value = { kind: 'not-configured' };
+    else value = { kind: 'error', error: result.error };
+    content = { tab: 'approvals', section: value };
+  }
+
+  const prns = [inbox.principalPrn];
+  if (content.tab === 'events' && content.section.kind === 'ok') for (const event of content.section.value) if (event.replayedBy !== '') prns.push(event.replayedBy);
+  const labels = await principalLabels(prns, input.orgId);
+  return {
+    kind: 'ok',
+    registry: caps.registry,
+    labels,
+    content,
+    header: {
+      agentName: inbox.agentName,
+      agentId: parseAgentPrn(inbox.agentPrn)?.agentId.toLowerCase() ?? null,
+      agentArchived: inbox.agentArchived,
+      principalPrn: inbox.principalPrn,
+      access: accessOf(inbox.access),
+      deadEvents: String(inbox.deadEvents),
+      openApprovals: String(inbox.openApprovals),
+    },
+  };
+}

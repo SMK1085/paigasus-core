@@ -12,7 +12,7 @@ vi.mock('@paigasus/app-shell', async (importOriginal) => {
   return { ...actual, navStateOf };
 });
 
-const { AGENTS_BASE_PATH, buildConsoleEntries, buildNavEntries } = await import('../../lib/nav');
+const { AGENTS_BASE_PATH, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxPath, orgPath } = await import('../../lib/nav');
 
 const ZONES = { iam: '/iam', gateway: '/gateway', agents: '/agents' };
 
@@ -68,5 +68,14 @@ describe('buildConsoleEntries', () => {
     navStateOf.mockClear();
     const entries = buildConsoleEntries({ ...SERVICES, zones: ZONES });
     expect(navStateOf.mock.results.map((result) => result.value as unknown)).toEqual(entries.map((entry) => entry.state));
+  });
+});
+
+describe('the paths of the operator pages', () => {
+  it('are full paths, as the ingress sees them', () => {
+    expect(orgPath('o')).toBe('/agents/orgs/o');
+    expect(inboxPath('o', 'i')).toBe('/agents/orgs/o/inboxes/i');
+    expect(eventPath('o', 'i', 'e')).toBe('/agents/orgs/o/inboxes/i/events/e');
+    expect(approvalsPath('o')).toBe('/agents/orgs/o/approvals');
   });
 });

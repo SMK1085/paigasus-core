@@ -12,6 +12,7 @@ import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { ALL_CAPABILITIES, INBOX, OTHER_ORG, PRINCIPAL as OWNER_PRINCIPAL, flightOf, operatedInbox, operatorMethods, inboxPrnOf, resetHost, SECRETS } from './operator-support';
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
@@ -54,6 +55,7 @@ beforeEach(async () => {
   env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry'] });
   env.agents.setHandlers({});
   env.agents.registryCalls.length = 0;
+  env.agents.operatorCalls.length = 0;
   env.iam.setHandlers({});
 });
 afterEach(() => {
@@ -221,5 +223,188 @@ describe('the agent list page', () => {
   it('calls notFound(), with no call, for a path segment that is not a UUID', async () => {
     await expect(renderPage('not-a-uuid')).rejects.toThrow('called notFound()');
     expect(env.agents.registryCalls).toEqual([]);
+  });
+});
+
+describe('the organization page with a host that has operations', () => {
+  const OPERATED = (): Record<string, unknown> => operatedInbox({ access: 2, principalPrn: OWNER_PRINCIPAL });
+
+  beforeEach(() => {
+    resetHost(env);
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)] }),
+      listOperatedInboxes: () => ({ inboxes: [operatedInbox(), OPERATED()] }),
+    });
+  });
+
+  it('shows "Needs attention" first and "Agents" second, with a link to the inbox, the counts and the principal email', async () => {
+    const html = await renderPage();
+    expect(html.indexOf('data-testid="attention-section"')).toBeGreaterThan(0);
+    expect(html.indexOf('data-testid="attention-section"')).toBeLessThan(html.indexOf('data-testid="agents-section"'));
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${INBOX}">support</a>`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=events&amp;status=dead">2</a>`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals">1</a>`);
+    expect(html).toContain('owner@example.test');
+    expect(html).toContain('Administrator');
+    expect(html).toContain('data-testid="agent-table"');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(html).toContain('<caption');
+    expect((env.agents.operatorCalls[0]?.request as { needsAttention: boolean; orgPrn: string }).needsAttention).toBe(true);
+    expect((env.agents.operatorCalls[0]?.request as { orgPrn: string }).orgPrn).toBe(organizationPrn(ORG));
+  });
+
+  it('links to the approvals page when the host has agents.approvals', async () => {
+    expect(await renderPage()).toContain(`href="/agents/orgs/${ORG}/approvals"`);
+    resetDiscoveryForTest();
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.registry', 'agents.operations'] });
+    expect(await renderPage()).not.toContain('/approvals"');
+  });
+
+  it('says so when no inbox needs attention', async () => {
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }), listOperatedInboxes: () => ({ inboxes: [] }) });
+    expect(await renderPage()).toContain('No inbox needs attention.');
+  });
+
+  it('drops an inbox of another organization', async () => {
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox({ inboxPrn: inboxPrnOf(INBOX, OTHER_ORG), agentName: 'other-org-agent' })] }) });
+    const html = await renderPage();
+    expect(html).not.toContain('other-org-agent');
+  });
+
+  it('shows the PRN of the principal, and the page, when BatchGetUsers fails', async () => {
+    env.iam.setHandlers({
+      'users.batchGetUsers': () => {
+        throw new ConnectError('iam down', Code.Unavailable);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain(OWNER_PRINCIPAL);
+    expect(html).toContain('data-testid="attention-table"');
+  });
+
+  it('shows an error state, never an empty list, when the host cannot reach IAM, and keeps the agent section', async () => {
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)] }),
+      listOperatedInboxes: () => {
+        throw new ConnectError('upstream text 4711', Code.Unavailable);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toMatch(/data-testid="attention-section".*data-testid="section-error"/s);
+    expect(html).not.toContain('No inbox needs attention.');
+    expect(html).not.toContain('upstream text 4711');
+    expect(html).toContain('data-testid="agent-table"');
+    expect(html).not.toContain('data-testid="page-error"');
+  });
+
+  it('shows the agent error in its section, and keeps the attention section', async () => {
+    env.agents.setHandlers({
+      listAgents: () => {
+        throw new ConnectError('internal text', Code.Unavailable);
+      },
+      listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }),
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="attention-table"');
+    expect(html).toMatch(/data-testid="agents-section".*data-testid="section-error"/s);
+    expect(html).not.toContain('data-testid="page-error"');
+  });
+
+  it('shows the own inboxes, and no agent section, for a user with no ReadAgents', async () => {
+    env.agents.setHandlers({ listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="attention-table"');
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(html).not.toContain('Show archived agents');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+  });
+
+  it('calls forbidden() when both answers are forbidden', async () => {
+    env.agents.setHandlers({
+      listAgents: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+      listOperatedInboxes: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+    });
+    await expect(renderPage()).rejects.toThrow('called forbidden()');
+  });
+
+  it('calls forbidden() when ListAgents is forbidden and the host has no agents.operations', async () => {
+    resetDiscoveryForTest();
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agents.setHandlers({});
+    await expect(renderPage()).rejects.toThrow('called forbidden()');
+    expect(env.agents.operatorCalls).toEqual([]);
+  });
+
+  it('shows the sign-in link for the whole page when an answer is unauthenticated', async () => {
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)] }),
+      listOperatedInboxes: () => {
+        throw new ConnectError('token', Code.Unauthenticated);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-presentation="relogin"');
+    // The link, not the sentence "Sign in again to continue." of the copy.
+    expect(html.match(/>Sign in again</g)).toHaveLength(1);
+  });
+
+  it('offers the first page of the inbox list for a page token that the host refuses, and keeps the agents', async () => {
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)] }),
+      listOperatedInboxes: () => {
+        throw agentsError(Code.InvalidArgument, 'invalid-cursor');
+      },
+    });
+    const html = await renderPage(ORG, { inboxPageToken: 'stale' });
+    expect(html).toContain('data-testid="attention-bad-token"');
+    expect(html).toContain('data-testid="agent-table"');
+    expect((env.agents.operatorCalls[0]?.request as { pageToken: string }).pageToken).toBe('stale');
+  });
+
+  it('pages the inboxes with its own token, and each pager keeps the token of the other section', async () => {
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)], nextPageToken: 'agents-2' }),
+      listOperatedInboxes: () => ({ inboxes: [operatedInbox()], nextPageToken: 'inboxes-2' }),
+    });
+    const html = await renderPage(ORG, { pageToken: 'agents-1', inboxPageToken: 'inboxes-1' });
+    expect(html).toContain(`href="/agents/orgs/${ORG}?pageToken=agents-1&amp;inboxPageToken=inboxes-2"`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxPageToken=inboxes-1&amp;pageToken=agents-2"`);
+  });
+
+  it('has no private text and no whole proto message in any prop of the attention section', async () => {
+    // The agent list passes Agent messages to a server component, as before. This case has no agent.
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
+    const flight = await flightOf(await AgentListPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve({}) }));
+    for (const secret of SECRETS) expect(flight.text).not.toContain(secret);
+    expect(flight.protoMessages).toBe(0);
+  });
+});
+
+describe('the organization page with a host that has only agents.registry (the released host 0.5.0)', () => {
+  it('shows the agents, with no attention section and no call to OperatorService', async () => {
+    resetHost(env, ['agents.registry']);
+    env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1)] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="agent-table"');
+    expect(html).not.toContain('data-testid="attention-section"');
+    expect(html).not.toContain('Needs attention');
+    expect(html).not.toContain('/approvals"');
+    expect(env.agents.operatorCalls).toEqual([]);
+    expect(operatorMethods(env)).toEqual([]);
+    expect(ALL_CAPABILITIES).toHaveLength(3);
+  });
+
+  it('shows a page error for a failed ListAgents, as before', async () => {
+    resetHost(env, ['agents.registry']);
+    env.agents.setHandlers({
+      listAgents: () => {
+        throw new ConnectError('internal text', Code.Unavailable);
+      },
+    });
+    expect(await renderPage()).toContain('data-testid="page-error"');
   });
 });

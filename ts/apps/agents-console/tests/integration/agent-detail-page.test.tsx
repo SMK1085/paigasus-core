@@ -218,4 +218,18 @@ describe('the agent detail page', () => {
     await expect(renderPage(ORG, 'not-a-uuid')).rejects.toThrow('called notFound()');
     expect(env.agents.registryCalls).toEqual([]);
   });
+
+  it('links each inbox to its page when the host has agents.operations', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry', 'agents.operations'] });
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [inbox('0190a1e0-0000-7000-8000-000000000001', PRINCIPAL_1)] }) });
+    const html = await renderPage();
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/0190a1e0-0000-7000-8000-000000000001">${PRINCIPAL_1}</a>`);
+  });
+
+  it('shows the inboxes as text, with no link, for a host with only agents.registry', async () => {
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [inbox('0190a1e0-0000-7000-8000-000000000001', PRINCIPAL_1)] }) });
+    const html = await renderPage();
+    expect(html).toContain(PRINCIPAL_1);
+    expect(html).not.toContain('/inboxes/');
+  });
 });

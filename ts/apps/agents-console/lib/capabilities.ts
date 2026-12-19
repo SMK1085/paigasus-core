@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the agent host can serve, read from its descriptor through the discovery of the console.
+//
+// `reachable: false` and an absent capability are DIFFERENT states. A host that does not answer has
+// `reachable: false`, and then no capability is known. A host that answers with a descriptor but with
+// no `agents.operations` is an older host: the page says that the section is not configured, and it
+// does not tell the user to try again. A degraded host reports no capability, as the loaders did
+// before this file existed.
+import 'server-only';
+import { currentSession, discovery } from './console';
+
+export const REGISTRY_CAPABILITY = 'agents.registry';
+export const OPERATIONS_CAPABILITY = 'agents.operations';
+export const APPROVALS_CAPABILITY = 'agents.approvals';
+
+export type AgentsCapabilities = {
+  readonly registry: boolean;
+  readonly operations: boolean;
+  readonly approvals: boolean;
+  /** The host answered the probe with a descriptor. */
+  readonly reachable: boolean;
+};
+
+export async function agentsCapabilities(): Promise<AgentsCapabilities> {
+  const session = await currentSession();
+  const state = await discovery().getServiceState('agents', session.accessToken);
+  if (state.state !== 'available') return { registry: false, operations: false, approvals: false, reachable: false };
+  return {
+    registry: state.capabilities.includes(REGISTRY_CAPABILITY),
+    operations: state.capabilities.includes(OPERATIONS_CAPABILITY),
+    approvals: state.capabilities.includes(APPROVALS_CAPABILITY),
+    reachable: true,
+  };
+}

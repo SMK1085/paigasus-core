@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The approvals that wait for a decision. The owner with an approver client sees the request. Every
+// other caller sees a fixed text that says why not. The tool, the prompt and the arguments are agent
+// text: ApprovalDetails renders them as plain text. This list has no button: a decision comes with a
+// later change.
+import type { ReactElement } from 'react';
+import { ApprovalDetails, Link } from '@paigasus/ui';
+import { inboxPath } from '../../lib/nav';
+import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
+import { Time } from './event-table';
+import { OWNER_ONLY_TEXT } from './private-field';
+
+export const APPROVER_CLIENT_TEXT = 'This console is not an approver client of the agent host. Ask your administrator.';
+export const APPROVAL_UNKNOWN_TEXT = 'The details of this request are not available.';
+
+const HIDDEN_TEXT: Readonly<Record<ApprovalHidden, string>> = {
+  'owner-only': OWNER_ONLY_TEXT,
+  'approver-client-required': APPROVER_CLIENT_TEXT,
+  unknown: APPROVAL_UNKNOWN_TEXT,
+};
+
+/** `headingLevel` is the level of the heading of each approval: 2 on a page of its own, 3 under a section heading. */
+export function PendingApprovals({
+  orgId,
+  items,
+  headingLevel,
+  linkInbox,
+}: {
+  readonly orgId: string;
+  readonly items: readonly PendingApprovalView[];
+  readonly headingLevel: 2 | 3;
+  readonly linkInbox: boolean;
+}): ReactElement {
+  return (
+    <ul className="flex flex-col gap-6" data-testid="pending-approvals">
+      {items.map((item) => (
+        <li key={item.approvalId} className="flex flex-col gap-2 rounded border p-4" data-testid="pending-approval">
+          <p className="text-sm">
+            {linkInbox ? (
+              <Link prefetch={false} href={inboxPath(orgId, item.inboxId)}>
+                {item.agentName}
+              </Link>
+            ) : (
+              item.agentName
+            )}
+            {' · '}
+            <span data-testid="pending-expires">
+              Expires <Time value={item.expiresAt} />
+            </span>
+          </p>
+          {item.approval === null ? <p data-testid="approval-hidden">{HIDDEN_TEXT[item.hidden ?? 'unknown']}</p> : <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />}
+        </li>
+      ))}
+    </ul>
+  );
+}

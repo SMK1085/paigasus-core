@@ -17,9 +17,20 @@ export function parsePageToken(raw: string | readonly string[] | undefined): str
 }
 
 /** The link to the next page, or null when the token is empty. `keep` entries come before the token. */
-export function nextHref(path: string, token: string, keep: Readonly<Record<string, string>> = {}): string | null {
+export function nextHref(path: string, token: string, keep: Readonly<Record<string, string>> = {}, param = 'pageToken'): string | null {
   if (token === '') return null;
   const params = new URLSearchParams(keep);
-  params.set('pageToken', token);
+  params.set(param, token);
   return `${path}?${params.toString()}`;
+}
+
+/** The first value of a query parameter, when it is one text. `null` for an absent value and for an array. */
+export function singleParam(raw: string | readonly string[] | undefined): string | null {
+  return typeof raw === 'string' ? raw : null;
+}
+
+/** `path` with the given query entries, or `path` alone when there is none. */
+export function pathWith(path: string, entries: Readonly<Record<string, string>>): string {
+  const query = new URLSearchParams(entries).toString();
+  return query === '' ? path : `${path}?${query}`;
 }

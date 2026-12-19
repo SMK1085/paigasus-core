@@ -62,7 +62,7 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
         </h2>
         {inboxes.ok ? (
           <>
-            {inboxes.value.inboxes.length === 0 ? <EmptyState title="This agent has no inboxes." /> : <InboxTable inboxes={inboxes.value.inboxes} />}
+            {inboxes.value.inboxes.length === 0 ? <EmptyState title="This agent has no inboxes." /> : <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId } : {})} />}
             <Pager label="Inboxes pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, inboxes.value.nextPageToken)} prefetch={false} />
           </>
         ) : inboxes.error.rawReason === 'invalid-cursor' ? (

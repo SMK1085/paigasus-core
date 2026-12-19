@@ -8,13 +8,13 @@
 import 'server-only';
 import { ConnectError } from '@connectrpc/connect';
 import { logger, requestCorrelationId } from '@paigasus/console-core';
-import { createAgentServiceClient, type AgentServiceClient } from '@paigasus/sdk/agents';
+import { createAgentServiceClient, createAgentsClient, createOperatorServiceClient, type AgentServiceClient, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
 import { mapError, type PaigasusError } from '@paigasus/sdk/errors';
 import { getRuntimeConfig } from './config';
 import { currentSession } from './console';
 
 /** The RPCs of AgentService that this app calls. The name goes into the log line. */
-export type AgentsMethod = 'ListAgents' | 'GetAgent' | 'ListInboxes';
+export type AgentsMethod = 'ListAgents' | 'GetAgent' | 'ListInboxes' | 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ListPendingApprovals';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
@@ -25,6 +25,18 @@ export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { reado
 export async function agentClient(): Promise<AgentServiceClient> {
   const session = await currentSession();
   return createAgentServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+}
+
+/** The client of OperatorService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
+export async function operatorClient(): Promise<OperatorServiceClient> {
+  const session = await currentSession();
+  return createOperatorServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+}
+
+/** The client of ApprovalService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
+export async function approvalClient(): Promise<ApprovalClient> {
+  const session = await currentSession();
+  return createAgentsClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
 }
 
 /**
