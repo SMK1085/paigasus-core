@@ -182,7 +182,7 @@ const REJECTION_PRIORITY = ['tool-grant-subject-invalid', 'tool-grant-subject-ar
  */
 export function toolGrantRejection(rejections: readonly { readonly reason: string; readonly message: string }[]): PaigasusError {
   const picked = REJECTION_PRIORITY.map((reason) => rejections.find((entry) => entry.reason === reason)).find((entry) => entry !== undefined) ?? rejections[0];
-  if (picked === undefined) return neverReachedIam({ presentation: 'generic', message: 'IAM refused the change.', transport: { kind: 'http', status: 500 } });
+  if (picked === undefined) return unusableAnswer('IAM gave no rejection reason.');
   const raw = picked.reason;
   return {
     ...neverReachedIam({
@@ -197,27 +197,38 @@ export function toolGrantRejection(rejections: readonly { readonly reason: strin
   };
 }
 
-function noResultError(): PaigasusError {
-  return neverReachedIam({ presentation: 'generic', message: 'IAM gave no result.', transport: { kind: 'http', status: 500 } });
+// IAM answered OK, but the console cannot use the answer.
+function unusableAnswer(message: string): PaigasusError {
+  return neverReachedIam({ presentation: 'generic', message, transport: { kind: 'grpc', code: Code.Internal, codeName: 'Internal' } });
+}
+
+type WriteAnswer = {
+  readonly result:
+    | { readonly case: 'accepted' }
+    | { readonly case: 'rejected'; readonly value: { readonly rejections: readonly { readonly reason: string; readonly message: string }[] } }
+    | { readonly case: undefined };
+};
+
+function writeResultOf(answer: WriteAnswer): ActionResult {
+  switch (answer.result.case) {
+    case 'accepted':
+      return { ok: true };
+    case 'rejected':
+      return { ok: false, error: toolGrantRejection(answer.result.value.rejections) };
+    default:
+      return { ok: false, error: unusableAnswer('IAM gave no result.') };
+  }
 }
 
 /** Sends the names exactly as given. IAM canonicalises them. A revision mismatch is gRPC ABORTED, which callIam maps. */
 export async function putToolGrant(deps: { readonly toolPolicies: Pick<IamClients['toolPolicies'], 'putToolGrant'> }, input: PutToolGrantInput): Promise<ActionResult> {
   const result = await callIam(() => deps.toolPolicies.putToolGrant({ subject: subjectToPb(grantSubjectRef(input.grant)), names: [...input.names], expectedRevision: BigInt(input.expectedRevision) }));
-  if (!result.ok) return toActionResult(result);
-  switch (result.value.result.case) {
-    case 'accepted':
-      return { ok: true };
-    case 'rejected':
-      return { ok: false, error: toolGrantRejection(result.value.result.value.rejections) };
-    default:
-      return { ok: false, error: noResultError() };
-  }
+  return result.ok ? writeResultOf(result.value) : toActionResult(result);
 }
 
 export async function deleteToolGrant(deps: { readonly toolPolicies: Pick<IamClients['toolPolicies'], 'deleteToolGrant'> }, input: DeleteToolGrantInput): Promise<ActionResult> {
   const result = await callIam(() => deps.toolPolicies.deleteToolGrant({ subject: subjectToPb(grantSubjectRef(input.grant)), expectedRevision: BigInt(input.expectedRevision) }));
-  return toActionResult(result);
+  return result.ok ? writeResultOf(result.value) : toActionResult(result);
 }
 
 function grantSubjectRef(grant: z.infer<typeof toolGrantSubjectForm>): ToolGrantSubjectRef {

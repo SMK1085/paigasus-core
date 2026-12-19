@@ -6,7 +6,7 @@ import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { GetToolGrantResponseSchema } from '@paigasus/proto/iam';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import { describe, expect, it } from 'vitest';
-import { ErrorDomain } from '@paigasus/sdk/errors';
+import { ErrorDomain, ErrorReason } from '@paigasus/sdk/errors';
 import { enforcementOf, grantViewOf, putToolGrantForm, subjectToPb, toolGrantRejection, type ToolGrantSubjectRef } from '../../src/tool-grants';
 
 const NODE: ToolGrantSubjectRef = { kind: 'node', prn: 'prn:pgs:iam:::team/x' };
@@ -108,7 +108,7 @@ describe('toolGrantRejection', () => {
       retryable: false,
       metadata: {},
     });
-    expect(error.reason).not.toBeNull();
+    expect(error.reason).toBe(ErrorReason.TOOL_GRANT_EXCEEDS_PARENT);
     expect(error.message).toBe('IAM refused the change.');
     expect(error.message).not.toContain('IAM says');
     expect(structuredClone(error)).toEqual(error);

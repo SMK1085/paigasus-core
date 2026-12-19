@@ -169,7 +169,7 @@ describe('the grant commands', () => {
   });
 
   it('delete_sends_the_expected_revision', async () => {
-    iam.setHandlers({ 'toolPolicies.deleteToolGrant': () => ({}) });
+    iam.setHandlers({ 'toolPolicies.deleteToolGrant': () => ({ result: { case: 'accepted', value: { revision: 8n } } }) });
     const before = iam.callsTo('toolPolicies.deleteToolGrant').length;
     expect(await deleteToolGrant(putDeps(), { grant: { subjectKind: 'node', subject: PROJECT_PRN }, expectedRevision: '7' })).toEqual({ ok: true });
     const calls = iam.callsTo('toolPolicies.deleteToolGrant');
@@ -187,5 +187,18 @@ describe('the grant commands', () => {
     });
     const result = await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '0', names: ['a'] });
     expect(result).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
+  });
+
+  it('an_answer_with_no_result_is_generic', async () => {
+    const expected = { ok: false, error: { presentation: 'generic', transport: { kind: 'grpc', code: Code.Internal } } };
+    iam.setHandlers({ 'toolPolicies.putToolGrant': () => ({}) });
+    expect(await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '0', names: ['a'] })).toMatchObject(expected);
+    iam.setHandlers({ 'toolPolicies.deleteToolGrant': () => ({}) });
+    expect(await deleteToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '1' })).toMatchObject(expected);
+  });
+
+  it('a_rejected_delete_is_a_failed_result', async () => {
+    iam.setHandlers({ 'toolPolicies.deleteToolGrant': () => ({ result: { case: 'rejected', value: { rejections: [{ reason: 'tool-grant-subject-archived', message: 'raw' }] } } }) });
+    expect(await deleteToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '1' })).toMatchObject({ ok: false, error: { rawReason: 'tool-grant-subject-archived' } });
   });
 });
