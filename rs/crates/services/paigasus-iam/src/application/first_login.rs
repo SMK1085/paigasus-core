@@ -163,18 +163,21 @@ impl FirstLoginService {
         let key = user.email.match_key();
         let accepts = self.deps.issuers.contains(&identity.issuer);
         let unverified = verification_failure(email);
-        // One time for both reads of the live invites. So a row cannot expire between them.
-        let now = self.deps.clock.now();
+        // The first read of the live invites keeps this earlier time. The clock is read again after
+        // the lock. A later time can only remove rows, so no row without a decision can appear.
+        let read_at = self.deps.clock.now();
 
         let mut decided: HashMap<Uuid, Option<InvitationFailure>> = HashMap::new();
         if accepts && unverified.is_none() {
-            for invitation in invitations.live(&key, now).await? {
+            for invitation in invitations.live(&key, read_at).await? {
                 decided.insert(invitation.id, self.decide(&invitation).await?);
             }
         }
 
         let tx = self.deps.uow.begin().await?;
         invitations.lock_email_in(&*tx, &key).await?;
+        // The wait for the lock can last past an expiry. The second read and the writes use this time.
+        let now = self.deps.clock.now();
         let user_existed = invitations.user_has_email_in(&*tx, &key).await?;
         self.deps.writer.provision_in(&*tx, principal, user, identity).await?;
 
@@ -419,6 +422,7 @@ mod tests {
         audit: FakeAuditLog,
         uow: FakeUnitOfWork,
         bumper: BumpSnapshotBumper,
+        clock: FixedClock,
         org: OrganizationId,
         team: TeamId,
         project: ProjectId,
@@ -463,7 +467,7 @@ mod tests {
             audit: Arc::new(audit.clone()),
             gen_bumper: Arc::new(bumper.clone()),
             ids: Arc::new(SeqIds::default()),
-            clock: Arc::new(clock),
+            clock: Arc::new(clock.clone()),
             issuers: accepts.then(|| Issuer::parse(ISSUER).unwrap()).into_iter().collect(),
         });
         Fixture {
@@ -476,6 +480,7 @@ mod tests {
             audit,
             uow,
             bumper,
+            clock,
             org,
             team,
             project,
@@ -780,6 +785,21 @@ mod tests {
         assert!(f.user_was_written());
         assert!(f.member_of().is_empty() && f.granted().is_empty());
         assert_eq!(f.invites.all(), vec![row]);
+    }
+
+    /// The wait for the lock lasts past the expiry of the invite. The clock is read after the lock.
+    #[tokio::test]
+    async fn an_invite_that_expires_during_the_lock_wait_is_not_applied() {
+        let f = fixture();
+        let mut row = invite(900, &f.org_node(), "org_admin");
+        row.expires_at = now() + TimeDelta::minutes(1);
+        f.invites.seed(row.clone());
+        f.invites.advance_clock_at_lock(f.clock.clone(), now() + TimeDelta::minutes(5));
+        f.login(EmailVerification::Verified).await.unwrap();
+        assert!(f.user_was_written());
+        assert!(f.member_of().is_empty() && f.granted().is_empty());
+        assert_eq!(f.invites.all(), vec![row]);
+        assert_eq!(f.uow.commits(), 1);
     }
 
     #[tokio::test]

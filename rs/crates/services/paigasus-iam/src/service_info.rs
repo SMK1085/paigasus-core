@@ -106,13 +106,13 @@ mod tests {
     use paigasus_proto::paigasus::common::v1::Capability;
     use std::collections::HashSet;
 
-    fn caps(authz_admin: bool, apikeys_management: bool, audit_query: bool, tool_policies: bool) -> HashSet<Capability> {
+    fn caps(authz_admin: bool, apikeys_management: bool, audit_query: bool, tool_policies: bool, invitations: bool) -> HashSet<Capability> {
         Capabilities {
             authz_admin,
             apikeys_management,
             audit_query,
             tool_policies,
-            invitations: false,
+            invitations,
         }
         .enabled()
         .into_iter()
@@ -122,12 +122,13 @@ mod tests {
     #[test]
     fn all_enabled_advertises_every_iam_capability() {
         assert_eq!(
-            caps(true, true, true, true),
+            caps(true, true, true, true, true),
             HashSet::from([
                 Capability::IamAuthzCedar,
                 Capability::IamApikeys,
                 Capability::IamAudit,
                 Capability::IamToolPolicies,
+                Capability::IamInvitations,
                 Capability::IamDeadletters,
                 Capability::IamAuthnGrants
             ])
@@ -138,57 +139,29 @@ mod tests {
     /// has a config switch, so every flag off still advertises both unconditional keys.
     #[test]
     fn all_flags_off_advertises_only_the_unconditional_keys() {
-        assert_eq!(caps(false, false, false, false), HashSet::from([Capability::IamDeadletters, Capability::IamAuthnGrants]));
+        assert_eq!(caps(false, false, false, false, false), HashSet::from([Capability::IamDeadletters, Capability::IamAuthnGrants]));
     }
 
     /// AC 3's central assertion. Asserting only "the key is absent" would pass against an
     /// implementation returning an empty list unconditionally, so every case ALSO asserts the
-    /// siblings survive.
+    /// siblings survive. Each case compares the full key set.
     #[test]
     fn disabling_one_flag_removes_exactly_its_key() {
-        assert_eq!(
-            caps(false, true, true, true),
-            HashSet::from([
-                Capability::IamApikeys,
-                Capability::IamAudit,
-                Capability::IamToolPolicies,
-                Capability::IamDeadletters,
-                Capability::IamAuthnGrants
-            ])
-        );
-        assert_eq!(
-            caps(true, false, true, true),
-            HashSet::from([
-                Capability::IamAuthzCedar,
-                Capability::IamAudit,
-                Capability::IamToolPolicies,
-                Capability::IamDeadletters,
-                Capability::IamAuthnGrants
-            ])
-        );
-        assert_eq!(
-            caps(true, true, false, true),
-            HashSet::from([
-                Capability::IamAuthzCedar,
-                Capability::IamApikeys,
-                Capability::IamToolPolicies,
-                Capability::IamDeadletters,
-                Capability::IamAuthnGrants
-            ])
-        );
-        assert_eq!(
-            caps(true, true, true, false),
-            HashSet::from([
-                Capability::IamAuthzCedar,
-                Capability::IamApikeys,
-                Capability::IamAudit,
-                Capability::IamDeadletters,
-                Capability::IamAuthnGrants
-            ])
-        );
+        let all = caps(true, true, true, true, true);
+        for (off, key) in [
+            (caps(false, true, true, true, true), Capability::IamAuthzCedar),
+            (caps(true, false, true, true, true), Capability::IamApikeys),
+            (caps(true, true, false, true, true), Capability::IamAudit),
+            (caps(true, true, true, false, true), Capability::IamToolPolicies),
+            (caps(true, true, true, true, false), Capability::IamInvitations),
+        ] {
+            let mut expected = all.clone();
+            assert!(expected.remove(&key));
+            assert_eq!(off, expected, "disabling {key:?}");
+        }
     }
 
-    /// R3: the real risk surface is combinations, not single flags. All 8 are cheap here
+    /// R3: the real risk surface is combinations, not single flags. All 32 are cheap here
     /// because this is a pure function. Both unconditional keys are in EVERY combination.
     #[test]
     fn every_combination_advertises_exactly_its_enabled_keys() {
@@ -196,13 +169,22 @@ mod tests {
             for apikeys in [false, true] {
                 for audit in [false, true] {
                     for tool_policies in [false, true] {
-                        let got = caps(authz, apikeys, audit, tool_policies);
-                        assert_eq!(got.contains(&Capability::IamToolPolicies), tool_policies);
-                        assert_eq!(got.contains(&Capability::IamAuthzCedar), authz);
-                        assert_eq!(got.contains(&Capability::IamApikeys), apikeys);
-                        assert_eq!(got.contains(&Capability::IamAudit), audit);
-                        assert!(got.contains(&Capability::IamDeadletters), "iam.deadletters must be advertised for ({authz}, {apikeys}, {audit})");
-                        assert!(got.contains(&Capability::IamAuthnGrants), "iam.authn.grants must be advertised for ({authz}, {apikeys}, {audit})");
+                        for invitations in [false, true] {
+                            let got = caps(authz, apikeys, audit, tool_policies, invitations);
+                            let mut expected = HashSet::from([Capability::IamDeadletters, Capability::IamAuthnGrants]);
+                            for (flag, key) in [
+                                (authz, Capability::IamAuthzCedar),
+                                (apikeys, Capability::IamApikeys),
+                                (audit, Capability::IamAudit),
+                                (tool_policies, Capability::IamToolPolicies),
+                                (invitations, Capability::IamInvitations),
+                            ] {
+                                if flag {
+                                    expected.insert(key);
+                                }
+                            }
+                            assert_eq!(got, expected, "({authz}, {apikeys}, {audit}, {tool_policies}, {invitations})");
+                        }
                     }
                 }
             }
