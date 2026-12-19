@@ -163,6 +163,10 @@ describe('the counting forwarder', () => {
     const upstreamGate = new Promise<void>((resolve) => {
       releaseUpstream = resolve;
     });
+    let markSlowReceived: (() => void) | undefined;
+    const slowReceived = new Promise<void>((resolve) => {
+      markSlowReceived = resolve;
+    });
     upstream = await startEcho((req, res) => {
       // Only the slow path the aborted request hits waits on the gate; the follow-up request
       // below uses a different path and must be answered as a normal echo, so a process that
@@ -177,6 +181,7 @@ describe('the counting forwarder', () => {
       // destroyed response. The assertion that matters is not that the abort itself rejects, but
       // that a NORMAL request through the SAME forwarder afterwards still succeeds: a process that
       // died on the uncaught write would fail that follow-up, not the aborted request.
+      markSlowReceived?.();
       void upstreamGate.then(() => {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('late-response');
@@ -187,9 +192,21 @@ describe('the counting forwarder', () => {
     const connectionsBefore = forwarder.connections();
     const controller = new AbortController();
     const aborted = fetch(`${forwarder.url}/slow`, { signal: controller.signal });
-    // Give the TCP connection a moment to establish before aborting, so connections() has
-    // something to count.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Wait for the real event, not a fixed delay: the upstream has received `/slow`. Then the TCP
+    // connection and the request both exist, and the gate still holds the upstream answer back, so
+    // the abort below still races a delayed response. If the fetch ends before the upstream gets
+    // the request, fail at once with a clear error and do not wait for the test timeout.
+    await Promise.race([
+      slowReceived,
+      aborted.then(
+        () => {
+          throw new Error('the fetch settled before the upstream received /slow');
+        },
+        (error: unknown) => {
+          throw new Error('the fetch failed before the upstream received /slow', { cause: error });
+        },
+      ),
+    ]);
     controller.abort();
     await expect(aborted).rejects.toThrow();
 
@@ -199,7 +216,10 @@ describe('the counting forwarder', () => {
 
     releaseUpstream?.();
     // Let the delayed upstream response actually arrive at the (already-aborted) forwarder
-    // response before asserting survival.
+    // response before asserting survival. This wait stays a fixed delay: the test has no signal
+    // for the arrival at the forwarder (that needs a change to counting-forwarder.ts). A wait that
+    // is too short cannot make the test fail falsely, because the follow-up request below still
+    // must pass. It can only make the test check less.
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     const followUp = await get(`${forwarder.url}/x`);
