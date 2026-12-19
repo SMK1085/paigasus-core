@@ -84,6 +84,7 @@ function actions(overrides: Partial<ServiceAccountActions> = {}): ServiceAccount
     issue: () => Promise.resolve({ ok: true, token: TOKEN, prefix: 'pgs_unit_new' }),
     revoke: ok,
     archive: ok,
+    tools: { save: ok, inherit: ok },
     ...overrides,
   };
 }

@@ -6,13 +6,15 @@
 // The loader decided which controls show (PanelControls); this component only renders them.
 'use client';
 
+import { ZoneLink } from '@paigasus/app-shell';
 import { useId, type FormEvent, type ReactElement } from 'react';
 import { EmptyState, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
+import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type KeyToolsView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
 import { Pager } from '@paigasus/ui';
-import { offsetPagerHrefs } from '../../lib/paging';
+import { linkHref, offsetPagerHrefs } from '../../lib/paging';
+import { ToolGrantPanel, type ToolGrantActions } from './tool-grant-panel';
 
 export type ServiceAccountPanelProps = {
   readonly selected: SelectedView;
@@ -33,6 +35,8 @@ export type ServiceAccountPanelProps = {
   readonly onIssue: (form: FormData) => void;
   readonly onRevoke: (form: FormData) => void;
   readonly onArchive: (form: FormData) => void;
+  /** The tool grant actions. The tools forms run their own useActionState, not the frame runner. */
+  readonly tools: ToolGrantActions;
 };
 
 const MODEL_CALLS_TEXT: Readonly<Record<ModelCallState, string>> = { yes: 'Yes', no: 'No', archived: 'No (account archived)', unknown: 'Unknown' };
@@ -149,6 +153,9 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
               <TableHead>Expires</TableHead>
               <TableHead>Last used</TableHead>
               <TableHead>
+                <span className="sr-only">Tools</span>
+              </TableHead>
+              <TableHead>
                 <span className="sr-only">Revoke</span>
               </TableHead>
             </TableRow>
@@ -168,6 +175,19 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
                 <TableCell>{key.created ?? ''}</TableCell>
                 <TableCell>{key.expires ?? 'Never'}</TableCell>
                 <TableCell>{key.lastUsed ?? 'Never'}</TableCell>
+                <TableCell>
+                  {key.tools ? (
+                    // The ONLY link that sets `tools`. The pagers, the select links and the frame links drop it.
+                    <ZoneLink
+                      prefetch={false}
+                      href={linkHref(path, { saOffset, sa, keyOffset: keys.page.offset, tools: key.id })}
+                      aria-label={`Tools of key ${key.prefix}`}
+                      className="hover:underline"
+                    >
+                      Tools
+                    </ZoneLink>
+                  ) : null}
+                </TableCell>
                 <TableCell>{revoke && key.status === 'active' ? <RevokeKeyButton saPrn={saPrn} keyId={key.id} prefix={key.prefix} disabled={disabled} onConfirm={onRevoke} /> : null}</TableCell>
               </TableRow>
             ))}
@@ -175,6 +195,39 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
         </Table>
       )}
       <Pager label="API key pages" prefetch={false} {...offsetPagerHrefs(path, 'keyOffset', keys.page.offset, keys.page.nextOffset, { saOffset, sa })} />
+    </div>
+  );
+}
+
+/** The Tools panel of the key that `?tools=` names. The React key is the key id: a new revision must not mount a new panel. */
+function KeyToolsSection({ tools, actions }: { readonly tools: KeyToolsView; readonly actions: ToolGrantActions }): ReactElement | null {
+  if (tools.kind === 'none') return null;
+  if (tools.kind === 'not-listed') {
+    return (
+      <p data-testid="key-tools" className="text-muted-foreground text-sm">
+        This key is not on this page.
+      </p>
+    );
+  }
+  const { view } = tools;
+  if (view.kind === 'disabled') return null;
+  if (view.kind === 'denied') {
+    return (
+      <p data-testid="key-tools" className="text-muted-foreground text-sm">
+        You cannot view the tools of this key.
+      </p>
+    );
+  }
+  if (view.kind === 'error') {
+    return (
+      <div data-testid="key-tools">
+        <FormError error={view.error} />
+      </div>
+    );
+  }
+  return (
+    <div data-testid="key-tools">
+      <ToolGrantPanel key={tools.keyId} view={view} keyPrefix={tools.prefix} actions={actions} />
     </div>
   );
 }
@@ -222,6 +275,7 @@ export function ServiceAccountPanel(props: ServiceAccountPanelProps): ReactEleme
         </div>
       ) : null}
       <KeysList keys={keys} saPrn={account.prn} path={props.path} saOffset={props.saOffset} sa={props.sa} revoke={controls.revoke} disabled={props.disabled} onRevoke={props.onRevoke} />
+      <KeyToolsSection tools={selected.tools} actions={props.tools} />
       {controls.archive ? <ArchiveServiceAccountButton saPrn={account.prn} disabled={props.disabled} onConfirm={props.onArchive} /> : null}
     </section>
   );

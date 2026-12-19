@@ -6,6 +6,7 @@
 // runtime import: a client component may import it. The type imports are erased.
 import type { ActionState, FormAction, ToolGrantView } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import type { ToolGrantActions } from '../../_components/tool-grant-panel';
 
 /** Spec § 4.3. */
 export type ModelCallState = 'yes' | 'no' | 'archived' | 'unknown';
@@ -117,6 +118,7 @@ export type ServiceAccountActions = {
   readonly issue: IssueKeyAction;
   readonly revoke: FormAction;
   readonly archive: FormAction;
+  readonly tools: ToolGrantActions;
 };
 
 export type SimpleControl = 'allow' | 'revoke' | 'archive' | 'issue';

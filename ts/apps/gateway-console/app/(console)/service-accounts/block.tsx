@@ -16,6 +16,7 @@ import { SectionError } from '../../_components/section-error';
 import { ServiceAccountFrame } from '../../_components/service-account-frame';
 import { ServiceAccountSection } from '../../_components/service-account-section';
 import { allowModelCallsAction, archiveServiceAccountAction, createServiceAccountAction, issueApiKeyAction, revokeApiKeyAction } from './actions';
+import { inheritToolGrantAction, saveToolGrantAction } from '../tool-grants/actions';
 import type { OwnerKind, SectionView } from './view';
 
 export async function serviceAccountsBlock({
@@ -44,7 +45,14 @@ export async function serviceAccountsBlock({
         ownerKind={ownerKind}
         path={path}
         view={view}
-        actions={{ create: createServiceAccountAction, allow: allowModelCallsAction, issue: issueApiKeyAction, revoke: revokeApiKeyAction, archive: archiveServiceAccountAction }}
+        actions={{
+          create: createServiceAccountAction,
+          allow: allowModelCallsAction,
+          issue: issueApiKeyAction,
+          revoke: revokeApiKeyAction,
+          archive: archiveServiceAccountAction,
+          tools: { save: saveToolGrantAction, inherit: inheritToolGrantAction },
+        }}
       />
     );
   }
