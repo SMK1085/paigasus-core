@@ -8,6 +8,7 @@
 // host puts the needles into the instructions of an agent. The scan must find them in the HTML document
 // AND in the Flight payload. Without it, a scan that searches nothing also passes the first test.
 import type { Page } from '@playwright/test';
+import { describeUnread } from '@paigasus/console-core/testing';
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
 import { expect, test, type Harness } from './support/harness';
@@ -65,9 +66,12 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(16);
 
   // Every response that can have a body was read, except a redirect and the one measured prefetch class.
-  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map(describeUnread)).toEqual([]);
   // Each kind of response is in the scan with a body that is not empty.
-  expect(seen.some((response) => isHtml(response) && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => isHtml(response) && scanned(response)),
+    'the scan read no HTML document with a body',
+  ).toBe(true);
   for (const path of [ORG_PATH, AGENT_PATH]) {
     const flight = seen.filter((response) => isFlight(response) && new URL(response.url).pathname === path);
     expect(
@@ -75,7 +79,10 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
       `no Flight payload of ${path} was scanned`,
     ).toBe(true);
   }
-  expect(seen.some((response) => new URL(response.url).pathname.startsWith('/agents/_next/static/') && response.contentType.includes('javascript') && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => new URL(response.url).pathname.startsWith('/agents/_next/static/') && response.contentType.includes('javascript') && scanned(response)),
+    'the scan read no static JavaScript asset with a body',
+  ).toBe(true);
   console.log(
     `leak scan: ${String(seen.length)} responses, ${String(seen.filter(scanned).length)} scanned, ${String(seen.filter((response) => isFlight(response) && scanned(response)).length)} Flight, ${String(seen.filter((response) => response.redirect).length)} redirects`,
   );
