@@ -21,7 +21,7 @@ const html = (props: { owner: boolean; initialWaiting: boolean }): string =>
         approvalsHref="/agents/orgs/o/inboxes/i?tab=approvals"
         reloadHref="/agents/orgs/o/inboxes/i"
         moveHref="/agents/orgs/o/inboxes/i/events/e"
-        moveLabel="Open the event"
+        openEvent
         returnTo="/agents/x"
         {...props}
       />
@@ -57,5 +57,16 @@ describe('the replay copy', () => {
     const { REPLAY_COPY } = await import('../../app/_components/replay-copy');
     expect(REPLAY_COPY.confirmScreened).toBe('The screen checks the event again. A tool call that already ran can run again.');
     expect(JSON.stringify(REPLAY_COPY)).not.toMatch(/No tool ran/);
+  });
+});
+
+describe('openEventText', () => {
+  it('names the link for a list page, and leaves the text alone otherwise', async () => {
+    const { openEventText, REPLAY_COPY } = await import('../../app/_components/replay-copy');
+    expect(openEventText(REPLAY_COPY.notDead, true)).toBe('The event is not dead any more. Open the event to see its state.');
+    expect(openEventText(REPLAY_COPY.failure['unknown-result'], true)).toContain('Open the event to see its state.');
+    expect(openEventText(REPLAY_COPY.progress.limit, true)).not.toContain('Reload');
+    expect(openEventText(REPLAY_COPY.progress.failure, true)).not.toContain('Reload');
+    expect(openEventText(REPLAY_COPY.notDead, false)).toBe(REPLAY_COPY.notDead);
   });
 });

@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
-import { REPLAY_COPY } from './replay-copy';
+import { openEventText, REPLAY_COPY } from './replay-copy';
 import { startPendingGuard } from './pending-guard';
 import { ReplayForm, replayStage } from './replay-model';
 import { ReplayProgress } from './replay-progress';
@@ -35,7 +35,7 @@ export type ReplayButtonProps = {
   readonly owner: boolean;
   readonly archived: boolean;
   readonly approvalsHref: string;
-  /** This very page, with its page token. For a dead or failed progress, where the filter still shows the event. */
+  /** This very page, with its page token. For a progress that ended dead again, where the filter still shows the event. */
   readonly reloadHref: string;
   /**
    * The page of the event, when the page is a list with the filter `dead`: the filter hides an event that is
@@ -64,7 +64,7 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
         approvalsHref={props.approvalsHref}
         reloadHref={props.reloadHref}
         moveHref={props.openEventHref ?? props.reloadHref}
-        moveLabel={props.openEventHref === null ? REPLAY_COPY.reload : REPLAY_COPY.openEvent}
+        openEvent={props.openEventHref !== null}
         returnTo={props.reloadHref}
       />
     );
@@ -72,7 +72,7 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
   if (state?.kind === 'not-dead') {
     return (
       <p data-testid="replay-not-dead">
-        {REPLAY_COPY.notDead} <Reload props={props} />
+        {openEventText(REPLAY_COPY.notDead, props.openEventHref !== null)} <Reload props={props} />
       </p>
     );
   }
@@ -82,8 +82,8 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
 function Failure({ state, props }: { readonly state: ReplayState; readonly props: ReplayButtonProps }): ReactElement | null {
   if (state?.kind !== 'failure') return null;
   return (
-    <div role="alert" data-testid="replay-failure" data-failure={state.failure} className="text-sm">
-      <p>{REPLAY_COPY.failure[state.failure]}</p>
+    <div data-testid="replay-failure" data-failure={state.failure} className="text-sm">
+      <p>{state.failure === 'unknown-result' ? openEventText(REPLAY_COPY.failure[state.failure], props.openEventHref !== null) : REPLAY_COPY.failure[state.failure]}</p>
       {state.failure === 'relogin' ? <SignInAgain returnTo={props.reloadHref} /> : null}
       {state.failure === 'unavailable' || state.failure === 'unknown-result' ? <CorrelationReference id={state.correlationId} /> : null}
       {state.failure === 'unknown-result' ? <Reload props={props} /> : null}
@@ -92,11 +92,22 @@ function Failure({ state, props }: { readonly state: ReplayState; readonly props
 }
 
 export function ReplayButton(props: ReplayButtonProps): ReactElement {
+  const slowNotice = (
+    <p>
+      {openEventText(REPLAY_COPY.failure['unknown-result'], props.openEventHref !== null)} <Reload props={props} />
+    </p>
+  );
   const hydrated = useHydrated();
   const [state, submit, pending] = useActionState(replayEventAction, null);
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [slow, setSlow] = useState(false);
+  // The first dialog closes when the submit ends (set during render, as React documents).
+  const [wasPending, setWasPending] = useState(false);
+  if (pending !== wasPending) {
+    setWasPending(pending);
+    if (!pending) setOpen(false);
+  }
   const triggerRef = useRef<HTMLButtonElement>(null);
   // A submit that does not end after 20 seconds: the answer may be lost, so say that nothing is known.
   useEffect(() => {
@@ -151,6 +162,8 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
               inboxPrn={props.inboxPrn}
               eventId={props.eventId}
               pending={pending}
+              slow={slow}
+              slowNotice={slowNotice}
               submitLabel={REPLAY_COPY.trigger}
               submitTestId="replay-confirm"
               cancelLabel={REPLAY_COPY.cancel}
@@ -159,7 +172,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
               }}
               action={(data) => {
                 setDismissed(false);
-                setOpen(false);
+                // The dialog stays open while the submit runs, so the late-answer notice shows in it.
                 submit(data);
               }}
             />
@@ -183,6 +196,8 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
             inboxPrn={props.inboxPrn}
             eventId={props.eventId}
             pending={pending}
+            slow={slow}
+            slowNotice={slowNotice}
             submitLabel={REPLAY_COPY.secondButton}
             submitTestId="replay-second-confirm"
             cancelLabel={REPLAY_COPY.cancel}
@@ -197,16 +212,11 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
       </Dialog>
       <div role="status" aria-live="polite" data-testid="replay-status" className="text-sm">
         <Status state={state} props={props} />
-        {pending && slow ? (
-          <p data-testid="replay-slow">
-            {REPLAY_COPY.failure['unknown-result']} <Reload props={props} />
-          </p>
-        ) : null}
       </div>
       {/* Mounted before a failure arrives, so a screen reader announces the text that comes into it. */}
       <div aria-live="assertive" data-testid="replay-failure-region">
         {stage === 'refused' ? (
-          <p role="alert" data-testid="replay-failure" data-failure="ends-approval" className="text-sm">
+          <p data-testid="replay-failure" data-failure="ends-approval" className="text-sm">
             {REPLAY_COPY.endsApprovalRefused}
           </p>
         ) : (

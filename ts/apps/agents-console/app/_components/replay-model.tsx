@@ -41,6 +41,8 @@ export function replayStage(state: ReplayState, input: { readonly owner: boolean
  */
 export function ReplayForm({
   stage,
+  slow,
+  slowNotice,
   inboxPrn,
   eventId,
   pending,
@@ -51,6 +53,9 @@ export function ReplayForm({
   action,
 }: {
   readonly stage: ReplayFormStage;
+  /** The submit lasts long, so the answer may be lost: the notice shows INSIDE the dialog, which blocks the page behind it. */
+  readonly slow: boolean;
+  readonly slowNotice: ReactElement;
   readonly inboxPrn: string;
   readonly eventId: string;
   readonly pending: boolean;
@@ -63,6 +68,10 @@ export function ReplayForm({
   return (
     <form action={action}>
       <ReplayFields stage={stage} inboxPrn={inboxPrn} eventId={eventId} />
+      {/* Always mounted, so a screen reader announces the notice when it comes in. The link works while Cancel and Close are disabled. */}
+      <div aria-live="polite" data-testid="replay-slow-region">
+        {pending && slow ? <div data-testid="replay-slow">{slowNotice}</div> : null}
+      </div>
       <DialogFooter>
         <button type="button" disabled={pending} onClick={onCancel} className={SECONDARY_BUTTON_CLASS} data-testid="replay-cancel">
           {cancelLabel}

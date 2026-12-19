@@ -16,7 +16,7 @@ import { eventProgressAction } from '../(console)/orgs/[org]/inboxes/[inbox]/act
 import type { EventProgress } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { SignInAgain } from './error-reference';
 import { startPoller, type PollerEnv } from './progress-poller';
-import { REPLAY_COPY, waitsForOwnerText, waitsForYouText } from './replay-copy';
+import { openEventText, REPLAY_COPY, waitsForOwnerText, waitsForYouText } from './replay-copy';
 
 const browserEnv: PollerEnv = {
   setTimeout: (callback, ms) => window.setTimeout(callback, ms),
@@ -45,7 +45,7 @@ export function ReplayProgress({
   approvalsHref,
   reloadHref,
   moveHref,
-  moveLabel,
+  openEvent,
   returnTo,
 }: {
   readonly inboxPrn: string;
@@ -54,9 +54,10 @@ export function ReplayProgress({
   readonly owner: boolean;
   readonly approvalsHref: string;
   readonly reloadHref: string;
-  /** The link after the limit: the event page in a list with the filter `dead`, else the page itself. */
+  /** The link after the limit and after a failed read: the event page in a list with the filter `dead`, else the page itself. */
   readonly moveHref: string;
-  readonly moveLabel: string;
+  /** The move link goes to the event page, because the list filter can hide the event. */
+  readonly openEvent: boolean;
   readonly returnTo: string;
 }): ReactElement {
   const [view, setView] = useState<View>({ progress: null, limit: false });
@@ -91,14 +92,16 @@ export function ReplayProgress({
   const count = done === null ? null : done.openApprovals;
   // The owner gets the link when a call waits, when the thread waits, and when the count is not known.
   const ownerLink = owner && ((done === null && waiting) || (done !== null && (count === null || count > 0)));
-  const reload = limit || progress?.kind === 'dead' || (progress?.kind === 'failure' && !progress.relogin);
+  const failed = progress?.kind === 'failure' && !progress.relogin;
+  const moves = limit || failed;
+  const reload = moves || progress?.kind === 'dead';
   return (
     <div ref={rootRef} tabIndex={-1} className="flex flex-col gap-1 text-sm" data-testid="replay-progress" data-kind={progress === null ? 'pending' : progress.kind}>
       <p data-testid="replay-progress-text">
         {progress === null || progress.kind === 'pending' ? (limit ? REPLAY_COPY.progress.pending : REPLAY_COPY.pending) : null}
         {progress?.kind === 'done' ? REPLAY_COPY.progress.done : null}
         {progress?.kind === 'dead' ? REPLAY_COPY.progress.dead : null}
-        {progress?.kind === 'failure' ? (progress.relogin ? REPLAY_COPY.progress.relogin : REPLAY_COPY.progress.failure) : null}
+        {progress?.kind === 'failure' ? (progress.relogin ? REPLAY_COPY.progress.relogin : openEventText(REPLAY_COPY.progress.failure, openEvent)) : null}
       </p>
       {waiting && progress?.kind !== 'done' ? <p>{REPLAY_COPY.waitsOnApproval}</p> : null}
       {done !== null && done.runStatus !== null ? (
@@ -118,9 +121,9 @@ export function ReplayProgress({
       {progress?.kind === 'failure' && progress.relogin ? <SignInAgain returnTo={returnTo} /> : null}
       {reload ? (
         <p>
-          {limit ? `${REPLAY_COPY.progress.limit} ` : null}
-          <a href={limit ? moveHref : reloadHref} className="underline" data-testid="replay-reload">
-            {limit ? moveLabel : REPLAY_COPY.progress.reload}
+          {limit ? `${openEventText(REPLAY_COPY.progress.limit, openEvent)} ` : null}
+          <a href={moves ? moveHref : reloadHref} className="underline" data-testid="replay-reload">
+            {moves ? (openEvent ? REPLAY_COPY.openEvent : REPLAY_COPY.progress.reload) : REPLAY_COPY.progress.reload}
           </a>
         </p>
       ) : null}

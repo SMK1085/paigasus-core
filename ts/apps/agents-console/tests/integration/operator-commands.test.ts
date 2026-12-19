@@ -258,7 +258,7 @@ describe('eventProgressAction', () => {
     const result = await eventProgress({ operator, timeoutMs: 300 }, INBOX_PRN, EVENT);
     expect(result).toEqual({ kind: 'failure', relogin: false });
     expect(Date.now() - started).toBeLessThan(1_500);
-    // The default deadline is short, so a decision of the same page does not wait long.
+    // The default deadline is short, so a hanging host holds a request for a few seconds only.
     expect(PROGRESS_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
   });
 });

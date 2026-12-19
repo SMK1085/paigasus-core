@@ -53,9 +53,11 @@ describe('replayStage', () => {
 });
 
 describe('ReplayForm', () => {
-  const form = (pending: boolean): string =>
+  const form = (pending: boolean, slow = false): string =>
     renderToStaticMarkup(
       <ReplayForm
+        slow={slow}
+        slowNotice={<a href="/x">Open the event</a>}
         stage="second"
         inboxPrn="prn:pgs:agents::o:inbox/i"
         eventId="e"
@@ -77,5 +79,20 @@ describe('ReplayForm', () => {
 
   it('enables both when no submit runs', () => {
     for (const button of buttons(form(false))) expect(button).not.toContain('disabled=""');
+  });
+
+  it('has the live region always mounted, and shows the late-answer notice only while pending and slow', () => {
+    expect(form(false)).toContain('aria-live="polite"');
+    expect(form(true)).not.toContain('replay-slow"');
+    expect(form(false, true)).not.toContain('replay-slow"');
+    const html = form(true, true);
+    expect(html).toContain('data-testid="replay-slow"');
+    expect(html).toContain('<a href="/x">Open the event</a>');
+  });
+
+  it('keeps the notice link enabled while Cancel and submit are disabled', () => {
+    const html = form(true, true);
+    expect(buttons(html).every((button) => button.includes('disabled=""'))).toBe(true);
+    expect(html).not.toMatch(/<a [^>]*disabled/);
   });
 });

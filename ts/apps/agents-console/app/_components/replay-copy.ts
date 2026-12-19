@@ -54,3 +54,12 @@ export function waitsForOwnerText(count: number): string {
 export function waitsForYouText(count: number): string {
   return count === 1 ? '1 call waits for your approval' : `${String(count)} calls wait for your approval`;
 }
+
+/**
+ * The text for a page that links to the EVENT, not to itself: in the events list the filter `dead` hides an
+ * event that is not dead any more, so a Reload would not show it. The tail then names the link.
+ */
+export function openEventText(text: string, openEvent: boolean): string {
+  if (!openEvent) return text;
+  return text.replace('Reload to see the state.', 'Open the event to see its state.').replace('Reload to see its state.', 'Open the event to see its state.');
+}
