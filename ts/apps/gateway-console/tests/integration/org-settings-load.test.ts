@@ -13,6 +13,7 @@ import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paiga
 import { loadOrganizationSettings, type OrganizationSettingsDeps } from '../../app/(console)/orgs/[org]/load';
 import { IDS, callsSince, clientsFor, scriptedMayI } from './support';
 
+const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 const ORG = organizationPrn(IDS.orgA);
 const NOW = Date.UTC(2026, 8, 18, 12, 0, 0);
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
@@ -64,7 +65,17 @@ afterAll(async () => {
 
 function deps(): OrganizationSettingsDeps {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: scriptedMayI({}), iam: IAM, now: () => NOW };
+  return {
+    tenancy: clients.tenancy,
+    serviceAccounts: clients.serviceAccounts,
+    authz: clients.authz,
+    toolPolicies: clients.toolPolicies,
+    users: clients.users,
+    callerPrn: CALLER_PRN,
+    mayI: scriptedMayI({}),
+    iam: IAM,
+    now: () => NOW,
+  };
 }
 
 const params = (org: string = IDS.orgA) => ({ org, saOffset: 0, keyOffset: 0, sa: null, tools: null });

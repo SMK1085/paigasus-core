@@ -36,9 +36,9 @@ type Props = {
 export default async function OrganizationSettingsPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);
   if (!isUuid(org)) notFound();
-  const { clients, may, iam, gateway } = await loadSettingsPrelude();
+  const { clients, may, iam, gateway, callerPrn } = await loadSettingsPrelude();
   const data = await loadOrganizationSettings(
-    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: may, iam, now: Date.now },
+    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, users: clients.users, callerPrn, mayI: may, iam, now: Date.now },
     { org, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']), tools: parseKeyParam(query['tools']) },
   );
   if (data.kind === 'not-found') notFound();

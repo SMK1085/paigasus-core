@@ -698,6 +698,35 @@ describe('UserPicker invite', () => {
     expect(invite.mock.calls[1]?.[1].get('role')).toBe('admin');
   });
 
+  // The observer runs right after the commit that shows the error, before React runs a passive effect.
+  it('shows_and_posts_the_chosen_role_from_the_first_moment_of_a_refused_invite', async () => {
+    const user = typer();
+    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
+    const { invite } = mountInvite(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(miss),
+      { result: refused },
+    );
+    await missFor(user, 'nobody@example.com');
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => {
+      if (screen.queryByTestId('form-error') === null) return;
+      observer.disconnect();
+      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
+      screen.getByRole('button', { name: 'Invite' }).click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    await vi.waitFor(() => {
+      expect(invite).toHaveBeenCalledTimes(2);
+    });
+    await settle(10);
+
+    expect(shown).toEqual(['admin']);
+    expect(invite.mock.calls.map(([, form]) => form.get('role'))).toEqual(['admin', 'admin']);
+  });
+
   it('drops_the_invite_and_disables_the_button_when_invites_become_unavailable', async () => {
     const user = typer();
     const { rerenderWith } = mountInvite(

@@ -1872,6 +1872,10 @@ IAM checks at start-up that `max_result_bytes` + `max_grant_bytes` + 262144 (256
 below 4194304. This is the 4 MiB decode limit of tonic. The defaults are 3145728 + 524288 +
 262144. If you raise `max_result_bytes`, lower `max_grant_bytes` or the start fails.
 
+The same response holds the enabled MCP servers, at most 2150 bytes for each. IAM adds
+`max_mcp_servers` * 2150 to the sum. If the result is not below 4194304, IAM logs a warning and
+starts. With the default byte limits, the warning comes above 121 servers.
+
 A `CreateProject` or a catalog write can also push the text over the budget. Those calls then
 return `tool-grant-set-too-large` as an error.
 
@@ -1939,6 +1943,11 @@ delete the key grants, or upgrade the gateway. Grants on a team or a project do 
 The `up` step of `m0021_tool_grants` refuses to run when a live tenant set already uses the `@id`
 prefix `grant/`. The error names the organization. Ask that organization to rename the policy ids
 that start with `grant/` and to save the set. Then run the migration again.
+
+The prefix in a comment does not stop the step, if the set parses as Cedar. A set that holds the
+text `@id("grant/` and does not parse as plain Cedar stops the step, for example a set with a
+history rule. The error then contains "does not parse". Ask the organization to remove that text,
+also from comments, and to save the set.
 
 ### Rollback
 

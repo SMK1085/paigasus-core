@@ -10,6 +10,7 @@
 // token-leak.spec.ts's R5 already shares), rather than a second, `networkidle`-based recorder —
 // `finish()` polls the pending count instead of waiting for the network to go idle, so a page that
 // never goes quiet fails this row instead of hanging it.
+import { describeUnread } from '@paigasus/console-core/testing';
 import { signIn, waitForHydration } from './support/login';
 import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS, type Seen } from './support/response-scan';
 import { ORG_ID, SEEDED_SA_ID, TOKEN_PREFIX } from './support/world';
@@ -63,23 +64,32 @@ test('R16: an issued token is in exactly one response body, the action response,
   expect(carrying.map((response) => `${response.method} ${response.url}`)).toHaveLength(1);
   const action = carrying[0];
   expect(action?.method).toBe('POST');
-  expect(action?.action).toBe(true);
+  expect(action?.action, 'the Server Action call of the test was not found in the scan').toBe(true);
   expect(seen.filter((response) => response.url.includes(token))).toEqual([]);
 
   // Headers, not only bodies (the review finding this row missed at first): the token must not
   // leak into a Set-Cookie, a Location, an x-action-redirect header, or any other response header —
   // not on any OTHER response, and not even alongside the action response's own body.
   const other = seen.filter((response) => response !== action);
-  expect(other.filter((response) => response.text.includes(token)).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(other.filter((response) => response.text.includes(token)).map(describeUnread)).toEqual([]);
   expect(action === undefined ? '' : headerText(action)).not.toContain(token);
 
   // The residue: every response that should carry a body, and whose body this row did not read,
   // must belong to one of the two measured classes the README's Known limits records — an
   // unbuffered prefetch (F16) or a redirect Playwright's Response.body() contract refuses.
-  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map(describeUnread)).toEqual([]);
 
   // Vacuity guards: the action body, an HTML body and a non-action RSC body were READ and searched.
-  expect(seen.some((response) => response.action && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.contentType.startsWith('text/html') && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.action && scanned(response)),
+    'the scan read no Server Action result with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/html') && scanned(response)),
+    'the scan read no HTML document with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response)),
+    'the scan read no RSC payload with a body',
+  ).toBe(true);
 });

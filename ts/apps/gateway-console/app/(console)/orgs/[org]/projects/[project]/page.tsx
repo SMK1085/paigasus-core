@@ -32,9 +32,9 @@ type Props = {
 export default async function ProjectSettingsPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org, project }, query] = await Promise.all([params, searchParams]);
   if (!isUuid(org) || !isUuid(project)) notFound();
-  const { clients, may, iam, gateway } = await loadSettingsPrelude();
+  const { clients, may, iam, gateway, callerPrn } = await loadSettingsPrelude();
   const data = await loadProjectSettings(
-    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: may, iam, now: Date.now },
+    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, users: clients.users, callerPrn, mayI: may, iam, now: Date.now },
     { org, project, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']), tools: parseKeyParam(query['tools']) },
   );
   if (data.kind === 'not-found') notFound();

@@ -211,6 +211,20 @@ fn spawn_iam_with(db_url: &str, http_port: u16, grpc_port: u16, extra_env: &[(&s
     Child { child, log, readers }
 }
 
+/// The warning comes before IAM connects to the database, so this test needs no database.
+#[tokio::test]
+async fn limits_that_can_go_over_the_decode_limit_log_a_warning_at_start_up() {
+    let env = [("IAM_TOOL_POLICIES__ENABLED", "true"), ("IAM_TOOL_POLICIES__MAX_MCP_SERVERS", "1000")];
+    let child = spawn_iam_with("postgres://u:p@127.0.0.1:1/none", free_port(), free_port(), &env);
+    for _ in 0..300 {
+        if child.tail().lines().any(|line| line.contains("WARN") && line.contains("tool_policies.max_mcp_servers (1000)")) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no warning in the log:\n{}", child.tail());
+}
+
 /// AC 1 and AC 2: while the migration lock is held elsewhere, the replica is BOUND and visibly
 /// unready — not absent. Before SMA-571 every HTTP request below would be connection-refused.
 ///

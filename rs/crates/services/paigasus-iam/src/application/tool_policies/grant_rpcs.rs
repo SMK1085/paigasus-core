@@ -11,7 +11,7 @@
 //!
 //! **Order of a write.** Resolve, authorize, check the subject, canonicalise the names, then open
 //! a transaction and take the grants lock. Every read after the lock goes through that
-//! transaction. The write ends with the regeneration of the grant rules, one audit entry and the
+//! transaction. The first one resolves and checks the subject again. The write ends with the regeneration of the grant rules, one audit entry and the
 //! commit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -220,10 +220,27 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
             GrantOp::Delete => BTreeSet::new(),
         };
 
-        // Step 5: transaction, grants lock, revision check.
+        // Step 5: transaction, grants lock, the subject again, revision check.
         let org = resolved.key.org;
         let tx = self.uow.begin().await?;
         self.grants.lock_in(&*tx, org).await?;
+        // The subject can change while the write waits for the lock. Each answer equals the answer
+        // of steps 1 to 3 for the same change, except for a subject that is gone: the caller has
+        // the right to write it, so the answer can say so. A dropped transaction rolls back.
+        let Some(resolved) = self.grants.repo().resolve_subject_in(&*tx, subject).await? else {
+            return reject(RejectionReason::GrantSubjectInvalid, "the subject does not exist");
+        };
+        if resolved.parent_archived {
+            // `forbid-archived-writes` denies a write below an archived parent. No authorization
+            // check runs here: it would take a second connection while this one holds the lock.
+            return Err(TenancyError::Forbidden);
+        }
+        if resolved.revoked {
+            return reject(RejectionReason::GrantSubjectInvalid, "the key is revoked");
+        }
+        if resolved.archived {
+            return reject(RejectionReason::GrantSubjectArchived, "the subject is archived");
+        }
         let stored = self.grants.repo().grant_in(&*tx, &resolved.key).await?;
         let current = stored.as_ref().map_or(0, |g| g.revision);
         if expected_revision != current {
@@ -451,6 +468,7 @@ mod tests {
                 team_prn: None,
                 ancestors: vec![],
                 archived: false,
+                parent_archived: false,
                 revoked: false,
             },
         );
@@ -469,6 +487,7 @@ mod tests {
                 team_prn: Some(team_prn(h)),
                 ancestors: vec![key_of(h, SubjectKind::Team, TEAM)],
                 archived: false,
+                parent_archived: false,
                 revoked: false,
             },
         );
@@ -488,6 +507,7 @@ mod tests {
                 team_prn: Some(team_prn(h)),
                 ancestors: vec![key_of(h, SubjectKind::Project, PROJECT), key_of(h, SubjectKind::Team, TEAM)],
                 archived: false,
+                parent_archived: false,
                 revoked,
             },
         );
@@ -658,11 +678,56 @@ mod tests {
                 team_prn: None,
                 ancestors: vec![],
                 archived: true,
+                parent_archived: false,
                 revoked: false,
             },
         );
         let got = reasons(h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 0).await);
         assert_eq!(got[0].0, RejectionReason::GrantSubjectArchived);
+    }
+
+    /// The order of the checks under the lock: gone, parent archived, revoked, archived. Each row
+    /// sets every later flag too, so a changed order gives another answer.
+    #[tokio::test]
+    async fn the_checks_under_the_lock_have_a_fixed_order() {
+        let invalid = Some(RejectionReason::GrantSubjectInvalid);
+        /// Parent archived, revoked, archived.
+        type Flags = (bool, bool, bool);
+        // No flags: the subject is gone. No reason: the answer is `Forbidden`.
+        let rows: [(Option<Flags>, Option<RejectionReason>); 4] = [
+            (None, invalid),
+            (Some((true, true, true)), None),
+            (Some((false, true, true)), invalid),
+            (Some((false, false, true)), Some(RejectionReason::GrantSubjectArchived)),
+        ];
+        for (flags, want) in rows {
+            for put in [true, false] {
+                let h = harness();
+                seeded(&h);
+                allow_manage_at_org(&h);
+                let subject = key_subject(&h, false);
+                let before = h.grants.resolve_subject(&subject).await.unwrap().unwrap();
+                let after = flags.map(|(parent_archived, revoked, archived)| ResolvedSubject {
+                    parent_archived,
+                    revoked,
+                    archived,
+                    ..before
+                });
+                h.grants.change_subject_after_lock(subject.clone(), after);
+                // The revision is stale: the subject checks come before the revision check.
+                let got = if put {
+                    h.svc.put_tool_grant(&h.actor, &subject, &names(&[SEARCH]), 5).await
+                } else {
+                    h.svc.delete_tool_grant(&h.actor, &subject, 5).await
+                };
+                match want {
+                    Some(reason) => assert_eq!(reasons(got)[0].0, reason, "{flags:?}, put {put}"),
+                    None => assert_eq!(got.unwrap_err(), TenancyError::Forbidden, "{flags:?}, put {put}"),
+                }
+                assert_eq!(h.uow.commits(), 0);
+                assert!(h.audit.0.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[tokio::test]
