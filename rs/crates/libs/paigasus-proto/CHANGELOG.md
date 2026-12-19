@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-v0.10.0...paigasus-proto-v0.11.0) - 2026-12-19
+
+### Added
+
+- *(ts)* add the agents console zone with the agent list and detail ([#659](https://github.com/SMK1085/paigasus-core/pull/659))
+- *(rs)* team, project and key tool grants in IAM (SMA-917) ([#656](https://github.com/SMK1085/paigasus-core/pull/656))
+- *(rs)* run the Bash tool in the OS sandbox through the egress proxy (SMA-925) ([#655](https://github.com/SMK1085/paigasus-core/pull/655))
+- *(rs)* bind deferred approvals to approver clients and refuse agent-marked requests (SMA-954) ([#654](https://github.com/SMK1085/paigasus-core/pull/654))
+- *(rs)* pause a run for a human approval of a tool call ([#647](https://github.com/SMK1085/paigasus-core/pull/647))
+
 ## [0.10.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-v0.9.0...paigasus-proto-v0.10.0) - 2026-12-13
 
 ### Added
