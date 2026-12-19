@@ -916,3 +916,85 @@ async fn a_marked_list_succeeds() {
         .into_inner();
     assert_eq!(listed.agents.len(), 1);
 }
+
+/// A registry with the agent and no inbox, so a bind can succeed.
+fn seeded_without_inbox(org: Uuid) -> Arc<MemoryRegistry> {
+    let registry = Arc::new(MemoryRegistry::default());
+    registry.seed_agent(org, agent_uuid(), "seeded");
+    registry
+}
+
+#[tokio::test]
+async fn marked_archive_and_create_inbox_are_permission_denied() {
+    for value in ["1", ""] {
+        let iam = Arc::new(key_iam().granting(org(), BOTH));
+        let mut client = serve(seeded_without_inbox(org()), &iam, true).await;
+        let status = client.archive_agent(marked(ArchiveAgentRequest { agent_prn: agent_prn(org()) }, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "archive, marker {value:?}");
+        let bind = CreateInboxRequest {
+            agent_prn: agent_prn(org()),
+            principal_prn: principal_prn(u(0x20)),
+        };
+        let status = client.create_inbox(marked(bind, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "create inbox, marker {value:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {value:?}: {:?}", iam.calls());
+        // Nothing was written: the agent is not archived and it has no inbox.
+        let agent = client
+            .get_agent(req(GetAgentRequest { agent_prn: agent_prn(org()) }, Some(TOKEN)))
+            .await
+            .unwrap()
+            .into_inner()
+            .agent
+            .unwrap();
+        assert!(agent.archive_time.is_none());
+        let listed = client
+            .list_inboxes(req(
+                ListInboxesRequest {
+                    agent_prn: agent_prn(org()),
+                    ..Default::default()
+                },
+                Some(TOKEN),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(listed.inboxes.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_unmarked_archive_and_create_inbox_get_past_the_marker_check() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(seeded_without_inbox(org()), &iam, true).await;
+    let bind = CreateInboxRequest {
+        agent_prn: agent_prn(org()),
+        principal_prn: principal_prn(u(0x20)),
+    };
+    client.create_inbox(req(bind, Some(TOKEN))).await.expect("unmarked bind");
+    let archived = client
+        .archive_agent(req(ArchiveAgentRequest { agent_prn: agent_prn(org()) }, Some(TOKEN)))
+        .await
+        .expect("unmarked archive");
+    assert!(archived.into_inner().agent.unwrap().archive_time.is_some());
+    assert!(!iam.calls().is_empty());
+}
+
+#[tokio::test]
+async fn marked_get_and_list_inboxes_succeed() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(seeded(org()), &iam, true).await;
+    client.get_agent(marked(GetAgentRequest { agent_prn: agent_prn(org()) }, "1")).await.expect("marked get agent");
+    client.get_inbox(marked(GetInboxRequest { inbox_prn: inbox_prn(org()) }, "")).await.expect("marked get inbox");
+    let listed = client
+        .list_inboxes(marked(
+            ListInboxesRequest {
+                agent_prn: agent_prn(org()),
+                ..Default::default()
+            },
+            "1",
+        ))
+        .await
+        .expect("marked list inboxes")
+        .into_inner();
+    assert_eq!(listed.inboxes.len(), 1);
+}
