@@ -246,6 +246,16 @@ fn registry_service(
         audit: Arc::new(PgAuditLog::new(db.clone())),
         outbox: Arc::new(PgOutbox::new(false)),
         recompile_lock: Arc::new(PgRecompileLock::new(db.clone())),
+        grants: Arc::new(paigasus_iam::application::tool_policies::grants::GrantRegenerator::new(
+            Arc::new(paigasus_iam::adapters::persistence::PgToolGrants::new(db.clone())),
+            Arc::new(PgOutbox::new(false)),
+            paigasus_iam::application::tool_policies::grants::GrantLimits {
+                max_grant_bytes: 524_288,
+                max_names: 500,
+            },
+            paigasus_iam::adapters::id::KernelIdGenerator,
+            paigasus_iam::adapters::clock::SystemClock,
+        )),
         limits: ToolPolicyLimits {
             catalog: CatalogLimits::default(),
             max_source_bytes: 65_536,

@@ -1415,7 +1415,10 @@ message GetCompiledToolPoliciesRequest {
   optional uint64 version = 2;
 }
 
-// An org with no tenant set gets a set with version = 0, empty cedar_policies and no conditions.
+// An org with no live tenant set gets a set with version = 0, empty cedar_policies and no
+// conditions; tool grants are not served then. Otherwise set.version is the served version
+// (tenant_version << 32) | grants_version, and cedar_policies is the tenant text followed by the
+// generated grant rules (@id prefix "grant/"). A request version decodes the same way.
 // A held or discarded version is never returned (tool-policy-version-not-found). floor_version is
 // the live floor version at the time of the read; the floor is fetched with
 // GetCompiledFloorPolicies, so one response stays below 4 MiB.
@@ -1575,6 +1578,10 @@ service ToolPolicyService {
   rpc PutAgentPolicySet(PutAgentPolicySetRequest) returns (PutAgentPolicySetResponse);
   rpc GetAgentPolicySet(GetAgentPolicySetRequest) returns (GetAgentPolicySetResponse);
   rpc GetCompiledAgentPolicies(GetCompiledAgentPoliciesRequest) returns (GetCompiledAgentPoliciesResponse);
+  // SMA-917: the tool grant of a team, a project or an API key.
+  rpc GetToolGrant(GetToolGrantRequest) returns (GetToolGrantResponse);
+  rpc PutToolGrant(PutToolGrantRequest) returns (PutToolGrantResponse);
+  rpc DeleteToolGrant(DeleteToolGrantRequest) returns (DeleteToolGrantResponse);
 }
 
 // SMA-793: one stored version of the agent policy set of an org.
@@ -1616,6 +1623,116 @@ message GetCompiledAgentPoliciesResponse {
   uint64 version = 1;
   string cedar = 2;
   uint32 schema_revision = 3;
+}
+
+// SMA-917: the subject of a tool grant.
+message ToolGrantSubject {
+  oneof subject {
+    // The PRN of a team or a project.
+    string node_prn = 1;
+    // The id of an API key, as IntrospectApiKeyResponse.key_id gives it.
+    string api_key_id = 2;
+  }
+}
+
+enum ToolGrantLevel {
+  TOOL_GRANT_LEVEL_UNSPECIFIED = 0;
+  TOOL_GRANT_LEVEL_ORG = 1;
+  TOOL_GRANT_LEVEL_TEAM = 2;
+  TOOL_GRANT_LEVEL_PROJECT = 3;
+}
+
+enum ToolGrantNameState {
+  TOOL_GRANT_NAME_STATE_UNSPECIFIED = 0;
+  // The name is allowed: it is in the catalog and every grant above allows it.
+  TOOL_GRANT_NAME_STATE_EFFECTIVE = 1;
+  // A grant above does not allow the name. blocked_at names its level.
+  TOOL_GRANT_NAME_STATE_BLOCKED_ABOVE = 2;
+  // The name is not in the catalog now. The grant keeps it.
+  TOOL_GRANT_NAME_STATE_NOT_IN_CATALOG = 3;
+}
+
+// One stored name of a grant.
+message ToolGrantName {
+  string name = 1;
+  ToolGrantNameState state = 2;
+  // Set only for BLOCKED_ABOVE: the nearest level whose grant does not allow the name.
+  ToolGrantLevel blocked_at = 3;
+}
+
+// One effective name of the parent of the subject.
+message ToolGrantParentName {
+  string name = 1;
+  // The name entered the catalog after the last save of this grant, and the grant does not hold it.
+  bool new_not_selected = 2;
+}
+
+// SMA-917: what the gateway does with grants now. Team and project admins cannot call
+// GetToolPolicySettings, so the grant answer carries this state.
+enum ToolGrantEnforcement {
+  TOOL_GRANT_ENFORCEMENT_UNSPECIFIED = 0;
+  // The org mode is enforce. A grant blocks a tool call.
+  TOOL_GRANT_ENFORCEMENT_ENFORCED = 1;
+  // The org mode is log_only. The gateway logs a blocked call but does not stop it.
+  TOOL_GRANT_ENFORCEMENT_LOG_ONLY = 2;
+  // The org mode is off. The gateway does not apply grants.
+  TOOL_GRANT_ENFORCEMENT_OFF = 3;
+  // The org has no live tenant set. Grants are not served then (spec 5.6).
+  TOOL_GRANT_ENFORCEMENT_NO_TENANT_SET = 4;
+}
+
+message GetToolGrantRequest {
+  ToolGrantSubject subject = 1;
+}
+
+// restricted = false: the subject has no grant and inherits every tool that its parent allows.
+// Then names is empty, revision is 0 and set_by is empty.
+message GetToolGrantResponse {
+  bool restricted = 1;
+  repeated ToolGrantName names = 2;
+  uint64 revision = 3;
+  string set_by = 4;
+  ToolGrantLevel set_at_level = 5;
+  google.protobuf.Timestamp updated_at = 6;
+  repeated ToolGrantParentName parent_effective = 7;
+  // The enforcement state of the org of the subject. Any caller who passes ReadToolGrants on the
+  // subject gets it.
+  ToolGrantEnforcement enforcement = 8;
+}
+
+message PutToolGrantRequest {
+  ToolGrantSubject subject = 1;
+  // Catalog name keys. An empty list blocks every tool.
+  repeated string names = 2;
+  // 0 when the subject has no grant.
+  uint64 expected_revision = 3;
+}
+
+message ToolGrantWriteAccepted {
+  // The revision of the stored grant. 0 after a delete.
+  uint64 revision = 1;
+  // The live grants version after the write. When the generated rules did not change, it is the
+  // live version from before the write. 0 when no grants version is live.
+  uint64 grants_version = 2;
+}
+
+message PutToolGrantResponse {
+  oneof result {
+    ToolGrantWriteAccepted accepted = 1;
+    ToolPolicyRejections rejected = 2;
+  }
+}
+
+message DeleteToolGrantRequest {
+  ToolGrantSubject subject = 1;
+  uint64 expected_revision = 2;
+}
+
+message DeleteToolGrantResponse {
+  oneof result {
+    ToolGrantWriteAccepted accepted = 1;
+    ToolPolicyRejections rejected = 2;
+  }
 }
 
 // SMA-930: an admin invites a person by email before the first login. IAM sends no email and

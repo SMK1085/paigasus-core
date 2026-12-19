@@ -5988,6 +5988,7 @@ pub mod tool_policy_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
+    ///
     #[derive(Debug, Clone)]
     pub struct ToolPolicyServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -6068,6 +6069,7 @@ pub mod tool_policy_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
+        ///
         pub async fn put_tool(
             &mut self,
             request: impl tonic::IntoRequest<super::PutToolRequest>,
@@ -6092,6 +6094,7 @@ pub mod tool_policy_service_client {
                 .insert(GrpcMethod::new("paigasus.iam.v1.ToolPolicyService", "PutTool"));
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn delete_tool(
             &mut self,
             request: impl tonic::IntoRequest<super::DeleteToolRequest>,
@@ -6118,6 +6121,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn list_tools(
             &mut self,
             request: impl tonic::IntoRequest<super::ListToolsRequest>,
@@ -6144,6 +6148,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn import_tools(
             &mut self,
             request: impl tonic::IntoRequest<super::ImportToolsRequest>,
@@ -6170,6 +6175,8 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** The MCP server registry of an organization (the MCP gateway).
+*/
         pub async fn put_mcp_server(
             &mut self,
             request: impl tonic::IntoRequest<super::PutMcpServerRequest>,
@@ -6196,6 +6203,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn delete_mcp_server(
             &mut self,
             request: impl tonic::IntoRequest<super::DeleteMcpServerRequest>,
@@ -6225,6 +6233,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn list_mcp_servers(
             &mut self,
             request: impl tonic::IntoRequest<super::ListMcpServersRequest>,
@@ -6254,6 +6263,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn put_tool_policy_set(
             &mut self,
             request: impl tonic::IntoRequest<super::PutToolPolicySetRequest>,
@@ -6283,6 +6293,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn get_tool_policy_set(
             &mut self,
             request: impl tonic::IntoRequest<super::GetToolPolicySetRequest>,
@@ -6312,6 +6323,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn put_floor_policy_set(
             &mut self,
             request: impl tonic::IntoRequest<super::PutFloorPolicySetRequest>,
@@ -6341,6 +6353,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn get_floor_policy_set(
             &mut self,
             request: impl tonic::IntoRequest<super::GetFloorPolicySetRequest>,
@@ -6370,6 +6383,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn get_tool_policy_settings(
             &mut self,
             request: impl tonic::IntoRequest<super::GetToolPolicySettingsRequest>,
@@ -6399,6 +6413,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn put_tool_policy_settings(
             &mut self,
             request: impl tonic::IntoRequest<super::PutToolPolicySettingsRequest>,
@@ -6428,6 +6443,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn get_compiled_tool_policies(
             &mut self,
             request: impl tonic::IntoRequest<super::GetCompiledToolPoliciesRequest>,
@@ -6457,6 +6473,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn get_compiled_floor_policies(
             &mut self,
             request: impl tonic::IntoRequest<super::GetCompiledFloorPoliciesRequest>,
@@ -6486,6 +6503,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn list_held_tool_policy_versions(
             &mut self,
             request: impl tonic::IntoRequest<super::ListHeldToolPolicyVersionsRequest>,
@@ -6515,6 +6533,7 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn accept_held_tool_policy_version(
             &mut self,
             request: impl tonic::IntoRequest<super::AcceptHeldToolPolicyVersionRequest>,
@@ -6689,6 +6708,87 @@ pub mod tool_policy_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn get_tool_grant(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetToolGrantResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/GetToolGrant",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.iam.v1.ToolPolicyService", "GetToolGrant"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn put_tool_grant(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutToolGrantResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/PutToolGrant",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.iam.v1.ToolPolicyService", "PutToolGrant"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn delete_tool_grant(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteToolGrantResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ToolPolicyService/DeleteToolGrant",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ToolPolicyService",
+                        "DeleteToolGrant",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -6704,10 +6804,12 @@ pub mod tool_policy_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with ToolPolicyServiceServer.
     #[async_trait]
     pub trait ToolPolicyService: std::marker::Send + std::marker::Sync + 'static {
+        ///
         async fn put_tool(
             &self,
             request: tonic::Request<super::PutToolRequest>,
         ) -> std::result::Result<tonic::Response<super::PutToolResponse>, tonic::Status>;
+        ///
         async fn delete_tool(
             &self,
             request: tonic::Request<super::DeleteToolRequest>,
@@ -6715,6 +6817,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::DeleteToolResponse>,
             tonic::Status,
         >;
+        ///
         async fn list_tools(
             &self,
             request: tonic::Request<super::ListToolsRequest>,
@@ -6722,6 +6825,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::ListToolsResponse>,
             tonic::Status,
         >;
+        ///
         async fn import_tools(
             &self,
             request: tonic::Request<super::ImportToolsRequest>,
@@ -6729,6 +6833,8 @@ pub mod tool_policy_service_server {
             tonic::Response<super::ImportToolsResponse>,
             tonic::Status,
         >;
+        /** The MCP server registry of an organization (the MCP gateway).
+*/
         async fn put_mcp_server(
             &self,
             request: tonic::Request<super::PutMcpServerRequest>,
@@ -6736,6 +6842,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::PutMcpServerResponse>,
             tonic::Status,
         >;
+        ///
         async fn delete_mcp_server(
             &self,
             request: tonic::Request<super::DeleteMcpServerRequest>,
@@ -6743,6 +6850,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::DeleteMcpServerResponse>,
             tonic::Status,
         >;
+        ///
         async fn list_mcp_servers(
             &self,
             request: tonic::Request<super::ListMcpServersRequest>,
@@ -6750,6 +6858,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::ListMcpServersResponse>,
             tonic::Status,
         >;
+        ///
         async fn put_tool_policy_set(
             &self,
             request: tonic::Request<super::PutToolPolicySetRequest>,
@@ -6757,6 +6866,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::PutToolPolicySetResponse>,
             tonic::Status,
         >;
+        ///
         async fn get_tool_policy_set(
             &self,
             request: tonic::Request<super::GetToolPolicySetRequest>,
@@ -6764,6 +6874,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetToolPolicySetResponse>,
             tonic::Status,
         >;
+        ///
         async fn put_floor_policy_set(
             &self,
             request: tonic::Request<super::PutFloorPolicySetRequest>,
@@ -6771,6 +6882,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::PutFloorPolicySetResponse>,
             tonic::Status,
         >;
+        ///
         async fn get_floor_policy_set(
             &self,
             request: tonic::Request<super::GetFloorPolicySetRequest>,
@@ -6778,6 +6890,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetFloorPolicySetResponse>,
             tonic::Status,
         >;
+        ///
         async fn get_tool_policy_settings(
             &self,
             request: tonic::Request<super::GetToolPolicySettingsRequest>,
@@ -6785,6 +6898,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetToolPolicySettingsResponse>,
             tonic::Status,
         >;
+        ///
         async fn put_tool_policy_settings(
             &self,
             request: tonic::Request<super::PutToolPolicySettingsRequest>,
@@ -6792,6 +6906,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::PutToolPolicySettingsResponse>,
             tonic::Status,
         >;
+        ///
         async fn get_compiled_tool_policies(
             &self,
             request: tonic::Request<super::GetCompiledToolPoliciesRequest>,
@@ -6799,6 +6914,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetCompiledToolPoliciesResponse>,
             tonic::Status,
         >;
+        ///
         async fn get_compiled_floor_policies(
             &self,
             request: tonic::Request<super::GetCompiledFloorPoliciesRequest>,
@@ -6806,6 +6922,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetCompiledFloorPoliciesResponse>,
             tonic::Status,
         >;
+        ///
         async fn list_held_tool_policy_versions(
             &self,
             request: tonic::Request<super::ListHeldToolPolicyVersionsRequest>,
@@ -6813,6 +6930,7 @@ pub mod tool_policy_service_server {
             tonic::Response<super::ListHeldToolPolicyVersionsResponse>,
             tonic::Status,
         >;
+        ///
         async fn accept_held_tool_policy_version(
             &self,
             request: tonic::Request<super::AcceptHeldToolPolicyVersionRequest>,
@@ -6855,7 +6973,29 @@ pub mod tool_policy_service_server {
             tonic::Response<super::GetCompiledAgentPoliciesResponse>,
             tonic::Status,
         >;
+        async fn get_tool_grant(
+            &self,
+            request: tonic::Request<super::GetToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetToolGrantResponse>,
+            tonic::Status,
+        >;
+        async fn put_tool_grant(
+            &self,
+            request: tonic::Request<super::PutToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutToolGrantResponse>,
+            tonic::Status,
+        >;
+        async fn delete_tool_grant(
+            &self,
+            request: tonic::Request<super::DeleteToolGrantRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteToolGrantResponse>,
+            tonic::Status,
+        >;
     }
+    ///
     #[derive(Debug)]
     pub struct ToolPolicyServiceServer<T> {
         inner: Arc<T>,
@@ -7992,6 +8132,144 @@ pub mod tool_policy_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetCompiledAgentPoliciesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/GetToolGrant" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetToolGrantSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::GetToolGrantRequest>
+                    for GetToolGrantSvc<T> {
+                        type Response = super::GetToolGrantResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetToolGrantRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::get_tool_grant(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetToolGrantSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/PutToolGrant" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutToolGrantSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::PutToolGrantRequest>
+                    for PutToolGrantSvc<T> {
+                        type Response = super::PutToolGrantResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PutToolGrantRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::put_tool_grant(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutToolGrantSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ToolPolicyService/DeleteToolGrant" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteToolGrantSvc<T: ToolPolicyService>(pub Arc<T>);
+                    impl<
+                        T: ToolPolicyService,
+                    > tonic::server::UnaryService<super::DeleteToolGrantRequest>
+                    for DeleteToolGrantSvc<T> {
+                        type Response = super::DeleteToolGrantResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteToolGrantRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ToolPolicyService>::delete_tool_grant(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteToolGrantSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

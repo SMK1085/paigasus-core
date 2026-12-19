@@ -15,6 +15,7 @@ use super::map_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::tool_grant::VERSION_PART_LIMIT;
 use paigasus_iam_core::tool_policy::{
     DroppedField, FailMode, HeldReport, HeldStatus, HeldVersion, StoredOptIn, StoredTool, ToolEntry, ToolKind, ToolName, ToolPolicyMode, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings,
     ToolPolicyState, ToolPolicyVersion, ToolSource, VersionOrigin, VersionStatus,
@@ -164,7 +165,7 @@ fn dropped_from_json(v: &Value) -> Result<Vec<DroppedField>, RepositoryError> {
         .collect()
 }
 
-fn model_to_tool(m: catalog::Model) -> Result<StoredTool, RepositoryError> {
+pub(super) fn model_to_tool(m: catalog::Model) -> Result<StoredTool, RepositoryError> {
     Ok(StoredTool {
         entry: ToolEntry {
             name: ToolName {
@@ -397,6 +398,12 @@ impl ToolPolicyRepository for PgToolPolicies {
         if v.status != VersionStatus::Live {
             return Err(corrupt("insert_live_version_in needs a version with the status Live"));
         }
+        if let ToolPolicySetKey::Tenant(org) = &v.key
+            && v.version >= VERSION_PART_LIMIT
+        {
+            tracing::error!(org = %org, version = v.version, "tool policies: the tenant version reached the limit of 2^32 and was refused");
+            return Err(corrupt("a tenant version reached the limit of 2^32"));
+        }
         let txn = recover_txn(tx)?;
         let (kind, org) = key_parts(&v.key);
         let version = to_i64(v.version)?;
@@ -525,6 +532,12 @@ impl ToolPolicyRepository for PgToolPolicies {
     async fn insert_held_in(&self, tx: &dyn Transaction, h: &HeldVersion) -> Result<(), RepositoryError> {
         if h.status != HeldStatus::Held {
             return Err(corrupt("insert_held_in needs a version with the status Held"));
+        }
+        if let ToolPolicySetKey::Tenant(org) = &h.key
+            && h.version >= VERSION_PART_LIMIT
+        {
+            tracing::error!(org = %org, version = h.version, "tool policies: the tenant version reached the limit of 2^32 and was refused");
+            return Err(corrupt("a tenant version reached the limit of 2^32"));
         }
         let txn = recover_txn(tx)?;
         let (kind, org) = key_parts(&h.key);

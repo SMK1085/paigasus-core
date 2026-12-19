@@ -4,6 +4,7 @@
 //! stored versions as they are. They hold no lock and write no audit entry.
 
 use paigasus_iam_core::authz::model::root_prn;
+use paigasus_iam_core::tool_grant::{ToolGrantSetVersion, split_served};
 use paigasus_iam_core::tool_policy::{McpServer, ToolPolicySetKey, ToolPolicySettings, ToolPolicyVersion};
 use paigasus_iam_core::{AccessRequest, Action, Clock, Effect, IdGenerator, RequestContext};
 use paigasus_kernel::Prn;
@@ -17,6 +18,9 @@ use crate::application::error::TenancyError;
 pub struct CompiledTenant {
     /// The requested version of the tenant set. `None` when the tenant has no live version.
     pub set: Option<ToolPolicyVersion>,
+    /// The tool grant rules that go with `set`. `None` when `set` is `None`, and when the grants
+    /// have no version yet. They are served only with a tenant set (spec section 5.6).
+    pub grants: Option<ToolGrantSetVersion>,
     /// The settings of the tenant. The default of an absent row is `off` and `closed`.
     pub settings: ToolPolicySettings,
     /// The live version of the platform floor. 0 when the floor has no live version.
@@ -28,8 +32,9 @@ pub struct CompiledTenant {
 }
 
 impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
-    /// The compiled tenant set (`version = None` is the live version), the settings and the
-    /// live floor version. Authorized as `ReadCompiledToolPolicies` at the organization.
+    /// The compiled tenant set (`version = None` is the live version), its tool grant rules, the
+    /// settings and the live floor version. A requested version is the served version
+    /// `(tenant << 32) | grants`; grants part 0 means no grant rules. Authorized as `ReadCompiledToolPolicies` at the organization.
     /// `tool-policy-version-not-found` for a version that is not stored or not readable.
     ///
     /// The three reads are not one snapshot. The settings are read first, then the set, then the
@@ -53,7 +58,22 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
     pub async fn get_compiled(&self, actor: &Prn, org: Uuid, version: Option<u64>) -> Result<CompiledTenant, TenancyError> {
         let org_prn = self.authorize_org(actor, org, Action::ReadCompiledToolPolicies).await?;
         let settings = self.repo.settings(org).await?.unwrap_or_else(ToolPolicySettings::default_for_absent_row);
-        let set = self.read_version(&ToolPolicySetKey::Tenant(org), version).await?;
+        // The served version packs two parts: `(tenant << 32) | grants` (spec section 5.6). A raw
+        // pre-rollout number has tenant part 0, so it names no tenant version.
+        let (tenant_part, grants_part) = match version {
+            None => (None, None),
+            Some(served) => {
+                let (t, g) = split_served(served);
+                (Some(t), Some(g))
+            }
+        };
+        let set = self.read_version(&ToolPolicySetKey::Tenant(org), tenant_part).await?;
+        let grants = match (&set, grants_part) {
+            (None, _) => None,
+            (Some(_), None) => self.grants.repo().live(org).await?,
+            (Some(_), Some(0)) => None,
+            (Some(_), Some(g)) => Some(self.grants.repo().version(org, g).await?.ok_or(TenancyError::ToolPolicyVersionNotFound)?),
+        };
         let floor_version = self.repo.state(&ToolPolicySetKey::Floor).await?.live_version;
         let mcp_servers = if self.may_read_mcp_servers(actor, &org_prn).await? {
             self.mcp.list(org).await?.into_iter().filter(|s| s.enabled).collect()
@@ -62,6 +82,7 @@ impl<I: IdGenerator, C: Clock> ToolPolicyService<I, C> {
         };
         Ok(CompiledTenant {
             set,
+            grants,
             settings,
             floor_version,
             mcp_servers,

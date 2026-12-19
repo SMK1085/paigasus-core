@@ -234,6 +234,11 @@ mod tests {
         "mcp-server-limit-exceeded",
         "mcp-server-duplicate-label",
         "last-admin",
+        "tool-grant-unknown-tool",
+        "tool-grant-exceeds-parent",
+        "tool-grant-subject-invalid",
+        "tool-grant-subject-archived",
+        "tool-grant-set-too-large",
         "user-already-exists",
         "invitation-already-exists",
         "invitations-unavailable",
@@ -319,7 +324,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 134, "the registry should hold 134 reasons");
+        assert_eq!(actual.len(), 139, "the registry should hold 139 reasons");
     }
 
     #[test]
@@ -510,5 +515,20 @@ mod tests {
         assert_eq!(ErrorReason::ToolPolicyHeldNotAcceptable as i32, 63);
         assert_eq!(ErrorReason::from_wire_reason("invalid-webhook-opt-in"), Some(ErrorReason::InvalidWebhookOptIn));
         assert_eq!(ErrorReason::InvalidWebhookOptIn as i32, 64);
+    }
+
+    /// SMA-917: the tool grant reasons resolve both ways, and pin their numbers.
+    #[test]
+    fn the_tool_grant_reasons_resolve_both_ways() {
+        for (code, reason, n) in [
+            ("tool-grant-unknown-tool", ErrorReason::ToolGrantUnknownTool, 71),
+            ("tool-grant-exceeds-parent", ErrorReason::ToolGrantExceedsParent, 72),
+            ("tool-grant-subject-invalid", ErrorReason::ToolGrantSubjectInvalid, 73),
+            ("tool-grant-subject-archived", ErrorReason::ToolGrantSubjectArchived, 74),
+            ("tool-grant-set-too-large", ErrorReason::ToolGrantSetTooLarge, 75),
+        ] {
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason as i32, n);
+        }
     }
 }

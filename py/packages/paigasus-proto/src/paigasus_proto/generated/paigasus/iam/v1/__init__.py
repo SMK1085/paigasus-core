@@ -58,6 +58,8 @@ __all__ = (
     "DeleteMcpServerResponse",
     "DeletePolicyRequest",
     "DeletePolicyResponse",
+    "DeleteToolGrantRequest",
+    "DeleteToolGrantResponse",
     "DeleteToolRequest",
     "DeleteToolResponse",
     "DetachMembershipRequest",
@@ -91,6 +93,8 @@ __all__ = (
     "GetServiceAccountResponse",
     "GetTeamRequest",
     "GetTeamResponse",
+    "GetToolGrantRequest",
+    "GetToolGrantResponse",
     "GetToolPolicySetRequest",
     "GetToolPolicySetResponse",
     "GetToolPolicySettingsRequest",
@@ -169,6 +173,8 @@ __all__ = (
     "PutMcpServerResponse",
     "PutPolicyRequest",
     "PutPolicyResponse",
+    "PutToolGrantRequest",
+    "PutToolGrantResponse",
     "PutToolPolicySetRequest",
     "PutToolPolicySetResponse",
     "PutToolPolicySettingsRequest",
@@ -216,6 +222,13 @@ __all__ = (
     "Team",
     "TenancyServiceStub",
     "Tool",
+    "ToolGrantEnforcement",
+    "ToolGrantLevel",
+    "ToolGrantName",
+    "ToolGrantNameState",
+    "ToolGrantParentName",
+    "ToolGrantSubject",
+    "ToolGrantWriteAccepted",
     "ToolImportFormat",
     "ToolKind",
     "ToolMatch",
@@ -633,6 +646,120 @@ class RecompileRunStatus(betterproto2.Enum):
             "RECOMPILE_RUN_STATUS_RAN": 1,
             "RECOMPILE_RUN_STATUS_ALREADY_RUNNING": 2,
             "RECOMPILE_RUN_STATUS_OLDER_REPLICA": 3,
+        }
+
+
+class ToolGrantEnforcement(betterproto2.Enum):
+    """
+    SMA-917: what the gateway does with grants now. Team and project admins cannot call
+    GetToolPolicySettings, so the grant answer carries this state.
+    """
+
+    UNSPECIFIED = 0
+
+    ENFORCED = 1
+    """
+    The org mode is enforce. A grant blocks a tool call.
+    """
+
+    LOG_ONLY = 2
+    """
+    The org mode is log_only. The gateway logs a blocked call but does not stop it.
+    """
+
+    OFF = 3
+    """
+    The org mode is off. The gateway does not apply grants.
+    """
+
+    NO_TENANT_SET = 4
+    """
+    The org has no live tenant set. Grants are not served then (spec 5.6).
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TOOL_GRANT_ENFORCEMENT_UNSPECIFIED",
+            1: "TOOL_GRANT_ENFORCEMENT_ENFORCED",
+            2: "TOOL_GRANT_ENFORCEMENT_LOG_ONLY",
+            3: "TOOL_GRANT_ENFORCEMENT_OFF",
+            4: "TOOL_GRANT_ENFORCEMENT_NO_TENANT_SET",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TOOL_GRANT_ENFORCEMENT_UNSPECIFIED": 0,
+            "TOOL_GRANT_ENFORCEMENT_ENFORCED": 1,
+            "TOOL_GRANT_ENFORCEMENT_LOG_ONLY": 2,
+            "TOOL_GRANT_ENFORCEMENT_OFF": 3,
+            "TOOL_GRANT_ENFORCEMENT_NO_TENANT_SET": 4,
+        }
+
+
+class ToolGrantLevel(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    ORG = 1
+
+    TEAM = 2
+
+    PROJECT = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TOOL_GRANT_LEVEL_UNSPECIFIED",
+            1: "TOOL_GRANT_LEVEL_ORG",
+            2: "TOOL_GRANT_LEVEL_TEAM",
+            3: "TOOL_GRANT_LEVEL_PROJECT",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TOOL_GRANT_LEVEL_UNSPECIFIED": 0,
+            "TOOL_GRANT_LEVEL_ORG": 1,
+            "TOOL_GRANT_LEVEL_TEAM": 2,
+            "TOOL_GRANT_LEVEL_PROJECT": 3,
+        }
+
+
+class ToolGrantNameState(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    EFFECTIVE = 1
+    """
+    The name is allowed: it is in the catalog and every grant above allows it.
+    """
+
+    BLOCKED_ABOVE = 2
+    """
+    A grant above does not allow the name. blocked_at names its level.
+    """
+
+    NOT_IN_CATALOG = 3
+    """
+    The name is not in the catalog now. The grant keeps it.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TOOL_GRANT_NAME_STATE_UNSPECIFIED",
+            1: "TOOL_GRANT_NAME_STATE_EFFECTIVE",
+            2: "TOOL_GRANT_NAME_STATE_BLOCKED_ABOVE",
+            3: "TOOL_GRANT_NAME_STATE_NOT_IN_CATALOG",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TOOL_GRANT_NAME_STATE_UNSPECIFIED": 0,
+            "TOOL_GRANT_NAME_STATE_EFFECTIVE": 1,
+            "TOOL_GRANT_NAME_STATE_BLOCKED_ABOVE": 2,
+            "TOOL_GRANT_NAME_STATE_NOT_IN_CATALOG": 3,
         }
 
 
@@ -1786,6 +1913,43 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DeleteToolGrantRequest(betterproto2.Message):
+    subject: "ToolGrantSubject | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    expected_revision: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "DeleteToolGrantRequest", DeleteToolGrantRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteToolGrantResponse(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - result:
+    """
+
+    accepted: "ToolGrantWriteAccepted | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+    rejected: "ToolPolicyRejections | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "DeleteToolGrantResponse", DeleteToolGrantResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeleteToolRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -2117,7 +2281,10 @@ default_message_pool.register_message(
 @dataclass(eq=False, repr=False)
 class GetCompiledToolPoliciesResponse(betterproto2.Message):
     """
-    An org with no tenant set gets a set with version = 0, empty cedar_policies and no conditions.
+    An org with no live tenant set gets a set with version = 0, empty cedar_policies and no
+    conditions; tool grants are not served then. Otherwise set.version is the served version
+    (tenant_version << 32) | grants_version, and cedar_policies is the tenant text followed by the
+    generated grant rules (@id prefix "grant/"). A request version decodes the same way.
     A held or discarded version is never returned (tool-policy-version-not-found). floor_version is
     the live floor version at the time of the read; the floor is fetched with
     GetCompiledFloorPolicies, so one response stays below 4 MiB.
@@ -2264,6 +2431,64 @@ class GetTeamResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "GetTeamResponse", GetTeamResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetToolGrantRequest(betterproto2.Message):
+    subject: "ToolGrantSubject | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetToolGrantRequest", GetToolGrantRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetToolGrantResponse(betterproto2.Message):
+    """
+    restricted = false: the subject has no grant and inherits every tool that its parent allows.
+    Then names is empty, revision is 0 and set_by is empty.
+    """
+
+    restricted: "bool" = betterproto2.field(1, betterproto2.TYPE_BOOL)
+
+    names: "list[ToolGrantName]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    revision: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+
+    set_by: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    set_at_level: "ToolGrantLevel" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: ToolGrantLevel(0)
+    )
+
+    updated_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    parent_effective: "list[ToolGrantParentName]" = betterproto2.field(
+        7, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    enforcement: "ToolGrantEnforcement" = betterproto2.field(
+        8, betterproto2.TYPE_ENUM, default_factory=lambda: ToolGrantEnforcement(0)
+    )
+    """
+    The enforcement state of the org of the subject. Any caller who passes ReadToolGrants on the
+    subject gets it.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetToolGrantResponse", GetToolGrantResponse
 )
 
 
@@ -3701,6 +3926,51 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class PutToolGrantRequest(betterproto2.Message):
+    subject: "ToolGrantSubject | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    names: "list[str]" = betterproto2.field(2, betterproto2.TYPE_STRING, repeated=True)
+    """
+    Catalog name keys. An empty list blocks every tool.
+    """
+
+    expected_revision: "int" = betterproto2.field(3, betterproto2.TYPE_UINT64)
+    """
+    0 when the subject has no grant.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutToolGrantRequest", PutToolGrantRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutToolGrantResponse(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - result:
+    """
+
+    accepted: "ToolGrantWriteAccepted | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+    rejected: "ToolPolicyRejections | None" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, optional=True, group="result"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PutToolGrantResponse", PutToolGrantResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class PutToolPolicySetRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -4466,6 +4736,96 @@ class Tool(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.iam.v1", "Tool", Tool)
+
+
+@dataclass(eq=False, repr=False)
+class ToolGrantName(betterproto2.Message):
+    """
+    One stored name of a grant.
+    """
+
+    name: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    state: "ToolGrantNameState" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: ToolGrantNameState(0)
+    )
+
+    blocked_at: "ToolGrantLevel" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ToolGrantLevel(0)
+    )
+    """
+    Set only for BLOCKED_ABOVE: the nearest level whose grant does not allow the name.
+    """
+
+
+default_message_pool.register_message("paigasus.iam.v1", "ToolGrantName", ToolGrantName)
+
+
+@dataclass(eq=False, repr=False)
+class ToolGrantParentName(betterproto2.Message):
+    """
+    One effective name of the parent of the subject.
+    """
+
+    name: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    new_not_selected: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+    """
+    The name entered the catalog after the last save of this grant, and the grant does not hold it.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ToolGrantParentName", ToolGrantParentName
+)
+
+
+@dataclass(eq=False, repr=False)
+class ToolGrantSubject(betterproto2.Message):
+    """
+    SMA-917: the subject of a tool grant.
+
+    Oneofs:
+        - subject:
+    """
+
+    node_prn: "str | None" = betterproto2.field(
+        1, betterproto2.TYPE_STRING, optional=True, group="subject"
+    )
+    """
+    The PRN of a team or a project.
+    """
+
+    api_key_id: "str | None" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, optional=True, group="subject"
+    )
+    """
+    The id of an API key, as IntrospectApiKeyResponse.key_id gives it.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ToolGrantSubject", ToolGrantSubject
+)
+
+
+@dataclass(eq=False, repr=False)
+class ToolGrantWriteAccepted(betterproto2.Message):
+    revision: "int" = betterproto2.field(1, betterproto2.TYPE_UINT64)
+    """
+    The revision of the stored grant. 0 after a delete.
+    """
+
+    grants_version: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+    """
+    The live grants version after the write. When the generated rules did not change, it is the
+    live version from before the write. 0 when no grants version is live.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ToolGrantWriteAccepted", ToolGrantWriteAccepted
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -6158,6 +6518,63 @@ class ToolPolicyServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.ToolPolicyService/GetCompiledAgentPolicies",
             message,
             GetCompiledAgentPoliciesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_tool_grant(
+        self,
+        message: "GetToolGrantRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetToolGrantResponse":
+        """
+        SMA-917: the tool grant of a team, a project or an API key.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/GetToolGrant",
+            message,
+            GetToolGrantResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_tool_grant(
+        self,
+        message: "PutToolGrantRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutToolGrantResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/PutToolGrant",
+            message,
+            PutToolGrantResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def delete_tool_grant(
+        self,
+        message: "DeleteToolGrantRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DeleteToolGrantResponse":
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ToolPolicyService/DeleteToolGrant",
+            message,
+            DeleteToolGrantResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

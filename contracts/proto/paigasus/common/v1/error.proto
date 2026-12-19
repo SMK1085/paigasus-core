@@ -294,15 +294,32 @@ enum ErrorReason {
   // "last-admin" — the revoke would remove the last active org_admin, team_admin or project_admin of
   // a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_LAST_ADMIN = 70;
+  // "tool-grant-unknown-tool" — rejection: a name that a tool grant save adds is not in the catalog.
+  ERROR_REASON_TOOL_GRANT_UNKNOWN_TOOL = 71;
+  // "tool-grant-exceeds-parent" — rejection: a name that a tool grant save adds is not allowed by
+  // the grants above the subject.
+  ERROR_REASON_TOOL_GRANT_EXCEEDS_PARENT = 72;
+  // "tool-grant-subject-invalid" — rejection: the subject does not exist (also a node PRN whose
+  // organization segment is not the organization of the node), or is a revoked API key. A subject
+  // in another organization gets PermissionDenied, not this reason.
+  ERROR_REASON_TOOL_GRANT_SUBJECT_INVALID = 73;
+  // "tool-grant-subject-archived" — rejection: the subject (a team or a project) is itself archived
+  // and its parent is live. A key whose scope node is archived, and any subject whose parent is
+  // archived, get PermissionDenied: the check at the parent denies the write.
+  ERROR_REASON_TOOL_GRANT_SUBJECT_ARCHIVED = 74;
+  // "tool-grant-set-too-large" — the generated tool grant rules exceed tool_policies.max_grant_bytes,
+  // or a grant names more tools than tool_policies.max_tools. A rejection on a grant save; gRPC
+  // FAILED_PRECONDITION, HTTP 409 on CreateProject and on a catalog write.
+  ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE = 75;
   // "user-already-exists" — an invite names an email that a user already holds. gRPC
   // ALREADY_EXISTS, HTTP 409.
-  ERROR_REASON_USER_ALREADY_EXISTS = 71;
+  ERROR_REASON_USER_ALREADY_EXISTS = 76;
   // "invitation-already-exists" — a live invite for the same email and node exists. An expired or
   // failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
-  ERROR_REASON_INVITATION_ALREADY_EXISTS = 72;
+  ERROR_REASON_INVITATION_ALREADY_EXISTS = 77;
   // "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
   // not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
-  ERROR_REASON_INVITATIONS_UNAVAILABLE = 73;
+  ERROR_REASON_INVITATIONS_UNAVAILABLE = 78;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

@@ -382,6 +382,17 @@ fn not_served<T>() -> Result<Response<T>, Status> {
 
 #[tonic::async_trait]
 impl ToolPolicyService for Svc {
+    // SMA-917 stub: a later task of the plan serves the tool grant rpcs.
+    async fn get_tool_grant(&self, _request: Request<pb::GetToolGrantRequest>) -> Result<Response<pb::GetToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+    async fn put_tool_grant(&self, _request: Request<pb::PutToolGrantRequest>) -> Result<Response<pb::PutToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+    async fn delete_tool_grant(&self, _request: Request<pb::DeleteToolGrantRequest>) -> Result<Response<pb::DeleteToolGrantResponse>, Status> {
+        Err(Status::unimplemented("not part of this test"))
+    }
+
     async fn put_agent_policy_set(&self, _: Request<pb::PutAgentPolicySetRequest>) -> Result<Response<pb::PutAgentPolicySetResponse>, Status> {
         not_served()
     }
