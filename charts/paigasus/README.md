@@ -1,7 +1,7 @@
 # paigasus chart
 
-Renders the Paigasus IAM and AI Gateway console zones, and their backends, behind one ingress
-origin. See `docs/superpowers/specs/2026-09-19-sma-513-multi-zone-ingress-helm-design.md` for the
+Renders the Paigasus IAM, AI Gateway and agents console zones behind one ingress origin. It deploys
+the IAM backend, and optionally the agent host. See `docs/superpowers/specs/2026-09-19-sma-513-multi-zone-ingress-helm-design.md` for the
 design and `docs/superpowers/plans/2026-09-19-sma-513-console-images-and-chart.md` for the plan
 that built it.
 
@@ -41,8 +41,8 @@ with its own message, rather than letting a bad values file produce broken Kuber
 - **The gateway zone without the iam zone.** gateway-console's `PAIGASUS_SERVICES` schema refuses
   to construct without an `iam` entry, so its pods would crash-loop on first request. Refusing at
   render time is cheaper than a crash-loop.
-- **An unknown zone id.** `parseServiceMap` throws on any key outside `SERVICE_SLUGS` in both
-  consoles, at first request. A zone id must be a member of `SERVICE_SLUGS`
+- **An unknown zone id.** `parseServiceMap` throws on any key outside `SERVICE_SLUGS` in every
+  console, at first request. A zone id must be a member of `SERVICE_SLUGS`
   (`ts/packages/paigasus-discovery/src/core/state.ts`); `paigasus.serviceSlugs` in
   `_helpers.tpl` must be kept equal to it by hand.
 - **A backend the chart does not deploy, with no `backend.url`.** See the next section.
@@ -364,7 +364,7 @@ counter. Row `B6 reserved` turns the value on, so the reserved env list includes
 
 ## The console authorization request (`oidc.scopes`, `oidc.authorizationAudience`)
 
-Two values change what both consoles request from the IdP (SMA-692). Both values are empty by
+Two values change what every console requests from the IdP (SMA-692). Both values are empty by
 default. An empty value renders no key. The render is then byte-identical to a chart without
 them.
 
@@ -396,7 +396,7 @@ them.
 
   The compare is exact, as strings.
 - A change of either value changes the `console-env` ConfigMap. `checksum/console-env` then
-  restarts both consoles. IAM does not restart.
+  restarts every console. IAM does not restart.
 
 `tests/env.sh` holds the rows `O1 unset`, `O2 both-set`, `O3 reuse-values-no-key`, `O4 number`,
 `O5 restart-scopes`, `O6 restart-audience`, `O7 tab-scopes`, `O8 newline-scopes` and
@@ -507,6 +507,49 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
 
 R1 to R10 apply only when `agentHost.enabled` is true.
 
+## The agents zone (`zones.agents`)
+
+The agents console shows the agents and the inboxes of the agent host (SMA-799). The zone is OFF by
+default: `zones.agents.enabled` is `false`.
+
+**Keep the zone off until the pinned `iam-console` and `gateway-console` images know the slug
+`agents`.** Every console reads `PAIGASUS_SERVICES`. An older console throws at its first request
+when that map holds a key that it does not know. Turn the zone on only after both images in
+`values.yaml` carry a version that knows the slug. `docs/ops/RUNBOOK-chart.md` § 12 has the versions
+and the order of the steps.
+
+The zone has no backend of its own. `zones.agents.backend.deploy` is `false`, and there is no
+`backend.url`. The agent host serves the zone. `PAIGASUS_SERVICES.agents` is the HTTP address of
+the agent-host Service, `http://<release>-paigasus-agent-host:8086`. The port comes from
+`paigasus.agentHostHttpPort`, the same helper that the Service uses. `PAIGASUS_ZONES.agents` is
+`/agents`. `PAIGASUS_AGENTS_GRPC_URL` is the entry that gateway-console uses for approvals. Both
+consoles read it.
+
+The render fails when one of these three values is missing. Each message names the value:
+
+- The iam zone (`zones.iam.enabled`).
+- `agentHost.enabled`.
+- `agentHost.grpcPort`.
+
+The zone has a fourth condition that the render does not check. The agent host cannot use the
+plain-text gRPC listener of the chart's own IAM backend. It needs an IAM gRPC address with TLS. See
+`docs/ops/RUNBOOK-chart.md` § 12 ([RUNBOOK-chart.md](../../docs/ops/RUNBOOK-chart.md)).
+
+Add two URIs to the OIDC client of the console before you turn the zone on:
+
+- Redirect URI: `https://<ingress.host>/agents/auth/callback`
+- Logout URI: `https://<ingress.host>/agents/*`
+
+A release from before this zone has no `zones.agents` key under `--reuse-values`. The chart reads
+the zone only through the `zones` map, so it renders and the zone stays off. But
+`--reuse-values --set zones.agents.enabled=true` alone then fails: the stored values have no
+`basePath` and no console image. Give the whole `zones.agents` block of `values.yaml`, or upgrade
+without `--reuse-values`. `--reuse-values` also keeps the old image tags of the other consoles.
+
+The chart has no NetworkPolicy. If your cluster adds one, it must let the console pods reach the
+agent host on port 8086 and on the gRPC port, and reach IAM on both of its ports. With the zone on,
+all three consoles read the service map and probe the agent host on port 8086.
+
 ## The default image tags
 
 Each `image.tag` in `values.yaml` is pinned to the published version of that image. The version
@@ -540,8 +583,10 @@ a silent regeneration.
 `tests/golden/agent-host-grpc.yaml` pins the gRPC port and `PAIGASUS_AGENTS_GRPC_URL` (SMA-795). It
 adds `agentHost.grpcPort=9096` and the config `tests/agent-host/agent-host-grpc.toml`. Only the render
 reads that config.
+`tests/golden/all-zones.yaml` pins every zone on: iam, gateway and agents, with the agent host and
+its gRPC port (SMA-799).
 
-`tests/render.sh --update` re-baselines all six files from the current chart. This is a deliberate
+`tests/render.sh --update` re-baselines all the files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A
 golden-file change is the reviewable artifact of a chart change: read the diff before committing
 it.

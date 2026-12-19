@@ -10,6 +10,10 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+### Added
+
+- The console switcher shows the Agents console, and links to its overview. A deployment with no `agents` zone in the zone map shows the same entries as before (SMA-799).
+
 ## [0.4.1] - 2026-12-15
 
 ### Fixed

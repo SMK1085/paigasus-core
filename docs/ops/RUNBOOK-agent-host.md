@@ -1013,7 +1013,8 @@ values. `agentHost.grpcPort` opens the port `grpc` on the Pod and the Service, a
 `PAIGASUS_AGENTS_GRPC_URL` in the console env. `grpc_addr` in `agentHost.configToml` must use the
 same port, for example `grpc_addr = "0.0.0.0:9096"`, and the host needs its `[iam]` section. The
 chart refuses a render where the two ports differ. If you use your own NetworkPolicy, allow
-gateway-console to reach the agent-host port `grpc`.
+gateway-console to reach the agent-host port `grpc`. The agents console uses the same port for
+`AgentService` (section 6, "The agents console").
 
 #### Rollout order
 
@@ -1104,6 +1105,7 @@ by default. Read `charts/paigasus/README.md` (section "The agent host") for the 
 | `agentHost.secretFiles` | Optional. A list of `{name, secretName, key}`. |
 | `agentHost.secretsVersion` | Optional. Change it to restart the pod. |
 | `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart writes it as given. The file always ends with one newline. This does not change the TOML. |
+| `agentHost.grpcPort` | Optional. The port of the gRPC listener. The agents console and the approval page need it. Set `grpc_addr` in `configToml` to the same port. |
 | `agentHost.resources` | Optional. Kubernetes resource requests and limits. |
 | `agentHost.metrics.serviceMonitor.{enabled,interval,additionalLabels}` | Optional. A Prometheus Operator ServiceMonitor. |
 | `agentHost.metrics.prometheusRule.{enabled,additionalLabels}` | Optional. A Prometheus Operator PrometheusRule with the alert rules. |
@@ -1163,6 +1165,35 @@ The worker is the part of the agent host that runs the agents (`[worker] enabled
 The chart's own IAM backend has a plain-text gRPC listener. The agent host accepts plain text only
 for a loopback host. So the worker cannot use the IAM backend of the same chart today. A TLS gRPC
 listener for that backend is a follow-up (the parent spec, section 9).
+
+### The agents console
+
+The agents console (`zones.agents`, SMA-799) reads agents and inboxes from this host. The steps to
+turn it on are in `docs/ops/RUNBOOK-chart.md` section 12. The console uses two addresses of the
+agent-host Service:
+
+- HTTP, port 8086: `GET /v1/service-info`. Every console calls it to find the state of the host.
+- gRPC, port `agentHost.grpcPort`: `AgentService`.
+
+The host reports the capability `agents.registry` on `/v1/service-info` when `grpc_addr` is set. The
+agent pages make no gRPC call without this capability. They show "Agents are not available".
+Version `0.5.0` and older versions never report it.
+
+To check the capability, forward the port and send an access token that IAM accepts:
+
+```bash
+kubectl port-forward svc/<agent host Service name> 8086:8086
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
+```
+
+The answer must hold `"capabilities":["agents.registry"]`. Read another answer as follows:
+
+- `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
+- 404: `configToml` has no `[iam]` section. The route is then off.
+- 401: the host refuses the token.
+
+The capability shows only that `grpc_addr` is set. It does not show that the Service sends the gRPC
+port to the pod, or that a user may read agents. IAM decides that for each call.
 
 ### The Prometheus objects
 

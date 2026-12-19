@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The environment the dev stack (SMA-641) gives both `next dev` children. PURE: it takes the
+// The environment the dev stack (SMA-641) gives all three `next dev` children. PURE: it takes the
 // running fakes' addresses and returns a record, so a unit test holds the whole contract. The
 // supervisor in ts/tooling/dev-stack.ts has no vitest project of its own, which is why this lives
 // here rather than beside it.
@@ -11,14 +11,14 @@
 // must behave the way a deployment does, so it uses the real defaults.
 
 /**
- * The zone map both children share. Each entry must equal that zone's app's OWN compiled base
+ * The zone map that all three children share. Each entry must equal that zone's app's OWN compiled base
  * path, or `assertCompiledAgreement` (`ts/packages/paigasus-next-config/src/runtime.ts:190-201`)
  * throws a base-path-mismatch error for that app at startup — it compares `PAIGASUS_ZONES[zone]`
  * against `PAIGASUS_COMPILED_BASE_PATH`, the value `createNextConfig` wrote into that app's own
- * build. Nothing enforces this map staying byte-identical with the e2e harness's own
- * `two-zone-harness.ts` zone map; the two are kept in sync by hand.
+ * build. The e2e harness `two-zone-harness.ts` in gateway-console keeps its own zone map with
+ * two zones, `iam` and `gateway`. This map has a third zone, `agents`, so the two maps differ on purpose.
  */
-export const DEV_ZONES = JSON.stringify({ iam: '/iam', gateway: '/gateway' });
+export const DEV_ZONES = JSON.stringify({ iam: '/iam', gateway: '/gateway', agents: '/agents' });
 
 export type DevEnvInput = {
   /** Usually `process.env`. Its PAIGASUS_*, __NEXT* and NODE_ENV keys are removed. */
@@ -26,6 +26,7 @@ export type DevEnvInput = {
   readonly certPath: string;
   readonly idp: { readonly issuer: string; readonly clientId: string; readonly clientSecret: string };
   readonly iam: { readonly grpcUrl: string; readonly httpUrl: string };
+  readonly agents: { readonly grpcUrl: string; readonly httpUrl: string };
   readonly gatewayUrl: string;
   readonly redisUrl: string;
   readonly publicOrigin: string;
@@ -61,7 +62,8 @@ export function buildDevEnv(input: DevEnvInput): Record<string, string> {
     // PAIGASUS_ZONES names more than one zone (paigasus-auth/src/runtime.ts:105-113).
     PAIGASUS_SESSION_STORE: 'redis',
     PAIGASUS_SESSION_REDIS_URL: input.redisUrl,
-    PAIGASUS_SERVICES: JSON.stringify({ iam: input.iam.httpUrl, gateway: input.gatewayUrl }),
+    PAIGASUS_SERVICES: JSON.stringify({ iam: input.iam.httpUrl, gateway: input.gatewayUrl, agents: input.agents.httpUrl }),
     PAIGASUS_IAM_GRPC_URL: input.iam.grpcUrl,
+    PAIGASUS_AGENTS_GRPC_URL: input.agents.grpcUrl,
   };
 }

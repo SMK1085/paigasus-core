@@ -12,7 +12,7 @@
 // deep import can reach an unguarded module) together with src/index.ts's own 'server-only' import.
 // The per-file rule is defence in depth on top of that, not the guard itself.
 export { buildDevEnv, DEV_ZONES, type DevEnvInput } from './dev-env';
-export { DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devWorld } from './dev-world';
+export { DEV_AGENTS_DESCRIPTOR, DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devAgentsWorld, devWorld } from './dev-world';
 export { GATEWAY_CORRELATION_HEADER, startFakeGateway, type FakeGateway, type FakeGatewayCall, type GatewayDescriptorBody } from './fake-gateway';
 export {
   denial,
@@ -27,7 +27,7 @@ export {
   type FakeIamMethod,
   type ServiceDescriptorBody,
 } from './fake-iam';
-export { agentsError, startFakeAgents, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers } from './fake-agents';
+export { agentsError, startFakeAgents, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers, type FakeAgentsRegistryCall } from './fake-agents';
 export { startFakeIdp, type FakeIdp } from './fake-idp';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Every page that needs a session (spec § 5.4). It resolves the session FIRST — requireSession()
-// redirects to login when there is none — then builds the shell from THREE request-scoped reads.
-// This zone has no audit entry, so it asks no mayI() (unlike iam-console's five reads).
+// redirects to login when there is none — then builds the shell from FOUR request-scoped reads.
+// This zone has no audit entry, so it asks no mayI() (unlike iam-console's six reads).
 //
 // This layout does NOT guard Server Actions: an action is its own request, and each one gets its
 // token through iamClients(), which calls requireSession() itself (spec § 3.3, § 5.3).
@@ -29,9 +29,15 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
   const session = await currentSession();
   const { zone, zones } = getPublicConfig();
   const probe = discovery();
-  const [iam, gateway, scopes] = await Promise.all([probe.getServiceState('iam', session.accessToken), probe.getServiceState('gateway', session.accessToken), myScopes()]);
+  // A service map with no `agents` entry gives the state `absent`, with no call and no log line.
+  const [iam, gateway, agents, scopes] = await Promise.all([
+    probe.getServiceState('iam', session.accessToken),
+    probe.getServiceState('gateway', session.accessToken),
+    probe.getServiceState('agents', session.accessToken),
+    myScopes(),
+  ]);
   const nav = buildNavEntries({ gateway });
-  const consoles = buildConsoleEntries({ iam, gateway, zones });
+  const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>
       <OrgSwitcherShell brand={{ label: 'AI Gateway', href: `${GATEWAY_BASE_PATH}/overview` }} nav={nav} consoles={consoles} orgs={switcherOrgs(scopes)}>

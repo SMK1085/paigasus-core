@@ -505,6 +505,26 @@ expect_render "agentHost grpcPort with a matching grpc_addr" "${AH[@]}" "${AHG[@
 expect_render "agentHost grpcPort null (reuse-values)" "${AH[@]}" --set agentHost.grpcPort=null
 expect_render "agentHost R9 and R10 do not run when disabled" --set agentHost.enabled=false --set agentHost.grpcPort=8086
 
+# SMA-799. The agents zone. It has no backend of its own: its service entry is the HTTP address of the
+# agent host. It needs the iam zone, agentHost.enabled and agentHost.grpcPort, and each refusal names
+# the missing value. AGZ holds the zone on, with a valid agent host. A release made before the zone
+# existed has no zones.agents key under --reuse-values (`--set zones.agents=null` makes that shape).
+AGZ=(--set zones.agents.enabled=true "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096)
+expect_render "agents zone on" "${AGZ[@]}"
+expect_fail "agents zone without the iam zone" "the agents zone requires the iam zone (zones.iam.enabled)" \
+  "${AGZ[@]}" --set zones.iam.enabled=false
+expect_fail "agents zone without agentHost.enabled" "the agents zone requires agentHost.enabled" \
+  --set zones.agents.enabled=true
+expect_fail "agents zone with agentHost.enabled false" "the agents zone requires agentHost.enabled" \
+  "${AGZ[@]}" --set agentHost.enabled=false
+expect_fail "agents zone without agentHost.grpcPort" "the agents zone requires agentHost.grpcPort" \
+  --set zones.agents.enabled=true "${AH[@]}"
+expect_fail "agents zone with agentHost.grpcPort null" "the agents zone requires agentHost.grpcPort" \
+  "${AGZ[@]}" --set agentHost.grpcPort=null
+expect_render "agents zone key absent (reuse-values)" --set zones.agents=null
+expect_render "agents zone off, agent host and grpc on" "${AH[@]}" "${AHG[@]}" --set agentHost.grpcPort=9096
+expect_render "agents zone off needs no agentHost" --set zones.agents.enabled=false
+
 # A numeric secretFiles name passes R8 (it uses toString) and must render as the text 12.
 if out="$(render "${AH[@]}" --set 'agentHost.secretFiles[0].name=12' --set 'agentHost.secretFiles[0].secretName=s' --set 'agentHost.secretFiles[0].key=k')" \
     && case "$out" in *'name: secret-12'*) true ;; *) false ;; esac \

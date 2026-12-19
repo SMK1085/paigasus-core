@@ -23,6 +23,9 @@ const IAM_DOWN = iamDown(['iam.audit']);
 const IAM_ABSENT: ServiceState = { state: 'absent', service: 'iam' };
 const GATEWAY_ABSENT: ServiceState = { state: 'absent', service: 'gateway' };
 const GATEWAY_DOWN: ServiceState = { state: 'degraded', service: 'gateway', reason: 'network', descriptor: null, capabilities: [] };
+const AGENTS_ABSENT: ServiceState = { state: 'absent', service: 'agents' };
+const AGENTS_DOWN: ServiceState = { state: 'degraded', service: 'agents', reason: 'network', descriptor: null, capabilities: [] };
+const AGENTS_UP: ServiceState = { state: 'available', service: 'agents', descriptor: { service: 'agents', version: '1', capabilities: ['agents.registry'] }, capabilities: ['agents.registry'] };
 const GATEWAY_UP: ServiceState = { state: 'available', service: 'gateway', descriptor: { service: 'gateway', version: '1', capabilities: [] }, capabilities: [] };
 const DEGRADED: NavEntry['state'] = { state: 'degraded', service: 'iam', reason: 'timeout' };
 
@@ -92,16 +95,39 @@ describe('buildNavEntries', () => {
 
 describe('buildConsoleEntries (SMA-783)', () => {
   it('lists IAM first, then AI Gateway, with full-path hrefs', () => {
-    const entries = buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, zones: ZONES });
+    const entries = buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_ABSENT, zones: ZONES });
     expect(entries.map((e) => [e.label, e.zone, e.href, e.state.state])).toEqual([
       ['IAM', 'iam', '/iam/orgs', 'available'],
       ['AI Gateway', 'gateway', '/gateway/', 'available'],
     ]);
   });
 
+  it('adds Agents last, linked to the overview of the agents zone, when the zone map has it', () => {
+    const entries = buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_UP, zones: { ...ZONES, agents: '/agents' } });
+    expect(entries.map((e) => [e.label, e.zone, e.href, e.state.state])).toEqual([
+      ['IAM', 'iam', '/iam/orgs', 'available'],
+      ['AI Gateway', 'gateway', '/gateway/', 'available'],
+      ['Agents', 'agents', '/agents/overview', 'available'],
+    ]);
+  });
+
+  it('gives the Agents entry the state of the agent host: absent, or degraded with a reason', () => {
+    const zones = { ...ZONES, agents: '/agents' };
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_ABSENT, zones }))['Agents']?.state).toEqual({ state: 'absent' });
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_DOWN, zones }))['Agents']?.state).toEqual({ state: 'degraded', service: 'agents', reason: 'network' });
+  });
+
+  it('gives the same entries, in the same order, as before when the zone map has no agents zone', () => {
+    const without = buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_UP, zones: ZONES });
+    expect(without).toEqual([
+      { zone: 'iam', href: '/iam/orgs', label: 'IAM', state: { state: 'available' } },
+      { zone: 'gateway', href: '/gateway/', label: 'AI Gateway', state: { state: 'available' } },
+    ]);
+  });
+
   it('gives the AI Gateway entry the gateway’s own state: absent, or degraded with a reason', () => {
-    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_ABSENT, zones: ZONES }))['AI Gateway']?.state).toEqual({ state: 'absent' });
-    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_DOWN, zones: ZONES }))['AI Gateway']?.state).toEqual({
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_ABSENT, agents: AGENTS_ABSENT, zones: ZONES }))['AI Gateway']?.state).toEqual({ state: 'absent' });
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_DOWN, agents: AGENTS_ABSENT, zones: ZONES }))['AI Gateway']?.state).toEqual({
       state: 'degraded',
       service: 'gateway',
       reason: 'network',
@@ -109,13 +135,13 @@ describe('buildConsoleEntries (SMA-783)', () => {
   });
 
   it('leaves out the AI Gateway entry when gateway is not a zone, honouring a non-default prefix when it is', () => {
-    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, zones: { iam: '/iam' } }))['AI Gateway']).toBeUndefined();
-    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, zones: { iam: '/iam', gateway: '/ai' } }))['AI Gateway']?.href).toBe('/ai/');
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_ABSENT, zones: { iam: '/iam' } }))['AI Gateway']).toBeUndefined();
+    expect(byLabel(buildConsoleEntries({ iam: iamUp([]), gateway: GATEWAY_UP, agents: AGENTS_ABSENT, zones: { iam: '/iam', gateway: '/ai' } }))['AI Gateway']?.href).toBe('/ai/');
   });
 
   it('takes EVERY entry’s state from navStateOf()', () => {
     navStateOf.mockClear();
-    const entries = buildConsoleEntries({ iam: IAM_DOWN, gateway: GATEWAY_UP, zones: ZONES });
+    const entries = buildConsoleEntries({ iam: IAM_DOWN, gateway: GATEWAY_UP, agents: AGENTS_ABSENT, zones: ZONES });
     expect(navStateOf).toHaveBeenCalledTimes(entries.length);
     expect(navStateOf.mock.results.map((r) => r.value as unknown)).toEqual(entries.map((e) => e.state));
   });

@@ -89,9 +89,9 @@ assert_case() {
 #   same-named task in another stack could enter a case's observed set. `contracts:lint` exists
 #   and does not appear here — contracts is UPSTREAM of paigasus-proto-rs and `--downstream deep`
 #   walks dependents — but a future case with a different touched file must re-check that.
-#   Measured (SMA-510, SMA-511, SMA-512, SMA-648): SIX projects now declare `test-e2e` —
+#   Measured (SMA-510, SMA-511, SMA-512, SMA-648, SMA-799): SEVEN projects now declare `test-e2e` —
 #   `paigasus-auth-ts`, `paigasus-discovery-ts`, `paigasus-app-shell-ts`, `iam-console-ts`,
-#   `gateway-console-ts` and `paigasus-console-core-ts`. console-core's `test-e2e` (SMA-648) keys
+#   `gateway-console-ts`, `agents-console-ts` and `paigasus-console-core-ts`. console-core's `test-e2e` (SMA-648) keys
 #   on its own `src/**/*` and `tests/**/*` and on `@paigasus/discovery`'s `src/**/*`, so the
 #   discovery and console-core source cases below include it; it does NOT key on `testing/**/*`,
 #   so the console-core-testing case does not. app-shell's `test-e2e`
@@ -102,6 +102,9 @@ assert_case() {
 #   so an iam-console change must re-run it. So a package case carries a second app's three tasks,
 #   and an iam-console-anchored case carries `gateway-console-ts:test-e2e` alone, because that one
 #   input sits on that one task.
+#   `agents-console-ts` (SMA-799) is a single-zone tier on the same package set. Its build, test,
+#   test-e2e and typecheck join each package case that selects the same tasks of iam-console. It reads
+#   no other app and starts no Rust binary, so no app case and no Rust source case selects it.
 #   This sentence is PROSE, asserted nowhere — re-count it by hand when an app lands.
 #   A future case with a different touched file must still re-check this.
 # returns 0 pass / 1 assertion fail / 2 infrastructure error
@@ -295,10 +298,11 @@ run_suite() {
   # iam-console-ts above: its `dependsOn` names paigasus-proto-ts (alongside paigasus-sdk-ts,
   # paigasus-discovery-ts, paigasus-app-shell-ts and paigasus-console-core-ts), so the deep
   # downstream traversal reaches it from a contracts edit.
+  # + agents-console-ts (SMA-799), the third console zone. Its `dependsOn` names the same packages.
   # + paigasus-iam-core-rs (SMA-753 P15): `tool_policy::proto` maps the history conditions to the
   # proto form, so iam-core now `dependsOn` paigasus-proto-rs.
   run_case "contracts->proto" "contracts/proto/paigasus/gateway/v1/health.proto" \
-    "contracts,paigasus-proto-rs,paigasus-proto-py,paigasus-proto-ts,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,paigasus-sdk-ts,paigasus-discovery-ts,paigasus-app-shell-ts,iam-console-ts,paigasus-console-core-ts,gateway-console-ts"
+    "contracts,paigasus-proto-rs,paigasus-proto-py,paigasus-proto-ts,paigasus-gateway-core-rs,paigasus-iam-core-rs,paigasus-agent-host-rs,paigasus-egress-proxy-rs,paigasus-gateway-rs,paigasus-iam-rs,paigasus-service-info-rs,paigasus-sdk-ts,paigasus-discovery-ts,paigasus-app-shell-ts,iam-console-ts,paigasus-console-core-ts,gateway-console-ts,agents-console-ts"
   # derive-crate edit -> the derive crate + paigasus-proto and everything downstream of it
   # (SMA-438). One-directional w.r.t. contracts: the derive crate is strictly UPSTREAM of
   # paigasus-proto, so a proto edit must NOT reach it — enforced implicitly by the strict
@@ -447,7 +451,7 @@ run_suite() {
   # change — a green that means nothing. Nothing else in the repo notices, so this case is the
   # control. Strict equality: re-baseline deliberately when the set legitimately changes.
   # SMA-536: `typecheck` is in the name filter now, so this case also asserts the `typecheck` of
-  # every task that carries this input (the package's own, app-shell's and both consoles').
+  # every task that carries this input (the package's own, app-shell's and each console's).
   # SMA-510: paigasus-app-shell-ts:{build,test,test-e2e} join this set — app-shell's inputs name
   # this package's sources.
   # SMA-511: iam-console-ts:{build,test,test-e2e} join this set — the app's inputs name this
@@ -456,9 +460,9 @@ run_suite() {
   # build, test and test-e2e each list '/ts/packages/paigasus-ui/src/**/*' in their own `inputs`,
   # and its own Tailwind guard invocation needs that edge for the same reason iam-console's does.
   run_task_case_ci "ui->console" "ts/packages/paigasus-ui/src/styles/tokens.css" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-503 fix round 2, item 4 — the SECOND anchor, and it is not redundant. The case above
-  # anchors only on src/styles/tokens.css, so narrowing either console task's
+  # anchors only on src/styles/tokens.css, so narrowing any console task's
   # `/ts/packages/paigasus-ui/src/**/*` input to `/ts/packages/paigasus-ui/src/styles/**/*`
   # leaves it green while an edit to a COMPONENT stops selecting the console — and
   # src/components/table.tsx is where sentinel A lives, so that is precisely the file the
@@ -477,7 +481,7 @@ run_suite() {
   # the COMPONENT-side anchor of the pair, so it is what proves that glob is not narrowable to
   # src/styles/ for the new zone either.
   run_task_case_ci "ui-components->console" "ts/packages/paigasus-ui/src/components/table.tsx" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-506 — a @paigasus/auth SOURCE edit must select its own build/test AND the new
   # Docker-backed `test-e2e` task (`^:build`-free — the filter widening above admits it) — plus
   # `ts:lint`. Nothing asserted this task was reachable from an edit to the package before this
@@ -495,7 +499,7 @@ run_suite() {
   # same session and login flow, so its build, test and test-e2e each list
   # '/ts/packages/paigasus-auth/src/**/*' in their own `inputs`.
   run_task_case_ci "auth->auth-tasks" "ts/packages/paigasus-auth/src/config.ts" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-auth-ts:build,paigasus-auth-ts:test,paigasus-auth-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-auth-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-console-core-ts:test-e2e"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-auth-ts:build,paigasus-auth-ts:test,paigasus-auth-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-auth-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-console-core-ts:test-e2e,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-508 — a @paigasus/proto SOURCE edit must select the SDK's build and test.
   # This is the ONLY control on ts/packages/paigasus-sdk/moon.yml's `inputs` list. Remove that
   # list and the SDK's suite stops running on the PR that changes the generated code it consumes,
@@ -516,7 +520,7 @@ run_suite() {
   # the generated protobuf-es code directly, so its build, test and test-e2e each list
   # '/ts/packages/paigasus-proto/src/**/*' in their own `inputs`.
   run_task_case_ci "proto->sdk" "ts/packages/paigasus-proto/src/generated/paigasus/common/v1/error_pb.ts" \
-    "paigasus-proto-ts:build,paigasus-proto-ts:test,paigasus-sdk-ts:build,paigasus-sdk-ts:test,ts:lint,paigasus-discovery-ts:build,paigasus-discovery-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:build,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,paigasus-proto-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-app-shell-ts:test,paigasus-console-core-ts:test-e2e,paigasus-discovery-ts:test-e2e"
+    "paigasus-proto-ts:build,paigasus-proto-ts:test,paigasus-sdk-ts:build,paigasus-sdk-ts:test,ts:lint,paigasus-discovery-ts:build,paigasus-discovery-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:build,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,paigasus-proto-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-app-shell-ts:test,paigasus-console-core-ts:test-e2e,paigasus-discovery-ts:test-e2e,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-508 final review fix — the SECOND anchor, and it is not redundant. MEASURED: narrowing all
   # three of paigasus-sdk-ts's `inputs` globs from `/ts/packages/paigasus-proto/src/**/*` to
   # `/ts/packages/paigasus-proto/src/generated/paigasus/common/**/*` still yields `PASS proto->sdk`
@@ -544,7 +548,7 @@ run_suite() {
   # side of the two-anchor pair, so it is what proves that glob is not narrowable to
   # generated/paigasus/common for the new zone either.
   run_task_case_ci "proto-iam->sdk" "ts/packages/paigasus-proto/src/generated/paigasus/iam/v1/iam_pb.ts" \
-    "paigasus-proto-ts:build,paigasus-proto-ts:test,paigasus-sdk-ts:build,paigasus-sdk-ts:test,ts:lint,paigasus-discovery-ts:build,paigasus-discovery-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:build,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,paigasus-proto-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-app-shell-ts:test,paigasus-console-core-ts:test-e2e,paigasus-discovery-ts:test-e2e"
+    "paigasus-proto-ts:build,paigasus-proto-ts:test,paigasus-sdk-ts:build,paigasus-sdk-ts:test,ts:lint,paigasus-discovery-ts:build,paigasus-discovery-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:build,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,paigasus-proto-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-app-shell-ts:test,paigasus-console-core-ts:test-e2e,paigasus-discovery-ts:test-e2e,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-509 — a @paigasus/discovery SOURCE edit must select its own build/test AND the
   # Docker-backed `test-e2e` task, plus `ts:lint`. Nothing else asserts this package's tasks are
   # reachable from an edit to it: `repo:input-liveness` scans `repo:*` tasks only and proves
@@ -564,7 +568,7 @@ run_suite() {
   # '/ts/packages/paigasus-discovery/src/**/*', because that package owns the preconditions the
   # tier's Redis client must meet. MEASURED with the no-flag `moon query tasks --affected`.
   run_task_case_ci "discovery->discovery-tasks" "ts/packages/paigasus-discovery/src/core/state.ts" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-discovery-ts:build,paigasus-discovery-ts:test,paigasus-discovery-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-discovery-ts:build,paigasus-discovery-ts:test,paigasus-discovery-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # The SECOND anchor, and it is not redundant. The case above anchors only on src/core/, so
   # narrowing the inherited `sources` file group to `src/core/**/*` would leave it green while an
   # edit to an ADAPTER stopped selecting anything — and the adapters are where the Redis lock
@@ -585,7 +589,7 @@ run_suite() {
   # '/ts/packages/paigasus-discovery/src/**/*', because that package owns the preconditions the
   # tier's Redis client must meet. MEASURED with the no-flag `moon query tasks --affected`.
   run_task_case_ci "discovery-adapters->discovery-tasks" "ts/packages/paigasus-discovery/src/adapters/memory-cache.ts" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-discovery-ts:build,paigasus-discovery-ts:test,paigasus-discovery-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,paigasus-discovery-ts:build,paigasus-discovery-ts:test,paigasus-discovery-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-discovery-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-510 — a @paigasus/app-shell SOURCE edit must select its own build/test AND the browser-tier
   # `test-e2e` task, plus `ts:lint`. Nothing else asserts that this package's tasks are reachable
   # from an edit to it: `repo:input-liveness` scans `repo:*` tasks only, and it proves that
@@ -598,7 +602,7 @@ run_suite() {
   # the same shell and cross-zone switcher, so its build, test and test-e2e each list
   # '/ts/packages/paigasus-app-shell/src/**/*' in their own `inputs`.
   run_task_case_ci "app-shell->app-shell-tasks" "ts/packages/paigasus-app-shell/src/zone/resolve.ts" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # The SECOND anchor, and it is not redundant: the case above anchors in src/zone/. Narrowing the
   # inherited `sources` group to `src/zone/**/*` would leave it green while an edit to a shell
   # component (where the Radix menus live) selected nothing. Two anchors on opposite sides of the
@@ -610,7 +614,7 @@ run_suite() {
   # of the two-anchor pair, so it is what proves that glob is not narrowable to src/zone/ for the
   # new zone either — and switcher.tsx is the cross-zone control the second zone exists to exercise.
   run_task_case_ci "app-shell-shell->app-shell-tasks" "ts/packages/paigasus-app-shell/src/shell/switcher.tsx" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-511 — a @paigasus/sdk SOURCE edit must select the iam-console's build, test and test-e2e,
   # plus the SDK's own build/test and ts:lint. This is the ONLY control on the three
   # '/ts/packages/paigasus-sdk/src/**/*' entries in ts/apps/iam-console/moon.yml: without them, an
@@ -630,9 +634,9 @@ run_suite() {
   # be read as one edit, and neither would be reviewable. Rename them in a later, set-preserving
   # commit if it is worth the churn.
   run_task_case_ci "sdk->iam-console" "ts/packages/paigasus-sdk/src/iam.ts" \
-    "paigasus-sdk-ts:build,paigasus-sdk-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-console-core-ts:test-e2e"
+    "paigasus-sdk-ts:build,paigasus-sdk-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-console-core-ts:test-e2e,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   run_task_case_ci "sdk-errors->iam-console" "ts/packages/paigasus-sdk/src/errors/map-error.ts" \
-    "paigasus-sdk-ts:build,paigasus-sdk-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-console-core-ts:test-e2e"
+    "paigasus-sdk-ts:build,paigasus-sdk-ts:test,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-console-core-ts:build,paigasus-console-core-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-sdk-ts:typecheck,paigasus-console-core-ts:test-e2e,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-575 — an sdk TEST-file edit must select the sdk's own `build` (tsc over tests/, which holds
   # the expectTypeOf proof of AC 1) and `test`, plus `ts:lint`, and nothing downstream: a test file
   # is not a source of any consumer.
@@ -653,7 +657,7 @@ run_suite() {
   # zone's own .next. Without this edge that guard would read a cached build and pass against stale
   # CSS, which is exactly the staleness the iam-console half of this case already exists to prevent.
   run_task_case_ci "app-shell->console" "ts/packages/paigasus-app-shell/src/shell/app-shell.tsx" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-511 — the app's OWN code outside app/: lib/ (the composition root) and proxy.ts. Without
   # `lib/**/*` and `proxy.ts` in the app's `sources` group, and `apps/*/lib/**/*` and
   # `apps/*/proxy.ts` in the ts project's, an edit there serves a cached build, test, e2e and lint
@@ -700,7 +704,7 @@ run_suite() {
   #
   # The expected set is MEASURED with the same no-flag `moon query tasks --affected` traversal
   # `_assert_task_case_impl` uses, not copied from the iam-console pair — it happens to match,
-  # because the two apps declare the same `sources` group shape. The raw traversal also returns
+  # because the apps declare the same `sources` group shape. The raw traversal also returns
   # ts:fmt and three repo:* gates; the harness's name filter drops them, so this case does NOT
   # cover those. gateway-console-ts:typecheck passes the filter since SMA-536, so this case
   # asserts it.
@@ -711,6 +715,11 @@ run_suite() {
   # entire request path serves a cached build, test and e2e verdict.
   run_task_case_ci "gateway-console-proxy->gateway-console-tasks" "ts/apps/gateway-console/proxy.ts" \
     "gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck"
+  # SMA-799: the same two anchors for the agents zone, for the same two input lines.
+  run_task_case_ci "agents-console-lib->agents-console-tasks" "ts/apps/agents-console/lib/config.ts" \
+    "agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,ts:lint,agents-console-ts:typecheck"
+  run_task_case_ci "agents-console-proxy->agents-console-tasks" "ts/apps/agents-console/proxy.ts" \
+    "agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,ts:lint,agents-console-ts:typecheck"
   # new (SMA-512) — a @paigasus/console-core SOURCE edit must select its own build/test AND the
   # iam-console's build, test and test-e2e, plus ts:lint. This is the ONLY control on the
   # '/ts/packages/paigasus-console-core/src/**/*' entries in ts/apps/iam-console/moon.yml: without
@@ -725,16 +734,16 @@ run_suite() {
   # is identical for both anchors because both files sit inside the same declared input glob.
   # SMA-512 PR 3: gateway-console-ts:{build,test,test-e2e} join BOTH sets — the second zone's
   # composition root calls the same createConsoleRuntime factory, so its build, test and test-e2e
-  # each list '/ts/packages/paigasus-console-core/src/**/*' in their own `inputs`. "consumers" is
-  # now literally two apps, which is what this case's name always anticipated.
+  # each list '/ts/packages/paigasus-console-core/src/**/*' in their own `inputs`. SMA-799:
+  # agents-console-ts joins BOTH sets for the same reason, so "consumers" is three apps.
   # SMA-648: paigasus-console-core-ts:test-e2e joins BOTH sets — the new Docker tier's inputs name
   # this package's own `src/**/*`. It is correctly ABSENT from the console-core-testing case below:
   # the tier imports nothing from testing/, so its inputs do not list it. MEASURED with the no-flag
   # `moon query tasks --affected`.
   run_task_case_ci "console-core->consumers" "ts/packages/paigasus-console-core/src/runtime.ts" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   run_task_case_ci "console-core-prn-tenancy->consumers" "ts/packages/paigasus-console-core/src/prn-tenancy.ts" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # new (SMA-512, review finding I2) — the two cases above anchor on `src/**/*` only. Nothing
   # anchored on `testing/**/*`, the package's in-process fakes (fake-iam.ts, fake-idp.ts, tls.ts,
   # tls-terminator.ts, index.ts), even though iam-console's `typecheck`, `test` and `test-e2e`
@@ -754,10 +763,11 @@ run_suite() {
   # is correctly ABSENT, exactly as iam-console-ts:build is. MEASURED, not assumed: the new zone's
   # `typecheck`, `test` and `test-e2e` each list
   # '/ts/packages/paigasus-console-core/testing/**/*', while its `build` does not, so an edit to a
-  # fake re-tests both zones without rebuilding either. That asymmetry is the reason this case is
+  # fake re-tests every zone without rebuilding one. That asymmetry is the reason this case is
   # worth having, and a re-baseline that quietly added a :build row here would have destroyed it.
+  # SMA-799: agents-console-ts has the same input lines, so its `build` is absent too.
   run_task_case_ci "console-core-testing->consumers" "ts/packages/paigasus-console-core/testing/fake-iam.ts" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:test,gateway-console-ts:test-e2e,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-634 Task 8 fix round 1 — nothing anchored on the FIVE COMMITTED wasm artifacts (or on the
   # kernel source that produces them) and asserted a console task is selected, so a future edit
   # that dropped one of the eight input lines Task 8 added to console-core/iam-console/
@@ -774,7 +784,7 @@ run_suite() {
   # `_assert_task_case_impl` uses:
   #   printf '%s\n' rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm | moon query tasks --affected | ...
   run_task_case_ci "wasm-artifact->console" "rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # Second anchor: `paigasus-kernel/src/wasm.ts`, the hand-written TS loader that wraps the
   # generated glue — the kernel SOURCE side of the same wiring, one step upstream of the artifact
   # above. `paigasus-kernel-ts:build` and `ts:lint` join the set here because this file sits under
@@ -782,7 +792,7 @@ run_suite() {
   # binary above triggers neither. Expected set MEASURED the same way:
   #   printf '%s\n' ts/packages/paigasus-kernel/src/wasm.ts | moon query tasks --affected | ...
   run_task_case_ci "kernel-wasm-src->console" "ts/packages/paigasus-kernel/src/wasm.ts" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:build,paigasus-kernel-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:build,paigasus-kernel-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-667 — the two committed napi glue files. A PR that changes only one of them reaches the
   # drift gate (paigasus-kernel-ts:test, tests/committed-napi-glue.test.ts) through the `test`
   # task's two input lines alone; no `dependsOn` edge carries it. Without these cases, an edit that
@@ -794,22 +804,22 @@ run_suite() {
   # console-core's `test-e2e` (spec D6, R2). This case is A13's behavioural control. It was named
   # `napi-glue-js->kernel-test` until SMA-736.
   run_task_case_ci "napi-glue-js->vitest" "rs/crates/bindings/paigasus-node-bindings/index.js" \
-    "paigasus-kernel-ts:test,gateway-console-ts:test,iam-console-ts:test,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e"
+    "paigasus-kernel-ts:test,gateway-console-ts:test,iam-console-ts:test,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,agents-console-ts:test"
   # SMA-536: index.d.ts is also an input of every `tsc` task whose package closure holds the napi
   # binding — the kernel's build and typecheck, console-core's build and typecheck, and each app's
   # typecheck — because the preflight holds the installed copy that `tsc` reads equal to this
   # file. Outside the kernel these rows are an accepted over-approximation (spec §3.4). The case
   # keeps its label, so existing references still find it.
   run_task_case_ci "napi-glue-dts->kernel-test" "rs/crates/bindings/paigasus-node-bindings/index.d.ts" \
-    "paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:build,paigasus-kernel-ts:typecheck"
+    "paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:build,paigasus-kernel-ts:typecheck,agents-console-ts:typecheck"
   # SMA-536 — the wasm TYPINGS. `tsc` reads the installed copy of paigasus_wasm.d.ts, and the
   # preflight (ts/scripts/check-installed-bindings.mjs) holds that copy equal to this committed
   # file, so this file is a real input of every `tsc` task whose package closure holds the wasm
   # binding. This case is the behavioural control on those input lines: it must select the
-  # `typecheck` of the kernel, console-core and both apps. Expected set MEASURED with the same
+  # `typecheck` of the kernel, console-core and every console app. Expected set MEASURED with the same
   # no-flag `moon query tasks --affected` traversal `_assert_task_case_impl` uses.
   run_task_case_ci "wasm-typings->typecheck" "rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts" \
-    "paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,paigasus-console-core-ts:typecheck,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,iam-console-ts:typecheck,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,gateway-console-ts:typecheck"
+    "paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,paigasus-console-core-ts:typecheck,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,iam-console-ts:typecheck,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,gateway-console-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
   # SMA-625, spec § 8.4 and § 11.2 obligation 9 — a gateway chat.rs edit must select the SDK's
   # test. This is the ONLY control on the '/rs/.../chat.rs' entry in paigasus-sdk-ts:test's
   # `inputs`. tests/terminal-frame.test.ts reads TERMINAL_SSE_ERROR out of that Rust file by

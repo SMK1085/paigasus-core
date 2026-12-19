@@ -10,7 +10,7 @@
 #
 # usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy]     # scopes the build
 #        ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]...   # no argument: iam and gateway only; else exactly those
-#        ci/images/run.sh smoke <iam-console|gateway-console>...   # SMA-688: paigasus-<key>:dev
+#        ci/images/run.sh smoke <iam-console|gateway-console|agents-console>...   # SMA-688: paigasus-<key>:dev
 #        ci/images/run.sh all                       # build iam and gateway + smoke; takes no service arg
 #        ci/images/run.sh build-oci <key> <outdir>  # SMA-658/SMA-688: OCI archive, no --load
 #        ci/images/run.sh load-oci <archive> <image-name>     # load + identity check (prints M3)
@@ -20,10 +20,11 @@
 #        ci/images/run.sh export-sandbox-rootfs <tag> <dir>      # SMA-925: write the root file system of an image into <dir>, check it
 #        ci/images/run.sh smoke-sandbox-rootfs                   # SMA-925: curl and git run in the image; the export checks pass
 #        ci/images/run.sh chisel-self-test              # SMA-875: build the chisel-dpkg-status-test stage, with the rootfs retry
-#        ci/images/run.sh build-console [iam|gateway]   # SMA-513: console image; [iam|gateway] scopes the build
-#        ci/images/run.sh all-consoles                    # SMA-513: build both consoles + smoke; takes no service arg
+#        ci/images/run.sh build-console [iam|gateway|agents]   # SMA-513: console image; [iam|gateway|agents] scopes the build
+#        ci/images/run.sh all-consoles                    # SMA-513: build the three consoles + smoke; takes no service arg
 #        ci/images/run.sh context-check                   # SMA-671: fail on a host artifact in a Docker build context
-# <key> is a chain key of ci/images/chains.toml: iam, gateway, agent-host, iam-console or gateway-console.
+# <key> is a chain key of ci/images/chains.toml: iam, gateway, agent-host, iam-console, gateway-console or
+# agents-console.
 # Two switches of the console smoke (`smoke <console-key>` and `all-consoles`):
 #   PAIGASUS_SMOKE_KERNEL_CONTROL  unset or `on` runs the kernel control row; `off` skips it
 #                                  (release.yml). Any other value is a usage error.
@@ -92,7 +93,7 @@ crate_for() {
 kind_for_key() {
   case "$1" in
     iam|gateway|agent-host) echo cargo ;;
-    iam-console|gateway-console) echo npm ;;
+    iam-console|gateway-console|agents-console) echo npm ;;
     *) echo "unknown release key: $1" >&2; return 1 ;;
   esac
 }
@@ -112,6 +113,7 @@ zone_for_key() {
   case "$1" in
     iam-console) echo iam ;;
     gateway-console) echo gateway ;;
+    agents-console) echo agents ;;
     *) echo "not a console key: $1" >&2; return 1 ;;
   esac
 }
@@ -672,6 +674,7 @@ app_for() {
   case "$1" in
     iam)     echo "iam-console" ;;
     gateway) echo "gateway-console" ;;
+    agents)  echo "agents-console" ;;
     *) echo "unknown console: $1" >&2; return 1 ;;
   esac
 }
@@ -680,6 +683,7 @@ base_path_for() {
   case "$1" in
     iam)     echo "/iam" ;;
     gateway) echo "/gateway" ;;
+    agents)  echo "/agents" ;;
     *) echo "unknown console: $1" >&2; return 1 ;;
   esac
 }
@@ -701,14 +705,52 @@ console_probe_path_for() {
   case "$1" in
     iam)     echo "/orgs" ;;
     gateway) echo "/overview" ;;
+    agents)  echo "/overview" ;;
     *) echo "unknown console: $1" >&2; return 1 ;;
   esac
+}
+
+# console_other_base_paths <zones_json> <own_base_path> (SMA-799): every base path of the zone map
+# except the own one, in map order, separated by one space. Step 4 of smoke_consoles probes each of
+# them. It fails closed: an entry that is not a base path, a map without the own path, or a map with
+# no other path is an error, because an empty list would turn step 4 into a check of nothing. The
+# map is the flat literal of smoke_consoles, so a plain split at each comma is enough.
+console_other_base_paths() {
+  local rest="$1" own="$2" pair path found=0 out=""
+  rest="${rest#\{}"
+  rest="${rest%\}}"
+  while [ -n "$rest" ]; do
+    pair="${rest%%,*}"
+    if [ "$pair" = "$rest" ]; then rest=""; else rest="${rest#*,}"; fi
+    path="${pair#*:}"
+    path="${path#\"}"
+    path="${path%\"}"
+    case "$path" in
+      /|/*[!a-z0-9/-]*) path="" ;;
+      /*) ;;
+      *) path="" ;;
+    esac
+    if [ -z "$path" ]; then
+      echo "::error::smoke_consoles: the zone map entry '${pair}' is not a base path — the other-zone probes cannot be made." >&2
+      return 1
+    fi
+    if [ "$path" = "$own" ]; then found=1; else out="${out}${out:+ }${path}"; fi
+  done
+  if [ "$found" -ne 1 ]; then
+    echo "::error::smoke_consoles: the zone map does not hold the own base path '${own}' — the other-zone probes cannot be made." >&2
+    return 1
+  fi
+  if [ -z "$out" ]; then
+    echo "::error::smoke_consoles: the zone map holds no other base path than '${own}' — the other-zone probes would check nothing." >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 # There is no --no-cache-filter here. That flag exists on build_one because rs/Dockerfile's
 # rootfs stage is byte-identical between services and BuildKit would cache-hit it, leaving the
 # second service's chisel manifest empty. Every stage in ts/Dockerfile references APP, so no
-# stage is shared between the two console builds and there is nothing to force.
+# stage is shared between the console builds and there is nothing to force.
 # `docker buildx build`, not bare `docker build`, for the same reason as build_one: on the
 # GitHub-hosted runner a bare `docker build` does not reliably route through the builder that
 # docker/setup-buildx-action made current (SMA-658, measured; see build_oci's comment). On this
@@ -1683,8 +1725,8 @@ console_new_sid() {
 # container, the main container and the kernel control container. So the control cannot miss an
 # argument that the main container has (for example PAIGASUS_SESSION_REDIS_URL, F17). One
 # argument per line on stdout. <env_file> holds the fixed CONSOLE_SMOKE_ENV words, one per line.
-# An empty <network> is the D6 fallback: the old memory store and no network flags. The two
-# --add-host flags make the IAM and gateway calls fail at once with "connection refused". This
+# An empty <network> is the D6 fallback: the old memory store and no network flags. The three
+# --add-host flags make the IAM, gateway and agent host calls fail at once with "connection refused". This
 # function reads no global.
 console_container_args() {
   local app="$1" zone="$2" zones_json="$3" network="$4" redis_url="$5" env_file="$6" line
@@ -1703,14 +1745,14 @@ console_container_args() {
   if [ -n "$network" ]; then
     printf '%s\n' --network "$network" \
       -e "PAIGASUS_SESSION_STORE=redis" -e "PAIGASUS_SESSION_REDIS_URL=${redis_url}" \
-      --add-host iam:127.0.0.1 --add-host gateway:127.0.0.1
+      --add-host iam:127.0.0.1 --add-host gateway:127.0.0.1 --add-host agent-host:127.0.0.1
   else
     printf '%s\n' -e "PAIGASUS_SESSION_STORE=memory"
   fi
   printf '%s\n' -p 0:3000
 }
 
-# SMA-675 D6: the per-run network and the Redis sidecar, one for both zones (D7). Both carry the
+# SMA-675 D6: the per-run network and the Redis sidecar, one for all zones (D7). Both carry the
 # label paigasus.smoke=console, so the leftovers of a killed run can be pruned (RUNBOOK). No Redis
 # port is published. Readiness is a bounded `redis-cli PING` loop, one second apart; the smoke
 # passes 20 tries, the self-test 2. The caller registers <name> in CONSOLE_SMOKE_NAMES and
@@ -2076,7 +2118,7 @@ parity_required_flag() {
   esac
 }
 
-# A FULL, schema-valid dummy runtime configuration, not just PAIGASUS_ZONE and PAIGASUS_ZONES. Both
+# A FULL, schema-valid dummy runtime configuration, not just PAIGASUS_ZONE and PAIGASUS_ZONES. All
 # consoles validate their ENTIRE runtime config (@paigasus/auth's OIDC/session shape,
 # @paigasus/discovery's PAIGASUS_SERVICES, and PAIGASUS_IAM_GRPC_URL — see ts/apps/<app>/lib/
 # config.ts) on the FIRST request, and a missing or malformed variable throws "Invalid runtime
@@ -2084,9 +2126,12 @@ parity_required_flag() {
 # missing .next/static — both leave the page with no chunk URL to find — so without this block the
 # assertion cannot tell "not staged" from "not configured" apart.
 #
-# One shared array covers both zones: iam-console only requires an "iam" entry in
+# One shared array covers the three zones: iam-console only requires an "iam" entry in
 # PAIGASUS_SERVICES, gateway-console requires both "iam" AND "gateway"
-# (ts/apps/gateway-console/lib/config.ts), so the map below carries both unconditionally.
+# (ts/apps/gateway-console/lib/config.ts), and agents-console requires both "iam" AND "agents", plus
+# PAIGASUS_AGENTS_GRPC_URL (ts/apps/agents-console/lib/config.ts, SMA-799). So the map below carries
+# all three unconditionally. gateway-console also reads PAIGASUS_AGENTS_GRPC_URL (its approvals page),
+# as an optional key. iam-console ignores it.
 #
 # WARNING, INTENTIONAL COUPLING: a new required key added to a console's lib/config.ts schema makes
 # this array stale and turns every 200 here into a 500. That is supposed to fail LOUDLY — add the
@@ -2098,8 +2143,9 @@ CONSOLE_SMOKE_ENV=(
   -e "PAIGASUS_OIDC_CLIENT_ID=dummy-client"
   -e "PAIGASUS_OIDC_CLIENT_SECRET=dummy-secret"
   -e "PAIGASUS_PUBLIC_ORIGIN=https://console.example.com"
-  -e "PAIGASUS_SERVICES={\"iam\":\"http://iam:8080\",\"gateway\":\"http://gateway:8080\"}"
+  -e "PAIGASUS_SERVICES={\"iam\":\"http://iam:8080\",\"gateway\":\"http://gateway:8080\",\"agents\":\"http://agent-host:8086\"}"
   -e "PAIGASUS_IAM_GRPC_URL=http://iam:9090"
+  -e "PAIGASUS_AGENTS_GRPC_URL=http://agent-host:9096"
 )
 
 # SMA-670 gap 3: the wall-clock bound, in seconds, on the smoke row that runs the image's own
@@ -2524,7 +2570,7 @@ console_healthcheck_row() {
 # `[ "$ec" -eq 0 ] && echo …` — a failing `[ ]` as the last top-level command would make the
 # function return 1 on its own.
 smoke_consoles() {
-  local spec image service app base_path console_path other name port origin status html chunk bytes code uid console_status
+  local spec image service app base_path console_path other others name port origin status html chunk bytes code uid console_status
   local run_out
   local run_rc sh_rc cstate
   local kernel_control kernel_ok parity redis_name work zones_json net redis_url args_file args_rc line sid cargs
@@ -2571,17 +2617,17 @@ smoke_consoles() {
   fi
 
   # SMA-675: the fixed env words go to a file, so console_container_args reads no global. The
-  # PAIGASUS_ZONES JSON is the same hardcoded two-zone assumption that the `other` prefix below
-  # names.
+  # PAIGASUS_ZONES JSON is the one zone list of this function: step 4 derives its other base paths
+  # from it. A new zone needs an entry here.
   work="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-console-smoke.XXXXXX")" || work=""
   if [ -z "$work" ]; then
     echo "::error::smoke_consoles: mktemp failed — nothing was smoked." >&2
     return 1
   fi
   printf '%s\n' "${CONSOLE_SMOKE_ENV[@]}" > "$work/env"
-  zones_json='{"iam":"/iam","gateway":"/gateway"}'
+  zones_json='{"iam":"/iam","gateway":"/gateway","agents":"/agents"}'
 
-  # SMA-675 D6 and D7: one network and one Redis sidecar per run, shared by both zones, as in
+  # SMA-675 D6 and D7: one network and one Redis sidecar per run, shared by all zones, as in
   # production. Both names are registered BEFORE they are created, so the EXIT trap removes them
   # after an abort. A failure skips only the kernel rows: the containers then start on the old
   # memory store with no network, and every other row still runs and reports.
@@ -2617,12 +2663,14 @@ smoke_consoles() {
       ec=1
       continue
     fi
-    # BINARY, not a list. With a third zone C this picks ONE other prefix, so C's chunk would be
-    # probed against /iam alone, with nothing saying so. (That step-4 row proves only that a
-    # basePath is in effect — see its comment — not that zones do not collide.) The zones_json
-    # literal above is a third hardcoded copy of the same two-zone assumption. A third zone needs
-    # both rewritten, not extended.
-    if [ "$service" = "iam" ]; then other="/gateway"; else other="/iam"; fi
+    # SMA-799: EVERY other base path of the zone map, not one. Step 4 probes the chunk under each.
+    # (That step proves only that a basePath is in effect — see its comment — not that zones do not
+    # collide.) GUARDED, as above: the helper prints its own error, and the next zone still runs.
+    others="$(console_other_base_paths "$zones_json" "$base_path")" || others=""
+    if [ -z "$others" ]; then
+      ec=1
+      continue
+    fi
     name="smoke-${app}-${RUN_ID}"
     # Registered BEFORE the container is created, so a `docker run` that fails part-way still has
     # its name cleaned up. $RUN_ID is the same $$ suffix every other container name in this file
@@ -2820,29 +2868,32 @@ smoke_consoles() {
       fi
     fi
 
-    # Step 4: the other zone's prefix does not serve it. SMA-513 acceptance criterion 3 has two
+    # Step 4: no other zone's prefix serves it (SMA-799: each base path of the zone map except the
+    # own one). SMA-513 acceptance criterion 3 has two
     # halves (SMA-670 spec § 4.4). Steps 2 to 4 of this smoke test prove the PER-IMAGE half
     # (SMA-513 spec D4): each zone emits its asset URLs under its own basePath and serves them
     # there. This step alone proves only that a basePath is in effect in this one container:
     # MEASURED on iam-console:dev, the real chunk also 404s under /zzz/… and with no prefix at all,
-    # so any unknown prefix gives this result, and this step does not prove that the two zones'
+    # so any unknown prefix gives this result, and this step does not prove that the zones'
     # assets do not collide. The ONE-ORIGIN half is kind row R2
     # (ts/apps/iam-console/tests/cluster/phase-a/cross-zone.spec.ts): both zones hydrate through
     # one Traefik ingress.
     # GUARDED: `curl` without -f still exits non-zero on a connection failure or a timeout, and an
     # unguarded capture would abort the script before the named message.
     if [ "$bad" -eq 0 ]; then
-      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
-        "${origin}${other}${chunk#"$base_path"}")" || code=""
-      if [ -z "$code" ]; then
-        echo "::error::${app}: the ${other} probe got no HTTP response at all (connection failure or timeout) — the basePath check could not be made." >&2
-        ec=1
-      elif [ "$code" != "404" ]; then
-        echo "::error::${app}: ${other} also served the chunk (HTTP ${code}); the chunk is served outside ${base_path}, so no basePath is in effect." >&2
-        ec=1
-      else
-        echo "  ${app}: serves ${chunk} (${bytes} bytes), 404 under ${other} (a basePath is in effect: the per-image half of AC 3; the one-origin half is kind row R2, cross-zone.spec.ts)"
-      fi
+      for other in $others; do
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+          "${origin}${other}${chunk#"$base_path"}")" || code=""
+        if [ -z "$code" ]; then
+          echo "::error::${app}: the ${other} probe got no HTTP response at all (connection failure or timeout) — the basePath check could not be made." >&2
+          ec=1
+        elif [ "$code" != "404" ]; then
+          echo "::error::${app}: ${other} also served the chunk (HTTP ${code}); the chunk is served outside ${base_path}, so no basePath is in effect." >&2
+          ec=1
+        else
+          echo "  ${app}: serves ${chunk} (${bytes} bytes), 404 under ${other} (a basePath is in effect: the per-image half of AC 3; the one-origin half is kind row R2, cross-zone.spec.ts)"
+        fi
+      done
     fi
 
     # The identity checks do not depend on the chunk chain, so they run even when it failed.
@@ -3079,12 +3130,12 @@ rehearse() {
 
 # One usage string for both the missing-command case and the unknown-command case below, so the
 # two never drift apart. Lists every command the case block accepts, in the order it accepts them.
-USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]... | ci/images/run.sh smoke <iam-console|gateway-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh smoke agent-host-sandbox | ci/images/run.sh build-sandbox-rootfs [--target test] | ci/images/run.sh export-sandbox-rootfs <tag> <dir> | ci/images/run.sh smoke-sandbox-rootfs | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
+USAGE="usage: ci/images/run.sh build [iam|gateway|agent-host|egress-proxy] | ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console|agents-console> <outdir> | ci/images/run.sh load-oci <archive> <image-name> | ci/images/run.sh smoke [iam|gateway|agent-host|egress-proxy]... | ci/images/run.sh smoke <iam-console|gateway-console|agents-console>... | ci/images/run.sh all | ci/images/run.sh rehearse <archive.oci.tar>... | ci/images/run.sh smoke agent-host-sandbox | ci/images/run.sh build-sandbox-rootfs [--target test] | ci/images/run.sh export-sandbox-rootfs <tag> <dir> | ci/images/run.sh smoke-sandbox-rootfs | ci/images/run.sh chisel-self-test | ci/images/run.sh build-console [iam|gateway|agents] | ci/images/run.sh all-consoles | ci/images/run.sh context-check"
 cmd="${1:?$USAGE}"
 target="${2:-}"
 services=("iam" "gateway")
 [ -n "$target" ] && services=("$target")
-console_services=("iam" "gateway")
+console_services=("iam" "gateway" "agents")
 [ -n "$target" ] && console_services=("$target")
 
 # `smoke` with no argument smokes both images, gateway first (the old behaviour). With service
@@ -3132,7 +3183,7 @@ case "$cmd" in
     ;;
   build-oci)
     if [ -z "$target" ] || [ -z "${3:-}" ]; then
-      echo "usage: ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console> <outdir>" >&2
+      echo "usage: ci/images/run.sh build-oci <iam|gateway|agent-host|iam-console|gateway-console|agents-console> <outdir>" >&2
       exit 1
     fi
     # SMA-688: the pins of the key's own Dockerfile. assert_pins reads rs/Dockerfile and the
@@ -3166,7 +3217,7 @@ case "$cmd" in
     ;;
   all-consoles)
     if [ -n "$target" ]; then
-      echo "usage: ci/images/run.sh all-consoles takes no service argument — use 'build-console [iam|gateway]' to build one" >&2
+      echo "usage: ci/images/run.sh all-consoles takes no service argument — use 'build-console [iam|gateway|agents]' to build one" >&2
       exit 1
     fi
     # SMA-675 Q5 and SMA-671: read first, so a bad value stops before the build.
@@ -3185,7 +3236,7 @@ case "$cmd" in
     smoke_consoles "$kc_flag" "$pr_flag" "$@"
     ;;
   context-check)
-    # SMA-671: images.yml runs this after the host build of both consoles.
+    # SMA-671: images.yml runs this after the host build of the consoles.
     if [ -n "$target" ]; then
       echo "usage: ci/images/run.sh context-check takes no argument" >&2
       exit 1

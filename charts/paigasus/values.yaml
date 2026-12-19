@@ -11,7 +11,7 @@
 # operator keeps by hand.
 #
 # A zone id MUST be a member of SERVICE_SLUGS (ts/packages/paigasus-discovery/src/core/state.ts).
-# parseServiceMap THROWS on an unknown key, in BOTH consoles, at first request (spec F8).
+# parseServiceMap THROWS on an unknown key, in every console, at first request (spec F8).
 zones:
   iam:
     enabled: true
@@ -128,6 +128,25 @@ zones:
       # REQUIRED whenever the gateway zone is enabled (deploy is false and stays false; see
       # above). The full base URL of an existing gateway backend, e.g. "http://gateway.internal:8088".
       url: ""
+  # The agents console (SMA-799). OFF by default. Turn it on only after the pinned iam-console and
+  # gateway-console images know the slug `agents`: an older console throws at its first request when
+  # PAIGASUS_SERVICES holds a key that it does not know. It needs zones.iam.enabled, agentHost.enabled
+  # and agentHost.grpcPort (the render fails without them). Add the redirect URI
+  # https://<ingress.host>/agents/auth/callback and the logout URI https://<ingress.host>/agents/* to
+  # the OIDC client. This zone has no backend of its own: the agent host (the agentHost block below)
+  # serves it, and PAIGASUS_SERVICES.agents is the HTTP address of the agent-host Service.
+  agents:
+    enabled: false
+    basePath: /agents
+    console:
+      image:
+        repository: ghcr.io/smk1085/paigasus-agents-console
+        # Pinned to the image version in ts/apps/agents-console/package.json (SMA-688).
+        # repo:helm-render row 8a fails when the two differ.
+        tag: "0.4.0"
+      replicas: 2
+    backend:
+      deploy: false
 
 ingress:
   enabled: true          # false: the chart renders no Ingress. Then set httpRoute.enabled for the
@@ -199,7 +218,7 @@ oidc:
                             # or use --set-json 'oidc.idTokenMarkerClaims=[]', not {}. With
                             # --reuse-values, deleting the key from a values file does not
                             # remove the old list. See RUNBOOK-chart.md § 6.
-  scopes: ""             # NOT required. The scopes that both consoles request (SMA-692). Empty:
+  scopes: ""             # NOT required. The scopes that every console requests (SMA-692). Empty:
                          # the console default, openid profile email offline_access. Entra ID
                          # needs it: add exactly one scope of the API app registration, for
                          # example api://paigasus-api/access. The list must contain openid (the
@@ -227,11 +246,11 @@ oidc:
                                   # --set-json 'oidc.accessTokenRequiredClaims=[]', not {}. With
                                   # --reuse-values, deleting the key from a values file does not
                                   # remove the old list. See RUNBOOK-chart.md § 6.
-  authorizationAudience: ""   # NOT required. The audience parameter that both consoles send in
+  authorizationAudience: ""   # NOT required. The audience parameter that every console sends in
                               # the authorization request (SMA-692). Empty: no audience
                               # parameter. Auth0 needs it to issue an access token for an API.
                               # It must equal oidc.audience (the render fails otherwise). A change
-                              # restarts both consoles, not IAM. Quote the value in a values file.
+                              # restarts every console, not IAM. Quote the value in a values file.
                               # See RUNBOOK-chart.md § 6.
   existingSecret: ""     # REQUIRED. Must hold keys: oidc-client-secret, session-redis-url.
   secretVersion: ""      # NOT required. The chart does not own existingSecret and cannot observe

@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// ADR-0017: the browser never receives a token or the address of the agent host. The test collects every
+// response of a signed-in session: HTML documents, RSC payloads (Flight), static chunks and redirects.
+// No header and no body may hold a token of the fake IdP or an address of the fake agent host.
+//
+// The second test is the positive control. It walks the same pages with the same needles, and the fake
+// host puts the needles into the instructions of an agent. The scan must find them in the HTML document
+// AND in the Flight payload. Without it, a scan that searches nothing also passes the first test.
+import type { Page } from '@playwright/test';
+import { signIn, waitForHydration } from './support/login';
+import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
+import { expect, test, type Harness } from './support/harness';
+import { AGENT_COUNT, agentId, agentName, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
+
+const ORG_PATH = `/agents/orgs/${ORG_ID}`;
+const AGENT_PATH = `${ORG_PATH}/agents/${agentId(AGENT_COUNT)}`;
+
+/** The two addresses of the fake agent host as `<host>:<port>`, so a needle also matches with no scheme. */
+function hostAddresses(harness: Harness): string[] {
+  return [harness.agents.grpcUrl, harness.agentsHttp.url].map((url) => new URL(url).host);
+}
+
+const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
+const isFlight = (response: Seen): boolean => response.contentType.startsWith('text/x-component');
+
+/** The responses that hold `needle`, also in its URL-encoded form. */
+function holding(seen: readonly Seen[], needle: string): Seen[] {
+  return seen.filter((response) => response.text.includes(needle) || response.text.includes(encodeURIComponent(needle)));
+}
+
+/**
+ * Walks the flows of this zone and returns every response with the tokens of the session. `afterSignIn`
+ * runs between the login and the first page of an organization.
+ */
+async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken: string) => void = () => undefined): Promise<{ readonly seen: readonly Seen[]; readonly tokens: readonly string[] }> {
+  // Only the RSC GETs of this origin are intercepted. Documents and static assets are not changed.
+  const scan = await startResponseScan(page, (url) => url.origin === harness.origin && url.searchParams.has('_rsc'));
+  const issuedBefore = harness.idp.issued.length;
+  const idTokensBefore = harness.idp.idTokens.length;
+
+  const { accessToken } = await signIn(page, harness, '/agents/overview');
+  afterSignIn(accessToken);
+  // Client navigations: each one is a Flight payload.
+  await page.getByTestId('your-organizations').getByRole('link', { name: ORG_NAME }).click();
+  await page.waitForURL(harness.url(ORG_PATH));
+  await page.getByRole('navigation', { name: 'Agents pages' }).getByRole('link', { name: 'Next' }).click();
+  await page.waitForURL((url) => url.searchParams.has('pageToken'));
+  await page.getByRole('link', { name: agentName(AGENT_COUNT) }).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  await expect(page.getByTestId('agent-instructions')).toBeVisible();
+  // Document navigations: the same pages as HTML, and the 403 view.
+  for (const path of [ORG_PATH, AGENT_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`]) {
+    await page.goto(harness.url(path));
+    await waitForHydration(page);
+  }
+
+  const { seen, quiesced } = await scan.finish();
+  expect(quiesced, `the response stream did not go quiet within ${String(QUIESCE_TIMEOUT_MS)} ms, so the scan can miss responses`).toBe(true);
+  // The bearer that the agent host got is one of the needles.
+  expect(harness.agents.registryCalls.at(-1)?.authorization).toBe(`Bearer ${accessToken}`);
+  const tokens = [...harness.idp.issued.slice(issuedBefore).flatMap((issued) => [issued.accessToken, issued.refreshToken]), ...harness.idp.idTokens.slice(idTokensBefore)];
+  expect(tokens).toContain(accessToken);
+  expect(tokens.length).toBeGreaterThanOrEqual(3);
+  for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(16);
+
+  // Every response that can have a body was read, except a redirect and the one measured prefetch class.
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  // Each kind of response is in the scan with a body that is not empty.
+  expect(seen.some((response) => isHtml(response) && scanned(response))).toBe(true);
+  for (const path of [ORG_PATH, AGENT_PATH]) {
+    const flight = seen.filter((response) => isFlight(response) && new URL(response.url).pathname === path);
+    expect(
+      flight.some((response) => response.buffered && scanned(response)),
+      `no Flight payload of ${path} was scanned`,
+    ).toBe(true);
+  }
+  expect(seen.some((response) => new URL(response.url).pathname.startsWith('/agents/_next/static/') && response.contentType.includes('javascript') && scanned(response))).toBe(true);
+  console.log(
+    `leak scan: ${String(seen.length)} responses, ${String(seen.filter(scanned).length)} scanned, ${String(seen.filter((response) => isFlight(response) && scanned(response)).length)} Flight, ${String(seen.filter((response) => response.redirect).length)} redirects`,
+  );
+  return { seen, tokens };
+}
+
+test('no response holds a token or the address of the agent host (ADR-0017)', async ({ page, harness }) => {
+  const { seen, tokens } = await scanFlows(page, harness);
+
+  const leaks = [...tokens, ...hostAddresses(harness)].flatMap((needle) => holding(seen, needle).map((response) => `${response.method} ${response.url}`));
+  expect(leaks).toEqual([]);
+});
+
+test('the scan finds a token and the address of the agent host that a page shows (positive control)', async ({ page, harness }) => {
+  let planted: string[] = [];
+  const { seen } = await scanFlows(page, harness, (accessToken) => {
+    planted = [accessToken, ...hostAddresses(harness)];
+    harness.useWorld({ instructions: planted.join(' ') });
+  });
+
+  expect(planted).toHaveLength(3);
+  for (const needle of planted) {
+    const found = holding(seen, needle);
+    expect(found.some(isHtml), 'the scan did not find the planted text in an HTML document').toBe(true);
+    expect(found.some(isFlight), 'the scan did not find the planted text in a Flight payload').toBe(true);
+    // Only the pages of the one agent show the instructions.
+    expect([...new Set(found.map((response) => new URL(response.url).pathname))]).toEqual([AGENT_PATH]);
+  }
+});

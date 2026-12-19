@@ -323,7 +323,7 @@ It also runs several checks that the per-case project sets structurally **cannot
   unless that copy equals the committed file. A broken `package.json`, a `link:` specifier, a
   `workspace:` name with no package and a `file:` path that does not exist are each a row, never a
   skip. `REQUIRED_TSC_TASKS` and `REQUIRED_TS_CLOSURE` are the floors (rows prefixed `FLOOR:`).
-  Accepted over-approximations: console-core and both apps reach `@paigasus/node-bindings` only
+  Accepted over-approximations: console-core and the three apps reach `@paigasus/node-bindings` only
   through the kernel's `package.json` and import only the wasm `.` entry, so a napi glue change
   also runs their `tsc` tasks; and app-shell keys on next-config and `@paigasus/proto`, although
   its `tsconfig.json` excludes the fixture that uses next-config and discovery's `./client` graph
@@ -346,7 +346,7 @@ It also runs several checks that the per-case project sets structurally **cannot
   The task must also declare the `tsconfig.json` of its own package and of each workspace package.
   It must declare each file of the relative `extends` chain. The reason is that the vite oxc
   transform loads the nearest tsconfig. A task skips these files only when every config sets
-  `tsconfig: false` (the two apps).
+  `tsconfig: false` (the three apps).
   A13 parses each config with a narrow single-pass scanner (`vitest_config_facts`). It demands each
   tracked alias target outside the own package. An untracked alias target is valid only on an FFI
   task (A5's `derive_ffi_tasks`) whose invocation builds it with a matching `--out-dir` (the

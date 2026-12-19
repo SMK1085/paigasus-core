@@ -898,6 +898,7 @@ async fn boot(
             let ingress = Arc::new(Ingress {
                 iam: Arc::clone(&iam),
                 max_body_bytes: config.ingress.max_body_bytes,
+                capabilities: paigasus_agent_host::adapters::http::service_info::enabled(config.grpc_addr.is_some()),
             });
             // SMA-852: the agent API shares the IAM link with the ingress.
             let admin = AgentAdmin::new(

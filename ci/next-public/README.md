@@ -133,15 +133,15 @@ grows. Re-measured at fix round 2, the real corpus is **90** tracked files, grow
 left unchanged rather than re-tied to a ratio that would need re-deriving on every
 future addition. A floor set far below the real count would let `ts/` collapse most of
 the way before the gate noticed, which defeats the point of having one.
-**`check_factory` carries its OWN floor, `APP_CONFIG_FLOOR` (1 today).** It did not, and
+**`check_factory` carries its OWN floor, `APP_CONFIG_FLOOR` (3 today).** It did not, and
 that was a hole: the check iterated app configs and printed its success line when the
 list was **empty**, so renaming `ts/apps` — or adding an app that used
 `next.config.mjs`, which the old `.ts`-only glob did not match — silently dropped that
 app from the check while `CORPUS_FLOOR` stayed satisfied, because the corpus counts
 `ts/` **files** and not app configs. Two fixes, together: the glob now matches all four
 valid Next config extensions (`ts`, `js`, `mjs`, `cjs`), and the floor asserts the list
-is non-empty before the loop runs. Re-baseline `APP_CONFIG_FLOOR` deliberately when a
-second console zone app lands, in the same style as `CORPUS_FLOOR`.
+is non-empty before the loop runs. Re-baseline `APP_CONFIG_FLOOR` deliberately when
+another console zone app lands, in the same style as `CORPUS_FLOOR`.
 
 ## Limitations
 
