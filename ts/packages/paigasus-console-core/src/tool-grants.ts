@@ -162,8 +162,13 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   return { ...view, setByLabel, canManage: params.writable && mayManage };
 }
 
-/** The time limit of the name lookup. A slow IAM must not slow the page: the PRN is shown instead. */
+/**
+ * The time limit of the name lookup: the permission question and the user call together. A slow IAM
+ * must not slow the page: the PRN is shown instead.
+ */
 export const SET_BY_LOOKUP_TIMEOUT_MS = 2000;
+
+type SetByDeps = Pick<ToolGrantDeps, 'users' | 'callerPrn' | 'mayI'>;
 
 /** The organization PRN of a tenancy PRN, or null when the PRN is not a tenancy PRN. */
 function organizationOf(prn: string): string | null {
@@ -172,25 +177,51 @@ function organizationOf(prn: string): string | null {
 }
 
 /**
- * The label of the actor that saved the grant. No call when the caller saved it. Else one
- * BatchGetUsers call with the caller's own authority. IAM names only a user that has a membership
- * or a role grant on the scope node or below. The usual saver is an organization or team admin,
- * so a team or project page would not find them. The scope is therefore the organization when
- * `mayI('ListMemberships')` allows it there, else the scope of the page. IAM audits a
- * denied `mayI`, as for each other permission question of the page. When `mayI` fails open, IAM can
- * refuse the call at the organization. IAM omits a PRN that the caller may not read, and a refusal,
- * a time out or an outage is the same case here. Each of them gives the PRN, and the page stays
- * whole. The label never uses the email field of the answer.
+ * The label of the actor that saved the grant. No call when the caller saved it. Else `savedByName`
+ * looks for the display name, and SET_BY_LOOKUP_TIMEOUT_MS bounds all of it. IAM omits a PRN that
+ * the caller may not read, and a refusal, a time out, an outage or a thrown error is the same case
+ * here. Each of them gives the PRN, and the page stays whole.
  */
-async function setByLabelOf(deps: Pick<ToolGrantDeps, 'users' | 'callerPrn' | 'mayI'>, setBy: string, pageScopePrn: string): Promise<string> {
+async function setByLabelOf(deps: SetByDeps, setBy: string, pageScopePrn: string): Promise<string> {
   if (deps.callerPrn !== null && deps.callerPrn === setBy) return SET_BY_CALLER_LABEL;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+    }, SET_BY_LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    // The race also handles a lookup that fails after the time limit, so no rejection is unhandled.
+    return (await Promise.race([savedByName(deps, setBy, pageScopePrn), timeUp])) ?? setBy;
+  } catch {
+    return setBy;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The display name of the saver, or null. One BatchGetUsers call with the caller's own authority.
+ * IAM names only a user that has a membership or a role grant on the scope node or below. The usual
+ * saver is an organization or team admin, so a team or project page would not find them. The scope
+ * is therefore the organization when `mayI('ListMemberships')` allows it there, else the scope of
+ * the page. IAM audits a denied `mayI`, as for each other permission question of the page. When
+ * `mayI` fails open, IAM can refuse the call at the organization. `mayI` takes no time limit of its
+ * own, so the user call gets only the time that the question left. When the question used all of it,
+ * there is no user call. The label never uses the email field of the answer.
+ */
+async function savedByName(deps: SetByDeps, setBy: string, pageScopePrn: string): Promise<string | null> {
+  const started = performance.now();
   const orgPrn = organizationOf(pageScopePrn);
   const scopePrn = orgPrn !== null && (await deps.mayI('ListMemberships', orgPrn)) ? orgPrn : pageScopePrn;
-  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }, { timeoutMs: SET_BY_LOOKUP_TIMEOUT_MS }));
-  if (!result.ok) return setBy;
+  // gRPC sends the time limit as a whole number of milliseconds.
+  const timeoutMs = Math.floor(SET_BY_LOOKUP_TIMEOUT_MS - (performance.now() - started));
+  if (timeoutMs < 1) return null;
+  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }, { timeoutMs }));
+  if (!result.ok) return null;
   const name = result.value.users.find((user) => user.prn === setBy)?.displayName.trim();
   // A name equal to the caller label would read as the caller. Show the PRN then.
-  return name === undefined || name === '' || name.toLowerCase() === SET_BY_CALLER_LABEL.toLowerCase() ? setBy : name;
+  return name === undefined || name === '' || name.toLowerCase() === SET_BY_CALLER_LABEL.toLowerCase() ? null : name;
 }
 
 /**

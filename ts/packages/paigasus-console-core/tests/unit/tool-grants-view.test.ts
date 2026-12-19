@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// SMA-917: the pure mapping from a GetToolGrant answer to the view the console renders.
+// SMA-917: the pure mapping from a GetToolGrant answer to the view the console renders, and the time
+// limit of the name lookup on fake timers.
 import { create } from '@bufbuild/protobuf';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
-import { GetToolGrantResponseSchema } from '@paigasus/proto/iam';
+import { BatchGetUsersResponseSchema, GetToolGrantResponseSchema } from '@paigasus/proto/iam';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ErrorDomain, ErrorReason } from '@paigasus/sdk/errors';
-import { enforcementOf, grantViewOf, putToolGrantForm, subjectToPb, toolGrantRejection, type ToolGrantSubjectRef } from '../../src/tool-grants';
+import type { MayI } from '../../src/authorize';
+import { organizationPrn, projectPrn } from '../../src/prn-tenancy';
+import {
+  enforcementOf,
+  grantViewOf,
+  loadToolGrant,
+  putToolGrantForm,
+  SET_BY_LOOKUP_TIMEOUT_MS,
+  subjectToPb,
+  TOOL_POLICIES_CAPABILITY,
+  toolGrantRejection,
+  type ToolGrantDeps,
+  type ToolGrantSubjectRef,
+} from '../../src/tool-grants';
 
 const NODE: ToolGrantSubjectRef = { kind: 'node', prn: 'prn:pgs:iam:::team/x' };
 
@@ -144,5 +158,109 @@ describe('putToolGrantForm', () => {
 
   it('put_form_accepts_an_empty_name_list', () => {
     expect(putToolGrantForm.safeParse({ ...base, names: [] }).success).toBe(true);
+  });
+});
+
+describe('loadToolGrant: the time limit of the name lookup', () => {
+  const ORG = '0190a100-0000-7000-8000-00000000000a';
+  const PROJECT_PRN = projectPrn(ORG, '0190a1c3-0000-7000-8000-0000000000a1');
+  const SAVER = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
+  const params = { subject: { kind: 'node', prn: PROJECT_PRN }, managePrn: organizationPrn(ORG), writable: true } as const;
+  const after = <T>(ms: number, run: () => T): Promise<T> =>
+    new Promise((resolve, reject) => {
+      setTimeout(() => {
+        try {
+          resolve(run());
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error('not an error'));
+        }
+      }, ms);
+    });
+  const boom = (): never => {
+    throw new Error('a bug, not an answer of IAM');
+  };
+
+  type BatchGetUsers = ToolGrantDeps['users']['batchGetUsers'];
+  const named: BatchGetUsers = () => Promise.resolve(create(BatchGetUsersResponseSchema, { users: [{ prn: SAVER, displayName: 'Ada Admin' }] }));
+
+  /** `question` answers ListMemberships. The other question of the view gets its answer at once. */
+  function load(question: () => Promise<boolean>, lookup: BatchGetUsers = named) {
+    const batchGetUsers = vi.fn<BatchGetUsers>(lookup);
+    const mayI: MayI = (action) => (action === 'ListMemberships' ? question() : Promise.resolve(true));
+    const started = performance.now();
+    const done = loadToolGrant(
+      {
+        toolPolicies: { getToolGrant: () => Promise.resolve(create(GetToolGrantResponseSchema, { restricted: true, revision: 2n, setBy: SAVER })) },
+        users: { batchGetUsers },
+        callerPrn: null,
+        mayI,
+        iam: { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1', capabilities: [TOOL_POLICIES_CAPABILITY] }, capabilities: [TOOL_POLICIES_CAPABILITY] },
+      },
+      params,
+    ).then((view) => ({ view, took: performance.now() - started }));
+    return { done, batchGetUsers };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a_question_that_never_ends_gives_the_prn_at_the_limit_and_no_user_call', async () => {
+    const { done, batchGetUsers } = load(() => new Promise(() => undefined));
+    await vi.advanceTimersByTimeAsync(SET_BY_LOOKUP_TIMEOUT_MS);
+    await expect(done).resolves.toMatchObject({ view: { kind: 'ok', setByLabel: SAVER, canManage: true }, took: SET_BY_LOOKUP_TIMEOUT_MS });
+    expect(batchGetUsers).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an_answer_after_the_limit_makes_no_user_call', async () => {
+    const { done, batchGetUsers } = load(() => after(SET_BY_LOOKUP_TIMEOUT_MS + 500, () => true));
+    await vi.runAllTimersAsync();
+    await expect(done).resolves.toMatchObject({ view: { setByLabel: SAVER }, took: SET_BY_LOOKUP_TIMEOUT_MS });
+    expect(batchGetUsers).not.toHaveBeenCalled();
+  });
+
+  it('the_user_call_gets_only_the_time_that_the_question_left', async () => {
+    const { done, batchGetUsers } = load(
+      () => after(1500, () => true),
+      () => new Promise(() => undefined),
+    );
+    await vi.advanceTimersByTimeAsync(SET_BY_LOOKUP_TIMEOUT_MS);
+    await expect(done).resolves.toMatchObject({ view: { setByLabel: SAVER }, took: SET_BY_LOOKUP_TIMEOUT_MS });
+    expect(batchGetUsers).toHaveBeenCalledExactlyOnceWith({ scopePrn: organizationPrn(ORG), principalPrns: [SAVER] }, { timeoutMs: SET_BY_LOOKUP_TIMEOUT_MS - 1500 });
+  });
+
+  it('a_name_in_time_shows_and_leaves_no_timer', async () => {
+    const { done } = load(() => after(100, () => true));
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(done).resolves.toMatchObject({ view: { setByLabel: 'Ada Admin' }, took: 100 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a_thrown_error_in_either_step_gives_the_prn_and_leaves_no_timer', async () => {
+    const question = load(() => Promise.reject(new Error('a bug, not an answer of IAM')));
+    await expect(question.done).resolves.toMatchObject({ view: { kind: 'ok', setByLabel: SAVER } });
+    const lookup = load(() => Promise.resolve(true), boom);
+    await expect(lookup.done).resolves.toMatchObject({ view: { kind: 'ok', setByLabel: SAVER } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a_failure_after_the_limit_is_not_an_unhandled_rejection', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const { done } = load(() => after(SET_BY_LOOKUP_TIMEOUT_MS + 500, boom));
+      await vi.runAllTimersAsync();
+      await expect(done).resolves.toMatchObject({ view: { setByLabel: SAVER }, took: SET_BY_LOOKUP_TIMEOUT_MS });
+      // Node reports an unhandled rejection after the microtasks, so give it one real turn.
+      vi.useRealTimers();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });
