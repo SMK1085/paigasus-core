@@ -332,6 +332,75 @@ async fn a_cancel_and_a_first_login_at_once_agree() {
     }
 }
 
+/// The race tests above accept each winner, so one side could win every round. Here each order
+/// runs one time without an overlap, and it has only one correct result.
+#[tokio::test]
+async fn each_fixed_order_of_an_invite_a_cancel_and_a_first_login_has_one_result() {
+    let Some(h) = harness().await else { return };
+    let org = h.org.canonical();
+
+    let id = h.invite(&h.org, "cancel-login@example.com", "org_member").await;
+    h.state.invitations.cancel(&h.admin, id).await.expect("the cancel comes first");
+    let person = h.login("cancel-login@example.com").await.unwrap();
+    assert!(!h.has_org_access(&person).await, "cancel, then login");
+
+    let id = h.invite(&h.org, "login-cancel@example.com", "org_member").await;
+    let person = h.login("login-cancel@example.com").await.unwrap();
+    let err = h.state.invitations.cancel(&h.admin, id).await.unwrap_err();
+    assert!(matches!(err, TenancyError::NotFound), "login, then cancel: {err:?}");
+    assert!(h.has_org_access(&person).await, "login, then cancel");
+
+    h.invite(&h.org, "invite-login@example.com", "org_member").await;
+    let person = h.login("invite-login@example.com").await.unwrap();
+    assert!(h.has_org_access(&person).await, "invite, then login");
+
+    let person = h.login("login-invite@example.com").await.unwrap();
+    let err = h.state.invitations.create(&h.admin, &org, "login-invite@example.com", "org_member").await.unwrap_err();
+    assert!(matches!(err, TenancyError::UserAlreadyExists), "login, then invite: {err:?}");
+    assert!(!h.has_org_access(&person).await, "login, then invite");
+}
+
+/// Another user already has the email in another letter case, so this is not the first login of
+/// that email. `create` refuses such an invite, so the test writes the row. The inviter is the
+/// admin, so only the guard on the existing user can stop the invite.
+#[tokio::test]
+async fn an_existing_user_in_another_letter_case_blocks_the_invite() {
+    let Some(h) = harness().await else { return };
+    let other = h.login("ANNA@example.com").await.unwrap();
+    assert_eq!(count(&h.db, r#""user" WHERE email = 'ANNA@example.com'"#).await, 1);
+    raw(
+        &h.db,
+        &format!(
+            "INSERT INTO invitation (id, email, email_key, org_id, role_key, invited_by, created_at, expires_at)
+             VALUES ('{}', 'anna@example.com', 'anna@example.com', '{}', 'org_member', '{}', now(), now() + interval '14 days')",
+            Uuid::from_u128(1),
+            h.org.resource_uuid(),
+            h.admin.canonical(),
+        ),
+    )
+    .await;
+
+    let person = h.login("anna@example.com").await.unwrap();
+    assert_ne!(person.principal_id, other.principal_id);
+    assert_eq!(count(&h.db, r#""user" WHERE email = 'anna@example.com'"#).await, 1);
+    for who in [&person, &other] {
+        assert_eq!(h.membership_count(who).await, 0);
+        assert!(h.grants(who).await.is_empty());
+    }
+    assert_eq!(count(&h.db, "invitation WHERE email_key = 'anna@example.com' AND failure IS NULL AND expires_at > now()").await, 1);
+}
+
+/// `AppState::new` must attach the first login with DPoP on, too.
+#[tokio::test]
+async fn an_app_state_with_dpop_on_applies_the_invite() {
+    let Some(h) = harness().await else { return };
+    h.invite(&h.org, "anna@example.com", "org_member").await;
+    let state = AppState::new(h.db.clone(), &support::test_config_dpop(&h.idp)).await.expect("AppState::new");
+    assert!(state.authn.dpop_enabled());
+    let person = state.authn.resolve(&h.token("anna@example.com"), Provisioning::Enabled).await.unwrap();
+    assert!(h.has_org_access(&person).await);
+}
+
 /// A first login that reads through the pool inside its transaction would wait for itself here.
 #[tokio::test]
 async fn one_pool_connection_is_enough() {
