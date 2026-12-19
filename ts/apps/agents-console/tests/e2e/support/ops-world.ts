@@ -311,7 +311,7 @@ export function createOps(options: OpsOptions = {}): Ops {
       note('GetInboxEvent');
       enter();
       try {
-        // A short stay in the host, so an overlap of two reads would show in `maxConcurrentReads`.
+        // A short stay in the host (60 ms by default), so that two reads that overlap in time raise `maxConcurrentReads` above 1.
         await sleep(options.readDelayMs ?? 60);
         await waitAtGate('read');
         if (req.inboxPrn !== INBOX_A_PRN) throw forbidden();

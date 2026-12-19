@@ -86,7 +86,8 @@ test('never two asks at a time: a held answer holds the next ask back, and no as
   for (let i = 0; i < 6; i += 1) await page.clock.fastForward(3_000);
   expect(readsAfterReplay(ops)).toHaveLength(1);
 
-  // The answer comes in. The clock stands still, so no timer is due. A queued ask would reach the host in this time.
+  // The answer comes in. The clock still runs in real time, but the wait of 1 second is shorter than the interval of 3 seconds,
+  // so no timer is due by itself. A queued ask would not wait for a timer: it would reach the host at once.
   gate.release();
   await page.waitForTimeout(1_000);
   expect(readsAfterReplay(ops), 'an ask was queued behind the held one').toHaveLength(1);

@@ -84,7 +84,9 @@ test('a lost replay answer says that the result is not known, with a Reload link
   await noErrorPage(page);
   // After the Reload the page shows the true state: the event is not dead any more.
   await failure.getByRole('link', { name: 'Reload' }).click();
-  await expect(page.getByTestId('event-status')).not.toHaveText('Dead');
+  // First a positive sign that the page was loaded again: the failure text of the old page is gone.
+  await expect(page.getByTestId('replay-failure')).toHaveCount(0);
+  await expect(page.getByTestId('event-status')).toHaveText('Pending');
 });
 
 test('a lost decision answer says that the result is not known, with a Reload link, and not the error page', async ({ page, harness }) => {
@@ -104,6 +106,8 @@ test('a lost decision answer says that the result is not known, with a Reload li
   await noErrorPage(page);
   // After the Reload the page shows the true state: the approval is decided and no longer open.
   await failure.getByRole('link', { name: 'Reload' }).click();
+  // First a positive sign that the page was loaded again: the failure text of the old page is gone.
+  await expect(page.getByTestId('approval-failure')).toHaveCount(0);
   await expect(page.getByTestId('pending-approval')).toHaveCount(0);
   expect(decisions(harness)).toHaveLength(1);
 });

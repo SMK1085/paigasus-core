@@ -75,6 +75,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   // Three Server Actions, for their answers: a decision, a replay and the asks of the progress.
   await page.getByRole('button', { name: 'Approve' }).first().click();
   await expect.poll(() => harness.agents.operatorCalls.filter((call) => call.method === 'DecidePendingApproval').length).toBe(1);
+  // The outcome is the positive sign that the action answered. A count of zero alone also holds before the answer.
+  await expect(page.getByTestId('approval-outcome')).toBeVisible();
   await expect(page.getByTestId('approval-failure')).toHaveCount(0);
   await page.goto(harness.url(EVENT_PATH));
   await waitForHydration(page);

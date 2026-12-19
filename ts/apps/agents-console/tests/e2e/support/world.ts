@@ -92,7 +92,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
       return { agent };
     },
     listInboxes: (req) => ({
-      inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: INBOX_PRINCIPAL_PRN, createTime: CREATED }],
+      inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN, createTime: CREATED }],
       nextPageToken: '',
     }),
     // The operator RPCs of the stateful world. The handlers of a test come last and win.

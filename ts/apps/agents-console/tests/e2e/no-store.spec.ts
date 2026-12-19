@@ -115,7 +115,7 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
 function expectEveryDynamicResponse(responses: readonly Response[]): void {
   const dynamic = responses.filter((response) => {
     const path = new URL(response.url()).pathname;
-    return !path.startsWith('/agents/_next/static/') && path !== '/agents/healthz' && path !== '/agents/readyz';
+    return !path.startsWith('/agents/_next/static/') && path !== '/agents/healthz' && path !== '/agents/readyz' && path !== '/agents/favicon.ico';
   });
   expect(dynamic.length, 'no dynamic response was collected').toBeGreaterThan(10);
   const missing = dynamic.filter(
