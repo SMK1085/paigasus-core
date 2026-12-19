@@ -14,7 +14,8 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
-use support::delivery::{CALLER, Fixture, ORG, OTHER, fixture, prn, u};
+use std::sync::Arc;
+use support::delivery::{CALLER, Fixture, ORG, OTHER, fixture, fixture_with, prn, seed_dead_delivery, snapshot, u};
 use support::stub_iam::{StubIam, TOKEN};
 use tower::ServiceExt;
 
@@ -185,4 +186,71 @@ async fn http_another_principal_is_403_and_a_bad_uuid_is_400() {
     let (status, body) = send(&app, Method::GET, &format!("/v1/orgs/{}/principals/nope/delivery", u(ORG)), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], "invalid-uuid");
+}
+
+/// A request that carries the agent marker. The value may be empty.
+async fn send_marked(app: &Router, method: Method, path: &str, body: Option<&Value>, marker: &str) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header("paigasus-agent-egress", marker);
+    let body = match body {
+        Some(v) => {
+            req = req.header(CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn http_marked_delivery_writes_are_forbidden() {
+    for marker in ["1", ""] {
+        let iam = Arc::new(admin_iam());
+        let Some(f) = fixture_with(Arc::clone(&iam), true).await else { return };
+        let seeded = seed_dead_delivery(&f).await;
+        let app = router(&f);
+        let before = snapshot(&f, &seeded).await;
+        let me = base(CALLER);
+        let settings = json!({ "time_zone": "Europe/Berlin", "quiet_hours": { "start": "22:00", "end": "07:00" } });
+        let channel = json!({ "target": "me@example.com", "enabled": true });
+        let calls: [(&str, Method, String, Option<&Value>); 5] = [
+            ("put settings", Method::PUT, me.clone(), Some(&settings)),
+            ("put channel", Method::PUT, format!("{me}/channels/email"), Some(&channel)),
+            ("delete channel", Method::DELETE, format!("{me}/channels/webhook"), None),
+            ("rotate secret", Method::POST, format!("{me}/channels/webhook/rotate-secret"), None),
+            ("redrive", Method::POST, format!("{me}/dead/{}/redrive", seeded.delivery), None),
+        ];
+        for (name, method, path, body) in calls {
+            let (status, answer) = send_marked(&app, method, &path, body, marker).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name}, marker {marker:?}: {answer}");
+            assert_eq!(answer["error"]["code"], "forbidden", "{name}, marker {marker:?}");
+        }
+        assert!(iam.calls().is_empty(), "no IAM call, marker {marker:?}: {:?}", iam.calls());
+        assert_eq!(snapshot(&f, &seeded).await, before, "nothing written, marker {marker:?}");
+    }
+}
+
+#[tokio::test]
+async fn http_marked_delivery_reads_succeed_and_an_unmarked_write_gets_past_the_marker_check() {
+    let iam = Arc::new(admin_iam());
+    let Some(f) = fixture_with(Arc::clone(&iam), true).await else { return };
+    let seeded = seed_dead_delivery(&f).await;
+    let app = router(&f);
+    let me = base(CALLER);
+    let (status, body) = send_marked(&app, Method::GET, &me, None, "1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send_marked(&app, Method::GET, &format!("{me}/dead"), None, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().map(Vec::len), Some(1), "{body}");
+    // The control: the same redrive without the marker passes the check and changes the row.
+    let (status, body) = send(&app, Method::POST, &format!("{me}/dead/{}/redrive", seeded.delivery), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(snapshot(&f, &seeded).await.3, "pending");
+    assert!(!iam.calls().is_empty());
 }

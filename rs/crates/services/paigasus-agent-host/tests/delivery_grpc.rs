@@ -15,7 +15,7 @@ use paigasus_proto::paigasus::agents::v1::{
     RotateWebhookSecretRequest,
 };
 use sea_orm::ConnectionTrait;
-use support::delivery::{CALLER, Fixture, ORG, OTHER, STRANGER, fixture, prn, u};
+use support::delivery::{CALLER, Fixture, ORG, OTHER, STRANGER, fixture, fixture_with, prn, seed_dead_delivery, snapshot, u};
 use support::outbox::{insert_channel, insert_delivery, insert_message};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
@@ -297,4 +297,122 @@ async fn grpc_redrive_of_a_deleted_channel_is_failed_precondition() {
         .expect_err("refused");
     assert_eq!(status.code(), Code::FailedPrecondition);
     assert_eq!(reason(&status), "delivery-precondition-failed");
+}
+
+/// A request that carries the agent marker. The value may be empty.
+fn marked<T>(message: T, value: &str) -> Request<T> {
+    let mut request = req(message);
+    request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::try_from(value).unwrap());
+    request
+}
+
+#[tokio::test]
+async fn grpc_marked_delivery_writes_are_permission_denied() {
+    for value in ["1", ""] {
+        let iam = Arc::new(admin_iam());
+        let Some(f) = fixture_with(Arc::clone(&iam), true).await else { return };
+        let seeded = seed_dead_delivery(&f).await;
+        let mut client = serve(&f).await;
+        let before = snapshot(&f, &seeded).await;
+        let principal = principal_prn(u(CALLER));
+        let status = client
+            .put_delivery_settings(marked(
+                PutDeliverySettingsRequest {
+                    org_prn: org(),
+                    principal_prn: principal.clone(),
+                    time_zone: "Europe/Berlin".into(),
+                    quiet_hours: None,
+                },
+                value,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "put settings, marker {value:?}");
+        let status = client
+            .put_channel(marked(put_channel(CALLER, ChannelKind::Email, Some("me@example.com"), None), value))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "put channel, marker {value:?}");
+        let status = client
+            .delete_channel(marked(
+                DeleteChannelRequest {
+                    org_prn: org(),
+                    principal_prn: principal.clone(),
+                    kind: ChannelKind::Webhook.into(),
+                },
+                value,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "delete channel, marker {value:?}");
+        let status = client
+            .rotate_webhook_secret(marked(
+                RotateWebhookSecretRequest {
+                    org_prn: org(),
+                    principal_prn: principal.clone(),
+                },
+                value,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "rotate secret, marker {value:?}");
+        let status = client
+            .redrive_delivery(marked(
+                RedriveDeliveryRequest {
+                    org_prn: org(),
+                    principal_prn: principal,
+                    delivery_id: seeded.delivery.to_string(),
+                },
+                value,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "redrive, marker {value:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {value:?}: {:?}", iam.calls());
+        assert_eq!(snapshot(&f, &seeded).await, before, "nothing written, marker {value:?}");
+    }
+}
+
+#[tokio::test]
+async fn grpc_marked_delivery_reads_succeed_and_an_unmarked_write_gets_past_the_marker_check() {
+    let iam = Arc::new(admin_iam());
+    let Some(f) = fixture_with(Arc::clone(&iam), true).await else { return };
+    let seeded = seed_dead_delivery(&f).await;
+    let mut client = serve(&f).await;
+    let principal = principal_prn(u(CALLER));
+    client
+        .get_delivery_settings(marked(
+            GetDeliverySettingsRequest {
+                org_prn: org(),
+                principal_prn: principal.clone(),
+            },
+            "1",
+        ))
+        .await
+        .expect("marked get");
+    let listed = client
+        .list_dead_deliveries(marked(
+            ListDeadDeliveriesRequest {
+                org_prn: org(),
+                principal_prn: principal.clone(),
+                page_size: 0,
+                page_token: String::new(),
+            },
+            "",
+        ))
+        .await
+        .expect("marked list")
+        .into_inner();
+    assert_eq!(listed.deliveries.len(), 1);
+    // The control: the same redrive without the marker passes the check and changes the row.
+    client
+        .redrive_delivery(req(RedriveDeliveryRequest {
+            org_prn: org(),
+            principal_prn: principal,
+            delivery_id: seeded.delivery.to_string(),
+        }))
+        .await
+        .expect("unmarked redrive");
+    assert_eq!(snapshot(&f, &seeded).await.3, "pending");
+    assert!(!iam.calls().is_empty());
 }

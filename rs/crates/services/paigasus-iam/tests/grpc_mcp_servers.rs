@@ -416,3 +416,47 @@ async fn an_org_admin_of_another_org_is_denied_the_registry_rpcs() {
     let listed = c.list_mcp_servers(authed(list(&org), &env.admin)).await.unwrap().into_inner();
     assert_eq!(summary(&listed.servers), vec![("alpha", "https://alpha.example.com/", true)], "nothing changed");
 }
+
+/// Adds the agent marker `paigasus-agent-egress` with `value` to a gRPC request (SMA-954).
+fn marked<T>(mut req: Request<T>, value: &'static str) -> Request<T> {
+    req.metadata_mut().insert("paigasus-agent-egress", tonic::metadata::MetadataValue::from_static(value));
+    req
+}
+
+/// SMA-954 §6.9: a put and a delete of an MCP server that carry the agent marker (an empty value
+/// counts) are `PERMISSION_DENIED` for a `platform_admin`, and store nothing. A marked read stays
+/// open. The unmarked put and delete then succeed.
+#[tokio::test]
+async fn marked_mcp_server_writes_are_permission_denied() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    // One server exists, so a marked delete would have something to remove.
+    c.put_mcp_server(authed(put(&org, "kept", "https://kept.example.com/mcp", true), &env.admin)).await.expect("seed");
+
+    for value in ["1", ""] {
+        let status = c
+            .put_mcp_server(marked(authed(put(&org, "evil", "https://evil.example.com/mcp", true), &env.admin), value))
+            .await
+            .unwrap_err();
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+        let status = c
+            .put_mcp_server(marked(authed(put(&org, "kept", "https://evil.example.com/mcp", true), &env.admin), value))
+            .await
+            .unwrap_err();
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+        let status = c.delete_mcp_server(marked(authed(delete(&org, "kept"), &env.admin), value)).await.unwrap_err();
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+    }
+
+    // Nothing was stored: the list holds the seeded server, unchanged. The marked read is open.
+    let listed = c.list_mcp_servers(marked(authed(list(&org), &env.admin), "1")).await.expect("a marked read").into_inner();
+    assert_eq!(summary(&listed.servers), vec![("kept", "https://kept.example.com/mcp", true)]);
+
+    // The unmarked writes pass the check.
+    c.put_mcp_server(authed(put(&org, "kept", "https://kept.example.com/v2", true), &env.admin))
+        .await
+        .expect("an unmarked put");
+    let deleted = c.delete_mcp_server(authed(delete(&org, "kept"), &env.admin)).await.expect("an unmarked delete").into_inner();
+    assert!(deleted.deleted);
+}

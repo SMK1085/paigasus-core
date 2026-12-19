@@ -976,3 +976,54 @@ async fn a_marked_tool_policy_read_succeeds() {
     let (status, got) = send_marked(&env.app, "GET", &env.set(), None, Some(&env.admin), "1").await;
     assert_eq!((status, got["version"].as_u64()), (StatusCode::OK, Some(1)), "{got}");
 }
+
+/// SMA-954 §6.9: a put and a delete of an MCP server that carry the agent marker are 403 for a
+/// `platform_admin`, and store nothing. A marked read stays open. The unmarked writes then succeed.
+#[tokio::test]
+async fn marked_mcp_server_writes_are_forbidden() {
+    let Some(env) = setup(true, &tenant_accepted()).await else { return };
+    let base = format!("/v1/organizations/{}/mcp-servers", env.org);
+    let seed = json!({"url": "https://kept.example.com/mcp", "enabled": true});
+    let (status, body) = send(&env.app, "PUT", &format!("{base}/kept"), Some(seed), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for marker in ["1", ""] {
+        let evil = json!({"url": "https://evil.example.com/mcp", "enabled": true});
+        let (status, body) = send_marked(&env.app, "PUT", &format!("{base}/evil"), Some(evil.clone()), Some(&env.admin), marker).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("forbidden")),
+            "put new, marker {marker:?}: {body}"
+        );
+        let (status, body) = send_marked(&env.app, "PUT", &format!("{base}/kept"), Some(evil), Some(&env.admin), marker).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("forbidden")),
+            "put update, marker {marker:?}: {body}"
+        );
+        let (status, body) = send_marked(&env.app, "DELETE", &format!("{base}/kept"), None, Some(&env.admin), marker).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("forbidden")),
+            "delete, marker {marker:?}: {body}"
+        );
+    }
+
+    // Nothing was stored. The marked read is open.
+    let (status, body) = send_marked(&env.app, "GET", &base, None, Some(&env.admin), "1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let servers = body["servers"].as_array().expect("servers");
+    assert_eq!(servers.len(), 1, "{body}");
+    assert_eq!(
+        (servers[0]["label"].as_str(), servers[0]["url"].as_str()),
+        (Some("kept"), Some("https://kept.example.com/mcp")),
+        "{body}"
+    );
+
+    // The unmarked writes pass the check.
+    let ok = json!({"url": "https://kept.example.com/v2", "enabled": true});
+    let (status, body) = send(&env.app, "PUT", &format!("{base}/kept"), Some(ok), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&env.app, "DELETE", &format!("{base}/kept"), None, Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
