@@ -52,6 +52,8 @@ export const AUDIT_ACTION = 'CreateTeam';
  * IAM_ACTIONS (SMA-630 spec § 5.1).
  */
 export const ALL_ACTIONS = [
+  'ManageToolGrants',
+  'ReadToolGrants',
   'ListOrganizations',
   'CreateOrganization',
   'RenameOrganization',
