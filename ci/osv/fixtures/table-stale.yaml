@@ -2,7 +2,7 @@
 # expect: 2 table-stale
 # config: table-stale.toml
 # The lock file alone would pass. The config names GHSA-vfj7-8cjw-p6xm only in a comment, so
-# SHIPPED_FREE_WAIVERS names a waiver that does not exist.
+# FIXTURE_WAIVERS names a waiver that does not exist.
 lockfileVersion: '9.0'
 
 settings:
