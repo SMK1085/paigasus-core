@@ -42,7 +42,9 @@ pub enum Access {
 }
 
 impl Access {
-    /// May the caller see the private fields (body, subject, output, prompt)?
+    /// May the caller see the private fields of events, runs and timers (body, subject, output,
+    /// notes)? Approvals do not use this method: only the owner decides an approval, and an admin
+    /// of a service account never sees its approval data.
     #[must_use]
     pub fn sees_private(self) -> bool {
         matches!(self, Access::Owner | Access::AdminServiceAccount)
@@ -57,6 +59,22 @@ pub struct InboxFacts {
     pub agent_name: String,
     pub agent_archived: bool,
     pub principal: PrincipalId,
+}
+
+/// The standing of a caller in one org. The fields are private and only
+/// [`AccessRule::standing`] makes one, so the flag of one org cannot serve another org.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgStanding {
+    org: Uuid,
+    admin: bool,
+}
+
+impl OrgStanding {
+    /// Is the caller an admin of the org?
+    #[must_use]
+    pub fn is_admin(&self) -> bool {
+        self.admin
+    }
 }
 
 /// Refuse an API key. The operator API serves an OIDC user only.
@@ -89,19 +107,22 @@ impl AccessRule {
         }
     }
 
-    /// The org scope: is the caller an admin of `org`? `Ok(false)` only for a denied action. An
-    /// outage and every other error stay errors.
-    pub async fn is_admin(&self, caller: &Caller, org: Uuid) -> Result<bool, AdminError> {
+    /// The org scope: is the caller an admin of `org`? `admin` is false only for a denied action.
+    /// An outage and every other error stay errors. An API key is refused.
+    pub async fn standing(&self, caller: &Caller, org: Uuid) -> Result<OrgStanding, AdminError> {
         refuse_api_key(caller)?;
         match authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await {
-            Ok(()) => Ok(true),
-            Err(AuthError::Forbidden) => Ok(false),
+            Ok(()) => Ok(OrgStanding { org, admin: true }),
+            Err(AuthError::Forbidden) => Ok(OrgStanding { org, admin: false }),
             Err(other) => Err(other.into()),
         }
     }
 
-    /// The access to one inbox. `facts` is the row, or `None` when it does not exist or is of
-    /// another org.
+    /// The access to one inbox. `facts` is the row from [`OperatorStore::inbox_facts`], which
+    /// binds the org of the request. It is `None` when the inbox does not exist or is of another
+    /// org. The org of `facts` is then the org of the request.
+    ///
+    /// [`OperatorStore::inbox_facts`]: super::OperatorStore::inbox_facts
     pub async fn inbox(&self, caller: &Caller, facts: Option<&InboxFacts>) -> Result<Access, AdminError> {
         refuse_api_key(caller)?;
         let Some(facts) = facts else {
@@ -114,16 +135,17 @@ impl AccessRule {
         Ok(self.admin_access(facts).await)
     }
 
-    /// The access to an inbox of an org in which `is_admin` is already known. `None` means that
-    /// the inbox is not visible to the caller.
-    pub async fn known(&self, caller: &Caller, admin: bool, facts: &InboxFacts) -> Option<Access> {
-        if refuse_api_key(caller).is_err() {
+    /// The access to an inbox, with the standing of the caller known. `None` means that the
+    /// inbox is not visible to the caller. It is always `None` when the inbox is of another org
+    /// than the standing: this check comes before every other decision, the owner path included.
+    pub async fn known(&self, caller: &Caller, standing: &OrgStanding, facts: &InboxFacts) -> Option<Access> {
+        if facts.inbox.org() != standing.org || refuse_api_key(caller).is_err() {
             return None;
         }
         if is_owner(caller, facts) {
             return Some(Access::Owner);
         }
-        if admin { Some(self.admin_access(facts).await) } else { None }
+        if standing.admin { Some(self.admin_access(facts).await) } else { None }
     }
 
     /// The access of an admin. Only an admin reaches the kind lookup. A service account gives
@@ -144,6 +166,10 @@ impl AccessRule {
         let Ok(_permit) = self.lookups.acquire().await else {
             return false;
         };
+        // A call that waited for the permit can find the answer of an earlier call.
+        if let Some(known) = self.cached(key) {
+            return known;
+        }
         match kinds.check(&facts.principal, key.0).await {
             Ok(standing) => match standing.kind {
                 PrincipalKind::ServiceAccount => self.remember(key, true),
@@ -182,9 +208,9 @@ fn is_owner(caller: &Caller, facts: &InboxFacts) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-    use std::sync::Arc;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
     use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
@@ -251,18 +277,21 @@ mod tests {
         }
     }
 
-    /// A fake IAM. It grants the pairs `(action, org)` of `grants`. With `outage` every
-    /// self-query fails with a connect error.
+    /// One grant of the fake IAM: the principal, the action and the org.
+    type Grant = (PrincipalId, &'static str, Uuid);
+
+    /// A fake IAM. A self-query is true only when a grant matches the principal PRN, the action
+    /// and the org PRN together. With `outage` every self-query fails with a connect error.
     struct FakeIam {
-        grants: HashSet<(&'static str, Uuid)>,
+        grants: Vec<Grant>,
         outage: bool,
         queries: AtomicUsize,
     }
 
     impl FakeIam {
-        fn new(grants: &[(&'static str, Uuid)], outage: bool) -> Arc<Self> {
+        fn new(grants: &[Grant], outage: bool) -> Arc<Self> {
             Arc::new(Self {
-                grants: grants.iter().copied().collect(),
+                grants: grants.to_vec(),
                 outage,
                 queries: AtomicUsize::new(0),
             })
@@ -273,6 +302,10 @@ mod tests {
         }
     }
 
+    fn manage(principal: &PrincipalId, org: Uuid) -> Grant {
+        (principal.clone(), MANAGE_AGENTS_ACTION, org)
+    }
+
     #[async_trait]
     impl Iam for FakeIam {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
@@ -281,12 +314,15 @@ mod tests {
         async fn introspect_token(&self, _token: &str) -> Result<IntrospectResponse, IamError> {
             panic!("the access rule must not authenticate");
         }
-        async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
+        async fn is_authorized_self(&self, _caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
             self.queries.fetch_add(1, Ordering::SeqCst);
             if self.outage {
                 return Err(IamError::Connect("down".to_owned()));
             }
-            Ok(self.grants.iter().any(|(a, o)| *a == action && resource_prn == org_prn(*o)))
+            Ok(self
+                .grants
+                .iter()
+                .any(|(p, a, o)| p.as_prn().canonical() == principal_prn && *a == action && org_prn(*o) == resource_prn))
         }
         async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<crate::adapters::iam::CompiledAgentSet, IamError> {
             panic!("not used");
@@ -302,44 +338,58 @@ mod tests {
         }
     }
 
-    /// A fake principal check. `None` is a failed lookup.
+    /// A fake principal check. It answers by `(principal, org)`. A pair with no answer is a
+    /// failed lookup. It records each call.
     struct FakeKinds {
-        answer: Option<PrincipalKind>,
-        calls: AtomicUsize,
+        answers: HashMap<(Uuid, Uuid), PrincipalKind>,
+        /// The answer for every pair that `answers` does not hold, or `None` for a failed lookup.
+        default: Option<PrincipalKind>,
+        calls: Mutex<Vec<(Uuid, Uuid)>>,
         running: AtomicUsize,
         peak: AtomicUsize,
         slow: bool,
     }
 
     impl FakeKinds {
-        fn build(answer: Option<PrincipalKind>, slow: bool) -> Arc<Self> {
+        fn build(answers: HashMap<(Uuid, Uuid), PrincipalKind>, default: Option<PrincipalKind>, slow: bool) -> Arc<Self> {
             Arc::new(Self {
-                answer,
-                calls: AtomicUsize::new(0),
+                answers,
+                default,
+                calls: Mutex::new(Vec::new()),
                 running: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
                 slow,
             })
         }
 
-        fn new(answer: Option<PrincipalKind>) -> Arc<Self> {
-            Self::build(answer, false)
+        /// The same answer for every principal and org. `None` is a failed lookup.
+        fn new(default: Option<PrincipalKind>) -> Arc<Self> {
+            Self::build(HashMap::new(), default, false)
         }
 
         /// A fake whose lookup yields to the runtime, so lookups overlap.
-        fn slow(answer: PrincipalKind) -> Arc<Self> {
-            Self::build(Some(answer), true)
+        fn slow(default: PrincipalKind) -> Arc<Self> {
+            Self::build(HashMap::new(), Some(default), true)
+        }
+
+        /// Answers by `(principal, org)`. Every other pair is a failed lookup.
+        fn by_pair(answers: &[((PrincipalId, Uuid), PrincipalKind)]) -> Arc<Self> {
+            Self::build(answers.iter().map(|((p, o), k)| ((p.uuid(), *o), *k)).collect(), None, false)
         }
 
         fn calls(&self) -> usize {
-            self.calls.load(Ordering::SeqCst)
+            self.calls.lock().unwrap().len()
+        }
+
+        fn recorded(&self) -> Vec<(Uuid, Uuid)> {
+            self.calls.lock().unwrap().clone()
         }
     }
 
     #[async_trait]
     impl PrincipalCheck for FakeKinds {
-        async fn check(&self, _principal: &PrincipalId, _org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+        async fn check(&self, principal: &PrincipalId, org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
+            self.calls.lock().unwrap().push((principal.uuid(), org));
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.peak.fetch_max(now, Ordering::SeqCst);
             if self.slow {
@@ -348,7 +398,7 @@ mod tests {
                 }
             }
             self.running.fetch_sub(1, Ordering::SeqCst);
-            match self.answer {
+            match self.answers.get(&(principal.uuid(), org)).copied().or(self.default) {
                 Some(kind) => Ok(PrincipalStanding { in_org: true, active: true, kind }),
                 None => Err(PrincipalCheckError("secret detail".to_owned())),
             }
@@ -363,7 +413,7 @@ mod tests {
         name: &'static str,
         caller: Caller,
         known: bool,
-        grants: Vec<(&'static str, Uuid)>,
+        grants: Vec<Grant>,
         /// `None`: no principal check. `Some(None)`: a failed lookup.
         kinds: Option<Option<PrincipalKind>>,
         want: Result<Access, AdminError>,
@@ -372,127 +422,65 @@ mod tests {
     }
 
     fn rows() -> Vec<Row> {
-        let manage = vec![(MANAGE_AGENTS_ACTION, org())];
+        let s_manage = vec![manage(&stranger(), org())];
         let user = Some(Some(PrincipalKind::User));
         let sa = Some(Some(PrincipalKind::ServiceAccount));
+        let row = |name, caller, known, grants, kinds, want, iam_queries| Row {
+            name,
+            caller,
+            known,
+            grants,
+            kinds,
+            want,
+            iam_queries,
+        };
+        let forbidden = Err(AdminError::Forbidden);
         vec![
-            Row {
-                name: "owner",
-                caller: oidc(&owner(), &[org()]),
-                known: true,
-                grants: vec![],
-                kinds: user,
-                want: Ok(Access::Owner),
-                iam_queries: Some(0),
-            },
-            Row {
-                name: "owner who is also admin",
-                caller: oidc(&owner(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: sa,
-                want: Ok(Access::Owner),
-                iam_queries: Some(0),
-            },
-            Row {
-                name: "principal who left the org",
-                caller: oidc(&owner(), &[]),
-                known: true,
-                grants: vec![],
-                kinds: None,
-                want: Err(AdminError::Forbidden),
-                iam_queries: None,
-            },
-            Row {
-                name: "admin of a person",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: user,
-                want: Ok(Access::Admin),
-                iam_queries: None,
-            },
-            Row {
-                name: "admin of a service account",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: sa,
-                want: Ok(Access::AdminServiceAccount),
-                iam_queries: None,
-            },
-            Row {
-                name: "admin with no principal check",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: None,
-                want: Ok(Access::Admin),
-                iam_queries: None,
-            },
-            Row {
-                name: "admin with a failed lookup",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: Some(None),
-                want: Ok(Access::Admin),
-                iam_queries: None,
-            },
-            Row {
-                name: "admin with an unspecified kind",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: manage.clone(),
-                kinds: Some(Some(PrincipalKind::Unspecified)),
-                want: Ok(Access::Admin),
-                iam_queries: None,
-            },
-            Row {
-                name: "org_admin with ReadAgents only",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: vec![(READ_AGENTS_ACTION, org())],
-                kinds: user,
-                want: Err(AdminError::Forbidden),
-                iam_queries: None,
-            },
-            Row {
-                name: "member",
-                caller: oidc(&stranger(), &[org()]),
-                known: true,
-                grants: vec![],
-                kinds: user,
-                want: Err(AdminError::Forbidden),
-                iam_queries: None,
-            },
-            Row {
-                name: "api key of the owner",
-                caller: api_key(&owner()),
-                known: true,
-                grants: manage.clone(),
-                kinds: user,
-                want: Err(AdminError::Forbidden),
-                iam_queries: Some(0),
-            },
-            Row {
-                name: "unknown inbox, admin of another org",
-                caller: oidc(&stranger(), &[other_org()]),
-                known: false,
-                grants: vec![(MANAGE_AGENTS_ACTION, other_org())],
-                kinds: None,
-                want: Err(AdminError::Forbidden),
-                iam_queries: None,
-            },
-            Row {
-                name: "api key, unknown inbox",
-                caller: api_key(&owner()),
-                known: false,
-                grants: manage,
-                kinds: None,
-                want: Err(AdminError::Forbidden),
-                iam_queries: Some(0),
-            },
+            row("owner", oidc(&owner(), &[org()]), true, vec![], user, Ok(Access::Owner), Some(0)),
+            row("owner who is also admin", oidc(&owner(), &[org()]), true, vec![manage(&owner(), org())], sa, Ok(Access::Owner), Some(0)),
+            row("principal who left the org", oidc(&owner(), &[]), true, vec![], None, forbidden.clone(), None),
+            row("admin of a person", oidc(&stranger(), &[org()]), true, s_manage.clone(), user, Ok(Access::Admin), None),
+            row(
+                "admin of a service account",
+                oidc(&stranger(), &[org()]),
+                true,
+                s_manage.clone(),
+                sa,
+                Ok(Access::AdminServiceAccount),
+                None,
+            ),
+            row("admin with no principal check", oidc(&stranger(), &[org()]), true, s_manage.clone(), None, Ok(Access::Admin), None),
+            row("admin with a failed lookup", oidc(&stranger(), &[org()]), true, s_manage.clone(), Some(None), Ok(Access::Admin), None),
+            row(
+                "admin with an unspecified kind",
+                oidc(&stranger(), &[org()]),
+                true,
+                s_manage.clone(),
+                Some(Some(PrincipalKind::Unspecified)),
+                Ok(Access::Admin),
+                None,
+            ),
+            row(
+                "org_admin with ReadAgents only",
+                oidc(&stranger(), &[org()]),
+                true,
+                vec![(stranger(), READ_AGENTS_ACTION, org())],
+                user,
+                forbidden.clone(),
+                None,
+            ),
+            row("member", oidc(&stranger(), &[org()]), true, vec![], user, forbidden.clone(), None),
+            row("api key of the owner", api_key(&owner()), true, vec![manage(&owner(), org())], user, forbidden.clone(), Some(0)),
+            row(
+                "unknown inbox, admin of another org",
+                oidc(&stranger(), &[other_org()]),
+                false,
+                vec![manage(&stranger(), other_org())],
+                None,
+                forbidden.clone(),
+                None,
+            ),
+            row("api key, unknown inbox", api_key(&owner()), false, vec![manage(&owner(), org())], None, forbidden, Some(0)),
         ]
     }
 
@@ -525,21 +513,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_principal_outside_the_org_goes_on_to_the_admin_check() {
-        let iam = FakeIam::new(&[(MANAGE_AGENTS_ACTION, org())], false);
+        let iam = FakeIam::new(&[manage(&owner(), org())], false);
         let got = rule(&iam, None).inbox(&oidc(&owner(), &[]), Some(&facts(org(), &owner()))).await;
         assert_eq!(got, Ok(Access::Admin));
         assert_eq!(iam.queries(), 1);
     }
 
     #[tokio::test]
-    async fn an_unknown_inbox_and_a_refused_one_give_the_same_answer() {
-        let iam = FakeIam::new(&[], false);
-        let caller = oidc(&stranger(), &[org()]);
+    async fn an_unknown_inbox_and_a_refused_one_give_the_same_answer_and_the_same_iam_calls() {
         let f = facts(org(), &owner());
-        let refused = rule(&iam, None).inbox(&caller, Some(&f)).await;
-        let unknown = rule(&iam, None).inbox(&caller, None).await;
-        assert_eq!(refused, unknown);
-        assert_eq!(refused, Err(AdminError::Forbidden));
+        // member, org_admin, admin of another org, and a caller with no org.
+        let cases: Vec<(&str, Caller, Vec<Grant>)> = vec![
+            ("member", oidc(&stranger(), &[org()]), vec![]),
+            ("org_admin", oidc(&stranger(), &[org()]), vec![(stranger(), READ_AGENTS_ACTION, org())]),
+            ("admin of another org", oidc(&stranger(), &[org(), other_org()]), vec![manage(&stranger(), other_org())]),
+            ("no org", oidc(&stranger(), &[]), vec![]),
+        ];
+        for (name, caller, grants) in cases {
+            let iam_refused = FakeIam::new(&grants, false);
+            let iam_unknown = FakeIam::new(&grants, false);
+            let refused = rule(&iam_refused, None).inbox(&caller, Some(&f)).await;
+            let unknown = rule(&iam_unknown, None).inbox(&caller, None).await;
+            assert_eq!(refused, Err(AdminError::Forbidden), "{name}");
+            assert_eq!(refused, unknown, "{name}");
+            assert_eq!(iam_refused.queries(), iam_unknown.queries(), "{name}: IAM calls");
+        }
     }
 
     #[tokio::test]
@@ -554,36 +552,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn is_admin_is_false_only_for_a_denied_action() {
+    async fn standing_is_not_admin_only_for_a_denied_action() {
         let caller = oidc(&stranger(), &[org()]);
-        let granted = FakeIam::new(&[(MANAGE_AGENTS_ACTION, org())], false);
-        assert_eq!(rule(&granted, None).is_admin(&caller, org()).await, Ok(true));
+        let granted = FakeIam::new(&[manage(&stranger(), org())], false);
+        let standing = rule(&granted, None).standing(&caller, org()).await.unwrap();
+        assert!(standing.is_admin());
         let denied = FakeIam::new(&[], false);
-        assert_eq!(rule(&denied, None).is_admin(&caller, org()).await, Ok(false));
+        assert!(!rule(&denied, None).standing(&caller, org()).await.unwrap().is_admin());
+        // A grant of the principal on another org does not make an admin of this org.
+        let other = FakeIam::new(&[manage(&stranger(), other_org())], false);
+        assert!(!rule(&other, None).standing(&caller, org()).await.unwrap().is_admin());
         let outage = FakeIam::new(&[], true);
-        assert_eq!(rule(&outage, None).is_admin(&caller, org()).await, Err(AdminError::IamUnavailable));
+        assert_eq!(rule(&outage, None).standing(&caller, org()).await, Err(AdminError::IamUnavailable));
         let before = granted.queries();
-        assert_eq!(rule(&granted, None).is_admin(&api_key(&stranger()), org()).await, Err(AdminError::Forbidden));
+        assert_eq!(rule(&granted, None).standing(&api_key(&stranger()), org()).await, Err(AdminError::Forbidden));
         assert_eq!(granted.queries(), before, "the API key causes no IAM call");
     }
 
     #[tokio::test]
-    async fn known_gives_the_access_for_a_known_admin_flag() {
-        let iam = FakeIam::new(&[], false);
+    async fn known_gives_the_access_for_a_known_standing() {
+        let admin = FakeIam::new(&[manage(&stranger(), org()), manage(&owner(), org())], false);
         let sa = FakeKinds::new(Some(PrincipalKind::ServiceAccount));
-        let access = rule(&iam, Some(&sa));
+        let access = rule(&admin, Some(&sa));
         let f = facts(org(), &owner());
-        assert_eq!(access.known(&oidc(&owner(), &[org()]), false, &f).await, Some(Access::Owner));
-        assert_eq!(access.known(&oidc(&owner(), &[org()]), true, &f).await, Some(Access::Owner));
-        assert_eq!(access.known(&oidc(&stranger(), &[org()]), true, &f).await, Some(Access::AdminServiceAccount));
-        assert_eq!(access.known(&oidc(&stranger(), &[org()]), false, &f).await, None);
-        assert_eq!(access.known(&api_key(&owner()), true, &f).await, None);
-        assert_eq!(iam.queries(), 0);
+        let stranger_caller = oidc(&stranger(), &[org()]);
+        let owner_caller = oidc(&owner(), &[org()]);
+        let yes = access.standing(&stranger_caller, org()).await.unwrap();
+        let owner_yes = access.standing(&owner_caller, org()).await.unwrap();
+        let none = rule(&FakeIam::new(&[], false), None).standing(&stranger_caller, org()).await.unwrap();
+        assert_eq!(access.known(&owner_caller, &owner_yes, &f).await, Some(Access::Owner));
+        assert_eq!(access.known(&owner_caller, &none, &f).await, Some(Access::Owner));
+        assert_eq!(access.known(&stranger_caller, &yes, &f).await, Some(Access::AdminServiceAccount));
+        assert_eq!(access.known(&stranger_caller, &none, &f).await, None);
+        assert_eq!(access.known(&api_key(&owner()), &yes, &f).await, None);
+    }
+
+    #[tokio::test]
+    async fn known_gives_none_for_an_inbox_of_another_org() {
+        let iam = FakeIam::new(&[manage(&stranger(), org()), manage(&owner(), org())], false);
+        let kinds = FakeKinds::new(Some(PrincipalKind::ServiceAccount));
+        let access = rule(&iam, Some(&kinds));
+        let admin = access.standing(&oidc(&stranger(), &[org()]), org()).await.unwrap();
+        assert!(admin.is_admin());
+        // An admin of org A, and a service-account inbox of org B.
+        let of_b = facts(other_org(), &owner());
+        assert_eq!(access.known(&oidc(&stranger(), &[org()]), &admin, &of_b).await, None);
+        assert_eq!(kinds.calls(), 0, "no kind lookup for an inbox of another org");
+        // The owner path does not skip the org compare: the owner of B, with the standing of A.
+        let owner_standing = access.standing(&oidc(&owner(), &[org(), other_org()]), org()).await.unwrap();
+        assert_eq!(access.known(&oidc(&owner(), &[org(), other_org()]), &owner_standing, &of_b).await, None);
     }
 
     #[tokio::test]
     async fn the_kind_is_cached_and_a_failure_is_not() {
-        let iam = FakeIam::new(&[(MANAGE_AGENTS_ACTION, org())], false);
+        let iam = FakeIam::new(&[manage(&stranger(), org())], false);
         let caller = oidc(&stranger(), &[org()]);
         let f = facts(org(), &owner());
         let ok = FakeKinds::new(Some(PrincipalKind::ServiceAccount));
@@ -603,29 +625,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_kind_and_the_cache_are_separate_for_each_org() {
+        let p = owner();
+        let iam = FakeIam::new(&[manage(&stranger(), org()), manage(&stranger(), other_org())], false);
+        // The principal is a service account in `other_org()` only.
+        let kinds = FakeKinds::by_pair(&[((p.clone(), org()), PrincipalKind::User), ((p.clone(), other_org()), PrincipalKind::ServiceAccount)]);
+        let access = rule(&iam, Some(&kinds));
+        let caller = oidc(&stranger(), &[org(), other_org()]);
+        for _ in 0..2 {
+            assert_eq!(access.inbox(&caller, Some(&facts(org(), &p))).await, Ok(Access::Admin));
+            assert_eq!(access.inbox(&caller, Some(&facts(other_org(), &p))).await, Ok(Access::AdminServiceAccount));
+        }
+        assert_eq!(kinds.recorded(), vec![(p.uuid(), org()), (p.uuid(), other_org())], "each lookup names its own org, and each is cached");
+    }
+
+    #[tokio::test]
     async fn the_cache_clears_at_its_limit() {
-        let iam = FakeIam::new(&[(MANAGE_AGENTS_ACTION, org())], false);
+        let iam = FakeIam::new(&[manage(&stranger(), org())], false);
         let kinds = FakeKinds::new(Some(PrincipalKind::User));
         let access = rule(&iam, Some(&kinds));
         let caller = oidc(&stranger(), &[org()]);
+        let standing = access.standing(&caller, org()).await.unwrap();
         for n in 0..=KIND_CACHE_LIMIT {
-            access.known(&caller, true, &facts(org(), &PrincipalId::from_uuid(u(0x1000 + n as u128)))).await;
+            access.known(&caller, &standing, &facts(org(), &PrincipalId::from_uuid(u(0x1000 + n as u128)))).await;
         }
         assert_eq!(kinds.calls(), KIND_CACHE_LIMIT + 1);
         // The cleared cache holds only the last principal, so the first one needs a new lookup.
-        access.known(&caller, true, &facts(org(), &PrincipalId::from_uuid(u(0x1000)))).await;
+        access.known(&caller, &standing, &facts(org(), &PrincipalId::from_uuid(u(0x1000)))).await;
         assert_eq!(kinds.calls(), KIND_CACHE_LIMIT + 2);
     }
 
     #[tokio::test]
     async fn at_most_eight_kind_lookups_run_at_the_same_time() {
-        let iam = FakeIam::new(&[(MANAGE_AGENTS_ACTION, org())], false);
+        let iam = FakeIam::new(&[manage(&stranger(), org())], false);
         let kinds = FakeKinds::slow(PrincipalKind::User);
         let access = Arc::new(rule(&iam, Some(&kinds)));
+        let standing = Arc::new(access.standing(&oidc(&stranger(), &[org()]), org()).await.unwrap());
         let mut set = tokio::task::JoinSet::new();
         for n in 0..40u128 {
-            let access = access.clone();
-            set.spawn(async move { access.known(&oidc(&stranger(), &[org()]), true, &facts(org(), &PrincipalId::from_uuid(u(0x2000 + n)))).await });
+            let (access, standing) = (access.clone(), standing.clone());
+            set.spawn(async move { access.known(&oidc(&stranger(), &[org()]), &standing, &facts(org(), &PrincipalId::from_uuid(u(0x2000 + n)))).await });
         }
         while let Some(done) = set.join_next().await {
             assert_eq!(done.unwrap(), Some(Access::Admin));
@@ -634,6 +673,26 @@ mod tests {
         let peak = kinds.peak.load(Ordering::SeqCst);
         assert!(peak <= 8, "peak {peak}");
         assert!(peak > 1, "the lookups did not overlap, so the test proves nothing");
+    }
+
+    #[tokio::test]
+    async fn twenty_calls_for_one_uncached_principal_make_at_most_eight_lookups() {
+        let iam = FakeIam::new(&[manage(&stranger(), org())], false);
+        let kinds = FakeKinds::slow(PrincipalKind::ServiceAccount);
+        let access = Arc::new(rule(&iam, Some(&kinds)));
+        let standing = Arc::new(access.standing(&oidc(&stranger(), &[org()]), org()).await.unwrap());
+        let mut set = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let (access, standing) = (access.clone(), standing.clone());
+            set.spawn(async move { access.known(&oidc(&stranger(), &[org()]), &standing, &facts(org(), &owner())).await });
+        }
+        while let Some(done) = set.join_next().await {
+            assert_eq!(done.unwrap(), Some(Access::AdminServiceAccount));
+        }
+        assert!(kinds.calls() <= 8, "lookups: {}", kinds.calls());
+        let after = kinds.calls();
+        access.known(&oidc(&stranger(), &[org()]), &standing, &facts(org(), &owner())).await;
+        assert_eq!(kinds.calls(), after, "a later call reads the cache");
     }
 
     #[test]
