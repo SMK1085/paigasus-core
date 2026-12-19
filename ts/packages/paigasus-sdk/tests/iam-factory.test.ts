@@ -277,6 +277,7 @@ const IAM_RUNTIME_EXPORTS = [
   'ServiceAccountService',
   'ServiceInfoService',
   'TenancyService',
+  'ToolPolicyService',
   'UserService',
   'bindAuth',
   'createIamClient',

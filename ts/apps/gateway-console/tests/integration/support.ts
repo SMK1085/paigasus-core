@@ -86,7 +86,7 @@ export async function installSession(token = 'tok-integration'): Promise<string>
   return token;
 }
 
-/** The six IAM clients for `token` over the fake's gRPC address: the factory the app itself uses. */
+/** The IAM clients for `token` over the fake's gRPC address: the factory the app itself uses. */
 export function clientsFor(iam: FakeIam, token = 'tok-integration'): IamClients {
   return createIamClients({ baseUrl: iam.grpcUrl, token });
 }

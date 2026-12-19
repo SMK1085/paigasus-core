@@ -56,6 +56,15 @@ export function formFields(form: FormData, names: readonly string[]): Record<str
   return Object.fromEntries(names.map((name) => [name, form.get(name)]));
 }
 
+/** Every non-empty string value of `name`, trimmed, in form order. A File value is dropped. */
+export function formValues(form: FormData, name: string): string[] {
+  return form
+    .getAll(name)
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter((value) => value !== '');
+}
+
 /**
  * A form that zod refused never reached IAM (see `neverReachedIam`). `transport` says HTTP 400
  * because the BFF itself refused the request; the field is for logging only, and nothing branches

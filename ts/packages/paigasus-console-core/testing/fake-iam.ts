@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // An in-process fake of IAM for the integration and e2e tiers (spec § 9.1): a real gRPC server over
-// h2c for eight services, and a plain HTTP server for `GET /v1/service-info`, which @paigasus/discovery
-// probes. The console calls six of the services (SMA-636 added ServiceAccountService, SMA-629
+// h2c for the IAM services, and a plain HTTP server for `GET /v1/service-info`, which @paigasus/discovery
+// probes. The console calls most of the services (SMA-636 added ServiceAccountService, SMA-629
 // OutboxService). It has no client for ServiceInfoService (SMA-666); see `setServiceInfo` below.
 //
 // It copies these IAM behaviours, which the console depends on. Each one names its source:
@@ -60,7 +60,7 @@ import type { DescMessage, DescService, MessageInitShape, MessageShape } from '@
 import { Code, ConnectError, type ConnectRouter, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ServiceInfoService } from '@paigasus/proto';
-import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, UserService } from '@paigasus/proto/iam';
+import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, ToolPolicyService, UserService } from '@paigasus/proto/iam';
 
 /** IAM's error domain on the wire (ErrorDomain.IAM through the registry's mapping rule). */
 export const IAM_ERROR_DOMAIN = 'iam.paigasus.io';
@@ -96,6 +96,8 @@ const SERVICES = {
   users: UserService,
   // SMA-930. No default answers: an unscripted invitation RPC answers Unimplemented.
   invitations: InvitationService,
+  // SMA-917. No default answers: an unscripted tool grant RPC answers Unimplemented.
+  toolPolicies: ToolPolicyService,
 } as const;
 
 type ServiceMap = typeof SERVICES;

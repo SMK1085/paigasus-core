@@ -21,7 +21,7 @@ import { parseOffset } from '../../../../../../lib/paging';
 import { statusColumnLabel } from '../../../../node-status';
 import { loadSettingsPrelude } from '../../../../settings-prelude';
 import { serviceAccountsBlock } from '../../../../service-accounts/block';
-import { parseAccountParam } from '../../../../service-accounts/service-account-id';
+import { parseAccountParam, parseKeyParam } from '../../../../service-accounts/service-account-id';
 import { loadProjectSettings } from './load';
 
 type Props = {
@@ -34,8 +34,8 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   if (!isUuid(org) || !isUuid(project)) notFound();
   const { clients, may, iam, gateway } = await loadSettingsPrelude();
   const data = await loadProjectSettings(
-    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, mayI: may, iam, now: Date.now },
-    { org, project, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']) },
+    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: may, iam, now: Date.now },
+    { org, project, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']), tools: parseKeyParam(query['tools']) },
   );
   if (data.kind === 'not-found') notFound();
   if (data.kind === 'error') return <PageError error={data.error} />;

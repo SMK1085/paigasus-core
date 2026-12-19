@@ -9,12 +9,12 @@ import type { DescService } from '@bufbuild/protobuf';
 // call (SMA-632); GetServiceInfo remains the capability descriptor. Never take ServiceInfoService
 // from @paigasus/proto/iam (see that entry's ServiceInfo note).
 import { ServiceInfoService } from '@paigasus/proto';
-import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, UserService } from '@paigasus/proto/iam';
+import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, ToolPolicyService, UserService } from '@paigasus/proto/iam';
 
 import { authContextKey, getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
-export { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, ServiceInfoService, TenancyService, UserService };
+export { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, ServiceInfoService, TenancyService, ToolPolicyService, UserService };
 export { disposeTransports } from './transport';
 export type { Auth, TransportOptions } from './transport';
 

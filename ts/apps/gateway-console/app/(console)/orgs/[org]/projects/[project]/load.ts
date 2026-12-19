@@ -47,7 +47,7 @@ export async function loadProjectSettings(deps: ProjectSettingsDeps, params: Set
   const [team, organization, section] = await Promise.all([
     callIam(() => deps.tenancy.getTeam({ prn: project.teamPrn })),
     callIam(() => deps.tenancy.getOrganization({ prn: project.orgPrn })),
-    loadServiceAccountSection(deps, { ownerPrn: prn, lifecycle, saOffset: params.saOffset, keyOffset: params.keyOffset, sa: params.sa }),
+    loadServiceAccountSection(deps, { ownerPrn: prn, lifecycle, saOffset: params.saOffset, keyOffset: params.keyOffset, sa: params.sa, tools: params.tools }),
   ]);
   return {
     kind: 'ok',

@@ -11,4 +11,5 @@
 // client bundle. ApiKeyStatus serves the gateway zone's key list and its e2e world (SMA-636).
 // PrincipalKind serves the gateway zone's "Model access for people" filter and its e2e world (SMA-676).
 // InvitationState and InvitationFailure serve the Invited section of the Members page (SMA-930).
-export { ApiKeyStatus, InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/proto/iam';
+// ToolGrantLevel, ToolGrantNameState and ToolGrantEnforcement serve the tool grants screens (SMA-917).
+export { ApiKeyStatus, InvitationFailure, InvitationState, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/proto/iam';

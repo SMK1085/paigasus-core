@@ -4,11 +4,11 @@
 // project, not the team, so [team] is checked through GetProject's team_prn. The PRN comes from the URL:
 // an invalid-input answer (IAM's prn-mismatch, the `get_project` handler in tenancy.rs) is a 404 (T18.a).
 import 'server-only';
-import { callIam, isUuid, projectPrn, type IamClients, type MayI } from '@paigasus/console-core';
+import { callIam, isUuid, loadToolGrant, projectPrn, teamPrn, toolPoliciesCapabilityOf, type IamClients, type MayI, type ToolGrantDeps, type ToolGrantView } from '@paigasus/console-core';
 import { loadMemberRows, type MemberRowsDeps } from '../../../../../_members/load';
 import { memberCountLabel } from '../../../../../_members/model';
 import { sameNode, type NodeResult } from '../../../../../node-ref';
-import { lifecycleOf } from '../../../../../../node-status';
+import { lifecycleOf, lifecycleView } from '../../../../../../node-status';
 import type { OverviewData } from '../../../../load';
 import type { TeamNode } from '../../load';
 
@@ -32,18 +32,25 @@ export async function loadProject(
 }
 
 export async function loadProjectOverview(deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships'>; readonly mayI: MayI }, node: ProjectNode): Promise<OverviewData> {
-  const [rename, archive, restore, canListMembers] = await Promise.all([
+  const [rename, archive, restore, canListMembers, tools] = await Promise.all([
     deps.mayI('RenameProject', node.prn),
     deps.mayI('ArchiveProject', node.prn),
     deps.mayI('RestoreProject', node.prn),
     deps.mayI('ListMemberships', node.prn),
+    // Without the capability the row is hidden and IAM gets no question.
+    toolPoliciesCapabilityOf(deps.iam) ? deps.mayI('ReadToolGrants', node.prn) : false,
   ]);
   let memberCount: string | null = null;
   if (canListMembers) {
     const loaded = await loadMemberRows(deps, node.prn);
     if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
   }
-  return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { shown: false, count: null } };
+  return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { shown: false, count: null }, tools };
+}
+
+/** The Tools tab of a project (SMA-917). ManageToolGrants is asked at the PARENT, the team. */
+export async function loadProjectTools(deps: ToolGrantDeps, node: ProjectNode): Promise<ToolGrantView> {
+  return loadToolGrant(deps, { subject: { kind: 'node', prn: node.prn }, managePrn: teamPrn(node.orgId, node.teamId), writable: lifecycleView(node.lifecycle) === 'active' });
 }
 
 export async function loadProjectGeneral(deps: { readonly mayI: MayI }, node: ProjectNode): Promise<{ canRename: boolean; canArchive: boolean; canRestore: boolean }> {

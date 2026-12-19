@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// R22 (SMA-930 spec § 11): an admin invites an email that no user has, sees the invite in the "Invited"
+// R23 (SMA-930 spec § 11): an admin invites an email that no user has, sees the invite in the "Invited"
 // section with its expiry, and cancels it. The fake IAM keeps the invites per test, so the list changes with
 // the calls. The fake's call log is shared by every test of the worker, so each test counts from `before`. A second test shows that an IAM without `iam.invitations` offers no invite.
 import { signIn, waitForHydration } from './support/login';
@@ -9,7 +9,7 @@ import { expect, test } from './support/harness';
 
 const EMAIL = 'new.person@example.com';
 
-test('R22: Add a member offers an invite after a missing email, the Invited section lists it with its expiry, and Cancel removes it (SMA-930)', async ({ page, harness }) => {
+test('R23: Add a member offers an invite after a missing email, the Invited section lists it with its expiry, and Cancel removes it (SMA-930)', async ({ page, harness }) => {
   harness.useWorld({ descriptor: INVITATIONS_DESCRIPTOR });
   await signIn(page, harness);
   await page.goto(harness.url(`/iam/orgs/${ORG_ID}/members`));
@@ -56,7 +56,7 @@ test('R22: Add a member offers an invite after a missing email, the Invited sect
   await expect(page.getByRole('row').filter({ hasText: EMAIL })).toHaveCount(0);
 });
 
-test('R22b: an IAM without iam.invitations offers no invite after a missing email (SMA-930)', async ({ page, harness }) => {
+test('R23b: an IAM without iam.invitations offers no invite after a missing email (SMA-930)', async ({ page, harness }) => {
   await signIn(page, harness);
   await page.goto(harness.url(`/iam/orgs/${ORG_ID}/members`));
   await waitForHydration(page);

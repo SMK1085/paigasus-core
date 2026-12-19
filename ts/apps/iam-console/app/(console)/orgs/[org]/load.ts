@@ -32,6 +32,8 @@ export type OverviewData = {
   readonly members: { readonly shown: boolean; readonly count: string | null };
   /** `shown`: the caller may list or create the children. `count` is separate: a failed count read hides no usable row. */
   readonly children: { readonly shown: boolean; readonly count: string | null };
+  /** The Tools row (SMA-917). The organization has no Tools page, so its overview gives false. */
+  readonly tools: boolean;
 };
 
 export async function loadOrganizationOverview(
@@ -58,6 +60,7 @@ export async function loadOrganizationOverview(
     general: rename || archive || restore,
     members: { shown: canListMembers, count: memberCount },
     children: { shown: teamsShown, count: teams?.ok === true ? childCountLabel(teams.value.teams.length, 'team') : null },
+    tools: false,
   };
 }
 
