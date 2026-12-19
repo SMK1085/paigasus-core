@@ -17,7 +17,7 @@
 // through rather than a database.
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
-import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
 
@@ -44,12 +44,13 @@ type ProjectNode = typeof PROJECT;
 /**
  * iam.authz.cedar gates myScopes() (src/scopes.ts:116-118); iam.audit gates the audit page;
  * iam.deadletters gates the dead-letters page (SMA-629 D2); iam.authn.grants means WhoAmI
- * populates role_grants (SMA-633 D9). A current IAM always reports the last two.
+ * populates role_grants (SMA-633 D9); iam.invitations means IAM takes invites (SMA-930). A current IAM always
+ * reports the last three.
  */
 export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
   service: 'iam',
   version: '0.0.0-dev',
-  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants'],
+  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations'],
 };
 
 export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream'] };
@@ -146,6 +147,20 @@ export function devWorld(): FakeIamHandlers {
   // SMA-676: role grants live in per-devWorld() state, so the "Model access for people" section can
   // grant and revoke. Every dev principal is a USER: the dev world makes no service account.
   type DevGrant = { id: string; principalPrn: string; roleKey: string; scopePrn: string };
+  // SMA-930: invites live in per-devWorld() state. The dev world has no other user, so every exact-email lookup
+  // misses and the picker offers the invite. An invite is pending and expires 14 days from now, as in IAM.
+  type DevInvitation = {
+    id: string;
+    email: string;
+    nodePrn: string;
+    roleKey: string;
+    invitedByPrn: string;
+    createdAt: { seconds: bigint; nanos: number };
+    expiresAt: { seconds: bigint; nanos: number };
+    state: InvitationState;
+    failure: InvitationFailure;
+  };
+  const invitations = new Map<string, DevInvitation>();
   const grants: DevGrant[] = [{ id: '0190a1d4-0000-7000-8000-00000000d103', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: PROJECT_PRN }];
 
   function takeDeadLetter(id: string): DeadLetterFixture {
@@ -188,6 +203,35 @@ export function devWorld(): FakeIamHandlers {
     'authn.introspect': devPrincipal,
     'authn.whoAmI': devPrincipal,
     'authz.isAuthorized': () => ({ allowed: true, determiningPolicies: [], reason: '' }),
+    'users.searchUsers': () => ({ users: [] }),
+    'users.lookupUserForMembership': () => {
+      throw notFound();
+    },
+    'invitations.createInvitation': (req) => {
+      const email = req.email.trim();
+      if ([...invitations.values()].some((invite) => invite.nodePrn === req.nodePrn && invite.email.toLowerCase() === email.toLowerCase())) {
+        throw denial({ code: Code.AlreadyExists, reason: 'invitation-already-exists' });
+      }
+      const now = BigInt(Math.floor(Date.now() / 1000));
+      const invitation: DevInvitation = {
+        id: randomUUID(),
+        email,
+        nodePrn: req.nodePrn,
+        roleKey: req.roleKey,
+        invitedByPrn: PRINCIPAL_PRN,
+        createdAt: { seconds: now, nanos: 0 },
+        expiresAt: { seconds: now + 14n * 24n * 60n * 60n, nanos: 0 },
+        state: InvitationState.PENDING,
+        failure: InvitationFailure.UNSPECIFIED,
+      };
+      invitations.set(invitation.id, invitation);
+      return { invitation };
+    },
+    'invitations.listInvitations': (req) => ({ invitations: [...invitations.values()].filter((invite) => invite.nodePrn === req.nodePrn) }),
+    'invitations.cancelInvitation': (req) => {
+      if (!invitations.delete(req.id)) throw notFound();
+      return {};
+    },
     'authz.listRoleGrants': (req) => ({
       grants: grants.filter(
         (grant) =>

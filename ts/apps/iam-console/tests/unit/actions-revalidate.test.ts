@@ -54,6 +54,7 @@ const { tenancy, authz, users, outbox, invitations, failNext } = vi.hoisted(() =
     users: {},
     // SMA-930: `cancelInvitation` is a recording mock, so a test can make it answer `not-found` and count the calls.
     invitations: {
+      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
       cancelInvitation: vi.fn<(request: { id: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
     },
     // SMA-629: recording mocks, so a test can count the calls an invalid id must NOT make. SMA-661
@@ -75,7 +76,7 @@ vi.mock('../../lib/console', () => ({
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -294,6 +295,43 @@ describe('cancelInviteAction', () => {
     expect(await cancelInviteAction(null, form({ invitationId: '' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
     expect(invitations.cancelInvitation).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-930. The invite action revalidates after EVERY run of its command: an invite that IAM refused can
+// still have changed the page (a login in between), and the refresh shows it.
+describe('inviteMemberAction', () => {
+  const fields = { inviteEmail: ' New@Example.com ', nodePrn: TEAM_PRN, role: 'admin' };
+
+  it('invites_with_the_trimmed_email_and_the_level_role_and_revalidates_the_tenancy_layout', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form(fields))).toEqual({ ok: true });
+
+    expect(invitations.createInvitation).toHaveBeenCalledWith({ nodePrn: TEAM_PRN, email: 'New@Example.com', roleKey: 'team_admin' });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_IAM_refuses', async () => {
+    invitations.createInvitation.mockRejectedValueOnce(new ConnectError('nope', Code.AlreadyExists));
+
+    expect(await inviteMemberAction(null, form(fields))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('refuses_an_absent_email_and_calls_no_IAM', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form({ nodePrn: TEAM_PRN, role: 'member' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.createInvitation).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('refuses_a_form_with_no_role', async () => {
+    invitations.createInvitation.mockClear();
+
+    expect(await inviteMemberAction(null, form({ inviteEmail: 'a@b.c', nodePrn: TEAM_PRN }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.createInvitation).not.toHaveBeenCalled();
   });
 });
 

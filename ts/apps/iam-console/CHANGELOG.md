@@ -10,6 +10,13 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+### Added
+
+- "Add a member" can invite a person by email (SMA-930). When the exact-email lookup finds no user,
+  the dialog offers `Invite <email>` with the role menu. The person gets access at the first login.
+  The Members page lists the invites in an "Invited" section, where an admin can cancel them.
+  The invite controls need an IAM with the capability `iam.invitations`.
+
 ## [0.7.2] - 2026-12-15
 
 ### Fixed

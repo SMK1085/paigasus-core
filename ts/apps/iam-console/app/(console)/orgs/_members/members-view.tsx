@@ -5,7 +5,7 @@
 import type { ReactElement } from 'react';
 import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
-import { addMemberAction, cancelInviteAction, changeRoleAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
+import { addMemberAction, cancelInviteAction, changeRoleAction, inviteMemberAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
 import { AddMemberDialog } from './add-member-dialog';
 import { InvitedSection } from './invited-section';
@@ -91,6 +91,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
             withRole={view.add.withRole}
             canSearchAll={view.canSearchAll}
             action={addMemberAction}
+            invite={view.add.invite ? inviteMemberAction : null}
             search={searchUsersAction}
             lookup={lookupUserAction}
           />

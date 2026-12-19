@@ -88,12 +88,25 @@ describe('devWorld', () => {
     expect(project.project.effectiveStatus).toEqual(NodeStatus.ACTIVE);
   });
 
+  it('keeps the invites of a developer: create lists them and cancel removes them (SMA-930)', () => {
+    const handlers = devWorld();
+    const nodePrn = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
+    const created = handlers['invitations.createInvitation']?.({ nodePrn, email: ' New@Example.com ', roleKey: 'org_member' } as never, {} as never) as { invitation: { id: string; email: string } };
+    expect(created.invitation.email).toBe('New@Example.com');
+    const listed = handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { id: string }[] };
+    expect(listed.invitations.map((invite) => invite.id)).toEqual([created.invitation.id]);
+    expect(() => handlers['invitations.createInvitation']?.({ nodePrn, email: 'new@example.com', roleKey: 'org_member' } as never, {} as never)).toThrow();
+    void handlers['invitations.cancelInvitation']?.({ id: created.invitation.id } as never, {} as never);
+    expect((handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: unknown[] }).invitations).toEqual([]);
+    expect(() => handlers['invitations.cancelInvitation']?.({ id: created.invitation.id } as never, {} as never)).toThrow();
+  });
+
   it('pins the two descriptors the consoles switch on', () => {
     // myScopes() lists role grants only when discovery reports iam.authz.cedar
     // (src/scopes.ts:116-118), the audit page needs iam.audit, and the dead-letters page needs
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
-    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants']);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations']);
     expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
   });
 

@@ -18,7 +18,7 @@ const FAILURE = {
 const EXPIRES = { seconds: 1798848000n, nanos: 0 };
 
 function invitation(over: Partial<{ id: string; email: string; roleKey: string; state: number; failure: number }> = {}) {
-  return { id: 'i1', email: 'new@example.com', roleKey: 'org_member', expiresAt: EXPIRES, state: STATE.pending, failure: 0, ...over };
+  return { id: 'i1', email: 'new@example.com', roleKey: 'org_member', expiresAt: EXPIRES, state: STATE.pending, failure: InvitationFailure.UNSPECIFIED, ...over };
 }
 
 const row = (over: Partial<InviteRow> = {}): InviteRow => ({
@@ -47,7 +47,7 @@ describe('toInviteRow', () => {
 
   it('gives_internal_for_an_unknown_failure_number', () => {
     expect(toInviteRow(invitation({ state: STATE.failed, failure: 99 }))).toMatchObject({ status: 'failed', failure: 'internal' });
-    expect(toInviteRow(invitation({ state: STATE.failed, failure: 0 }))).toMatchObject({ status: 'failed', failure: 'internal' });
+    expect(toInviteRow(invitation({ state: STATE.failed, failure: InvitationFailure.UNSPECIFIED }))).toMatchObject({ status: 'failed', failure: 'internal' });
   });
 
   it('shows_an_unknown_state_as_a_failed_internal_row_and_never_as_pending', () => {

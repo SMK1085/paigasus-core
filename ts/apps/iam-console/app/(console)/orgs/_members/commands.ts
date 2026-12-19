@@ -59,16 +59,22 @@ export type RemoveMemberInput = z.infer<typeof removeMemberForm>;
 
 type Target = { readonly level: NodeLevel; readonly nodePrn: string; readonly principalPrn: string };
 
+/** The canonical PRN and the level of the node, or null when the PRN does not name an organization, team or project. */
+function resolveNode(rawNode: string): { readonly level: NodeLevel; readonly nodePrn: string } | null {
+  const node = parseTenancyPrn(rawNode);
+  if (node === null) return null;
+  if (node.kind === 'organization') return { level: 'organization', nodePrn: organizationPrn(node.orgId) };
+  if (node.kind === 'team') return { level: 'team', nodePrn: teamPrn(node.orgId, node.id) };
+  if (node.kind === 'project') return { level: 'project', nodePrn: projectPrn(node.orgId, node.id) };
+  return null;
+}
+
 /** The canonical PRNs and the level of the node, or null when either PRN does not name what it must. */
 function resolveTarget(rawNode: string, rawPrincipal: string): Target | null {
-  const node = parseTenancyPrn(rawNode);
+  const node = resolveNode(rawNode);
   const principal = parsePrincipalPrn(rawPrincipal);
   if (node === null || principal === null) return null;
-  const principalPrn = buildPrincipalPrn(principal.id);
-  if (node.kind === 'organization') return { level: 'organization', nodePrn: organizationPrn(node.orgId), principalPrn };
-  if (node.kind === 'team') return { level: 'team', nodePrn: teamPrn(node.orgId, node.id), principalPrn };
-  if (node.kind === 'project') return { level: 'project', nodePrn: projectPrn(node.orgId, node.id), principalPrn };
-  return null;
+  return { ...node, principalPrn: buildPrincipalPrn(principal.id) };
 }
 
 function withRule(error: PaigasusError, rule: ConsoleRule): PaigasusError {
@@ -215,4 +221,24 @@ export async function cancelInvite(deps: { readonly invitations: Pick<IamClients
   const cancelled = await callIam(() => deps.invitations.cancelInvitation({ id: input.invitationId }));
   if (!cancelled.ok && cancelled.error.presentation === 'not-found') return { ok: false, error: withRule({ ...cancelled.error, message: INVITES_COPY.gone }, 'invite-gone') };
   return toActionResult(cancelled);
+}
+
+/** The invite form: IAM trims the email too and keeps its letter case. The role is required (the invite has a role menu). */
+export const inviteMemberForm = z.object({ inviteEmail: z.string().trim().min(3).max(320), nodePrn: prnField, role: levelRole });
+export type InviteMemberInput = z.infer<typeof inviteMemberForm>;
+
+/**
+ * SMA-930 spec § 9.1: invite an email that no user has yet. The role is the admin or member key of the node's
+ * level. A `forbidden` answer at a team or a project often means that the admin cannot add people to the org,
+ * so it gets the text that says who can: the rule marks it for `consoleRuleMessage`. An org invite keeps the
+ * general text. A PRN that does not parse reaches IAM not at all.
+ */
+export async function inviteMember(deps: { readonly invitations: Pick<IamClients['invitations'], 'createInvitation'> }, input: InviteMemberInput): Promise<ActionResult> {
+  const node = resolveNode(input.nodePrn);
+  if (node === null) return { ok: false, error: invalidFormInput() };
+  const roleKey = LEVEL_ROLE_KEYS[node.level][input.role];
+  const created = await callIam(() => deps.invitations.createInvitation({ nodePrn: node.nodePrn, email: input.inviteEmail, roleKey }));
+  if (created.ok) return { ok: true };
+  if (created.error.presentation === 'forbidden' && node.level !== 'organization') return { ok: false, error: withRule(created.error, 'invite-forbidden') };
+  return { ok: false, error: created.error };
 }

@@ -6,7 +6,7 @@
 // § 7.4) adds three, R17–R19. The SMA-661 spec
 // (docs/superpowers/specs/2026-09-21-sma-661-dead-letters-bulk-replay-design.md, § 7.5) adds one,
 // R20. The SMA-931 spec
-// (docs/superpowers/specs/2026-12-12-iam-console-node-pages-members-design.md, § 7.7) adds one, R21.
+// (docs/superpowers/specs/2026-12-12-iam-console-node-pages-members-design.md, § 7.7) adds one, R21. The SMA-930 spec (docs/superpowers/specs/2026-12-19-sma-930-invite-user-design.md, § 11) adds one, R22.
 // Each row must have exactly one Playwright test whose title starts with its row id. A deleted
 // or renamed scenario then fails this vitest suite, which runs in iam-console-ts:test on every PR
 // that touches the app, even when the e2e task does not run.
@@ -16,9 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const E2E_DIR = fileURLToPath(new URL('../e2e', import.meta.url));
-const ROWS = Array.from({ length: 21 }, (_, index) => `R${String(index + 1)}`);
+const ROWS = Array.from({ length: 22 }, (_, index) => `R${String(index + 1)}`);
 
-describe('the e2e tier covers every row of SMA-511 § 9.4, SMA-630 § 9.3, SMA-629 § 7.4, SMA-661 § 7.5 and SMA-931 § 7.7', () => {
+describe('the e2e tier covers every row of SMA-511 § 9.4, SMA-630 § 9.3, SMA-629 § 7.4, SMA-661 § 7.5 SMA-931 § 7.7 and SMA-930 § 11', () => {
   const titles = readdirSync(E2E_DIR)
     .filter((file) => file.endsWith('.spec.ts'))
     .flatMap((file) => [...readFileSync(path.join(E2E_DIR, file), 'utf8').matchAll(/^test\('(R\d+):/gm)].map((match) => match[1]));

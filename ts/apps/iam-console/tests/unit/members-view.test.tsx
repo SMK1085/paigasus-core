@@ -4,9 +4,11 @@
 // The members view (SMA-931 spec § 7.2). A server component, rendered here as a plain function with a fixed
 // view. There is no axe case: iam-console has no axe-core and the plan adds no dependency (pre-flight M5).
 import type { ReactNode } from 'react';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { inviteMemberAction, lookupUserAction, searchUsersAction } from '../../app/(console)/orgs/actions';
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
@@ -20,6 +22,7 @@ vi.mock('../../app/(console)/orgs/actions', () => ({
   addMemberAction: vi.fn(),
   cancelInviteAction: vi.fn(),
   changeRoleAction: vi.fn(),
+  inviteMemberAction: vi.fn(),
   removeMemberAction: vi.fn(),
   searchUsersAction: vi.fn(),
   lookupUserAction: vi.fn(),
@@ -158,6 +161,45 @@ describe('MembersView', () => {
     cleanup();
     mount(page({ add: { allowed: false, withRole: false, invite: false } }));
     expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
+  });
+
+  // SMA-930: the page wires the invite action into the dialog only when `view.add.invite` is true.
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('wires_the_invite_action_when_add_invite_is_%s', async (invite, calls) => {
+    class ResizeObserverStub {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
+    vi.mocked(inviteMemberAction).mockClear().mockResolvedValue({ ok: true });
+    vi.mocked(lookupUserAction).mockResolvedValue({
+      ok: false,
+      error: {
+        presentation: 'not-found',
+        domain: null,
+        reason: null,
+        rawReason: null,
+        rawDomain: null,
+        message: 'x',
+        correlationId: 'c',
+        requestId: null,
+        retryable: false,
+        metadata: {},
+        transport: { kind: 'http', status: 404 },
+      },
+    });
+    vi.mocked(searchUsersAction).mockResolvedValue({ ok: true, value: [] });
+    const user = userEvent.setup();
+    mount(page({ add: { allowed: true, withRole: true, invite } }));
+    await user.click(screen.getByRole('button', { name: 'Add a member' }));
+    await user.type(screen.getByLabelText('User'), 'nobody@example.com');
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    if (invite) await user.click(await screen.findByRole('button', { name: 'Invite' }));
+    else expect(await screen.findByText(/No user has this email, or this organization/)).toBeTruthy();
+    await waitFor(() => expect(inviteMemberAction).toHaveBeenCalledTimes(calls));
   });
 
   it('shows_the_row_menu_only_when_the_row_has_an_action', () => {

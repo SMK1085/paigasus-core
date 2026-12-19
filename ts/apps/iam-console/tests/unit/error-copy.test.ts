@@ -75,4 +75,15 @@ describe('the error copy', () => {
     expect(DEAD_LETTER_GONE).toBe('This entry is no longer in the dead-letter queue. It was already replayed or discarded, maybe by an earlier attempt of this request.');
     expect(FORM_REASON_COPY[ErrorReason.NOT_FOUND]).toBe('The item was not found. It may have been removed.');
   });
+
+  // SMA-930 spec § 9.1.
+  it('has_the_copy_of_the_three_invite_reasons', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.USER_ALREADY_EXISTS))).toBe('A user now has this email. Search for the email again. If you do not find the user, ask a platform admin.');
+    expect(formMessage(errorWith('conflict', ErrorReason.INVITATION_ALREADY_EXISTS))).toBe('This email already has an invite here. To change the role, cancel the invite and invite again.');
+    expect(formMessage(errorWith('disabled', ErrorReason.INVITATIONS_UNAVAILABLE))).toBe('Invites are turned off in the IAM settings.');
+  });
+
+  it('keeps_the_general_forbidden_text_for_a_plain_forbidden_error', () => {
+    expect(formMessage(errorWith('forbidden', ErrorReason.FORBIDDEN))).toBe('You do not have permission to do this.');
+  });
 });
