@@ -129,6 +129,9 @@ pub struct ResolvedSubject {
     pub ancestors: Vec<GrantKey>,
     /// The own or scope node is effectively archived.
     pub archived: bool,
+    /// The node at `parent_prn` is effectively archived. For a key this is the scope node, so it
+    /// equals `archived`.
+    pub parent_archived: bool,
     /// Keys only.
     pub revoked: bool,
 }

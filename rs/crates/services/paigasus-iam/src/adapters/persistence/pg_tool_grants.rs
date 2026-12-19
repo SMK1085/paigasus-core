@@ -185,6 +185,7 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
                 return Ok(None);
             }
             let org_prn = OrganizationId::from_uuid(org).prn().clone();
+            let org_state = org_status(conn, org).await?;
             Ok(Some(ResolvedSubject {
                 key: node_key(org, SubjectKind::Team, t.uuid()),
                 own_prn: TeamId::from_parts(org, t.uuid()).prn().clone(),
@@ -192,7 +193,8 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
                 org_prn,
                 team_prn: None,
                 ancestors: vec![],
-                archived: archived(status, &[org_status(conn, org).await?]),
+                archived: archived(status, &[org_state]),
+                parent_archived: archived(org_state, &[]),
                 revoked: false,
             }))
         }
@@ -204,6 +206,7 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
                 return Ok(None);
             }
             let (_, team_status) = team_row(conn, team).await?.ok_or_else(|| corrupt("a project has no team row"))?;
+            let org_state = org_status(conn, org).await?;
             let team_id = TeamId::from_parts(org, team);
             Ok(Some(ResolvedSubject {
                 key: node_key(org, SubjectKind::Project, p.uuid()),
@@ -212,7 +215,8 @@ async fn resolve_node<C: ConnectionTrait>(conn: &C, prn: &Prn) -> Result<Option<
                 org_prn: OrganizationId::from_uuid(org).prn().clone(),
                 team_prn: Some(team_id.prn().clone()),
                 ancestors: vec![node_key(org, SubjectKind::Team, team)],
-                archived: archived(status, &[team_status, org_status(conn, org).await?]),
+                archived: archived(status, &[team_status, org_state]),
+                parent_archived: archived(team_status, &[org_state]),
                 revoked: false,
             }))
         }
@@ -265,8 +269,16 @@ async fn resolve_key<C: ConnectionTrait>(conn: &C, id: ApiKeyId) -> Result<Optio
         team_prn: team,
         ancestors,
         archived: archived_state,
+        parent_archived: archived_state,
         revoked,
     }))
+}
+
+async fn resolve<C: ConnectionTrait>(conn: &C, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError> {
+    match subject {
+        SubjectRef::Node(prn) => resolve_node(conn, prn).await,
+        SubjectRef::Key(id) => resolve_key(conn, *id).await,
+    }
 }
 
 async fn read_live<C: ConnectionTrait>(conn: &C, org: Uuid) -> Result<Option<ToolGrantSetVersion>, RepositoryError> {
@@ -581,10 +593,11 @@ impl ToolGrantRepository for PgToolGrants {
     }
 
     async fn resolve_subject(&self, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError> {
-        match subject {
-            SubjectRef::Node(prn) => resolve_node(&self.db, prn).await,
-            SubjectRef::Key(id) => resolve_key(&self.db, *id).await,
-        }
+        resolve(&self.db, subject).await
+    }
+
+    async fn resolve_subject_in(&self, tx: &dyn Transaction, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError> {
+        resolve(recover_txn(tx)?, subject).await
     }
 
     async fn record_first_seen_in(&self, tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError> {

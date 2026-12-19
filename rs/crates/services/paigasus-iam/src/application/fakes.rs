@@ -3274,6 +3274,8 @@ struct FakeToolGrantsState {
     catalogs: HashMap<Uuid, (Vec<ToolEntry>, u64)>,
     team_projects: HashMap<(Uuid, Uuid), Vec<String>>,
     subjects: Vec<(paigasus_iam_core::tool_grant::SubjectRef, paigasus_iam_core::tool_grant::ResolvedSubject)>,
+    /// What `resolve_subject_in` finds, when it differs from `subjects`. `None` is a subject that is gone.
+    subjects_after_lock: Vec<(paigasus_iam_core::tool_grant::SubjectRef, Option<paigasus_iam_core::tool_grant::ResolvedSubject>)>,
     revoked_keys: HashSet<Uuid>,
     first_seen: HashMap<Uuid, std::collections::BTreeMap<String, u64>>,
 }
@@ -3298,6 +3300,12 @@ impl FakeToolGrants {
             s.revoked_keys.insert(resolved.key.id);
         }
         s.subjects.push((subject, resolved));
+    }
+
+    /// Makes the read under the grants lock find `resolved`, while the read before it finds the
+    /// subject of `seed_subject`.
+    pub fn change_subject_after_lock(&self, subject: paigasus_iam_core::tool_grant::SubjectRef, resolved: Option<paigasus_iam_core::tool_grant::ResolvedSubject>) {
+        self.0.lock().unwrap().subjects_after_lock.push((subject, resolved));
     }
 
     pub fn set_state(&self, org: Uuid, state: paigasus_iam_core::tool_grant::ToolGrantState) {
@@ -3453,6 +3461,14 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
 
     async fn resolve_subject(&self, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {
         Ok(self.0.lock().unwrap().subjects.iter().find(|(s, _)| s == subject).map(|(_, r)| r.clone()))
+    }
+
+    async fn resolve_subject_in(&self, _tx: &dyn Transaction, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {
+        let changed = self.0.lock().unwrap().subjects_after_lock.iter().find(|(s, _)| s == subject).map(|(_, r)| r.clone());
+        match changed {
+            Some(resolved) => Ok(resolved),
+            None => self.resolve_subject(subject).await,
+        }
     }
 
     async fn record_first_seen_in(&self, _tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError> {

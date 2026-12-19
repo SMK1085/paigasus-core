@@ -723,12 +723,24 @@ async fn resolve_subject_follows_the_table() {
         (project.canonical(), project.canonical(), Some(team.canonical()), vec![project_key, team_key], true)
     );
 
+    // `parent_archived` is the state of the node at `parent_prn`, not of the subject.
+    let parents = async |subjects: [SubjectRef; 4]| {
+        let mut out = Vec::new();
+        for subject in subjects {
+            out.push(repo.resolve_subject(&subject).await.unwrap().unwrap().parent_archived);
+        }
+        out
+    };
+    let four = || [node(&team), node(&project), SubjectRef::Key(key_team), SubjectRef::Key(key_org)];
+    assert_eq!(parents(four()).await, [false; 4]);
+
     // An archived team archives its project and its keys.
     raw(&db, format!("UPDATE \"team\" SET status = 'archived' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_project)).await.unwrap().unwrap().archived);
     assert!(!repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [false, true, true, false]);
 
     // A project archived by its own status, in an active team, is archived.
     raw(&db, format!("UPDATE \"team\" SET status = 'active' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
@@ -736,6 +748,7 @@ async fn resolve_subject_follows_the_table() {
     raw(&db, format!("UPDATE \"project\" SET status = 'archived' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(!repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [false; 4]);
     raw(&db, format!("UPDATE \"project\" SET status = 'active' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
     // An archived organization archives its team, its project and its keys.
     raw(&db, format!("UPDATE \"organization\" SET status = 'archived' WHERE id = '{org}'")).await.unwrap();
@@ -743,6 +756,7 @@ async fn resolve_subject_follows_the_table() {
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_team)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [true; 4]);
 
     // A forged project PRN (another org in the slot) gives None.
     let forged_project = ProjectId::from_parts(fresh(), project.resource_uuid());
