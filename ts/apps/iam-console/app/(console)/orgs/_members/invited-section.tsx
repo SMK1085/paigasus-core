@@ -37,12 +37,14 @@ function ConfirmDialog({
   formAction,
   pending,
   onClose,
+  onCloseAutoFocus,
 }: {
   row: InviteRow;
   state: ActionState;
   formAction: (form: FormData) => void;
   pending: boolean;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
 }): ReactElement {
   // The dialog mounts with the result of an EARLIER cancel in `state`. Only a later result may close it.
   const handledRef = useRef<unknown>(state);
@@ -60,7 +62,7 @@ function ConfirmDialog({
   }, [state]);
   const copy = confirmCopy(row);
   return (
-    <DialogContent>
+    <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
       <DialogHeader>
         <DialogTitle>{copy.title}</DialogTitle>
         <DialogDescription>{copy.question}</DialogDescription>
@@ -84,6 +86,15 @@ function ConfirmDialog({
 export function InvitedSection({ invites, cancel }: { readonly invites: InvitesView | null; readonly cancel: FormAction }): ReactElement | null {
   const [state, formAction, pending] = useActionState(cancel, null);
   const [confirming, setConfirming] = useState<InviteRow | null>(null);
+  // The dialog has no DialogTrigger, so Radix cannot return the focus. The section does it: to the row button
+  // that opened the dialog, or to the heading when that button is gone (the refresh removed the row).
+  const openerRef = useRef<HTMLElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const returnFocus = (event: Event): void => {
+    event.preventDefault();
+    const opener = openerRef.current;
+    (opener?.isConnected === true ? opener : headingRef.current)?.focus();
+  };
   // The row of the dialog is gone from the refreshed list (a cancel, or another admin). Drop it, also when
   // the section returns null below, so that the dialog cannot open again for a removed invite later.
   if (confirming !== null && !(invites?.rows ?? []).some((row) => row.id === confirming.id)) setConfirming(null);
@@ -95,7 +106,7 @@ export function InvitedSection({ invites, cancel }: { readonly invites: InvitesV
   if (invites.rows.length === 0 && notices.length === 0 && gone === null) return null;
   return (
     <section aria-labelledby="invited-heading" className="flex flex-col gap-2">
-      <h3 id="invited-heading" className="text-base font-semibold">
+      <h3 id="invited-heading" ref={headingRef} tabIndex={-1} className="text-base font-semibold outline-none">
         Invited
       </h3>
       {notices.map((text) => (
@@ -134,7 +145,10 @@ export function InvitedSection({ invites, cancel }: { readonly invites: InvitesV
                       <button
                         type="button"
                         aria-label={`${row.status === 'pending' ? 'Cancel invite' : 'Remove invite'} for ${row.email}`}
-                        onClick={() => setConfirming(row)}
+                        onClick={(event) => {
+                          openerRef.current = event.currentTarget;
+                          setConfirming(row);
+                        }}
                         className={SECONDARY_BUTTON_CLASS}
                       >
                         {row.status === 'pending' ? 'Cancel invite' : 'Remove'}
@@ -149,7 +163,7 @@ export function InvitedSection({ invites, cancel }: { readonly invites: InvitesV
       )}
       <Dialog open={confirming !== null} onOpenChange={(next) => (next || pending ? undefined : setConfirming(null))}>
         {/* Rendered only while open: Radix Root keeps its children mounted, and each open must start fresh. */}
-        {confirming === null ? null : <ConfirmDialog row={confirming} state={state} formAction={formAction} pending={pending} onClose={() => setConfirming(null)} />}
+        {confirming === null ? null : <ConfirmDialog row={confirming} state={state} formAction={formAction} pending={pending} onClose={() => setConfirming(null)} onCloseAutoFocus={returnFocus} />}
       </Dialog>
     </section>
   );

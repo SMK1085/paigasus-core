@@ -240,7 +240,18 @@ export function devWorld(): FakeIamHandlers {
       invitations.set(invitation.id, invitation);
       return { invitation };
     },
-    'invitations.listInvitations': (req) => ({ invitations: [...invitations.values()].filter((invite) => invite.nodePrn === req.nodePrn) }),
+    // The state follows IAM: a stored failure, then a user with the email (the dev world has no other user), then expired, then pending.
+    'invitations.listInvitations': (req) => {
+      const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+      return {
+        invitations: [...invitations.values()]
+          .filter((invite) => invite.nodePrn === req.nodePrn)
+          .map((invite) => ({
+            ...invite,
+            state: invite.failure !== InvitationFailure.UNSPECIFIED ? InvitationState.FAILED : invite.expiresAt.seconds <= nowSeconds ? InvitationState.EXPIRED : InvitationState.PENDING,
+          })),
+      };
+    },
     'invitations.cancelInvitation': (req) => {
       if (!invitations.delete(req.id)) throw notFound();
       return {};

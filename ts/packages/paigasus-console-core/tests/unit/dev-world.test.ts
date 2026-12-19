@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { NodeStatus } from '@paigasus/sdk/iam/types';
+import { InvitationState, NodeStatus } from '@paigasus/sdk/iam/types';
 import { DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devWorld } from '../../testing/index';
 
 /**
@@ -118,6 +118,22 @@ describe('devWorld', () => {
       expect(second.invitation.id).not.toBe(first.invitation.id);
       const listed = handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { id: string }[] };
       expect(listed.invitations.map((invite) => invite.id)).toEqual([second.invitation.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lists a pending invite as pending and an expired one as expired (SMA-930)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2027-01-01T00:00:00Z'));
+      const handlers = devWorld();
+      const nodePrn = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
+      void handlers['invitations.createInvitation']?.({ nodePrn, email: 'new@example.com', roleKey: 'org_member' } as never, {} as never);
+      const states = () => (handlers['invitations.listInvitations']?.({ nodePrn } as never, {} as never) as { invitations: { state: InvitationState }[] }).invitations.map((invite) => invite.state);
+      expect(states()).toEqual([InvitationState.PENDING]);
+      vi.setSystemTime(new Date('2027-01-16T00:00:00Z'));
+      expect(states()).toEqual([InvitationState.EXPIRED]);
     } finally {
       vi.useRealTimers();
     }

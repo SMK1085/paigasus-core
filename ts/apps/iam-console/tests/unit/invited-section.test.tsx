@@ -155,6 +155,30 @@ describe('InvitedSection', () => {
     expect(cancel).not.toHaveBeenCalled();
   });
 
+  it('returns_the_focus_to_the_row_button_when_the_dialog_closes', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    const button = screen.getByRole('button', { name: 'Cancel invite for new@example.com' });
+    await user.click(button);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep invite' }));
+
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it('returns_the_focus_to_the_heading_when_the_row_is_gone', async () => {
+    const user = userEvent.setup();
+    const cancel = stub({ ok: false, error: goneError() });
+    const { rerender } = render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    // The refresh removes the row while the dialog is open.
+    rerender(tree({ ...OPEN, rows: [EXPIRED, FAILED] }, cancel));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' })));
+  });
+
   it('keeps_the_not_found_text_after_the_refresh_removes_the_row', async () => {
     const user = userEvent.setup();
     const cancel = stub({ ok: false, error: goneError() });
