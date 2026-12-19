@@ -10,6 +10,7 @@ pub mod lease_store;
 pub mod memory;
 pub mod migration;
 pub mod migration_lock;
+pub mod operator_store;
 pub mod pending_calls;
 pub mod run_commit;
 pub mod scheduler;

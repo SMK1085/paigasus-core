@@ -9,6 +9,7 @@ pub mod delivery;
 pub mod inbox_sampler;
 pub mod ingest;
 pub mod lease_keeper;
+pub mod operator;
 pub mod outbox_loop;
 pub mod sandbox;
 pub mod scheduler_loop;
