@@ -8,10 +8,9 @@ import type { EnforcementView, ToolGrantLevelView } from '@paigasus/console-core
 
 export type SubjectNoun = 'team' | 'project' | 'key';
 
-const ABOVE: Readonly<Record<SubjectNoun, string>> = {
+const ABOVE: Readonly<Record<Exclude<SubjectNoun, 'key'>, string>> = {
   team: 'the organization allows',
   project: 'its team allows',
-  key: 'its scope allows',
 };
 
 const ADMIN_OF: Readonly<Record<ToolGrantLevelView, string>> = {

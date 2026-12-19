@@ -52,7 +52,7 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   [ErrorReason.TOOL_GRANT_UNKNOWN_TOOL]: 'Some of the tools you added are no longer in the tool catalog. The page now shows the current tools. Try again.',
   [ErrorReason.TOOL_GRANT_SUBJECT_INVALID]: 'This item does not exist any more, or the API key is revoked.',
   [ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED]: 'This item is archived. Restore it before you change its tools.',
-  [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'This grant, or all grants of this organization together, are too large. Select fewer tools, or ask an operator to raise the limit.',
+  [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'This grant is too large, or all grants of this organization together are too large. Select fewer tools, or ask an operator to raise the limit.',
 };
 
 /** The one sentence a form shows for an error. */
