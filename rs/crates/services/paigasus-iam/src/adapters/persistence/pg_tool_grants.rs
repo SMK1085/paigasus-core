@@ -90,10 +90,13 @@ fn version_from_row(org: Uuid, row: &QueryResult) -> Result<ToolGrantSetVersion,
     })
 }
 
+/// One statement reads the row and its names, so the names always belong to the revision.
 async fn read_grant<C: ConnectionTrait>(conn: &C, key: &GrantKey) -> Result<Option<StoredGrant>, RepositoryError> {
     let Some(row) = conn
         .query_one_raw(stmt(
-            "SELECT revision, set_by, set_at_level, catalog_revision, updated_at FROM tool_grant WHERE org_id = $1 AND subject_kind = $2 AND subject_id = $3",
+            "SELECT g.revision, g.set_by, g.set_at_level, g.catalog_revision, g.updated_at, \
+             ARRAY(SELECT e.name_key FROM tool_grant_entry e WHERE e.org_id = g.org_id AND e.subject_kind = g.subject_kind AND e.subject_id = g.subject_id) AS names \
+             FROM tool_grant g WHERE g.org_id = $1 AND g.subject_kind = $2 AND g.subject_id = $3",
             [key.org.into(), key.kind.as_str().into(), key.id.into()],
         ))
         .await
@@ -101,17 +104,10 @@ async fn read_grant<C: ConnectionTrait>(conn: &C, key: &GrantKey) -> Result<Opti
     else {
         return Ok(None);
     };
-    let entries = conn
-        .query_all_raw(stmt(
-            "SELECT name_key FROM tool_grant_entry WHERE org_id = $1 AND subject_kind = $2 AND subject_id = $3",
-            [key.org.into(), key.kind.as_str().into(), key.id.into()],
-        ))
-        .await
-        .map_err(map_err)?;
     let level: String = get(&row, "set_at_level")?;
     Ok(Some(StoredGrant {
         key: *key,
-        names: entries.iter().map(|r| get::<String>(r, "name_key")).collect::<Result<BTreeSet<_>, _>>()?,
+        names: get::<Vec<String>>(&row, "names")?.into_iter().collect(),
         revision: from_i64(get(&row, "revision")?)?,
         set_by: get(&row, "set_by")?,
         set_at_level: GrantLevel::parse(&level).ok_or_else(|| corrupt("a grant row has an unknown level"))?,

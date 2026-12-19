@@ -344,6 +344,84 @@ async fn put_and_read_a_grant_round_trips() {
     assert_eq!(GrantOrigin::parse(&stored), Some(GrantOrigin::TenancyChange));
 }
 
+/// The row and the names of a grant come from one statement. A lock on the entry table holds the
+/// reader while the writer stores revision 2. A read in two statements would give revision 1 with
+/// the names of revision 2.
+#[tokio::test]
+async fn a_grant_read_never_mixes_two_revisions() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let first = grant(org, SubjectKind::Team, fresh(), &["alpha"], 1);
+    let key = first.key;
+    let tx = uow.begin().await.unwrap();
+    repo.put_grant_in(&*tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let writer = uow.begin().await.unwrap();
+    let txn = recover_txn(&*writer).unwrap();
+    let writer_pid = support::race::backend_pid(txn).await;
+    txn.execute_raw(Statement::from_string(DbBackend::Postgres, "LOCK TABLE tool_grant_entry IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .unwrap();
+    let reader = tokio::spawn({
+        let repo = repo.clone();
+        async move { repo.grant(&key).await }
+    });
+    // `support::race` looks for row locks only. This reader waits for a table lock.
+    let deadline = std::time::Instant::now() + support::race::RACER_BLOCK_BUDGET;
+    loop {
+        let blocked: i64 = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                [writer_pid.into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "n")
+            .unwrap();
+        if blocked > 0 {
+            break;
+        }
+        assert!(!reader.is_finished(), "the reader finished before it waited for the table lock");
+        assert!(std::time::Instant::now() < deadline, "the reader did not wait for the table lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let second = StoredGrant {
+        revision: 2,
+        names: BTreeSet::from(["beta".to_owned()]),
+        ..first
+    };
+    repo.put_grant_in(&*writer, &second).await.unwrap();
+    writer.commit().await.unwrap();
+
+    let read = reader.await.unwrap().unwrap().expect("stored");
+    assert_eq!((read.revision, read.names), (2, second.names));
+}
+
+/// A grant with no names is a grant. It is not the same as no grant.
+#[tokio::test]
+async fn an_empty_grant_reads_as_an_empty_set() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let empty = grant(org, SubjectKind::Team, fresh(), &[], 1);
+    assert_eq!(repo.grant(&empty.key).await.unwrap(), None);
+    let tx = uow.begin().await.unwrap();
+    repo.put_grant_in(&*tx, &empty).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(repo.grant(&empty.key).await.unwrap().expect("stored").names, BTreeSet::new());
+}
+
 #[tokio::test]
 async fn catalog_in_returns_the_tenant_catalog_revision() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
