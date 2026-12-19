@@ -53,6 +53,12 @@ pub fn prn(n: u128) -> String {
 /// `None` when Docker is skipped.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn fixture(iam: StubIam, email_enabled: bool) -> Option<Fixture> {
+    fixture_with(Arc::new(iam), email_enabled).await
+}
+
+/// Like [`fixture`], over an IAM that the test keeps, so it can read the calls.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn fixture_with(iam: Arc<StubIam>, email_enabled: bool) -> Option<Fixture> {
     let (node, _url, db) = migrated_postgres().await?;
     insert_inbox(&db, u(ORG), u(0x1001), u(0x2001), u(CALLER)).await;
     insert_inbox(&db, u(ORG), u(0x1002), u(0x2002), u(OTHER)).await;
@@ -62,7 +68,7 @@ pub async fn fixture(iam: StubIam, email_enabled: bool) -> Option<Fixture> {
     let secrets = SecretBox::from_key_file(&key).expect("a key file");
     let admin = Arc::new(DeliveryAdmin::new(
         Arc::new(PgDeliveryStore::new(db.clone())),
-        Arc::new(iam),
+        iam,
         Some(Arc::new(secrets)),
         Arc::new(BundledTzResolver::new()),
         Arc::new(MintIds),
@@ -72,4 +78,39 @@ pub async fn fixture(iam: StubIam, email_enabled: bool) -> Option<Fixture> {
         },
     ));
     Some(Fixture { _node: node, _dir: dir, db, admin })
+}
+
+/// What the marker tests seed for `CALLER`: one webhook channel and one dead delivery on it.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub struct Seeded {
+    pub delivery: Uuid,
+}
+
+/// Seed a webhook channel and a dead delivery for `CALLER` (inbox `0x1001`).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn seed_dead_delivery(f: &Fixture) -> Seeded {
+    super::lease::insert_run(&f.db, u(0x1001), u(0x3001), u(0x4001), 1).await;
+    let channel = super::outbox::insert_channel(&f.db, u(ORG), u(CALLER), "webhook", true).await;
+    let seq = super::outbox::insert_message(&f.db, u(ORG), u(0x1001), u(CALLER), u(0x3001), u(0x4001), u(0x5001), "subj").await;
+    let delivery = super::outbox::insert_delivery(&f.db, u(0x5001), Some(channel), u(0x1001), seq, "dead", 3).await;
+    Seeded { delivery }
+}
+
+/// What a delivery write would change: the row counts and the enabled count, the state and the
+/// attempts of the dead delivery, and a hash over every column of the settings and channel rows.
+/// The hash covers the time zone, the target, the rate limit and the sealed secret.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn snapshot(f: &Fixture, seeded: &Seeded) -> (i64, i64, i64, String, i32, i64) {
+    let settings = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_settings").await;
+    let channels = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_channel").await;
+    let enabled = super::scalar_i64(&f.db, "SELECT count(*) AS n FROM delivery_channel WHERE enabled").await;
+    let hash = super::scalar_i64(
+        &f.db,
+        "SELECT hashtextextended(\
+           COALESCE((SELECT string_agg(s::text, '|' ORDER BY s::text) FROM delivery_settings s), '') || '#' || \
+           COALESCE((SELECT string_agg(c::text, '|' ORDER BY c::text) FROM delivery_channel c), ''), 0) AS n",
+    )
+    .await;
+    let row = super::outbox::delivery_state(&f.db, seeded.delivery).await;
+    (settings, channels, enabled, row.state, row.attempts, hash)
 }
