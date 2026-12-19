@@ -165,20 +165,23 @@ pub struct InboxFacts { pub inbox: InboxId, pub agent: AgentId, pub agent_name: 
 pub struct AccessRule { /* iam, kinds: Option<Arc<dyn PrincipalCheck>>, cache */ }
 impl AccessRule {
     pub fn new(iam: Arc<dyn Iam>, kinds: Option<Arc<dyn PrincipalCheck>>) -> Self;
-    /// The org scope: is the caller an admin of `org`? `Ok(false)` only for a denied action.
-    pub async fn is_admin(&self, caller: &Caller, org: Uuid) -> Result<bool, AdminError>;
+    /// The org scope: is the caller an admin of `org`? `admin = false` only for a denied action.
+    pub async fn standing(&self, caller: &Caller, org: Uuid) -> Result<OrgStanding, AdminError>;
     /// The access to one inbox. `facts` is the row, or `None` when it does not exist or is of another org.
     pub async fn inbox(&self, caller: &Caller, facts: Option<&InboxFacts>) -> Result<Access, AdminError>;
-    /// The access to an inbox of an org in which `is_admin` is already known. `None` = not visible.
-    pub async fn known(&self, caller: &Caller, admin: bool, facts: &InboxFacts) -> Option<Access>;
+    /// The access to an inbox with a known standing. `None` = not visible, and always `None` when
+    /// the inbox is of another org than the standing.
+    pub async fn known(&self, caller: &Caller, standing: &OrgStanding, facts: &InboxFacts) -> Option<Access>;
 }
+/// The fields are private. Only `AccessRule::standing` makes one, so a flag of one org cannot serve another.
+pub struct OrgStanding { org: Uuid, admin: bool }
 pub fn refuse_api_key(caller: &Caller) -> Result<(), AdminError>;
 
 #[async_trait]
-pub trait OperatorStore: Send + Sync { async fn inbox_facts(&self, inbox: Uuid) -> Result<Option<InboxFacts>, RepositoryError>; /* Task 4 and 5 add methods */ }
+pub trait OperatorStore: Send + Sync { async fn inbox_facts(&self, inbox: &InboxId) -> Result<Option<InboxFacts>, RepositoryError>; /* Task 4 and 5 add methods */ }
 ```
 
-Rules: `refuse_api_key` runs first in every method and gives `AdminError::Forbidden`. No row gives `deny_unknown(MANAGE_AGENTS_ACTION)`. The owner is the inbox principal with the org in `member_orgs`. Any other caller needs `authorize_org(MANAGE_AGENTS_ACTION)`. An admin of an inbox whose principal has the kind `ServiceAccount` gets `AdminServiceAccount`. The kind never changes, so the cache keeps `User` and `ServiceAccount` (at most 10 000 entries, then it clears) and never an error or `Unspecified`. The kind lookup has a limit of 8 at the same time for one list.
+Rules: `refuse_api_key` runs first in every method and gives `AdminError::Forbidden`. No row gives `deny_unknown(MANAGE_AGENTS_ACTION)`. `inbox_facts` binds the org of the PRN in the SQL, so a wrong org is no row. The owner is the inbox principal with the org in `member_orgs`. Any other caller needs `authorize_org(MANAGE_AGENTS_ACTION)`. An admin of an inbox whose principal has the kind `ServiceAccount` gets `AdminServiceAccount`. The kind never changes, so the cache keeps `User` and `ServiceAccount` (at most 10 000 entries, then it clears) and never an error or `Unspecified`. The kind lookup has a limit of 8 at the same time for one list.
 
 - [ ] **Step 1: Write the failing table test** with these rows: owner; owner who is also admin (Owner); principal who left the org (Forbidden); admin of a person (Admin); admin of a service account (AdminServiceAccount); admin with no `PrincipalCheck` (Admin); admin with a failed lookup (Admin); `org_admin` without `ManageAgents` (Forbidden); member (Forbidden); API key of the owner (Forbidden, no IAM call); unknown inbox as admin of another org (Forbidden); IAM outage for a known inbox and for an unknown one (both `IamUnavailable`). Assert that the unknown and the refused answers are equal.
 - [ ] **Step 2: Run** `(cd rs && cargo nextest run --locked -p paigasus-agent-host operator::access)`. Expected: FAIL to compile.
@@ -295,7 +298,7 @@ async fn list_pending(&self, q: &PendingQuery) -> Result<Vec<PendingRow>, StoreE
 
 Rules:
 - The order of `decide_pending`: 0, 1, 2, 2a, 4 (`inbox_principal`; unknown gives `Forbidden`), 3 (`load_in`; none gives `NotFound`), 4a, 5, 6. The order of the email path does not change. Both use `admit`, `entitle` and `record`, and both count through one function.
-- `list_pending` uses `AccessRule` and the cursor of Task 4, the earliest expiry first. It leaves out archived agents. The owner with an approver client gets the `Approval`. The owner with another client gets `APPROVER_CLIENT_REQUIRED`. Each admin, also of a service account, gets `NOT_OWNER`. For a row without the approval, the SQL does not read the private columns. With an inbox in the request, the access rule of one inbox applies. Without one, a caller with no access gets an empty list.
+- `list_pending` uses `AccessRule` and the cursor of Task 4, the earliest expiry first. It leaves out archived agents. The owner with an approver client gets the `Approval`. The owner with another client gets `APPROVER_CLIENT_REQUIRED`. Each admin, also of a service account, gets `NOT_OWNER`: do not use `Access::sees_private` here. (The spec gives an admin of a service account the prompt. No call defers for a service account, so such a row does not exist, and the stricter rule is safe.) For a row without the approval, the SQL does not read the private columns. With an inbox in the request, the access rule of one inbox applies. Without one, a caller with no access gets an empty list.
 - No answer, log line or `Debug` text holds a token or a nonce.
 
 - [ ] **Step 1: Write the failing tests.** By id: the owner approves and the row is `decided` with one event; a repeat is a success; the other decision is `Closed`; an expired row is `Expired`; an admin, a stranger and an unknown inbox all get the same `Forbidden` before any read of the approval row (the fake counts its reads); the id of another inbox is `NotFound`; a wrong client, an API key and a marked request are `Forbidden`; an archived agent is `Closed`. List: each access level, each `hidden` value, the order, the page border, and an expired row that is absent. The existing email tests pass with no edit of their assertions.
@@ -449,7 +452,7 @@ Rules:
 **Files:**
 - Modify: `H/README.md` (services, reasons, capabilities, the limit for service-account inboxes), `docs/ops/RUNBOOK-agent-host.md` (replay, the upgrade order with the sidecar, the new reasons and the counter), `AC/README.md`, `charts/paigasus/README.md` only if it lists the capabilities, the spec (the changes below)
 
-Spec changes: `GetOperatedInbox` joins the table of §5.1; the old rows with `rolled back` or no error get NULL in §5.2; the limit of §3 for a host with no worker pool.
+Spec changes: `GetOperatedInbox` joins the table of §5.1; the old rows with `rolled back` or no error get NULL in §5.2; the limit of §3 for a host with no worker pool; the approval prompt of a service-account inbox stays hidden from an admin.
 
 - [ ] **Step 1: Write the documents.**
 - [ ] **Step 2: Run the gates.** `cargo fmt --check`, clippy and nextest for the workspace; `moon run ts:lint ts:fmt ts:typecheck`; each `repo:*` gate that `moon query tasks --affected` selects, with the bash that the root `CLAUDE.md` names. Record each result.
