@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The invite model (SMA-930 spec § 9.2): the row from an `Invitation`, the filter, the status text and the hint.
-// The enum numbers are the wire values of `InvitationState` and `InvitationFailure` in iam.proto.
+import { InvitationFailure, InvitationState } from '@paigasus/sdk/iam/types';
 import { describe, expect, it } from 'vitest';
 import { filterInvites, inviteHint, inviteStatusText, toInviteRow, type InviteFailure, type InviteRow } from '../../app/(console)/orgs/_members/invites';
 
-const STATE = { pending: 1, expired: 2, failed: 3 } as const;
-const FAILURE = { email_not_verified: 1, email_verification_unknown: 2, node_archived: 3, inviter_not_permitted: 4, internal: 5, user_exists: 6 } as const;
+const STATE = { pending: InvitationState.PENDING, expired: InvitationState.EXPIRED, failed: InvitationState.FAILED } as const;
+const FAILURE = {
+  email_not_verified: InvitationFailure.EMAIL_NOT_VERIFIED,
+  email_verification_unknown: InvitationFailure.EMAIL_VERIFICATION_UNKNOWN,
+  node_archived: InvitationFailure.NODE_ARCHIVED,
+  inviter_not_permitted: InvitationFailure.INVITER_NOT_PERMITTED,
+  internal: InvitationFailure.INTERNAL,
+  user_exists: InvitationFailure.USER_EXISTS,
+} as const;
 // 2027-01-02T00:00:00Z
 const EXPIRES = { seconds: 1798848000n, nanos: 0 };
 
@@ -61,6 +68,12 @@ describe('inviteStatusText and inviteHint', () => {
   it('pending_says_when_it_expires_and_has_no_hint', () => {
     expect(inviteStatusText(row())).toBe('Expires 2 Jan 2027');
     expect(inviteHint(row())).toBeNull();
+  });
+
+  it('a_pending_row_with_no_usable_date_says_pending_and_does_not_throw', () => {
+    expect(inviteStatusText(row({ expiresAt: '' }))).toBe('Pending');
+    expect(inviteStatusText(row({ expiresAt: 'not a date' }))).toBe('Pending');
+    expect(toInviteRow({ ...invitation(), expiresAt: undefined })).toMatchObject({ status: 'pending', expiresAt: '' });
   });
 
   it('expired_has_no_hint', () => {
