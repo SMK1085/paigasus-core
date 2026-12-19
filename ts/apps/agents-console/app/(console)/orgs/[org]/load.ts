@@ -42,11 +42,20 @@ export async function loadAgents(input: { orgId: string; includeArchived: boolea
   return { kind: 'error', error: result.error };
 }
 
-export async function loadAttention(input: { orgId: string; pageToken: string }, caps: AgentsCapabilities): Promise<AttentionList> {
+/** The two filters of the inbox section: the inboxes that need attention, or all inboxes of the caller. */
+export type InboxFilter = 'attention' | 'all';
+
+/** The filter that the query names, or `null` for an absent or unknown value. */
+export function inboxFilterOf(raw: string | readonly string[] | undefined): InboxFilter | null {
+  const value = typeof raw === 'string' ? raw : null;
+  return value === 'attention' || value === 'all' ? value : null;
+}
+
+export async function loadAttention(input: { orgId: string; pageToken: string; filter: InboxFilter }, caps: AgentsCapabilities): Promise<AttentionList> {
   if (!caps.reachable || !caps.operations) return { kind: 'absent' };
   const client = await operatorClient();
   const result = await callAgents('ListOperatedInboxes', () =>
-    client.listOperatedInboxes({ orgPrn: organizationPrn(input.orgId), needsAttention: true, pageSize: PAGE_SIZE, pageToken: input.pageToken }),
+    client.listOperatedInboxes({ orgPrn: organizationPrn(input.orgId), needsAttention: input.filter === 'attention', pageSize: PAGE_SIZE, pageToken: input.pageToken }),
   );
   if (!result.ok) {
     if (result.error.rawReason === 'invalid-cursor') return { kind: 'bad-token' };
@@ -60,10 +69,23 @@ export async function loadAttention(input: { orgId: string; pageToken: string },
   return { kind: 'ok', rows, labels, nextPageToken: result.value.nextPageToken };
 }
 
-export type OrgData = { readonly caps: AgentsCapabilities; readonly agents: AgentList; readonly attention: AttentionList };
+export type OrgData = { readonly caps: AgentsCapabilities; readonly agents: AgentList; readonly attention: AttentionList; readonly filter: InboxFilter };
 
-export async function loadOrg(input: { orgId: string; includeArchived: boolean; pageToken: string; inboxPageToken: string }): Promise<OrgData> {
+/**
+ * `filter` is the filter that the query names, or `null`. A caller with no ReadAgents (ListAgents answers
+ * `forbidden`) may own a healthy inbox. The default filter for that caller is `all`, so the caller finds
+ * each own inbox. The default filter for every other caller is `attention`. With no filter in the query,
+ * the inbox list waits for the answer of ListAgents. With a filter, both calls run together.
+ */
+export async function loadOrg(input: { orgId: string; includeArchived: boolean; pageToken: string; inboxPageToken: string; filter: InboxFilter | null }): Promise<OrgData> {
   const caps = await agentsCapabilities();
-  const [agents, attention] = await Promise.all([loadAgents(input, caps), loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken }, caps)]);
-  return { caps, agents, attention };
+  if (input.filter !== null) {
+    const filter = input.filter;
+    const [agents, attention] = await Promise.all([loadAgents(input, caps), loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps)]);
+    return { caps, agents, attention, filter };
+  }
+  const agents = await loadAgents(input, caps);
+  const filter: InboxFilter = agents.kind === 'error' && agents.error.presentation === 'forbidden' ? 'all' : 'attention';
+  const attention = await loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps);
+  return { caps, agents, attention, filter };
 }

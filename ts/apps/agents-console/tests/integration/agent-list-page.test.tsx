@@ -11,6 +11,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
+import { operatorHost, tokenOf } from './host-fake';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { ALL_CAPABILITIES, INBOX, OTHER_ORG, PRINCIPAL as OWNER_PRINCIPAL, flightOf, operatedInbox, operatorMethods, inboxPrnOf, resetHost, SECRETS } from './operator-support';
 
@@ -24,7 +25,12 @@ const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  // The anchor keeps every other prop, so a case can read `aria-current`. `prefetch` is not an attribute.
+  default: ({ href, children, ...rest }: { href: string; children?: ReactNode; prefetch?: boolean }) => (
+    <a href={href} {...Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'prefetch'))}>
+      {children}
+    </a>
+  ),
 }));
 
 const { default: AgentListPage } = await import('../../app/(console)/orgs/[org]/page');
@@ -371,8 +377,8 @@ describe('the organization page with a host that has operations', () => {
       listOperatedInboxes: () => ({ inboxes: [operatedInbox()], nextPageToken: 'inboxes-2' }),
     });
     const html = await renderPage(ORG, { pageToken: 'agents-1', inboxPageToken: 'inboxes-1' });
-    expect(html).toContain(`href="/agents/orgs/${ORG}?pageToken=agents-1&amp;inboxPageToken=inboxes-2"`);
-    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxPageToken=inboxes-1&amp;pageToken=agents-2"`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxes=attention&amp;pageToken=agents-1&amp;inboxPageToken=inboxes-2"`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxes=attention&amp;inboxPageToken=inboxes-1&amp;pageToken=agents-2"`);
   });
 
   it('has no private text and no whole proto message in any prop of the attention section', async () => {
@@ -406,5 +412,102 @@ describe('the organization page with a host that has only agents.registry (the r
       },
     });
     expect(await renderPage()).toContain('data-testid="page-error"');
+  });
+});
+
+describe('the inbox filter of the organization page', () => {
+  const HEALTHY = (): Record<string, unknown> => operatedInbox({ deadEvents: 0n, openApprovals: 0n, principalPrn: OWNER_PRINCIPAL });
+  const NEEDY = (): Record<string, unknown> => operatedInbox({ inboxPrn: inboxPrnOf('0190a1e0-0000-7000-8000-0000000000b9'), agentName: 'needy', principalPrn: OWNER_PRINCIPAL });
+  const forbiddenAgents = (): never => {
+    throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+  const sent = (): { needsAttention: boolean; pageToken: string }[] =>
+    env.agents.operatorCalls.filter((call) => call.method === 'ListOperatedInboxes').map((call) => call.request as { needsAttention: boolean; pageToken: string });
+
+  beforeEach(() => {
+    resetHost(env);
+  });
+
+  it('lists the healthy inbox of a user with no ReadAgents, because the default filter is "all"', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY()] }), listAgents: forbiddenAgents });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="attention-table"');
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}"`);
+    expect(html).toContain('Your inboxes');
+    expect(html).not.toContain('data-testid="agents-section"');
+    expect(sent().map((request) => request.needsAttention)).toEqual([false]);
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="inboxes-all"|data-testid="inboxes-all"[^>]*aria-current="page"/);
+  });
+
+  it('uses the default "all" also for an unknown value of the filter', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY()] }), listAgents: forbiddenAgents });
+    await renderPage(ORG, { inboxes: 'everything' });
+    await renderPage(ORG, { inboxes: ['all', 'attention'] });
+    expect(sent().map((request) => request.needsAttention)).toEqual([false, false]);
+  });
+
+  it('keeps the filter that the query names, also for a user with no ReadAgents', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY()] }), listAgents: forbiddenAgents });
+    const html = await renderPage(ORG, { inboxes: 'attention' });
+    expect(sent().map((request) => request.needsAttention)).toEqual([true]);
+    expect(html).toContain('No inbox needs attention.');
+    expect(html).not.toContain('data-testid="attention-table"');
+  });
+
+  it('uses "attention" by default for a user who may read the agents, and hides the healthy inbox', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY(), NEEDY()] }), listAgents: () => ({ agents: [agent(AGENT_1)] }) });
+    const html = await renderPage();
+    expect(sent().map((request) => request.needsAttention)).toEqual([true]);
+    expect(html).toContain('needy');
+    expect(html).not.toContain(`inboxes/${INBOX}"`);
+    expect(html).toContain('Needs attention');
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="inboxes-attention"|data-testid="inboxes-attention"[^>]*aria-current="page"/);
+  });
+
+  it('shows the healthy inbox under "All inboxes" for a user who may read the agents', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY(), NEEDY()] }), listAgents: () => ({ agents: [agent(AGENT_1)] }) });
+    const html = await renderPage(ORG, { inboxes: 'all' });
+    expect(sent().map((request) => request.needsAttention)).toEqual([false]);
+    expect(html).toContain(`inboxes/${INBOX}"`);
+    expect(html).toContain('needy');
+    expect(html).toContain('data-testid="agents-section"');
+  });
+
+  it('has a link for each filter that keeps the other section and drops the inbox cursor', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [HEALTHY()] }), listAgents: () => ({ agents: [agent(AGENT_1)] }) });
+    const html = await renderPage(ORG, { inboxes: 'all', archived: '1', pageToken: 'agents-1' });
+    // The links of ZoneLink have no zone prefix: the real Next link adds it.
+    expect(html).toContain(`href="/orgs/${ORG}?archived=1&amp;pageToken=agents-1&amp;inboxes=attention"`);
+    expect(html).toContain(`href="/orgs/${ORG}?archived=1&amp;pageToken=agents-1&amp;inboxes=all"`);
+    expect(html).not.toMatch(/inboxPageToken[^"]*"[^>]*data-testid="inboxes-/);
+  });
+
+  it('writes the filter into every link of the pagers', async () => {
+    env.agents.setHandlers({
+      listAgents: () => ({ agents: [agent(AGENT_1)], nextPageToken: 'agents-2' }),
+      listOperatedInboxes: () => ({ inboxes: [NEEDY()], nextPageToken: 'inboxes-2' }),
+    });
+    const html = await renderPage(ORG, { inboxes: 'all' });
+    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxes=all&amp;inboxPageToken=inboxes-2"`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}?inboxes=all&amp;pageToken=agents-2"`);
+    // The default filter is also in the link of the inbox pager, because the token of the host is bound to it.
+    const byDefault = await renderPage();
+    expect(byDefault).toContain(`href="/agents/orgs/${ORG}?inboxes=attention&amp;inboxPageToken=inboxes-2"`);
+  });
+
+  it('refuses the cursor of one filter under the other filter, as the host does', async () => {
+    const host = operatorHost({ inboxes: Array.from({ length: 3 }, (_, i) => operatedInbox({ inboxPrn: inboxPrnOf(`0190a1e0-0000-7000-8000-00000000010${i}`), agentName: `agent-${i}` })) });
+    env.agents.setHandlers({ ...host, listAgents: () => ({ agents: [] }) });
+    const attentionToken = tokenOf('inboxes', [organizationPrn(ORG), '', 'attention'], 2);
+    expect(await renderPage(ORG, { inboxes: 'attention', inboxPageToken: attentionToken })).toContain('agent-2');
+    const html = await renderPage(ORG, { inboxes: 'all', inboxPageToken: attentionToken });
+    expect(html).toContain('data-testid="attention-bad-token"');
+  });
+
+  it('has a fixed text for an empty list of all inboxes, by the section of the agents', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [] }), listAgents: forbiddenAgents });
+    expect(await renderPage()).toContain('You have no inboxes in this organization.');
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [] }), listAgents: () => ({ agents: [] }) });
+    expect(await renderPage(ORG, { inboxes: 'all' })).toContain('No inbox in this organization.');
   });
 });

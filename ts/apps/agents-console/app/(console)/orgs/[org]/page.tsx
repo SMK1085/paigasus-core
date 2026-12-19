@@ -7,7 +7,10 @@
 // the scopes, so its page shows the UUID.
 //
 // The two sections are independent. A failure in one does not hide the other. A user with no ReadAgents
-// still sees their own inboxes: a `forbidden` answer of ListAgents hides the agent section. The page is
+// still sees their own inboxes: a `forbidden` answer of ListAgents hides the agent section. The inbox
+// section has two filters, `?inboxes=attention` and `?inboxes=all`. The default is `attention`. The
+// default for a caller whose ListAgents is `forbidden` is `all`, because such a caller may own a healthy
+// inbox that "needs attention" never lists. The page is
 // a 403 only when both answers are `forbidden`, or when the host has no `agents.operations` and
 // ListAgents is `forbidden`. A host with only `agents.registry` has no attention section, and its
 // errors are page errors, as they were before the operator pages.
@@ -21,17 +24,24 @@ import { Link, EmptyState, Pager } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
 import { AgentsUnavailable } from '../../../_components/agents-unavailable';
 import { AttentionTable } from '../../../_components/attention-table';
+import { InboxFilter } from '../../../_components/inbox-filter';
 import { PageError } from '../../../_components/page-error';
 import { SectionError } from '../../../_components/section-error';
 import { AGENTS_BASE_PATH, approvalsPath, orgPath } from '../../../../lib/nav';
 import { myScopes } from '../../../../lib/console';
 import { nextHref, pathWith, parsePageToken } from '../../../../lib/page-token';
-import { loadOrg } from './load';
+import { inboxFilterOf, loadOrg } from './load';
 
 type Props = {
   params: Promise<{ org: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+/** The fixed text of an empty inbox list. */
+function emptyText(filter: 'attention' | 'all', agentsForbidden: boolean): string {
+  if (filter === 'attention') return 'No inbox needs attention.';
+  return agentsForbidden ? 'You have no inboxes in this organization.' : 'No inbox in this organization.';
+}
 
 export default async function AgentListPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);
@@ -40,16 +50,21 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
   const includeArchived = query['archived'] === '1';
   const pageToken = parsePageToken(query['pageToken']);
   const inboxPageToken = parsePageToken(query['inboxPageToken']);
+  const named = inboxFilterOf(query['inboxes']);
   const path = orgPath(orgId);
+
+  const [data, scopes] = await Promise.all([loadOrg({ orgId, includeArchived, pageToken, inboxPageToken, filter: named }), myScopes()]);
+  const { caps, agents, attention, filter } = data;
+
   // Each pager keeps the token of the other section, so a click in one section does not reset the other.
+  // The filter is in every link of the inbox section, also when the host chose it, because the page token
+  // of the host is bound to it.
   const archivedEntry: Record<string, string> = includeArchived ? { archived: '1' } : {};
-  const agentsKeep: Record<string, string> = { ...archivedEntry, ...(inboxPageToken === '' ? {} : { inboxPageToken }) };
-  const attentionKeep: Record<string, string> = { ...archivedEntry, ...(pageToken === '' ? {} : { pageToken }) };
+  const agentsKeep: Record<string, string> = { ...archivedEntry, ...(named === null && inboxPageToken === '' ? {} : { inboxes: filter }), ...(inboxPageToken === '' ? {} : { inboxPageToken }) };
+  const attentionKeep: Record<string, string> = { ...archivedEntry, inboxes: filter, ...(pageToken === '' ? {} : { pageToken }) };
+  const filterKeep: Record<string, string> = { ...archivedEntry, ...(pageToken === '' ? {} : { pageToken }) };
   const agentsFirst = pathWith(path, agentsKeep);
   const attentionFirst = pathWith(path, attentionKeep);
-
-  const [data, scopes] = await Promise.all([loadOrg({ orgId, includeArchived, pageToken, inboxPageToken }), myScopes()]);
-  const { caps, agents, attention } = data;
 
   // The page-level answers, in the order of the rules above.
   const agentsForbidden = agents.kind === 'error' && agents.error.presentation === 'forbidden';
@@ -76,11 +91,16 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
       {attention.kind === 'absent' ? null : (
         <section aria-labelledby="attention-title" className="flex flex-col gap-4" data-testid="attention-section">
           <h2 id="attention-title" className="text-lg font-semibold">
-            Needs attention
+            {agentsForbidden ? 'Your inboxes' : filter === 'attention' ? 'Needs attention' : 'Inboxes'}
           </h2>
+          <InboxFilter path={path} filter={filter} keep={filterKeep} />
           {attention.kind === 'ok' ? (
             <>
-              {attention.rows.length === 0 ? <EmptyState title="No inbox needs attention." /> : <AttentionTable orgId={orgId} rows={attention.rows} labels={attention.labels} />}
+              {attention.rows.length === 0 ? (
+                <EmptyState title={emptyText(filter, agentsForbidden)} />
+              ) : (
+                <AttentionTable orgId={orgId} rows={attention.rows} labels={attention.labels} caption={filter === 'attention' ? 'Inboxes that need attention' : 'Inboxes'} />
+              )}
               <Pager
                 label="Inboxes pages"
                 previousHref={inboxPageToken === '' ? null : attentionFirst}

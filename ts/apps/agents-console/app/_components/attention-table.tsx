@@ -7,10 +7,20 @@ import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, Table
 import { inboxPath } from '../../lib/nav';
 import type { AttentionRow } from '../../lib/operator-view';
 
-export function AttentionTable({ orgId, rows, labels }: { readonly orgId: string; readonly rows: readonly AttentionRow[]; readonly labels: ReadonlyMap<string, string> }): ReactElement {
+export function AttentionTable({
+  orgId,
+  rows,
+  labels,
+  caption = 'Inboxes that need attention',
+}: {
+  readonly orgId: string;
+  readonly rows: readonly AttentionRow[];
+  readonly labels: ReadonlyMap<string, string>;
+  readonly caption?: string;
+}): ReactElement {
   return (
     <Table data-testid="attention-table">
-      <caption className="sr-only">Inboxes that need attention</caption>
+      <caption className="sr-only">{caption}</caption>
       <TableHeader>
         <TableRow>
           <TableHead>Agent</TableHead>

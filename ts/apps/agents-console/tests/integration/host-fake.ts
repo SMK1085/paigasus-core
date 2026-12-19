@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Handlers for the fake agent host that behave as the real host does (SMA-799, `lists.rs`, `cursor.rs`):
+//   - A list filters on its request fields: `needsAttention`, `agentPrn`, `status`, `inboxPrn`.
+//   - A page token is bound to the list, its ids and its filter. A token of another list, another id,
+//     another filter or another spelling is `invalid-cursor`.
+//   - An inbox that the data does not hold is `forbidden`, as the host answers it, so a caller cannot
+//     probe for ids. An event of another inbox is NotFound.
+// A test passes plain rows (the init shape of the proto messages) and gets handlers for `setHandlers`.
+import { createHash } from 'node:crypto';
+import { Code } from '@connectrpc/connect';
+import { agentsError, type FakeAgentsHandlers } from '@paigasus/console-core/testing';
+
+type Row = Record<string, unknown>;
+
+/** The page size when a request has none, and the largest page size, as `page_size_of` of the host. */
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 100;
+
+const scopeOf = (list: string, parts: readonly string[]): string =>
+  createHash('sha256')
+    .update([list, ...parts].map((part) => `${part.length}:${part}`).join('|'))
+    .digest('hex')
+    .slice(0, 32);
+
+/** One page of `rows`. The token is `v2.<scope>.<offset>`. Any other token is `invalid-cursor`. */
+export function pageOf<T>(rows: readonly T[], list: string, scopeParts: readonly string[], req: { pageSize: number; pageToken: string }): { items: T[]; nextPageToken: string } {
+  const scope = scopeOf(list, scopeParts);
+  let offset = 0;
+  if (req.pageToken !== '') {
+    const match = /^v2\.([0-9a-f]{32})\.(0|[1-9][0-9]*)$/.exec(req.pageToken);
+    if (match === null || match[1] !== scope) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
+    offset = Number(match[2]);
+  }
+  const size = req.pageSize === 0 ? DEFAULT_PAGE : Math.min(req.pageSize, MAX_PAGE);
+  const items = rows.slice(offset, offset + size);
+  const more = offset + size < rows.length;
+  return { items, nextPageToken: more ? `v2.${scope}.${offset + size}` : '' };
+}
+
+/** The token that this fake writes for the page after `offset` rows of a list. A test uses it to build a token of another list. */
+export function tokenOf(list: string, scopeParts: readonly string[], offset: number): string {
+  return `v2.${scopeOf(list, scopeParts)}.${offset}`;
+}
+
+const forbidden = (): never => {
+  throw agentsError(Code.PermissionDenied, 'forbidden');
+};
+
+export type HostData = {
+  /** The inboxes of the caller, as OperatedInbox rows. */
+  readonly inboxes?: readonly Row[];
+  /** The events: the inbox PRN, the summary, and what GetInboxEvent adds. */
+  readonly events?: readonly { readonly inboxPrn: string; readonly summary: Row; readonly content?: Row; readonly runs?: readonly Row[]; readonly access?: number }[];
+  /** The runs of the inboxes. */
+  readonly runs?: readonly Row[];
+  /** The PendingApproval rows. */
+  readonly pending?: readonly Row[];
+};
+
+const attentionNeeded = (inbox: Row): boolean => Number(inbox['deadEvents'] ?? 0) > 0 || Number(inbox['openApprovals'] ?? 0) > 0;
+
+/** The OperatorService reads and ListPendingApprovals, with the behaviour of the host. */
+export function operatorHost(data: HostData): FakeAgentsHandlers {
+  const inboxes = data.inboxes ?? [];
+  const events = data.events ?? [];
+  const runs = data.runs ?? [];
+  const pending = data.pending ?? [];
+  const inboxOf = (prn: string): Row => inboxes.find((inbox) => inbox['inboxPrn'] === prn) ?? forbidden();
+  return {
+    listOperatedInboxes: (req) => {
+      const agentPrn = req.agentPrn ?? '';
+      const rows = inboxes.filter((inbox) => (!req.needsAttention || attentionNeeded(inbox)) && (agentPrn === '' || inbox['agentPrn'] === agentPrn));
+      const page = pageOf(rows, 'inboxes', [req.orgPrn, agentPrn, req.needsAttention ? 'attention' : 'all'], req);
+      return { inboxes: page.items, nextPageToken: page.nextPageToken };
+    },
+    getOperatedInbox: (req) => ({ inbox: inboxOf(req.inboxPrn) }),
+    listInboxEvents: (req) => {
+      const inbox = inboxOf(req.inboxPrn);
+      const rows = events.filter((event) => event.inboxPrn === req.inboxPrn && (req.status === 0 || event.summary['status'] === req.status)).map((event) => event.summary);
+      const page = pageOf(rows, 'events', [req.inboxPrn, String(req.status)], req);
+      return { events: page.items, nextPageToken: page.nextPageToken, access: inbox['access'] as number };
+    },
+    getInboxEvent: (req) => {
+      const inbox = inboxOf(req.inboxPrn);
+      const found = events.find((event) => event.inboxPrn === req.inboxPrn && event.summary['eventId'] === req.eventId);
+      if (found === undefined) throw agentsError(Code.NotFound, 'not-found');
+      return { event: found.summary, access: inbox['access'] as number, content: found.content, runs: found.runs?.slice(0, 20) ?? [] };
+    },
+    listRuns: (req) => {
+      const scope = req.scope;
+      if (scope.case === 'inboxPrn') inboxOf(scope.value);
+      const key = scope.case === undefined ? '' : scope.value;
+      const rows = runs.filter((entry) => (scope.case === 'inboxPrn' ? entry['inboxPrn'] === key : inboxes.some((inbox) => inbox['agentPrn'] === key && inbox['inboxPrn'] === entry['inboxPrn'])));
+      const page = pageOf(rows, scope.case === 'agentPrn' ? 'runs-agent' : 'runs-inbox', [key], req);
+      return { runs: page.items, nextPageToken: page.nextPageToken };
+    },
+    listPendingApprovals: (req) => {
+      const inboxPrn = req.inboxPrn ?? '';
+      const rows = pending.filter((entry) => inboxPrn === '' || entry['inboxPrn'] === inboxPrn);
+      const page = pageOf(rows, 'approvals', [req.orgPrn, inboxPrn], req);
+      return { approvals: page.items, nextPageToken: page.nextPageToken };
+    },
+  };
+}

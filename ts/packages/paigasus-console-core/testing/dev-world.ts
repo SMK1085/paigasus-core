@@ -451,7 +451,12 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
     },
-    listOperatedInboxes: (req) => ({ inboxes: req.orgPrn === ORG_PRN ? [DEV_OPERATED_INBOX] : [] }),
+    // The host filters on the request: an inbox with no dead event and no open approval is not in the "needs attention" list.
+    listOperatedInboxes: (req) => {
+      const needsAttention = Number(DEV_OPERATED_INBOX.deadEvents) > 0 || Number(DEV_OPERATED_INBOX.openApprovals) > 0;
+      const listed = req.orgPrn === ORG_PRN && (!req.needsAttention || needsAttention) && (req.agentPrn === undefined || req.agentPrn === DEV_OPERATED_INBOX.agentPrn);
+      return { inboxes: listed ? [DEV_OPERATED_INBOX] : [] };
+    },
     getOperatedInbox: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { inbox: DEV_OPERATED_INBOX };
