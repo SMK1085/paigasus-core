@@ -16,14 +16,40 @@
 //!
 //! **Pre-flight check.** The `@id` prefix `grant/` is reserved for generated rules. The `up` step
 //! refuses to run when the live tenant set of an organization already uses that prefix. The
-//! error names the organization.
+//! error names the organization. A text match finds the candidates. A candidate passes only when
+//! it parses as Cedar and has no reserved id, for example when the match is in a comment. A
+//! candidate that does not parse stops the step.
 //!
 //! **Rollback hazard.** The `down` step drops the five tables. All grants and all generated
 //! versions are lost.
 //!
 //! `SET LOCAL lock_timeout` mirrors m0013, m0015, m0016, m0018, m0019 and m0020.
 
+use paigasus_iam_core::tool_grant::{ReservedGrantId, check_no_reserved_grant_id};
 use sea_orm_migration::prelude::*;
+use sea_orm_migration::sea_orm::{DbBackend, Statement};
+use uuid::Uuid;
+
+/// The live tenant sets whose text can hold a reserved `@id`, in the order of the organizations.
+const CANDIDATES_SQL: &str = r#"SELECT org_id, source
+    FROM tool_policy_set_version
+    WHERE kind = 'tenant' AND status = 'live' AND source ~ '@id\s*\(\s*"grant/'
+    ORDER BY org_id"#;
+
+/// The pre-flight check of the module docs. It only reads.
+async fn refuse_reserved_ids(conn: &SchemaManagerConnection<'_>) -> Result<(), DbErr> {
+    for row in conn.query_all_raw(Statement::from_string(DbBackend::Postgres, CANDIDATES_SQL)).await? {
+        let org: Uuid = row.try_get("", "org_id")?;
+        let source: String = row.try_get("", "source")?;
+        let advice = match check_no_reserved_grant_id(&source) {
+            Ok(()) => continue,
+            Err(ReservedGrantId::Used(_)) => "uses the reserved @id prefix \"grant/\"; rename that policy and save the set before you upgrade",
+            Err(ReservedGrantId::Unparsable) => "holds the reserved @id prefix \"grant/\" and does not parse as Cedar; remove that text, also from comments, and save the set before you upgrade",
+        };
+        return Err(DbErr::Custom(format!("tool grants (m0021): the live tenant set of organization {org} {advice}")));
+    }
+    Ok(())
+}
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -33,23 +59,7 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let conn = manager.get_connection();
         conn.execute_unprepared("SET LOCAL lock_timeout = '5s';").await?;
-        conn.execute_unprepared(
-            r#"DO $$
-            DECLARE
-                bad_org uuid;
-            BEGIN
-                SELECT org_id INTO bad_org
-                FROM tool_policy_set_version
-                WHERE kind = 'tenant' AND status = 'live' AND source ~ '@id\s*\(\s*"grant/'
-                ORDER BY org_id
-                LIMIT 1;
-                IF FOUND THEN
-                    RAISE EXCEPTION 'tool grants (m0021): the live tenant set of organization % uses the reserved @id prefix "grant/"; rename that policy and save the set before you upgrade', bad_org;
-                END IF;
-            END
-            $$;"#,
-        )
-        .await?;
+        refuse_reserved_ids(conn).await?;
         conn.execute_unprepared(
             r#"CREATE TABLE tool_grant_state (
                 org_id uuid PRIMARY KEY REFERENCES "organization"(id) ON DELETE CASCADE,

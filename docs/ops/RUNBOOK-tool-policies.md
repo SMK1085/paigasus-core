@@ -1932,6 +1932,11 @@ The `up` step of `m0021_tool_grants` refuses to run when a live tenant set alrea
 prefix `grant/`. The error names the organization. Ask that organization to rename the policy ids
 that start with `grant/` and to save the set. Then run the migration again.
 
+The prefix in a comment does not stop the step, if the set parses as Cedar. A set that holds the
+text `@id("grant/` and does not parse as plain Cedar stops the step, for example a set with a
+history rule. The error then contains "does not parse". Ask the organization to remove that text,
+also from comments, and to save the set.
+
 ### Rollback
 
 An older IAM binary ignores the grant tables, because it never reads them. It serves the tenant
