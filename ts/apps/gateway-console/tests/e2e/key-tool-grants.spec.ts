@@ -41,6 +41,9 @@ test('R31: restrict the tools of an API key, then inherit all (SMA-917)', async 
   await page.getByRole('button', { name: TOOLS_COPY.save, exact: true }).click();
   const result = page.getByTestId('tool-grant-result');
   await expect(result.getByText(TOOLS_COPY.saved, { exact: true })).toBeVisible();
+  // Only the refreshed server data shows this line, so the checks below run on the refreshed page.
+  const setBy = page.getByText(TOOLS_COPY.setBy('admin@example.test', 'organization', '2026-12-17'), { exact: true });
+  await expect(setBy).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'web.search', exact: true })).not.toBeChecked();
   await expect(result.getByText(TOOLS_COPY.saved, { exact: true })).toBeVisible();
 
@@ -60,6 +63,7 @@ test('R31: restrict the tools of an API key, then inherit all (SMA-917)', async 
   await page.getByRole('button', { name: TOOLS_COPY.confirm, exact: true }).click();
   await expect(page.getByText(TOOLS_COPY.inherits('key'), { exact: true })).toBeVisible();
   await expect(page.getByTestId('tool-grant-result').getByText(TOOLS_COPY.inherited, { exact: true })).toBeVisible();
+  await expect(setBy).toHaveCount(0);
 
   // The delete named the key and the revision that the save returned (the world's first, 1n).
   const del = harness.iam.callsTo('toolPolicies.deleteToolGrant').at(-1)?.request;
