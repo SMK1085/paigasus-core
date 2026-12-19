@@ -332,13 +332,13 @@ const REPLAY_LOCK_EVENT_SQL: &str = "SELECT status, thread_id FROM inbox_event W
 const REPLAY_OPEN_CALLS_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pending_tool_call WHERE inbox_id = $1 AND thread_id = $2 \
      AND state = 'open' AND expires_at > statement_timestamp()) AS open";
 
-/// `$1` = event, `$2` = inbox, `$3` = the PRN of the caller. The event is as new, with no claim,
+/// `$1` = event, `$2` = inbox, `$3` = the PRN of the caller. Only a `dead` row changes. The event is as new, with no claim,
 /// no park, no error and no death. The attempts start at 0. `thread_id` and `received_at` stay.
 fn replay_update_sql() -> String {
     format!(
         "UPDATE inbox_event e SET status = 'pending', attempts = 0, not_before = now(), claimed_run_id = NULL, parked_on = NULL, \
            last_error = NULL, dead_reason = NULL, replay_count = replay_count + 1, replayed_at = now(), replayed_by = $3 \
-         WHERE e.id = $1 AND e.inbox_id = $2 RETURNING {EVENT_COLUMNS}"
+         WHERE e.id = $1 AND e.inbox_id = $2 AND e.status = 'dead' RETURNING {EVENT_COLUMNS}"
     )
 }
 
@@ -443,8 +443,11 @@ async fn replay_in(txn: &DatabaseTransaction, cmd: &ReplayCommand) -> Result<Rep
     let updated = txn
         .query_one_raw(pg(&replay_update_sql(), [cmd.event.into(), inbox.into(), cmd.by.clone().into()]))
         .await
-        .map_err(store_err)?
-        .ok_or_else(|| RepositoryError::Store("the locked event vanished during the replay".to_owned()))?;
+        .map_err(store_err)?;
+    // The lock makes this impossible. The `status` condition is the second guard.
+    let Some(updated) = updated else {
+        return Ok(Replay::Done(ReplayResult::NotDead));
+    };
     Ok(Replay::Done(ReplayResult::Replayed {
         event: EventRow {
             summary: to_event_summary(&updated)?,

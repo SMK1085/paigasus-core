@@ -276,13 +276,36 @@ async fn a_dead_event_goes_back_to_pending_and_the_next_claim_takes_it_with_one_
     assert_eq!(claim.events[0].attempts, 1, "the claim counts one attempt");
 }
 
+/// Waits until `count` sessions wait on a lock. The second waiter of a row queues behind the
+/// first one, so `pg_blocking_pids` of the second does not name the holder.
+async fn wait_until_waiting_count(db: &DatabaseConnection, count: i64) {
+    let sql = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'";
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while support::scalar_i64(db, sql).await < count {
+        assert!(tokio::time::Instant::now() < deadline, "fewer than {count} sessions wait on the lock");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn two_replays_at_the_same_time_replay_once() {
     let (_node, db) = db_or_skip!();
     dead_event(&db, 0x101, None, 60).await;
+    // A test transaction holds the event row. Both replays arrive and wait. Then the lock goes.
+    let holder = db.begin().await.expect("begin");
+    holder
+        .execute_unprepared(&format!("SELECT id FROM inbox_event WHERE id = '{}' FOR UPDATE", u(0x101)))
+        .await
+        .expect("lock the event");
     let (s1, s2) = (store(&db), store(&db));
     let (c1, c2) = (cmd(0x101, false), cmd(0x101, false));
-    let (a, b) = tokio::join!(s1.replay(&c1), s2.replay(&c2));
+    let driver = async {
+        wait_until_waiting_count(&db, 2).await;
+        holder.rollback().await.expect("release");
+    };
+    let (a, b, ()) = tokio::time::timeout(WAIT, async { tokio::join!(s1.replay(&c1), s2.replay(&c2), driver) })
+        .await
+        .expect("the replays end");
     let results = [a.expect("a"), b.expect("b")];
     assert_eq!(results.iter().filter(|r| is_replayed(r)).count(), 1, "{results:?}");
     assert_eq!(results.iter().filter(|r| **r == ReplayResult::NotDead).count(), 1, "{results:?}");
@@ -544,11 +567,26 @@ async fn an_event_of_a_predecessor_thread_waits_and_the_next_claim_parks_it() {
 #[tokio::test]
 async fn after_a_death_that_closed_the_thread_the_replay_runs_on_a_successor_thread() {
     let (_node, db) = db_or_skip!();
-    thread(&db, 0x10, "closed = true").await;
-    dead_event(&db, 0x101, Some(0x10), 60).await;
+    deferred_thread(&db, 0x10, "open").await;
+    // Five failed attempts: the claim moves the event to dead and closes its deferred thread (C28).
+    event(&db, 0x101, "pending", Some(0x10), 60).await;
+    exec(&db, &format!("UPDATE inbox_event SET attempts = 5 WHERE id = '{}'", u(0x101))).await;
+    let (store, mut handle) = lease(&db).await;
+    assert!(store.claim_events(&mut handle, &cfg()).await.expect("the death claim").is_none());
+    assert_eq!(status_of(&db, 0x101).await, "dead");
+    assert_eq!(
+        text(&db, &format!("SELECT closed::text AS v FROM thread WHERE id = '{}'", u(0x10))).await,
+        "true",
+        "the death closed the thread"
+    );
+    let call = format!("SELECT state || '/' || outcome AS v FROM pending_tool_call WHERE thread_id = '{}'", u(0x10));
+    assert_eq!(text(&db, &call).await, "resolved/abandoned");
+
     assert!(is_replayed(&replay(&db, 0x101, false).await));
+    support::lease::expire(&db, u(INBOX)).await;
     let (store, mut handle) = lease(&db).await;
     let claim = store.claim_events(&mut handle, &cfg()).await.expect("claim").expect("a claim");
+    assert_eq!(claim_ids(&claim), vec![u(0x101)]);
     assert_ne!(claim.thread.uuid(), u(0x10));
     assert!(claim.fresh_thread);
     let pred = text(&db, &format!("SELECT predecessor_id::text AS v FROM thread WHERE id = '{}'", claim.thread.uuid())).await;
@@ -558,6 +596,7 @@ async fn after_a_death_that_closed_the_thread_the_replay_runs_on_a_successor_thr
         "true",
         "the old thread stays closed"
     );
+    assert_eq!(text(&db, &call).await, "resolved/abandoned", "the call stays abandoned");
 }
 
 #[tokio::test]
@@ -844,25 +883,53 @@ async fn a_replay_waits_for_an_archive_and_answers_archived() {
     assert_eq!(status_of(&db, 0x101).await, "dead");
 }
 
+/// One real archive beside one replay. It is no loop: the archive is idempotent, so a second round
+/// on the same agent could not race again. The order agent, then thread, is proved by
+/// `a_replay_locks_the_agent_before_the_thread`; this test runs the real `archive` once.
 #[tokio::test]
 async fn a_replay_beside_the_real_archive_never_deadlocks() {
     let (_node, db) = db_or_skip!();
     let registry = PgAgentRegistry::new(db.clone());
     let agent = AgentId::new(u(ORG), u(AGENT));
     let operator = store(&db);
-    // Several rounds on one agent: the archive is idempotent, so a later round sees `Archived`.
-    for round in 0..20_u128 {
-        let (t, e) = (0x1000 + round, 0x2000 + round);
-        deferred_thread(&db, t, "open").await;
-        dead_event(&db, e, Some(t), 60).await;
-        let replay_cmd = cmd(e, true);
-        let (archived, replayed) = tokio::time::timeout(WAIT, async { tokio::join!(registry.archive(&agent), operator.replay(&replay_cmd)) })
+    deferred_thread(&db, 0x10, "open").await;
+    dead_event(&db, 0x101, Some(0x10), 60).await;
+    let replay_cmd = cmd(0x101, true);
+    let (archived, replayed) = tokio::time::timeout(WAIT, async { tokio::join!(registry.archive(&agent), operator.replay(&replay_cmd)) })
+        .await
+        .expect("a deadlock or a hang");
+    archived.expect("the archive");
+    let replayed = replayed.expect("the replay");
+    assert!(is_replayed(&replayed) || replayed == ReplayResult::Archived, "{replayed:?}");
+}
+
+/// A test transaction holds the agent row (`FOR UPDATE`, as the archive does first). The replay
+/// waits for the agent. Then the test locks the thread, as the archive does second, and commits.
+/// With the right order the replay holds no thread lock while it waits, so nothing deadlocks.
+#[tokio::test]
+async fn a_replay_locks_the_agent_before_the_thread() {
+    let (_node, db) = db_or_skip!();
+    deferred_thread(&db, 0x10, "open").await;
+    dead_event(&db, 0x101, Some(0x10), 60).await;
+    let archive_like = db.begin().await.expect("begin");
+    archive_like
+        .execute_unprepared(&format!("SELECT id FROM agent WHERE id = '{}' FOR UPDATE", u(AGENT)))
+        .await
+        .expect("lock the agent");
+    let pid = backend_pid(&archive_like).await;
+    let operator = store(&db);
+    let replay_cmd = cmd(0x101, true);
+    let replaying = operator.replay(&replay_cmd);
+    let driver = async {
+        wait_until_blocked_by(&db, pid, WAIT).await;
+        archive_like
+            .execute_unprepared(&format!("SELECT id FROM thread WHERE id = '{}' FOR NO KEY UPDATE", u(0x10)))
             .await
-            .unwrap_or_else(|_| panic!("round {round}: a deadlock or a hang"));
-        archived.unwrap_or_else(|e| panic!("round {round}: the archive failed: {e}"));
-        let replayed = replayed.unwrap_or_else(|e| panic!("round {round}: the replay failed: {e}"));
-        assert!(is_replayed(&replayed) || replayed == ReplayResult::Archived, "round {round}: {replayed:?}");
-    }
+            .expect("lock the thread: no deadlock");
+        archive_like.commit().await.expect("commit");
+    };
+    let (result, ()) = tokio::time::timeout(WAIT, async { tokio::join!(replaying, driver) }).await.expect("no deadlock");
+    assert!(is_replayed(&result.expect("replay")));
 }
 
 // ---- the start again after the thread chain moved --------------------------------------------------

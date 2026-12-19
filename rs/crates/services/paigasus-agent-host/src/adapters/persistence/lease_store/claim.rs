@@ -21,7 +21,9 @@
 //! one pending call row and then inserts an event, which takes only `FOR KEY SHARE` on the thread.
 //! The step that finds the dead events of a deferred thread reads them first with no lock (step
 //! 3), locks their threads, and only then moves the events to `dead`. The lease keeps that set of
-//! events stable between the read and the update.
+//! events stable between the read and the update. The replay of a dead event (SMA-799) changes
+//! `status` and `attempts` without the lease, but it sets `attempts` to 0 and only a `dead` event,
+//! so a replayed event is never exhausted and never joins that set.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -351,7 +353,9 @@ struct Candidate {
 
 /// Step 3 (C28): the deferred threads that the exhausted events resolve to, locked in id order
 /// before `DEAD_SQL` locks the events. The lease keeps the set of exhausted events the same until
-/// `DEAD_SQL` runs: only a claim or a run commit of this inbox changes `attempts` or `status`.
+/// `DEAD_SQL` runs: only a claim or a run commit of this inbox changes `attempts` or `status`. The
+/// replay of a dead event also changes them, with no lease. It writes `attempts = 0` on a `dead`
+/// event, so a replayed event is not exhausted and the set stays the same.
 async fn lock_dead_deferrals(txn: &DatabaseTransaction, inbox: &InboxId, token: LeaseToken, max_attempts: i64) -> Result<Vec<Uuid>, ClaimError> {
     let rows = txn
         .query_all_raw(stmt(EXHAUSTED_SQL, [inbox.uuid().into(), token.0.into(), max_attempts.into()]))

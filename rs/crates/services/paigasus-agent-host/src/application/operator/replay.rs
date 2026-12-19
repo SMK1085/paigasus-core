@@ -30,7 +30,8 @@ pub struct ReplayCommand {
 #[allow(clippy::large_enum_variant, reason = "one short-lived value for each replay; it is not boxed")]
 pub enum ReplayResult {
     /// The event is `pending` again. `event` holds the summary only, with no private content.
-    /// `waiting_on_approval` is true when the next claim parks the event.
+    /// `waiting_on_approval` means that the next claim parks this event. An event that an earlier
+    /// claim bound to a deferred thread can also wait later, after its run: this flag does not tell that.
     Replayed { event: EventRow, waiting_on_approval: bool },
     /// The inbox has no event with this id.
     NotFound,
