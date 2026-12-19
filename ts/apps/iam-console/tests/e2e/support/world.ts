@@ -23,7 +23,7 @@
 import { Code } from '@connectrpc/connect';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -92,7 +92,7 @@ export const ALL_ACTIONS = [
 ] as const satisfies readonly IamAction[];
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
-export const DEFAULT_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit'] };
+export const DEFAULT_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.tool.policies'] };
 
 export const DEAD_LETTER_A_ID = '0190a1f0-0000-7000-8000-0000000000d1';
 export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
@@ -243,6 +243,69 @@ export function deadLetterHandlers(deadLetters: Map<string, DeadLetterFixture>, 
   };
 }
 
+/** The tools the parent level allows, in the catalog's order (SMA-917). */
+const PARENT_TOOLS = ['github.create_issue', 'github.list_issues', 'web.search'] as const;
+
+/**
+ * The tool grants of one world (SMA-917 spec § 6). ONE counter for the whole world: a revision is
+ * never used again after a delete. The map is keyed by the subject PRN.
+ */
+export type ToolGrantWorld = {
+  nextRevision: bigint;
+  grants: Map<string, { names: string[]; revision: bigint; setBy: string; setAtLevel: ToolGrantLevel; updatedAt: Instant }>;
+};
+
+export function newToolGrantWorld(): ToolGrantWorld {
+  return { nextRevision: 0n, grants: new Map() };
+}
+
+const subjectKeyOf = (subject: { readonly subject: { readonly case: string | undefined; readonly value?: string } } | undefined): string => subject?.subject.value ?? '';
+
+/**
+ * getToolGrant, putToolGrant and deleteToolGrant over `state`. A stale expectedRevision is a
+ * gRPC Aborted with reason `tool-policy-version-conflict`, as IAM answers it, not a `rejected` result.
+ */
+export function toolGrantHandlers(state: ToolGrantWorld): FakeIamHandlers {
+  const checkRevision = (key: string, expected: bigint): void => {
+    const stored = state.grants.get(key)?.revision ?? 0n;
+    if (expected !== stored) throw denial({ code: Code.Aborted, reason: 'tool-policy-version-conflict' });
+  };
+  return {
+    'toolPolicies.getToolGrant': (req) => {
+      const grant = state.grants.get(subjectKeyOf(req.subject));
+      return {
+        restricted: grant !== undefined,
+        names: (grant?.names ?? []).map((name) => ({ name, state: ToolGrantNameState.EFFECTIVE, blockedAt: ToolGrantLevel.UNSPECIFIED })),
+        revision: grant?.revision ?? 0n,
+        setBy: grant?.setBy ?? '',
+        setAtLevel: grant?.setAtLevel ?? ToolGrantLevel.UNSPECIFIED,
+        ...(grant === undefined ? {} : { updatedAt: grant.updatedAt }),
+        parentEffective: PARENT_TOOLS.map((name) => ({ name, newNotSelected: false })),
+        enforcement: ToolGrantEnforcement.LOG_ONLY,
+      };
+    },
+    'toolPolicies.putToolGrant': (req) => {
+      const key = subjectKeyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      state.nextRevision += 1n;
+      state.grants.set(key, {
+        names: [...req.names],
+        revision: state.nextRevision,
+        setBy: 'admin@example.test',
+        setAtLevel: ToolGrantLevel.ORG,
+        updatedAt: { seconds: 1_797_501_600n, nanos: 0 },
+      });
+      return { result: { case: 'accepted', value: { revision: state.nextRevision } } };
+    },
+    'toolPolicies.deleteToolGrant': (req) => {
+      const key = subjectKeyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      state.grants.delete(key);
+      return { result: { case: 'accepted', value: { revision: 0n } } };
+    },
+  };
+}
+
 /**
  * Every scripted node is active. Without a status a node reads as UNSPECIFIED, and every row and
  * header would show "Status unknown" (SMA-630 spec § 8).
@@ -379,6 +442,8 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     }),
     // SMA-629 and SMA-661: the four outbox handlers over this world's own two seeded entries.
     ...deadLetterHandlers(seededDeadLetters()),
+    // SMA-917: the tool grants, over this world's own state.
+    ...toolGrantHandlers(newToolGrantWorld()),
     ...options.overrides,
   };
 }
