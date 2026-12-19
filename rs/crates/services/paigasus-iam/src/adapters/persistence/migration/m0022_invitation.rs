@@ -13,11 +13,47 @@
 //! the expression of the index on `"user"`. A query must use the same expression, or Postgres
 //! does not use `ix_user_email_lower`.
 //!
+//! **No `CONCURRENTLY`, as in m0012.** Production runs every pending migration in one outer
+//! transaction (`migrate_under_lock`), and `CREATE INDEX CONCURRENTLY` cannot run in a
+//! transaction. The build of `ix_user_email_lower` holds a SHARE lock on `"user"` until that
+//! transaction commits: first logins, user creates and email changes wait, reads continue.
+//! `SET LOCAL lock_timeout` bounds the wait for the lock, not the build.
+//!
+//! **A large `"user"` table.** Before the deploy, an operator builds the index with this command,
+//! outside a transaction. It does not need the new version:
+//!
+//! ```sql
+//! CREATE INDEX CONCURRENTLY ix_user_email_lower ON "user" (lower(email COLLATE "C"));
+//! ```
+//!
+//! `IF NOT EXISTS` then makes this migration only check the index. Postgres still takes the SHARE
+//! lock, but there is no build under it.
+//!
+//! **The index on `"user"` comes last.** Postgres releases a lock only at the end of the
+//! transaction, so each statement after the index would make the lock on `"user"` longer. The
+//! table `invitation` is new and nobody waits for it, so it comes first. A refused index rolls the
+//! table back too. The `down` step has the same order, because `DROP INDEX` also locks `"user"`.
+//!
+//! **An INVALID index, or one with another definition, fails the migration.** A failed
+//! `CREATE INDEX CONCURRENTLY` leaves an INVALID index with this name, and the planner ignores it.
+//! A valid index without `COLLATE "C"` does not match the queries. `IF NOT EXISTS` accepts both. So
+//! the migration reads the index back and compares `pg_get_indexdef`, byte for byte, with the
+//! definition that this migration makes.
+//!
 //! **Rollback hazard.** The `down` step drops the table. All open invitations are lost.
 //!
 //! `SET LOCAL lock_timeout` mirrors m0013 and m0020.
 
 use sea_orm_migration::prelude::*;
+use sea_orm_migration::sea_orm::{DbBackend, Statement};
+
+const INDEX: &str = "ix_user_email_lower";
+
+/// The exact text that `pg_get_indexdef` of Postgres 16 returns for the index of this migration.
+/// Measured on `postgres:16-alpine`.
+fn expected_indexdef() -> String {
+    format!(r#"CREATE INDEX {INDEX} ON public."user" USING btree (lower((email COLLATE "C")))"#)
+}
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -52,17 +88,40 @@ impl MigrationTrait for Migration {
             CREATE UNIQUE INDEX uq_invitation_org ON invitation (org_id, email_key) WHERE org_id IS NOT NULL;
             CREATE UNIQUE INDEX uq_invitation_team ON invitation (team_id, email_key) WHERE team_id IS NOT NULL;
             CREATE UNIQUE INDEX uq_invitation_project ON invitation (project_id, email_key) WHERE project_id IS NOT NULL;
-            CREATE INDEX ix_invitation_email_key ON invitation (email_key);
-            CREATE INDEX ix_user_email_lower ON "user" (lower(email COLLATE "C"));"#,
+            CREATE INDEX ix_invitation_email_key ON invitation (email_key);"#,
         )
         .await?;
+        // Last, so that the lock on `"user"` is as short as possible (module docs).
+        conn.execute_unprepared(&format!(r#"CREATE INDEX IF NOT EXISTS {INDEX} ON "user" (lower(email COLLATE "C"));"#)).await?;
+        let row = conn
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!("SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indexrelid = to_regclass('public.{INDEX}')"),
+            ))
+            .await?;
+        let valid = match &row {
+            Some(row) => row.try_get::<bool>("", "indisvalid")?,
+            None => false,
+        };
+        let Some(row) = row.filter(|_| valid) else {
+            return Err(DbErr::Migration(format!(
+                "m0022: index {INDEX} is INVALID or missing (a failed CREATE INDEX CONCURRENTLY leaves an INVALID index). Run `DROP INDEX {INDEX};`, then run the migration again."
+            )));
+        };
+        let def = row.try_get::<String>("", "def")?;
+        let expected = expected_indexdef();
+        if def != expected {
+            return Err(DbErr::Migration(format!(
+                "m0022: index {INDEX} exists but its definition does not match. Found: {def}. Expected: {expected}. Drop the index, then run the migration again."
+            )));
+        }
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let conn = manager.get_connection();
         conn.execute_unprepared("SET LOCAL lock_timeout = '5s';").await?;
-        conn.execute_unprepared("DROP INDEX IF EXISTS ix_user_email_lower; DROP TABLE IF EXISTS invitation;").await?;
+        conn.execute_unprepared(&format!("DROP TABLE IF EXISTS invitation; DROP INDEX IF EXISTS {INDEX};")).await?;
         Ok(())
     }
 }

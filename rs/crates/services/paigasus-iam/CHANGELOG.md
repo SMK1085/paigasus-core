@@ -35,6 +35,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   answers `not-found` (SMA-930).
 - Invite people only after every IAM replica has this version. An old replica can serve a first
   login and ignore the invitation (SMA-930).
+- IAM adds a new database index on the `user` table, `ix_user_email_lower`. The migration builds it
+  at startup. The build holds a SHARE lock on `user`: first logins, user creates and email changes
+  wait during the build. The migration waits at most 5 s for the lock. On a large table, an operator
+  builds the index before the upgrade with
+  `CREATE INDEX CONCURRENTLY ix_user_email_lower ON "user" (lower(email COLLATE "C"));`. IAM refuses
+  to start when the index exists but is INVALID, or when its definition differs (SMA-930).
 - A request with the header `paigasus-agent-egress` is refused (403 / `PERMISSION_DENIED`) for
   `PutPolicy`, `DeletePolicy`, `RetireSystemPolicy`, `ManageToolPolicies`,
   `ManageToolPolicyFloor`, `ManageToolPolicySettings`, `ManageToolCatalog`,
