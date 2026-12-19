@@ -5,6 +5,7 @@
 //! caller value (a model name, a tool name, a field name) goes only into the error metadata.
 
 use paigasus_agent_host_core::ids::InboxId;
+use paigasus_agent_host_core::ports::RepositoryError;
 use paigasus_agent_host_core::registry::RegistryError;
 
 use crate::application::auth::AuthError;
@@ -82,6 +83,22 @@ impl From<AuthError> for AdminError {
             AuthError::Forbidden => AdminError::Forbidden,
             AuthError::IamUnavailable => AdminError::IamUnavailable,
             AuthError::Internal => AdminError::Internal,
+        }
+    }
+}
+
+impl From<RepositoryError> for AdminError {
+    fn from(err: RepositoryError) -> Self {
+        match err {
+            RepositoryError::Store(detail) => {
+                tracing::error!(error = %detail, "the operator store failed");
+                AdminError::StoreUnavailable
+            }
+            // The operator store returns `None` for a missing row, never `NotFound`.
+            RepositoryError::NotFound => {
+                tracing::error!("the operator store returned NotFound");
+                AdminError::Internal
+            }
         }
     }
 }
