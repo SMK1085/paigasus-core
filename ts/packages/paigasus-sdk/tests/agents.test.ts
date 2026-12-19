@@ -9,14 +9,15 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import type { ConnectRouter } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ErrorReason } from '@paigasus/proto';
-import { ApprovalDecisionKind, ApprovalService } from '@paigasus/proto/agents';
-import { createAgentsClient, disposeTransports } from '../src/agents.js';
+import { AgentService, ApprovalDecisionKind, ApprovalService } from '@paigasus/proto/agents';
+import { createAgentServiceClient, createAgentsClient, disposeTransports } from '../src/agents.js';
 import type { Auth } from '../src/agents.js';
 import { mapError } from '../src/errors/map-error.js';
 
 type Seen = { readonly method: string; readonly authorization: string | null; readonly token: string; readonly decision: ApprovalDecisionKind | null };
 
 const seen: Seen[] = [];
+const seenLists: { readonly authorization: string | null; readonly orgPrn: string }[] = [];
 let failWith: string | null = null;
 let server: Http2Server;
 let baseUrl: string;
@@ -35,6 +36,12 @@ function failIfAsked(): void {
 }
 
 function routes(router: ConnectRouter): void {
+  router.service(AgentService, {
+    listAgents(req, ctx) {
+      seenLists.push({ authorization: ctx.requestHeader.get('authorization'), orgPrn: req.orgPrn });
+      return { agents: [{ name: 'support' }] };
+    },
+  });
   router.service(ApprovalService, {
     getApproval(req, ctx) {
       seen.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });
@@ -62,6 +69,7 @@ afterAll(async () => {
 afterEach(() => {
   disposeTransports();
   seen.length = 0;
+  seenLists.length = 0;
   failWith = null;
 });
 
@@ -118,5 +126,19 @@ describe('createAgentsClient', () => {
       body: { error: { code: 'approval-expired', message: 'expired' } },
     });
     expect(mapped.presentation).toBe('conflict');
+  });
+});
+
+describe('createAgentServiceClient', () => {
+  it('sends the bearer on ListAgents and returns the agents', async () => {
+    const client = createAgentServiceClient({ baseUrl }, { bearer: 't1' });
+    const answer = await client.listAgents({ orgPrn: 'prn:org:acme', pageSize: 50 });
+
+    expect(answer.agents.map((a) => a.name)).toEqual(['support']);
+    expect(seenLists).toEqual([{ authorization: 'Bearer t1', orgPrn: 'prn:org:acme' }]);
+  });
+
+  it('refuses a client with no auth at compile time', () => {
+    expectTypeOf(createAgentServiceClient).parameter(1).toEqualTypeOf<Auth>();
   });
 });

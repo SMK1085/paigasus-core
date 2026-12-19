@@ -42,6 +42,7 @@ fn app_with(db: &DatabaseConnection, iam: StubIam) -> Router {
             ingress: Some(Arc::new(Ingress {
                 iam: Arc::new(iam),
                 max_body_bytes: 262_144,
+                capabilities: paigasus_agent_host::adapters::http::service_info::enabled(false),
             })),
             agents: None,
             delivery: None,

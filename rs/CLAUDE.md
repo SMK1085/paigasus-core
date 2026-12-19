@@ -365,7 +365,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `ci/images/run.sh {build,smoke,all,build-oci,load-oci,rehearse,chisel-self-test,context-check}` and
   `.github/workflows/images.yml`, **not** Moon — a `repo:*` task would have to join `ci.yml`'s
   `T=(…)` array (a `--release` build on every affected PR) or become a `T_EXEMPT` entry.
-  The console images (SMA-513) use the same script: `build-console [iam|gateway]` and
+  The console images (SMA-513) use the same script: `build-console [iam|gateway|agents]` and
   `all-consoles`. The workflow is **not a required check**. So a broken image build makes
   `main` red, not the PR.
 - The egress-proxy sidecar (SMA-921) is the fourth service image, but it is **not a release key**:
@@ -392,11 +392,12 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `ts/` these are `ts/Dockerfile`, `ts/.dockerignore`, `ts/pnpm-lock.yaml`,
   `ts/pnpm-workspace.yaml`, `ts/package.json`, `ts/.npmrc`, `ts/apps/*/lib/config.ts`,
   `ts/apps/*/next.config.ts`, `ts/apps/*/package.json`,
-  and `ts/packages/paigasus-kernel/package.json`. It also lists four smoke-runtime files
+  and `ts/packages/paigasus-kernel/package.json`. It also lists five smoke-runtime entries
   (SMA-675, the second clause of RUNBOOK-containers.md section 1):
   `ts/packages/paigasus-auth/src/core/session.ts`, `ts/apps/*/app/*console*/layout.tsx`,
-  `ts/apps/iam-console/app/*console*/orgs/page.tsx` and
-  `ts/apps/gateway-console/app/*console*/overview/page.tsx`. It also lists `ci/images/**`, the
+  `ts/apps/iam-console/app/*console*/orgs/page.tsx`,
+  `ts/apps/gateway-console/app/*console*/overview/page.tsx` and
+  `ts/apps/agents-console/app/*console*/overview/page.tsx`. It also lists `ci/images/**`, the
   workflow, `.prototools`, `.proto/plugins/crane.toml` and `.proto/plugins/syft.toml`. A PR that changes one of these
   runs the workflow automatically. The rule for a `ts/` entry is in RUNBOOK-containers.md section 1.
   A file that is already a Moon task `input` stays off this filter, even if `ts/Dockerfile` reads
@@ -406,13 +407,13 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   The two napi glue files are `paigasus-kernel-ts:test` inputs since SMA-667, and
   `tests/committed-napi-glue.test.ts` holds them to the generator.
   `@paigasus/next-config` is off the filter too (SMA-671): it is a Moon input, the unit tests and
-  `standalone-runtime.test.ts` pin both base paths, and `chart.yml` is the second control.
+  `standalone-runtime.test.ts` pin the base paths, and `chart.yml` is the second control.
 - The filter does not list `rs/**` or `ts/**`. A PR that changes `rs/**` or `ts/**` but no
   listed input can still break an image build. Start the workflow manually for such a PR with
   `workflow_dispatch`. (`gh workflow run images.yml --ref <branch>` returns 404 until `images.yml`
   is on `main`.)
 - Staged-tree parity of the console images gates in `images.yml` only (SMA-671). The job makes a
-  host build of both consoles on each leg and sets `CONSOLE_PARITY_REQUIRED: '1'` on its two
+  host build of the three consoles on each leg and sets `CONSOLE_PARITY_REQUIRED: '1'` on its two
   console smoke steps; unset means "not required", so `release.yml` needs no host build. It gates
   amd64 on a filtered PR and both legs on `main`. A PR that changes only `ts/apps/*/moon.yml` does
   not run it, so a `moon.yml`-side staging drift shows first on `main`. Row W1 of

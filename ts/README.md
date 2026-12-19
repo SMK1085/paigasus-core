@@ -23,22 +23,23 @@ TypeScript workspace for paigasus-core, managed with [pnpm](https://pnpm.io/) an
 - `apps/*` — deployables, one Next.js app per console zone (id `<name>-ts`):
   - `iam-console` (`@paigasus/iam-console`) — Next.js 16 (App Router) console zone for IAM, mounted at `/iam`; see its [README](apps/iam-console/README.md) for the environment and the test tiers
   - `gateway-console` (`@paigasus/gateway-console`) — Next.js 16 (App Router) console zone for the AI Gateway, mounted at `/gateway`; see its [README](apps/gateway-console/README.md) for the environment and the test tiers
+  - `agents-console` (`@paigasus/agents-console`) — Next.js 16 (App Router) console zone for the always-on agents, mounted at `/agents`; see its [README](apps/agents-console/README.md) for the environment and the test tiers
 
 ## Commands
 
 `lint`/`fmt` run once over the whole workspace from the `ts` Moon project; `typecheck`, `test`, and `build` fan out per project (Moon owns those graphs by layer — SMA-401), so they are addressed with a TypeScript-scoped query — a bare `moon run :test` would also run the `rust`/`py` workspaces:
 
-| Task                      | Command                                                     |
-| ------------------------- | ----------------------------------------------------------- |
-| Lint                      | `moon run ts:lint`                                          |
-| Format check              | `moon run ts:fmt`                                           |
-| Type check                | `moon run :typecheck --query "language=typescript"`         |
-| Test                      | `moon run :test --query "language=typescript"`              |
-| Build (all TS)            | `moon run :build --query "language=typescript"`             |
-| Build (one app)           | `moon run iam-console-ts:build`                             |
-| E2E (one app)             | `moon run iam-console-ts:test-e2e`                          |
-| Tailwind guard (one app)  | `node ci/tailwind-source/run.mjs --app ts/apps/iam-console` |
-| Dev stack (both consoles) | `pnpm --dir ts dev:stack` (Docker required)                 |
+| Task                     | Command                                                     |
+| ------------------------ | ----------------------------------------------------------- |
+| Lint                     | `moon run ts:lint`                                          |
+| Format check             | `moon run ts:fmt`                                           |
+| Type check               | `moon run :typecheck --query "language=typescript"`         |
+| Test                     | `moon run :test --query "language=typescript"`              |
+| Build (all TS)           | `moon run :build --query "language=typescript"`             |
+| Build (one app)          | `moon run iam-console-ts:build`                             |
+| E2E (one app)            | `moon run iam-console-ts:test-e2e`                          |
+| Tailwind guard (one app) | `node ci/tailwind-source/run.mjs --app ts/apps/iam-console` |
+| Dev stack (all consoles) | `pnpm --dir ts dev:stack` (Docker required)                 |
 
 Notes:
 

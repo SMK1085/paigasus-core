@@ -160,6 +160,10 @@ enum Capability {
 
   // "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
   CAPABILITY_GATEWAY_DECISION_TRACE = 8;
+
+  // "agents.registry" — the agent host serves AgentService over gRPC: agent definitions and their
+  // inboxes can be read and changed. Absent when the host has no gRPC listener.
+  CAPABILITY_AGENTS_REGISTRY = 9;
 }
 
 message GetServiceInfoRequest {}

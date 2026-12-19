@@ -61,6 +61,39 @@ print("COUPLED" if sorted(zones)==sorted(services) and paths==sorted(zones.value
 coupling "iam only" "gateway" --set zones.gateway.enabled=false
 coupling "iam and gateway" "" --set zones.gateway.enabled=true
 
+# SMA-799. The agents zone adds a third rule. It has no backend, so its rule goes to the agents
+# console Service and nothing else. AGZ holds the zone on, with a valid agent host.
+AGZ=(--set zones.agents.enabled=true -f "$HERE/agent-host/values.yaml" --set agentHost.grpcPort=9096
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml")
+coupling "iam, gateway and agents" "" --set zones.gateway.enabled=true "${AGZ[@]}"
+agents_rule() {  # agents_rule <label> <args...>
+  local label="$1"; shift
+  local out got
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  got="$(printf '%s' "$out" | python3 -c '
+import sys,yaml
+docs=[d for d in yaml.safe_load_all(sys.stdin) if d]
+ing=[d for d in docs if d["kind"]=="Ingress"]
+rules=[p for i in ing for r in i["spec"]["rules"] for p in r["http"]["paths"] if p["path"]=="/agents"]
+if len(rules)!=1:
+    print("%d /agents rules, want 1" % len(rules)); sys.exit(0)
+name=rules[0]["backend"]["service"]["name"]
+svc=[d for d in docs if d["kind"]=="Service" and d["metadata"]["name"]==name]
+if name!="t-paigasus-agents-console" or len(svc)!=1:
+    print("/agents goes to %s (%d Services)" % (name,len(svc))); sys.exit(0)
+if svc[0]["spec"]["selector"].get("app.kubernetes.io/name")!="agents-console":
+    print("the Service selects %s" % svc[0]["spec"]["selector"]); sys.exit(0)
+print("AGENTS-RULE-OK")')"
+  if [ "$got" = "AGENTS-RULE-OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $got"; ec=1
+  fi
+}
+agents_rule "agents rule goes to the agents console Service" "${AGZ[@]}"
+
 # SMA-695. ingress.enabled=false renders no Ingress. Every enabled zone keeps its console Service
 # (port name http, port 3000), because the operator's own route targets it. PAIGASUS_ZONES and
 # PAIGASUS_SERVICES must still hold exactly the enabled zones. A separate function from

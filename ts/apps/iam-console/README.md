@@ -14,12 +14,12 @@ two service-info endpoints. The dev stack supplies all of it:
 pnpm --dir ts dev:stack
 ```
 
-It starts a fake IdP, a fake IAM, a fake gateway, a TLS terminator and a Redis container, then runs
-both console zones under `next dev` and prints the URL to open:
-`https://127.0.0.1:8443/iam`. Startup takes about 9 seconds; shutdown takes about 6. **Docker is
+It starts a fake IdP, a fake IAM, a fake gateway, a fake agent host, a TLS terminator and a Redis
+container, then runs the three console zones under `next dev` and prints the URLs to open, for example
+`https://127.0.0.1:8443/iam`. With two zones, startup took about 9 seconds and shutdown about 6. **Docker is
 required**, and `PAIGASUS_SESSION_STORE` is forced to `redis`: `createAuthRuntime` refuses the
-memory store once `PAIGASUS_ZONES` names more than one zone, and the dev stack always runs both
-zones. Accept the self-signed certificate once for each of the two origins it uses: the
+memory store once `PAIGASUS_ZONES` names more than one zone, and the dev stack always runs all
+three. Accept the self-signed certificate once for each of the two origins it uses: the
 terminator on port 8443, and the fake OIDC provider on port 8444, where login redirects — both
 ports are fixed, so each exception persists across runs. Hot reload works: the terminator tunnels
 the WebSocket. A restart logs you out, because Redis is new each run. On shutdown the command

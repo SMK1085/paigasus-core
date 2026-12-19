@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
 
@@ -53,6 +54,12 @@ export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
 };
 
 export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream'] };
+
+/**
+ * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
+ * list and the agent page of the agents console.
+ */
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry'] };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -318,5 +325,67 @@ export function devWorld(): FakeIamHandlers {
     }),
     'outbox.replayDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
     'outbox.discardDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
+  };
+}
+
+const AGENT_IDS = {
+  active: '0190a1f0-0000-7000-8000-00000000a001',
+  archived: '0190a1f0-0000-7000-8000-00000000a002',
+  withInbox: '0190a1f0-0000-7000-8000-00000000a003',
+} as const;
+const AGENT_PRN = (id: string): string => `prn:pgs:agents::${ORG_ID}:agent/${id}`;
+const AGENT_CREATED = { seconds: 1_700_000_000n, nanos: 0 };
+const AGENT_UPDATED = { seconds: 1_700_086_400n, nanos: 0 };
+const AGENT_CONTEXT = { promptCache: 2, overheadBudgetTokens: 2000, compaction: 1, verbatimRuns: 3, summaryMaxTokens: 1500 };
+
+const agentFixture = (id: string, name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  agentPrn: AGENT_PRN(id),
+  orgPrn: ORG_PRN,
+  name,
+  model: 'claude-sonnet-5-5',
+  instructions: `You are the ${name} agent. Answer in short sentences.`,
+  tools: ['search'],
+  version: 1n,
+  createTime: AGENT_CREATED,
+  updateTime: AGENT_UPDATED,
+  context: AGENT_CONTEXT,
+  egressDomains: [],
+  ...over,
+});
+
+/** The three sample agents of the dev organization: one active, one archived, one with an inbox. */
+const SAMPLE_AGENTS: readonly Record<string, unknown>[] = [
+  agentFixture(AGENT_IDS.active, 'sample-active'),
+  agentFixture(AGENT_IDS.archived, 'sample-archived', { version: 3n, archiveTime: AGENT_UPDATED }),
+  agentFixture(AGENT_IDS.withInbox, 'sample-inbox', { tools: ['search', 'calendar'], egressDomains: ['example.com'] }),
+];
+
+const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
+  {
+    inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`,
+    agentPrn: AGENT_PRN(AGENT_IDS.withInbox),
+    principalPrn: PRINCIPAL_PRN,
+    createTime: AGENT_CREATED,
+  },
+];
+
+/**
+ * The agent host the DEV STACK talks to: the registry reads for the three sample agents. A call
+ * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
+ * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
+ */
+export function devAgentsWorld(): FakeAgentsHandlers {
+  const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
+  return {
+    listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
+    getAgent: (req) => {
+      const agent = find(req.agentPrn);
+      if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { agent };
+    },
+    listInboxes: (req) => {
+      if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+    },
   };
 }

@@ -7,23 +7,25 @@ const input = {
   certPath: '/tmp/pair/cert.pem',
   idp: { issuer: 'https://127.0.0.1:8444', clientId: 'client', clientSecret: 'secret' },
   iam: { grpcUrl: 'http://127.0.0.1:40001', httpUrl: 'http://127.0.0.1:40002' },
+  agents: { grpcUrl: 'http://127.0.0.1:40005', httpUrl: 'http://127.0.0.1:40006' },
   gatewayUrl: 'http://127.0.0.1:40003',
   redisUrl: 'redis://127.0.0.1:40004/0',
   publicOrigin: 'https://127.0.0.1:8443',
 };
 
 describe('buildDevEnv', () => {
-  it('sets every key the two console apps have no default for', () => {
+  it('sets every key the three console apps have no default for', () => {
     const env = buildDevEnv(input);
     expect(env).toMatchObject({
-      PAIGASUS_ZONES: '{"iam":"/iam","gateway":"/gateway"}',
+      PAIGASUS_ZONES: '{"iam":"/iam","gateway":"/gateway","agents":"/agents"}',
       PAIGASUS_OIDC_ISSUER: 'https://127.0.0.1:8444',
       PAIGASUS_OIDC_CLIENT_ID: 'client',
       PAIGASUS_OIDC_CLIENT_SECRET: 'secret',
       PAIGASUS_PUBLIC_ORIGIN: 'https://127.0.0.1:8443',
       PAIGASUS_SESSION_STORE: 'redis',
       PAIGASUS_SESSION_REDIS_URL: 'redis://127.0.0.1:40004/0',
-      PAIGASUS_SERVICES: '{"iam":"http://127.0.0.1:40002","gateway":"http://127.0.0.1:40003"}',
+      PAIGASUS_SERVICES: '{"iam":"http://127.0.0.1:40002","gateway":"http://127.0.0.1:40003","agents":"http://127.0.0.1:40006"}',
+      PAIGASUS_AGENTS_GRPC_URL: 'http://127.0.0.1:40005',
       PAIGASUS_IAM_GRPC_URL: 'http://127.0.0.1:40001',
       NODE_EXTRA_CA_CERTS: '/tmp/pair/cert.pem',
       NEXT_TELEMETRY_DISABLED: '1',
@@ -68,6 +70,6 @@ describe('buildDevEnv', () => {
   });
 
   it('exports the zone map both children share', () => {
-    expect(DEV_ZONES).toEqual('{"iam":"/iam","gateway":"/gateway"}');
+    expect(DEV_ZONES).toEqual('{"iam":"/iam","gateway":"/gateway","agents":"/agents"}');
   });
 });

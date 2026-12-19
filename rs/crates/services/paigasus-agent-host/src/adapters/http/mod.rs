@@ -33,6 +33,8 @@ use serde_json::json;
 pub struct Ingress {
     pub iam: Arc<dyn crate::adapters::iam::Iam>,
     pub max_body_bytes: usize,
+    /// The capabilities that `GET /v1/service-info` reports. See `service_info::enabled`.
+    pub capabilities: Vec<paigasus_proto::paigasus::common::v1::Capability>,
 }
 
 /// The state of the routes. `db` serves the readiness probe. `ingress` is `None` when no `[iam]`
@@ -66,7 +68,8 @@ fn ingress_routes(inboxes: Arc<dyn InboxRepository>, ingress: Arc<Ingress>) -> R
         .route_layer(from_fn_with_state(ingress.clone(), ingress::precheck));
     let info = Router::new()
         .route(paigasus_service_info::ROUTE, get(service_info::service_info))
-        .route_layer(from_fn_with_state(ingress, service_info::authenticate_middleware));
+        .route_layer(from_fn_with_state(ingress.clone(), service_info::authenticate_middleware))
+        .with_state(ingress);
     events.merge(info)
 }
 

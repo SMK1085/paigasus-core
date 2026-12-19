@@ -59,17 +59,18 @@ on:
       # SMA-770: the wrapper that every release_decision.py call goes through. Its gate pins the
       # sha256 of run.sh, but no other pull request check runs these calls with the real tool.
       - 'ci/python-env/**'
-      # SMA-675: the console smoke's kernel route row depends on these four files at RUNTIME,
+      # SMA-675: the console smoke's kernel route row depends on these files at RUNTIME,
       # not at build time. It seeds a literal SessionRecord, which isSessionRecord in session.ts
       # must accept. It expects the seeded session's nonce from the (console) layout on each
       # zone's probe page (console_probe_path_for in ci/images/run.sh). A change here can red the
       # smoke while the ordinary build stays green. The route group directory is '(console)', but
       # repo:actionlint does not pass '(' or ')' to git, so the patterns use '*console*'. That form
-      # matches the same four files today, and the gate still reds it if it matches no file.
+      # matches the same files today, and the gate still reds it if it matches no file.
       - 'ts/packages/paigasus-auth/src/core/session.ts'
       - 'ts/apps/*/app/*console*/layout.tsx'
       - 'ts/apps/iam-console/app/*console*/orgs/page.tsx'
       - 'ts/apps/gateway-console/app/*console*/overview/page.tsx'
+      - 'ts/apps/agents-console/app/*console*/overview/page.tsx'
       - 'ci/images/**'
       # SMA-925: the root file system of the Bash tool sandbox and the seccomp profile of the
       # agent-host container. The sandbox smoke rows read both.
@@ -134,7 +135,7 @@ jobs:
           cache: false
 
       # Narrow installs, not a bare `proto install`: this job needs only these six. SMA-671: moon,
-      # node and pnpm are for the host build of both consoles (the staged-tree parity reference).
+      # node and pnpm are for the host build of the three consoles (the staged-tree parity reference).
       - name: Install crane, syft, the Python package manager, moon, node and pnpm
         run: |
           proto install crane
@@ -254,14 +255,15 @@ jobs:
             "+refs/heads/main:refs/heads/main"
 
       # SMA-671: the reference build for the staged-tree parity row of the console smoke
-      # (console_staged_parity_row in ci/images/run.sh). It builds both consoles on THIS runner,
+      # (console_staged_parity_row in ci/images/run.sh). It builds the three consoles on THIS runner,
       # so the host build and the image's builder stage run on the same OS and architecture.
       # `--upstream none` skips contracts:generate: the build compiles the COMMITTED generated
       # tree and the committed wasm, as the Docker build does, and needs no buf and no BSR. moon
       # does not install node_modules in this repo (ci.yml), so pnpm installs first. No `if:`: it
       # runs on each leg (SMA-671 Q3), rs-only PRs included (Q-a).
       # Row W1 in ci/images/console-selftest.sh fails when this step moves after a console smoke step.
-      - name: Host build of both consoles (staged-tree parity reference)
+      # The W1 rows pin the step name.
+      - name: Host build of the consoles (staged-tree parity reference)
         timeout-minutes: 20
         run: |
           df -h /
@@ -270,7 +272,7 @@ jobs:
           echo "host-build: pnpm install took ${SECONDS}s"
           SECONDS=0
           rc=0
-          moon run iam-console-ts:build gateway-console-ts:build --upstream none || rc=$?
+          moon run iam-console-ts:build gateway-console-ts:build agents-console-ts:build --upstream none || rc=$?
           echo "host-build: moon run took ${SECONDS}s (rc ${rc})"
           df -h /
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
@@ -282,12 +284,12 @@ jobs:
       # actions. It builds the OCI archive, loads it, and checks its identity. It then smokes the
       # image, takes its SBOM, and checks the SBOM floor.
       #
-      # This workflow builds two console keys here: iam-console and gateway-console. The step
-      # runs on each pull request that changes a console's package.json or ci/images/**. A pull
-      # request leg builds only the amd64 archive. Start this workflow by hand on the branch to
+      # This workflow builds three console keys here: iam-console, gateway-console and
+      # agents-console (SMA-799). The step runs on each pull request that changes a console's
+      # package.json or ci/images/**. A pull request leg builds only the amd64 archive. Start this workflow by hand on the branch to
       # get the arm64 leg (spec R1).
       #
-      # The "Build + smoke both consoles" step below still runs. It smokes the build-console path
+      # The "Build + smoke the consoles" step below still runs. It smokes the build-console path
       # only. SMA-671: both console smoke steps set CONSOLE_PARITY_REQUIRED, so the staged-tree
       # parity row fails when the host build above is missing or differs from the image.
       - name: Console release sequence
@@ -298,11 +300,11 @@ jobs:
         run: |
           df -h /
           rc=0
-          for key in iam-console gateway-console; do
+          for key in iam-console gateway-console agents-console; do
             # One subshell per key under errexit, OUTSIDE any `||` list: bash ignores `set -e` in a
             # subshell on the left of `||`, so `( set -e; … ) || rc=$?` would run every command of
             # a failed key. `set +e` around it keeps this shell alive instead, so a failure on
-            # iam-console still runs gateway-console (SMA-671 AC 10; rows RS1-RS3).
+            # iam-console still runs the other two keys (SMA-671 AC 10; rows RS1-RS3).
             set +e
             (
               set -euo pipefail
@@ -329,10 +331,11 @@ jobs:
       # the `if: always()` upload steps: a console failure here stops the job, but only once every
       # rs artifact this job exists to produce already exists on disk, so the uploads below still
       # carry that evidence instead of the console failure masking it.
-      # `df -h /` before and after: the two Next builds were added to a job whose disk has already
+      # `df -h /` before and after: the Next builds were added to a job whose disk has already
       # overflowed once, and the job's only other reading is at job start, before the rs builds.
       # The rc is kept and re-raised, so the second reading is printed on a failure too.
-      - name: Build + smoke both consoles
+      # The W1 rows pin the step name.
+      - name: Build + smoke the consoles
         # SMA-671: see "Console release sequence". Row W1 pins this line.
         env:
           CONSOLE_PARITY_REQUIRED: '1'

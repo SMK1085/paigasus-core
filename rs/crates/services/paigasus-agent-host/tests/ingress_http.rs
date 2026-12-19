@@ -10,11 +10,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use paigasus_agent_host::adapters::http::service_info::enabled;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host_core::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId};
 use paigasus_agent_host_core::inbox::Inbox;
+use paigasus_proto::paigasus::common::v1::Capability;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use support::fake_inbox::{FakeInbox, InsertAnswer};
@@ -48,6 +50,10 @@ fn inbox() -> Inbox {
 }
 
 fn router(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>) -> Router {
+    router_with(repo, iam, enabled(true))
+}
+
+fn router_with(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>, capabilities: Vec<Capability>) -> Router {
     app_router(
         AppState {
             db: DatabaseConnection::default(),
@@ -55,6 +61,7 @@ fn router(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>) -> Router {
             ingress: Some(Arc::new(Ingress {
                 iam: iam.clone(),
                 max_body_bytes: MAX,
+                capabilities,
             })),
             agents: None,
             delivery: None,
@@ -413,9 +420,17 @@ async fn service_info_needs_a_credential() {
 async fn service_info_accepts_an_unprovisioned_identity() {
     let repo = Arc::new(FakeInbox::with(inbox()));
     let iam = Arc::new(StubIam::unprovisioned());
-    let (status, body) = get_info(&router(&repo, &iam), Some(TOKEN)).await;
+    let (status, body) = get_info(&router_with(&repo, &iam, enabled(false)), Some(TOKEN)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": []}));
+}
+
+#[tokio::test]
+async fn service_info_reports_the_registry_with_a_grpc_listener() {
+    let (repo, iam) = owner_setup();
+    let (status, body) = get_info(&router_with(&repo, &iam, enabled(true)), Some(TOKEN)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": ["agents.registry"]}));
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 # Chart RUNBOOK — `charts/paigasus` (SMA-513)
 
 Operator reference for the Paigasus Helm chart. It installs the IAM console, the AI Gateway
-console and the IAM backend behind one ingress origin. The design is in
+console, the agents console (off by default, § 12) and the IAM backend behind one ingress origin. The design is in
 `docs/superpowers/specs/2026-09-19-sma-513-multi-zone-ingress-helm-design.md` and its two
 addenda. `charts/paigasus/README.md` holds the developer detail.
 
@@ -21,6 +21,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.iam.backend.dpop.enabled` | no | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6) |
 | `zones.iam.backend.dpop.forwardedBaseUrls` | when `dpop.enabled` is true | The public URLs at which clients reach the gateway. Add any path prefix that a proxy removes. Use `https`, or `http` on `localhost`, `127.x.x.x` or `[::1]`. No query, fragment or user info (§ 6) |
 | `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
+| `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
 | `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
 | `ingress.host` | yes, also when `ingress.enabled` is false | The one public host. `PAIGASUS_PUBLIC_ORIGIN` is `https://<host>`. A bare host name: no scheme, no path, no port |
 | `ingress.className` | no | The IngressClass of your controller. Ignored when `ingress.enabled` is false |
@@ -37,13 +38,13 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `oidc.acknowledgeClientIdAudience` | no | Set it to the value of `oidc.clientId` to remove the audience warning (§ 6). It does not change what IAM accepts |
 | `oidc.idTokenMarkerClaims` | no | Claim names that the IdP puts into its ID token and never into its access token. IAM refuses a token that carries one of them. Default `[]`: no such check. Zitadel: `["at_hash", "azp"]` (§ 6) |
 | `oidc.accessTokenRequiredClaims` | no | Claim names that the IdP puts into every access token and into no ID token. IAM refuses a token that does not carry one of them. Default `[]`: no such check. Zitadel: `["jti"]`. The check fails closed (§ 6) |
-| `oidc.scopes` | no | The scopes that both consoles request. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
-| `oidc.authorizationAudience` | no | The `audience` parameter that both consoles send in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6) |
+| `oidc.scopes` | no | The scopes that every console requests. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
+| `oidc.authorizationAudience` | no | The `audience` parameter that every console sends in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6) |
 | `oidc.existingSecret` | yes | A Secret with keys `oidc-client-secret` and `session-redis-url` |
 | `oidc.secretVersion` | no | Change it after the Secret changes, so the console pods restart |
 | `oidc.caBundle.existingConfigMap` | no | A ConfigMap with the PEM root certificates of a private IdP CA (§ 7) |
 | `oidc.caBundle.key` | no | The key in that ConfigMap (default `ca.crt`) |
-| `oidc.caBundle.version` | no | Change it after the ConfigMap changes, so all three Deployments restart |
+| `oidc.caBundle.version` | no | Change it after the ConfigMap changes, so every console and IAM restart |
 | `postgres.existingSecret` | yes | A Secret with key `database-url`: the complete Postgres DSN |
 | `postgres.secretVersion` | no | Change it after the Secret changes, so the IAM pod restarts |
 | `agentHost.*` | no | Deploys the agent host. It is off by default and it is not a zone. See `docs/ops/RUNBOOK-agent-host.md` section 6 and `charts/paigasus/README.md` ("The agent host") |
@@ -58,6 +59,8 @@ checks, and that file renders on every install. The chart refuses:
 
 - no enabled zone;
 - the `gateway` zone without the `iam` zone;
+- the `agents` zone without the `iam` zone, without `agentHost.enabled`, or without
+  `agentHost.grpcPort` (§ 12);
 - a zone id that is not a known service slug;
 - a `basePath` that is empty, has no leading `/`, ends with `/`, or is used by two zones;
 - an empty value for each required key in § 1;
@@ -65,7 +68,7 @@ checks, and that file renders on every install. The chart refuses:
 - `ingress.host` with a scheme, a path or a port;
 - `zones.iam.backend.deploy: false` (an external IAM is not supported);
 - `zones.gateway.backend.deploy: true` (the chart cannot run the gateway backend);
-- `zones.<id>.backend.url` empty when the chart does not deploy that backend;
+- `zones.<id>.backend.url` empty when the chart does not deploy that backend (not for `agents`);
 - `oidc.caBundle.existingConfigMap` set with an empty `oidc.caBundle.key`;
 - `oidc.scopes` set without the scope `openid` (`openidx` does not count);
 - `oidc.authorizationAudience` set with leading or trailing whitespace;
@@ -144,9 +147,9 @@ pods, not for the old pods to go. The kind job waits for both (`ci/kind/run.sh`,
 | `oidc.acknowledgeClientIdAudience` | nothing | it changes only the IAM Deployment's `metadata` annotation and the NOTES, not a pod template (`tests/env.sh` row W14) |
 | `oidc.idTokenMarkerClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row M6). IAM is not available during the restart, as for `oidc.audience` |
 | `oidc.accessTokenRequiredClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row R6). IAM is not available during the restart, as for `oidc.audience` |
-| `oidc.scopes` or `oidc.authorizationAudience` | both consoles, not IAM | it changes the `console-env` ConfigMap and so `checksum/console-env` (`tests/env.sh` rows O5 and O6) |
+| `oidc.scopes` or `oidc.authorizationAudience` | every console, not IAM | it changes the `console-env` ConfigMap and so `checksum/console-env` (`tests/env.sh` rows O5 and O6) |
 
-A change of `oidc.caBundle.version` restarts every pod that mounts the bundle: both consoles and
+A change of `oidc.caBundle.version` restarts every pod that mounts the bundle: every console and
 IAM. That is expected, as for `oidc.secretVersion`.
 
 ## 6. The IdP contract
@@ -920,3 +923,70 @@ forever. In both cases, check `status.parents` by hand, as above.
    route gets the remaining requests, until you delete that route.
 4. Verify with a request through the Gateway address (`curl --resolve`), not only with
    `status.parents`.
+
+## 12. Turn on the agents zone (`zones.agents`, SMA-799)
+
+The agents console shows the agents of an organization and their inboxes. Its path is `/agents`. The
+zone is off by default. `charts/paigasus/README.md` ("The agents zone") describes what the chart
+renders and what it refuses.
+
+**Versions.** Three images must be new enough before you turn the zone on:
+
+| Image | Needed version | With an older version |
+| -- | -- | -- |
+| `paigasus-agent-host` | later than `0.5.0` | The agent pages show "Agents are not available". The host does not report the capability `agents.registry` |
+| `paigasus-iam-console` | later than `0.7.2` | The console throws at its first request, because it does not know the service `agents` |
+| `paigasus-gateway-console` | later than `0.4.1` | The same as for `paigasus-iam-console` |
+
+**The agent host needs an IAM gRPC address with TLS.** `grpc_addr` needs the `[iam]` section, and
+the IAM backend of this chart has a plain-text gRPC listener. See `docs/ops/RUNBOOK-agent-host.md`
+section 6 ("What the worker needs"). The rule applies to `[iam]` also when the worker is off.
+
+Do the steps in this order:
+
+1. Release `paigasus-agent-host` (`docs/ops/RUNBOOK-containers.md`, "Release a service image").
+2. Release `paigasus-iam-console` and `paigasus-gateway-console` (the same runbook, "Release a
+   console image").
+3. Release `paigasus-agents-console`. Its first release has more steps (the same runbook, "First
+   release of a new chain").
+4. Upgrade the release to these image versions, with the zone still off. In the same upgrade, set up
+   the agent host: `agentHost.enabled: true`, `agentHost.grpcPort`, and `grpc_addr` and `[iam]` in
+   `agentHost.configToml` (`docs/ops/RUNBOOK-agent-host.md` section 6). Wait until no old console pod
+   exists. An old pod that restarts after step 6 reads the new service map and throws.
+5. Add two URIs to the OIDC client of the console in the identity provider:
+   - the redirect URI `https://<ingress.host>/agents/auth/callback`;
+   - the post-logout redirect URI `https://<ingress.host>/agents/*`. If the provider accepts no
+     wildcard, add `https://<ingress.host>/agents/`. That is the address that the console sends.
+6. Set `zones.agents.enabled: true` and upgrade. If you keep your own route (§ 11), add the rule for
+   `/agents` in the same change. Every console restarts, because the zone map changes (§ 4).
+
+**`--reuse-values` does not work for step 6 on an older release.** A release from before this zone
+has no `zones.agents` block in its stored values. With only `--set zones.agents.enabled=true`, the
+render fails with `zones.agents.basePath is %!q(<nil>)`. `--reuse-values` also keeps the old image
+tags. Upgrade with your values file and without `--reuse-values`, or use
+`--reset-then-reuse-values`. To keep `--reuse-values`, give the whole `zones.agents` block of
+`values.yaml`, and the new image tags.
+
+**Check the result.**
+
+1. Log in at `https://<ingress.host>/agents/overview`. The page must show "The agent host is
+   available."
+2. Open an organization from that page. It must show the agents, or "This organization has no
+   agents."
+3. Open the console switcher in the IAM console. It must show "Agents".
+
+**If a check fails.**
+
+- "The agent host is not available": the console cannot use `/v1/service-info` of the agent host. The
+  page shows the reason. If you use your own NetworkPolicy, read the last paragraph of "The agents
+  zone" in `charts/paigasus/README.md`.
+- "Agents are not available": the agent host does not report `agents.registry`, or it is not
+  available. See `docs/ops/RUNBOOK-agent-host.md` section 6 ("The agents console").
+- A 403 page for an organization: the user has no permission to read its agents. The IAM roles
+  `agent_admin` and `org_admin` hold the action `ReadAgents`. An unknown agent id gives the same
+  403 page, so the page does not tell a user that an agent exists.
+- A login that stops at the identity provider: the redirect URI of step 5 is absent.
+- The agents console pods stay NotReady: see § 10.
+
+**Turn it off.** Set `zones.agents.enabled: false` and upgrade. Do this before you roll back the IAM
+console or the gateway console to a version that does not know the zone.

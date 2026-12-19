@@ -79,3 +79,10 @@ ghcr = "ghcr.io/smk1085/paigasus-agent-host"
 hub = "docker.io/smaschek/paigasus-agent-host"
 # The agent host is no zone. Row 8a reads its image at agentHost.image in values.yaml.
 values_path = "agentHost"
+
+[chain.agents-console]
+kind = "npm"
+version_file = "ts/apps/agents-console/package.json"
+changelog = "ts/apps/agents-console/CHANGELOG.md"
+ghcr = "ghcr.io/smk1085/paigasus-agents-console"
+hub = "docker.io/smaschek/paigasus-agents-console"

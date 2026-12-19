@@ -112,19 +112,29 @@ CLEARED_TAGS = tuple(
 )
 
 # Row 8c (SMA-911): the fallback render also enables the agent host with its tag cleared, so an
-# empty agentHost.image.tag is proven to resolve to <repository>:<appVersion>. Local to row 8c:
-# row 3b keeps CLEARED_TAGS.
+# empty agentHost.image.tag is proven to resolve to <repository>:<appVersion>. SMA-799: it enables
+# the agents zone too, for the same proof of zones.agents.console.image.tag. That zone needs
+# agentHost.grpcPort, and the port needs the same grpc_addr and an [iam] table in configToml.
+# Local to row 8c: row 3b keeps CLEARED_TAGS.
 FALLBACK_8C_ARGS = (*CLEARED_TAGS,
     "--set", "agentHost.enabled=true",
     "--set", "agentHost.database.existingSecret=paigasus-agent-host-db",
-    "--set-json", 'agentHost.configToml="log_level = \\"info\\"\\n"',
-    "--set", "agentHost.image.tag=")
+    "--set-json", 'agentHost.configToml="log_level = \\"info\\"\\ngrpc_addr = \\"0.0.0.0:9096\\"\\n'
+                  '\\n[iam]\\ngrpc_addr = \\"https://iam.example.test:9090\\"\\n"',
+    "--set", "agentHost.grpcPort=9096",
+    "--set", "agentHost.image.tag=",
+    "--set", "zones.agents.enabled=true",
+    "--set", "zones.agents.console.image.tag=")
 
 # Row 8c (SMA-696 D2a). A chain key that has no release yet, mapped to the reason. Row 8c needs no
 # tag for a listed key, and FAILS when a listed key has a tag, so an entry goes away at the first
-# release. It ships empty: the self-test fails on any entry. A PR that adds a chain may add an
-# entry, and must then change that assertion until the PR right after the first release.
-UNRELEASED_CHAINS: dict[str, str] = {}
+# release. It ships with one entry per chain that has no tag yet. The self-test asserts each key is
+# a chain key and each reason is non-empty. The PR that removes the last entry restores the
+# "must ship empty" assertion.
+UNRELEASED_CHAINS: dict[str, str] = {
+    "agents-console": "SMA-799 adds the chain; the tag paigasus-agents-console-v0.4.0 comes with its"
+                      " first release. Remove this entry in the PR right after that release.",
+}
 APP_VERSION_ROW = "8c chart-app-version"
 
 # Check 4's pod-level identity (spec § 5, check 4). A container may omit these keys, but may not
@@ -975,8 +985,9 @@ def release_tags(run=subprocess.run):
 def check8c(app_version, registry, tags, fallback_docs, unreleased=UNRELEASED_CHAINS):
     """Row 8c (SMA-696): the chart appVersion is a version that EVERY chain released, so an empty
     image.tag falls back to a real image. `fallback_docs` is the iam+gateway render with every
-    image.tag cleared and the agent host on (FALLBACK_8C_ARGS); each of its Deployment images must
-    carry exactly that tag, and each chain with a values_path must have an image in it."""
+    image.tag cleared and the agent host and the agents zone on (FALLBACK_8C_ARGS); each of its
+    Deployment images must carry exactly that tag, and each console chain and each chain with a
+    values_path must have an image in it."""
 
     def body():
         if not isinstance(app_version, str):
@@ -1004,11 +1015,13 @@ def check8c(app_version, registry, tags, fallback_docs, unreleased=UNRELEASED_CH
                     problems.append(f"{_name(dep)}/{container.get('name')}: the empty-tag render names {image!r}, not the tag {app_version!r}")
         # SMA-911: a chain with values_path is off by default, so the fallback render must enable
         # it. Otherwise the tag loop above never sees its image and proves nothing about it.
+        # SMA-799: the same for each console chain, because the agents zone is off by default. Not
+        # for every chain: the chart never deploys the gateway backend.
         images = [str(c.get("image")) for dep in _of_kind(fallback_docs, "Deployment")
                   for c in (_get(dep, "spec", "template", "spec").get("containers") or [])]
         for key in sorted(registry):
             entry = registry[key]
-            if "values_path" in entry and not any(i.startswith(f"{entry['ghcr']}:") for i in images):
+            if ("values_path" in entry or key.endswith("-console")) and not any(i.startswith(f"{entry['ghcr']}:") for i in images):
                 problems.append(f"chain {key}: the empty-tag render holds no {entry['ghcr']} image. Enable it in FALLBACK_8C_ARGS")
         return problems
 
@@ -1539,8 +1552,27 @@ def self_test():
     expect("check8c a values_path chain renders in the fallback", [c8c("0.1.0", reg8c_vp, tags_vp, fallback_vp)], passing=r8c)
     expect_detail("check8c a values_path chain renders no image in the fallback",
                   c8c("0.1.0", reg8c_vp, tags_vp, fallback), "the empty-tag render holds no repo/agent-host image")
-    if UNRELEASED_CHAINS != {}:
-        failures.append(f"UNRELEASED_CHAINS must ship empty, got {UNRELEASED_CHAINS}")
+    # SMA-799: a console chain must render its image too. The zone of the agents console is off by
+    # default, so a fallback render without its flag holds no image and proves nothing about it. The
+    # chain is NOT in the unreleased map here, and its tag exists, so only the presence rule can red.
+    reg8c_ac = {**reg, "agents-console": {"kind": "npm", "version_file": "a", "ghcr": "repo/agents-console"}}
+    tags_ac = tags8c | {"paigasus-agents-console-v0.1.0"}
+    fallback_ac = copy.deepcopy(fallback)
+    fallback_ac.append({"kind": "Deployment", "metadata": {"name": "r-agents-console"},
+                        "spec": {"template": {"spec": {"containers": [{"name": "console", "image": "repo/agents-console:0.1.0"}]}}}})
+    expect("check8c a console chain renders in the fallback", [c8c("0.1.0", reg8c_ac, tags_ac, fallback_ac)], passing=r8c)
+    expect_detail("check8c a console chain renders no image in the fallback",
+                  c8c("0.1.0", reg8c_ac, tags_ac, fallback), "the empty-tag render holds no repo/agents-console image")
+    # The chart never deploys the gateway backend, so a plain backend chain has no presence rule.
+    expect("check8c a backend chain with no image in the fallback",
+           [c8c("0.1.0", {**reg, "gateway": {"kind": "cargo", "version_file": "g", "ghcr": "repo/gateway"}},
+                tags8c | {"paigasus-gateway-v0.1.0"}, fallback)], passing=r8c)
+    live_keys = set(chain_registry())
+    for key, reason in UNRELEASED_CHAINS.items():
+        if key not in live_keys:
+            failures.append(f"UNRELEASED_CHAINS lists {key!r}, which is no chain in ci/images/chains.toml")
+        if not isinstance(reason, str) or not reason.strip():
+            failures.append(f"UNRELEASED_CHAINS[{key!r}] needs a non-empty reason")
 
     class _GitProc:
         def __init__(self, rc, out=""):
