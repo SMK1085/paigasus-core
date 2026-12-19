@@ -7,8 +7,9 @@
 // The parent of the panel gives it a `key` that is the STABLE SUBJECT, never the revision. An
 // accepted write gives a new revision, and the refreshed page and the action result commit
 // together. A key that holds the revision would mount a new panel and drop "Tools saved.".
-// ToolGrantEditor is keyed by the revision instead: a new revision resets the edit state to the
-// new server data, and the result survives.
+// ToolGrantEditor is keyed by the revision AND canManage instead: a new revision resets the edit
+// state to the new server data, and the result survives. A lost manage permission keeps the
+// revision, so canManage is in the key too. Without it, unsaved edits would show as the stored grant.
 //
 // React 19 traps, each settled by a measurement in the plan:
 //  - The save form uses onSubmit, not `<form action>`. React 19 calls form.reset() after a form
@@ -89,7 +90,7 @@ export function ToolGrantPanel({ view, noun, actions }: { readonly view: ToolGra
         )}
       </div>
       <ToolGrantEditor
-        key={view.revision}
+        key={`${view.revision}:${String(view.canManage)}`}
         view={view}
         noun={noun}
         pending={pending}

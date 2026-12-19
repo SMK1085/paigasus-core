@@ -483,3 +483,29 @@ describe('ToolGrantPanel', () => {
     expect(screen.getByText(TOOLS_COPY.emptyWarning)).toBeDefined();
   });
 });
+
+describe('a lost manage permission', () => {
+  it('a_lost_manage_permission_shows_the_stored_names', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(checkbox('files.write'));
+    expect(checkbox('files.write').checked).toBe(true);
+    // The revision stays. Only canManage changes.
+    await refresh(rerender, panel(restrictedView({ canManage: false }), s.actions));
+    expect(checkbox('files.read').checked).toBe(true);
+    expect(checkbox('web.fetch').checked).toBe(true);
+    expect(checkbox('files.write').checked).toBe(false);
+  });
+
+  it('a_lost_manage_permission_after_restrict_shows_the_inherited_list', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(view(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.restrict }));
+    await user.click(checkbox('files.write'));
+    await refresh(rerender, panel(view({ canManage: false }), s.actions));
+    expect(screen.getByText(TOOLS_COPY.inherits('team'))).toBeDefined();
+    for (const name of ['files.read', 'files.write', 'web.fetch']) expect(checkbox(name).checked).toBe(true);
+  });
+});

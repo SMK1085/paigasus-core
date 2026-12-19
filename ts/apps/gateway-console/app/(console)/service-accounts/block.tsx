@@ -4,7 +4,7 @@
 // async FUNCTION, awaited by its page, not a JSX component: its error branch awaits SectionError,
 // and a page must return a fully resolved tree (the reason app/_components/error-tail.tsx records).
 //
-// A forbidden list shows only this section's denial; the page stays 200. It passes the same five
+// A forbidden list shows only this section's denial; the page stays 200. It passes the same
 // Server Actions on both pages: no action takes its owner from the page (plan SPEC DEVIATION 5).
 //
 // EVERY view kind renders inside ServiceAccountFrame, keyed by the owner PRN. The frame holds the

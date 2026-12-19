@@ -219,7 +219,7 @@ describe('the Tools panel', () => {
       return Promise.resolve();
     });
     const panel = screen.getByTestId('tool-grant-panel');
-    expect(within(panel).getByRole('heading', { level: 3 }).textContent).toBe('Tools of key pgs_unit_aaa');
+    expect(within(panel).getByRole('heading', { level: 4 }).textContent).toBe('Tools of key pgs_unit_aaa');
     expect(within(panel).getByRole('button', { name: TOOLS_COPY.save })).toBeDefined();
   });
 
@@ -362,5 +362,33 @@ describe('an open TokenPanel', () => {
     await refresh(rerender, ui(section({}, loaded())));
     expect(screen.getByTestId('tool-grant-panel')).toBeDefined();
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
+  });
+
+  it('the_result_of_key_a_does_not_show_on_key_b', async () => {
+    const user = userEvent.setup();
+    const keyBTools: KeyToolsView = { kind: 'loaded', keyId: 'key-b', prefix: 'pgs_unit_bbb', view: toolView({ subject: { kind: 'key', id: 'key-b' } }) };
+    const { rerender } = render(ui(section({}, loaded())));
+    await act(() => Promise.resolve());
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await within(screen.getByTestId('tool-grant-result')).findByText(TOOLS_COPY.saved);
+    await refresh(rerender, ui(section({}, keyBTools, [KEY_A, { ...KEY_B, tools: true }])));
+    expect(within(screen.getByTestId('tool-grant-panel')).getByRole('heading', { level: 4 }).textContent).toBe('Tools of key pgs_unit_bbb');
+    expect(screen.queryByText(TOOLS_COPY.saved)).toBeNull();
+  });
+});
+
+describe('the Tools column', () => {
+  it('shows_the_tools_column_only_when_a_row_has_tools', async () => {
+    await act(() => {
+      render(ui(section({}, { kind: 'none' }, [KEY_B])));
+      return Promise.resolve();
+    });
+    expect(screen.queryByText('Tools', { selector: 'th span' })).toBeNull();
+    cleanup();
+    await act(() => {
+      render(ui(section()));
+      return Promise.resolve();
+    });
+    expect(screen.getByText('Tools', { selector: 'th span' })).toBeDefined();
   });
 });

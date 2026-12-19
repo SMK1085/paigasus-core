@@ -138,6 +138,8 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
       </div>
     );
   }
+  // The column shows only when a row has the Tools link.
+  const showTools = keys.rows.some((row) => row.tools);
   return (
     <div data-testid="api-keys" className="flex flex-col gap-2">
       <h4 className="text-sm font-medium">API keys</h4>
@@ -152,9 +154,11 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
               <TableHead>Created</TableHead>
               <TableHead>Expires</TableHead>
               <TableHead>Last used</TableHead>
-              <TableHead>
-                <span className="sr-only">Tools</span>
-              </TableHead>
+              {showTools ? (
+                <TableHead>
+                  <span className="sr-only">Tools</span>
+                </TableHead>
+              ) : null}
               <TableHead>
                 <span className="sr-only">Revoke</span>
               </TableHead>
@@ -175,19 +179,21 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
                 <TableCell>{key.created ?? ''}</TableCell>
                 <TableCell>{key.expires ?? 'Never'}</TableCell>
                 <TableCell>{key.lastUsed ?? 'Never'}</TableCell>
-                <TableCell>
-                  {key.tools ? (
-                    // The ONLY link that sets `tools`. The pagers, the select links and the frame links drop it.
-                    <ZoneLink
-                      prefetch={false}
-                      href={linkHref(path, { saOffset, sa, keyOffset: keys.page.offset, tools: key.id })}
-                      aria-label={`Tools of key ${key.prefix}`}
-                      className="hover:underline"
-                    >
-                      Tools
-                    </ZoneLink>
-                  ) : null}
-                </TableCell>
+                {showTools ? (
+                  <TableCell>
+                    {key.tools ? (
+                      // The ONLY link that sets `tools`. The pagers, the select links and the frame links drop it.
+                      <ZoneLink
+                        prefetch={false}
+                        href={linkHref(path, { saOffset, sa, keyOffset: keys.page.offset, tools: key.id })}
+                        aria-label={`Tools of key ${key.prefix}`}
+                        className="hover:underline"
+                      >
+                        Tools
+                      </ZoneLink>
+                    ) : null}
+                  </TableCell>
+                ) : null}
                 <TableCell>{revoke && key.status === 'active' ? <RevokeKeyButton saPrn={saPrn} keyId={key.id} prefix={key.prefix} disabled={disabled} onConfirm={onRevoke} /> : null}</TableCell>
               </TableRow>
             ))}
