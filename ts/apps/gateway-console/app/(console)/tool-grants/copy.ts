@@ -32,16 +32,18 @@ export const TOOLS_COPY = {
   notice: {
     off: 'Tool policies are off for this organization. The gateway does not apply tool grants.',
     'log-only': 'Tool policies are in log-only mode for this organization. The gateway logs a blocked tool call, but it does not stop it.',
-    'no-tenant-set': 'This organization has no tool policy set. The gateway does not apply tool grants until an organization admin saves one.',
+    'no-tenant-set': 'This organization has no tool policy set. The gateway does not apply tool grants until an organization admin saves one and turns tool policies on.',
   } satisfies Readonly<Record<Exclude<EnforcementView, 'enforced'>, string>>,
-  inherits: (noun: SubjectNoun): string => `This ${noun} has no grant. It can use every tool that ${ABOVE[noun]}.`,
+  inherits: (noun: SubjectNoun): string =>
+    noun === 'key' ? 'This key has no grant. Only the levels above it limit its tools.' : `This ${noun} has no grant. It can use every tool that ${ABOVE[noun]}.`,
   restrict: 'Restrict tools',
+  cancel: 'Cancel',
   save: 'Save tools',
   inheritAll: 'Inherit all',
   confirm: 'Confirm',
   inheritConfirm: (noun: SubjectNoun): string => `Remove the grant? The ${noun} then gets every tool that the level above allows.`,
   emptyWarning: 'No tool is selected. This blocks every tool.',
-  emptyCatalog: 'The tool catalog is empty.',
+  emptyCatalog: 'There are no tools to select. The level above allows none, or the tool catalog is empty.',
   readOnly: 'You can see these tools, but you cannot change them here.',
   setBy: (who: string, level: ToolGrantLevelView | null, date: string | null): string => {
     const on = date === null ? '' : ` on ${date}`;

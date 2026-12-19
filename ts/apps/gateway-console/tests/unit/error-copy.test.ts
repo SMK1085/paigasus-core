@@ -68,5 +68,9 @@ describe('the error copy', () => {
     ]) {
       expect(FORM_REASON_COPY[reason]).toBeDefined();
     }
+    // IAM uses this reason for one grant with too many names, and for the grants of an organization together.
+    expect(FORM_REASON_COPY[ErrorReason.TOOL_GRANT_SET_TOO_LARGE]).toBe(
+      'This grant, or all grants of this organization together, are too large. Select fewer tools, or ask an operator to raise the limit.',
+    );
   });
 });

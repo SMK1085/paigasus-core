@@ -137,7 +137,7 @@ function toolGrantHandlers(): FakeIamHandlers {
       const key = keyOf(req.subject);
       checkRevision(key, req.expectedRevision);
       nextRevision += 1n;
-      stored.set(key, { names: [...req.names], revision: nextRevision, setBy: 'admin@example.test', setAtLevel: ToolGrantLevel.ORG, updatedAt: { seconds: 1_797_501_600n, nanos: 0 } });
+      stored.set(key, { names: [...req.names], revision: nextRevision, setBy: PRINCIPAL_PRN, setAtLevel: ToolGrantLevel.ORG, updatedAt: { seconds: 1_797_501_600n, nanos: 0 } });
       return { result: { case: 'accepted', value: { revision: nextRevision } } };
     },
     'toolPolicies.deleteToolGrant': (req) => {

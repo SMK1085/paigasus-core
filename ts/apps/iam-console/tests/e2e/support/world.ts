@@ -298,7 +298,7 @@ export function toolGrantHandlers(state: ToolGrantWorld): FakeIamHandlers {
       state.grants.set(key, {
         names: [...req.names],
         revision: state.nextRevision,
-        setBy: 'admin@example.test',
+        setBy: PRINCIPAL_PRN,
         setAtLevel: ToolGrantLevel.ORG,
         updatedAt: { seconds: 1_797_501_600n, nanos: 0 },
       });

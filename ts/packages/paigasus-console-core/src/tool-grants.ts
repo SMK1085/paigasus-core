@@ -144,7 +144,11 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   return { ...grantViewOf(result.value, params.subject), canManage: params.writable && mayManage };
 }
 
-/** A request bound only. IAM's limits.max_tools decides what a grant may hold. */
+/**
+ * A request bound only. IAM's limits.max_tools decides what a grant may hold. An operator can
+ * configure max_tools higher than this number. The console then refuses a grant above this bound
+ * before IAM sees it.
+ */
 export const MAX_GRANT_NAMES = 2000;
 const UINT64_MAX = 18_446_744_073_709_551_615n;
 // The refine tests the regex itself, so BigInt never sees a value that is not a decimal number.

@@ -39,6 +39,10 @@ afterEach(() => {
 
 const TEAM_PRN = 'prn:pgs:iam::0190a100-0000-7000-8000-0000000000e1:team/0190a1b2-0000-7000-8000-0000000000e2';
 
+// IAM stores the principal PRN as set_by (grant_rpcs.rs step 7), so the tests use a PRN.
+const NOUN = 'team';
+const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
+
 function view(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
   return {
     kind: 'ok',
@@ -68,7 +72,7 @@ function restrictedView(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
       { name: 'files.read', state: 'effective', blockedAt: null },
       { name: 'web.fetch', state: 'effective', blockedAt: null },
     ],
-    setBy: 'Ada',
+    setBy: PRINCIPAL_PRN,
     setAtLevel: 'team',
     updatedAt: '2026-12-17',
     ...overrides,
@@ -144,6 +148,17 @@ describe('ToolGrantPanel', () => {
     for (const text of Object.values(TOOLS_COPY.notice)) expect(screen.queryByText(text)).toBeNull();
   });
 
+  it('the_no_tenant_set_notice_does_not_promise_that_the_gateway_applies_grants', () => {
+    expect(TOOLS_COPY.notice['no-tenant-set']).toBe(
+      'This organization has no tool policy set. The gateway does not apply tool grants until an organization admin saves one and turns tool policies on.',
+    );
+  });
+
+  it('the_inherits_sentence_is_true_for_a_team_and_a_project', () => {
+    expect(TOOLS_COPY.inherits('team')).toBe('This team has no grant. It can use every tool that the organization allows.');
+    expect(TOOLS_COPY.inherits('project')).toBe('This project has no grant. It can use every tool that its team allows.');
+  });
+
   it('unrestricted_shows_the_parent_tools_read_only_and_restrict', () => {
     render(panel(view(), stubs().actions));
     expect(screen.getByText(TOOLS_COPY.inherits('team'))).toBeDefined();
@@ -209,12 +224,83 @@ describe('ToolGrantPanel', () => {
     expect(checkbox('fresh.tool').checked).toBe(false);
   });
 
+  it('omits_the_new_mark_while_the_tool_is_selected', async () => {
+    const user = userEvent.setup();
+    const v = restrictedView({
+      parentEffective: [
+        { name: 'files.read', newNotSelected: false },
+        { name: 'web.fetch', newNotSelected: false },
+        { name: 'fresh.tool', newNotSelected: true },
+      ],
+    });
+    render(panel(v, stubs().actions));
+    expect(screen.getByText(TOOLS_COPY.newMark)).toBeDefined();
+    await user.click(checkbox('fresh.tool'));
+    expect(checkbox('fresh.tool').checked).toBe(true);
+    expect(screen.queryByText(TOOLS_COPY.newMark)).toBeNull();
+    await user.click(checkbox('fresh.tool'));
+    expect(screen.getByText(TOOLS_COPY.newMark)).toBeDefined();
+  });
+
   it('shows_set_by_and_level', () => {
     render(panel(restrictedView(), stubs().actions));
-    expect(screen.getByText('Last saved by Ada, a team admin, on 2026-12-17.')).toBeDefined();
+    const line = screen.getByText(`Last saved by ${PRINCIPAL_PRN}, a team admin, on 2026-12-17.`);
+    // A long PRN must wrap in the layout.
+    expect(line.className).toContain('break-all');
     cleanup();
     render(panel(restrictedView({ setAtLevel: null }), stubs().actions));
-    expect(screen.getByText('Last saved by Ada on 2026-12-17.')).toBeDefined();
+    expect(screen.getByText(`Last saved by ${PRINCIPAL_PRN} on 2026-12-17.`)).toBeDefined();
+  });
+
+  it('cancel_goes_back_to_the_read_only_list_and_sends_nothing', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    render(panel(view(), s.actions));
+    expect(screen.queryByRole('button', { name: TOOLS_COPY.cancel })).toBeNull();
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.restrict }));
+    await user.click(checkbox('files.write'));
+    expect(checkbox('files.write').checked).toBe(false);
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.cancel }));
+    expect(s.save).not.toHaveBeenCalled();
+    expect(s.inherit).not.toHaveBeenCalled();
+    expect(screen.getByText(TOOLS_COPY.inherits(NOUN))).toBeDefined();
+    for (const name of ['files.read', 'files.write', 'web.fetch']) {
+      expect(checkbox(name).checked).toBe(true);
+      expect(checkbox(name).disabled).toBe(true);
+    }
+    expect(screen.queryByRole('button', { name: TOOLS_COPY.save })).toBeNull();
+    expect(screen.queryByRole('button', { name: TOOLS_COPY.cancel })).toBeNull();
+    // Restrict again starts from every parent tool, not from the dropped selection.
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.restrict }));
+    for (const name of ['files.read', 'files.write', 'web.fetch']) expect(checkbox(name).checked).toBe(true);
+  });
+
+  it('cancel_is_only_in_the_edit_state_of_an_unrestricted_subject', () => {
+    render(panel(restrictedView(), stubs().actions));
+    expect(screen.queryByRole('button', { name: TOOLS_COPY.cancel })).toBeNull();
+  });
+
+  it('cancel_is_disabled_while_the_action_is_pending', async () => {
+    const user = userEvent.setup();
+    let release: (state: ActionState) => void = () => undefined;
+    const s = stubs();
+    s.save.mockImplementation(
+      () =>
+        new Promise<ActionState>((resolve) => {
+          release = resolve;
+        }),
+    );
+    render(panel(view(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.restrict }));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: TOOLS_COPY.cancel }).hasAttribute('disabled')).toBe(true);
+    });
+    await act(async () => {
+      release({ ok: true });
+      await Promise.resolve();
+    });
+    await screen.findByText(TOOLS_COPY.saved);
   });
 
   it('inherit_all_needs_a_confirm_and_sends_the_revision', async () => {
@@ -270,6 +356,8 @@ describe('ToolGrantPanel', () => {
     const user = userEvent.setup();
     render(panel(restrictedView({ names: [], parentEffective: [] }), stubs().actions));
     expect(screen.getByText(TOOLS_COPY.emptyCatalog)).toBeDefined();
+    // The text is also true when the level above allows no tool.
+    expect(TOOLS_COPY.emptyCatalog).toBe('There are no tools to select. The level above allows none, or the tool catalog is empty.');
     cleanup();
     render(panel(restrictedView(), stubs().actions));
     expect(screen.queryByText(TOOLS_COPY.emptyCatalog)).toBeNull();

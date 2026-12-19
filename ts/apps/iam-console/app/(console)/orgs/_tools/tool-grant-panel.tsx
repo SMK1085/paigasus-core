@@ -103,9 +103,10 @@ export function ToolGrantPanel({ view, noun, actions }: { readonly view: ToolGra
   );
 }
 
-function pickerItems(view: ToolGrantOk): ChecklistItem[] {
+function pickerItems(view: ToolGrantOk, selected: ReadonlySet<string>): ChecklistItem[] {
   const parents = new Set(view.parentEffective.map((entry) => entry.name));
-  const items: ChecklistItem[] = view.parentEffective.map((entry) => (entry.newNotSelected ? { value: entry.name, mark: TOOLS_COPY.newMark } : { value: entry.name }));
+  // The mark says that a tool is new and not selected, so it goes away while the tool is selected.
+  const items: ChecklistItem[] = view.parentEffective.map((entry) => (entry.newNotSelected && !selected.has(entry.name) ? { value: entry.name, mark: TOOLS_COPY.newMark } : { value: entry.name }));
   // Every stored name is an item, so the picker never drops one. A name that is not effective sits
   // in its own group, with the reason in a note.
   for (const stored of view.names) {
@@ -138,7 +139,7 @@ function ToolGrantEditor({
   };
   // The read-only list follows the page, so a refresh that adds a parent tool shows it checked.
   const allParents: ReadonlySet<string> = new Set(view.parentEffective.map((entry) => entry.name));
-  const items = pickerItems(view);
+  const items = pickerItems(view, editing ? selected : allParents);
   const fields = subjectFields(view);
   const emptyMessage = items.length === 0 ? TOOLS_COPY.emptyCatalog : undefined;
   const notice = view.enforcement === 'enforced' ? null : TOOLS_COPY.notice[view.enforcement];
@@ -179,7 +180,7 @@ function ToolGrantEditor({
   return (
     <div className="flex flex-col gap-3">
       {header}
-      {view.restricted && view.setBy !== null ? <p className="text-muted-foreground text-sm">{TOOLS_COPY.setBy(view.setBy, view.setAtLevel, view.updatedAt)}</p> : null}
+      {view.restricted && view.setBy !== null ? <p className="text-muted-foreground text-sm break-all">{TOOLS_COPY.setBy(view.setBy, view.setAtLevel, view.updatedAt)}</p> : null}
       {view.canManage ? null : (
         <>
           <p className="text-sm">{TOOLS_COPY.readOnly}</p>
@@ -202,11 +203,26 @@ function ToolGrantEditor({
           <input type="hidden" name="expectedRevision" value={fields.expectedRevision} />
           <ChecklistPicker items={items} selected={selected} onSelectedChange={changeSelected} label={TOOLS_COPY.title} name="names" readOnly={pending || !hydrated} emptyMessage={emptyMessage} />
           {items.some((item) => selected.has(item.value)) ? null : <p className="text-sm">{TOOLS_COPY.emptyWarning}</p>}
-          <div>
+          <div className="flex gap-2">
             {/* A native submit before hydration is a GET that puts the names in the URL. */}
             <button type="submit" disabled={pending || !hydrated} className={PRIMARY_BUTTON_CLASS}>
               {TOOLS_COPY.save}
             </button>
+            {view.restricted ? null : (
+              <button
+                type="button"
+                disabled={pending}
+                className={SECONDARY_BUTTON_CLASS}
+                onClick={() => {
+                  // Back to the read-only list. The next restrict starts again from every parent tool.
+                  setSelected(allParents);
+                  setEditing(false);
+                  onEdit();
+                }}
+              >
+                {TOOLS_COPY.cancel}
+              </button>
+            )}
           </div>
         </form>
       )}
