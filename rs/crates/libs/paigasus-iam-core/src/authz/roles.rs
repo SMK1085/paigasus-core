@@ -306,6 +306,17 @@ pub fn is_admin_role_at(role_key: &str, kind: NodeKind) -> bool {
     )
 }
 
+/// Whether `role_key` is the admin or the member role of a node of `kind`: `org_admin` or
+/// `org_member` at an organization, and so on for a team and a project. An invitation can give
+/// only these roles (SMA-930). No role fits Root.
+#[must_use]
+pub fn is_level_role(role_key: &str, kind: NodeKind) -> bool {
+    matches!(
+        (role_key, kind),
+        ("org_admin" | "org_member", NodeKind::Organization) | ("team_admin" | "team_member", NodeKind::Team) | ("project_admin" | "project_member", NodeKind::Project)
+    )
+}
+
 /// The thirteen system roles (design §3.2), each `system = true` and immutable via the policy/role
 /// CRUD API. Every `template_id` equals the role's own `key` (see module docs).
 #[must_use]
@@ -498,6 +509,21 @@ mod tests {
     use paigasus_kernel::{Prn, to_cedar_uid};
     use std::collections::BTreeMap;
     use uuid::Uuid;
+
+    #[test]
+    fn is_level_role_accepts_only_the_admin_and_member_role_of_the_level() {
+        assert!(is_level_role("team_member", NodeKind::Team) && is_level_role("org_admin", NodeKind::Organization) && is_level_role("project_member", NodeKind::Project));
+        assert!(!is_level_role("org_admin", NodeKind::Team) && !is_level_role("gateway_user", NodeKind::Organization));
+        for role in system_roles() {
+            for kind in [NodeKind::Root, NodeKind::Organization, NodeKind::Team, NodeKind::Project] {
+                let expected = matches!(
+                    (role.key.as_str(), kind),
+                    ("org_admin" | "org_member", NodeKind::Organization) | ("team_admin" | "team_member", NodeKind::Team) | ("project_admin" | "project_member", NodeKind::Project)
+                );
+                assert_eq!(is_level_role(&role.key, kind), expected, "{} at {kind:?}", role.key);
+            }
+        }
+    }
 
     #[test]
     fn each_admin_role_is_an_admin_role_at_its_own_node_kind_only() {

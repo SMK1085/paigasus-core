@@ -8,6 +8,7 @@ use crate::audit::{AuditEntry, AuditFilter};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
+use crate::invitation::{Invitation, InvitationFailure, InvitationView};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -26,6 +27,9 @@ pub enum ConflictKind {
     ExternalIdentityExists,
     ServiceAccountNameTaken,
     ApiKeyHashCollision,
+    /// A live or dead invitation exists for the email and the node (SMA-930). The service maps
+    /// it to `invitation-already-exists`.
+    InvitationExists,
     /// A tool policy version write lost a race or skipped a version (SMA-774). The service maps
     /// it to `tool-policy-version-conflict`.
     ToolPolicyVersion,
@@ -692,6 +696,46 @@ pub trait EntityGenBumper: Send + Sync {
 pub enum PublishError {
     #[error("backend error")]
     Backend(#[from] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Persistence port for invitations by email (SMA-930, spec sections 6, 7 and 8.2). The match
+/// key is the email in ASCII lower case (`Email::match_key`).
+///
+/// A `_in` method runs on the caller's transaction. No expected case makes a `_in` statement
+/// fail, except `insert_in`, because a failed statement aborts a Postgres transaction and the
+/// callers use no savepoint.
+///
+/// **Order of a create.** The caller takes `lock_email_in`, then runs `delete_dead_in`, then
+/// `purge_in`. Never the other way. See `delete_dead_in` and `purge_in`.
+#[async_trait]
+pub trait InvitationStore: Send + Sync {
+    async fn find(&self, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
+    /// Every state, exactly this node, `(created_at, id)` order, without rows past the retention.
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError>;
+    /// Live: `failure` is null and `expires_at > now`. Reads the pool.
+    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError>;
+    /// The advisory lock. Its own statement, the first one of the transaction.
+    async fn lock_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<(), RepositoryError>;
+    /// `live`, with FOR UPDATE, in id order.
+    async fn live_in(&self, tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError>;
+    async fn user_has_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError>;
+    /// Locks the node and its parents FOR SHARE, parent first. `None` when the node is gone. Else the effective status.
+    async fn lock_node_in(&self, tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError>;
+    /// On `Conflict(InvitationExists)` the transaction is aborted. The caller must roll back and
+    /// write nothing more on it.
+    async fn insert_in(&self, tx: &dyn Transaction, invitation: &Invitation) -> Result<(), RepositoryError>;
+    /// Deletes the row of this email and node when it is expired or failed. It waits for a row
+    /// that another transaction locks, and it also matches rows past the retention. The caller
+    /// MUST run it BEFORE `purge_in`. If `purge_in` ran first, two creates could each hold a
+    /// row that the other needs here, and Postgres would abort one of them.
+    async fn delete_dead_in(&self, tx: &dyn Transaction, email_key: &str, node: &TenancyNodeRef, now: DateTime<Utc>) -> Result<(), RepositoryError>;
+    /// Deletes rows past the retention. Skips rows that another transaction locks, so it never
+    /// waits. The caller MUST run it AFTER `delete_dead_in`. Then a create waits for no
+    /// invitation row after this call.
+    async fn purge_in(&self, tx: &dyn Transaction, now: DateTime<Utc>) -> Result<(), RepositoryError>;
+    async fn set_failure_in(&self, tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError>;
+    /// Whether a row was deleted.
+    async fn delete_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
 }
 
 #[cfg(test)]

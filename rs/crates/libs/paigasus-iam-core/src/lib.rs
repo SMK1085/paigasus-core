@@ -11,6 +11,7 @@ pub mod authn;
 pub mod authz;
 pub mod dead_letter;
 pub mod domain_event;
+pub mod invitation;
 pub mod ports;
 pub mod principal;
 pub mod service_account;
@@ -33,11 +34,12 @@ pub use authz::{
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
+pub use invitation::{INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationFailure, InvitationState, InvitationView};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
-    IdentityLinkStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox, PolicyGenBumper,
-    PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint, SecretHasher,
-    ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    IdentityLinkStore, InvitationStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox,
+    PolicyGenBumper, PreconditionKind, PrincipalRepository, ProjectRepository, ProofClaims, ProofKey, PublishError, RecordOutcome, RedeemOutcome, ReplayStore, RepositoryError, Savepoint,
+    SecretHasher, ServiceAccountRepository, TeamRepository, Transaction, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 pub use principal::{Principal, PrincipalKind, PrincipalStatus};
 pub use service_account::{ServiceAccount, ServiceAccountRecord};

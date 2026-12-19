@@ -495,6 +495,8 @@ impl From<RepositoryError> for TenancyError {
                 // SMA-774: the compare-and-set of `insert_live_version_in` found that another
                 // writer stored a version first (spec section 4.5).
                 ConflictKind::ToolPolicyVersion => Self::ToolPolicyVersionConflict,
+                // SMA-930: `CreateInvitation` found a row for the email and the node.
+                ConflictKind::InvitationExists => Self::InvitationAlreadyExists,
             },
             RepositoryError::NotFound => Self::NotFound,
             RepositoryError::PrnMismatch => Self::PrnMismatch,
@@ -658,6 +660,7 @@ mod tests {
     #[test]
     fn a_tool_policy_version_conflict_from_the_store_is_the_version_conflict() {
         assert_eq!(TenancyError::from(RepositoryError::Conflict(ConflictKind::ToolPolicyVersion)), TenancyError::ToolPolicyVersionConflict);
+        assert_eq!(TenancyError::from(RepositoryError::Conflict(ConflictKind::InvitationExists)), TenancyError::InvitationAlreadyExists);
     }
 
     #[test]
