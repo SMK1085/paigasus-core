@@ -1193,12 +1193,19 @@ async fn m0014_backfills_the_dead_reason_of_old_rows() {
     let db = support::connect(&url).await;
     Migrator::up(&db, Some(13)).await.expect("up to m0013");
     two_inboxes(&db).await;
-    let rows: [(u128, &str, Option<&str>, Option<&str>); 5] = [
+    // The pending and done rows carry an error on purpose: a backfill that loses its status filter
+    // would give them a reason, and the CHECK of m0014 would refuse it. The two near-miss prefixes
+    // must get `max_attempts`, so the rule is the exact prefix `screened: `.
+    let rows: [(u128, &str, Option<&str>, Option<&str>); 9] = [
         (1, "dead", Some("screened: x: y"), Some("screened")),
         (2, "dead", Some("boom"), Some("max_attempts")),
         (3, "dead", None, None),
         (4, "dead", Some("rolled back"), None),
-        (5, "pending", None, None),
+        (5, "pending", Some("boom"), None),
+        (6, "done", Some("screened: x: y"), None),
+        (7, "dead", Some("screened-ish"), Some("max_attempts")),
+        (8, "dead", Some("x screened: y"), Some("max_attempts")),
+        (9, "pending", None, None),
     ];
     for (n, status, error, _) in rows {
         db.execute_unprepared(&event_sql(id(1000 + n), id(1), "s", &format!("c{n}"), None, None, status))
@@ -1212,9 +1219,10 @@ async fn m0014_backfills_the_dead_reason_of_old_rows() {
     }
     Migrator::up(&db, None).await.expect("up applies m0014");
     for (n, _, _, reason) in rows {
-        let want = reason.map_or("dead_reason IS NULL".to_string(), |r| format!("dead_reason = '{r}'"));
+        // IS NOT DISTINCT FROM never gives NULL, so a wrong value is an assert message.
+        let want = reason.map_or("dead_reason IS NULL".to_string(), |r| format!("dead_reason IS NOT DISTINCT FROM '{r}'"));
         let sql = format!(
-            "SELECT {want} AND replay_count = 0 AND replayed_at IS NULL AND replayed_by IS NULL AS v FROM inbox_event WHERE id = '{}'",
+            "SELECT ({want} AND replay_count = 0 AND replayed_at IS NULL AND replayed_by IS NULL) AS v FROM inbox_event WHERE id = '{}'",
             id(1000 + n)
         );
         assert!(support::scalar_bool(&db, &sql).await, "row {n} must have the reason {reason:?}");

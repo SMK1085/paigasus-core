@@ -1026,6 +1026,9 @@ release does not start until a new agent host pod has applied m0014. Do the upgr
 2. Deploy the new egress sidecar after that, or together with the host.
 3. Do not deploy the new sidecar next to an old host. It waits with no time limit.
 
+The migration builds five indexes and adds a CHECK. For the time of the builds, it stops writes to
+`inbox_event`, `run` and `run_event`. Do the upgrade at a time of low load.
+
 An old agent host pod keeps working after m0014, because the new columns are nullable or have a
 default. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
 agent host, section "Rollback", `#### m0014`. Run the m0014 block before the m0013 block.

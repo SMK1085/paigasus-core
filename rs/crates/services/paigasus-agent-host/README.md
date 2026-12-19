@@ -776,9 +776,15 @@ that RESTARTS after m0014 does not start, for the same reason as with m0013.
    row. The dead reason and the replay facts are lost.
 3. The block deletes the m0014 row of `agent_host_migrations`.
 
-If you also roll back m0013, run this block first. The m0013 block sets events to `dead`, and it
-needs no m0014 column. The old egress-proxy sidecar waits for m0013, so it starts after step 3 and
-after the m0013 block.
+If you also roll back m0013, run this block first. The m0013 block sets events to `dead`. It
+needs no m0014 column, and it leaves `dead_reason` empty.
+
+The sidecar of the older release needs the last migration that is still applied:
+
+- After this block only, the database ends at m0013. The sidecar of the m0013 release waits for
+  `m0013_create_pending_tool_call`, and it starts after step 3.
+- After this block and the m0013 block, the database ends at m0012. The sidecar of the m0012
+  release waits for `m0012_create_credential`, and it starts after the m0013 block.
 
 ```sql
 BEGIN;
@@ -1800,7 +1806,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013.
+2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0014.
+   The egress sidecar waits for `m0014_add_replay`. Deploy the host first, and the sidecar after it
+   or together with it (see the runbook, "Upgrade order for migration m0014").
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold
