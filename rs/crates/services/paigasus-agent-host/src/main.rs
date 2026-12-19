@@ -210,6 +210,8 @@ async fn finish(result: anyhow::Result<()>, shutdown: impl std::future::Future<O
 /// The service, from the model registry to the drain (steps 3 to 13 of the module doc). Every
 /// return goes back to [`serve`], which then shuts the trace export down.
 async fn run(config: Config) -> anyhow::Result<()> {
+    // One value for the mount and for the capability report (SMA-799). `boot` gets the same value.
+    let served = Served::from_config(&config);
     for warning in config.startup_warnings() {
         tracing::warn!("{warning}");
     }
@@ -300,8 +302,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
         let service = AgentServiceServer::new(grpc_slot.clone());
         let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
         let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
-        let approval_service = mount_approval_service(config.approvals.is_some(), &approval_slot);
-        let operator_service = mount_operator_service(&operator_slot);
+        let approval_service = mount_approval_service(served.approvals, &approval_slot);
+        let operator_service = mount_operator_service(served, &operator_slot);
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
@@ -310,7 +312,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 .add_service(delivery_service)
                 .add_optional_service(credential_service)
                 .add_optional_service(approval_service)
-                .add_service(operator_service)
+                .add_optional_service(operator_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -360,7 +362,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
+        r = boot(&db, lease_db, &config, served, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -819,10 +821,12 @@ fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Ite
 /// Everything between the bind and ready: the migration, the NATS boot checks, the build of the
 /// worker pool (when `lease_db` is set) and the install of the application router. It returns an
 /// error and does not use `?` out of `serve`, so that `serve` always drains.
+#[allow(clippy::too_many_arguments, reason = "boot takes each shared handle of `run` once; a bundle type would only rename them")]
 async fn boot(
     db: &DatabaseConnection,
     lease_db: Option<DatabaseConnection>,
     config: &Config,
+    served: Served,
     slot: &BootSlot,
     grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot, &OperatorGrpcSlot),
     models: Arc<ModelRegistry>,
@@ -887,11 +891,6 @@ async fn boot(
             TokenKeys::from_files(&a.token_key_file, a.previous_token_key_file.as_deref()).map_err(|e| anyhow::anyhow!(e).context("read the approval token keys"))?,
         )),
         None => None,
-    };
-    // One value for the mount and for the report (SMA-799). The desk needs `[iam]` and `[approvals]`.
-    let served = Served {
-        grpc: config.grpc_addr.is_some(),
-        approvals: iam.is_some() && config.approvals.is_some(),
     };
     let (ingress, agents, delivery, credentials) = match &iam {
         Some(iam) => {
@@ -977,8 +976,8 @@ async fn boot(
     // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10). The desk and the operator API
     // share one principal check, the one of the worker, so both treat a service account alike.
     // It exists only with the worker pool, and without it every principal counts as a person.
-    if principals.is_none() {
-        tracing::info!("no worker pool runs; the access rule of the operator API treats every principal as a person");
+    if iam.is_some() && principals.is_none() {
+        tracing::info!("no worker pool runs; the operator API and the approval queue treat every principal as a person");
     }
     let approvals = match (&iam, &approval_keys, &config.approvals) {
         (Some(iam), Some(keys), Some(a)) => Some(Arc::new(

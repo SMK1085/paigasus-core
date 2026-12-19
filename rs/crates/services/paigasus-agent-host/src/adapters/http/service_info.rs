@@ -30,14 +30,26 @@ pub async fn authenticate_middleware(State(ingress): State<Arc<Ingress>>, req: R
     next.run(req).await
 }
 
-/// Which gRPC services this host mounts. `main` fills it once, and it uses the same value for the
-/// mount and for the report, so the two cannot differ.
+/// Which gRPC services this host mounts. `run` in `main` makes it once from the config with
+/// [`Served::from_config`]. It uses the same value for the mounts and for the report, and it hands
+/// the value to `boot`, so the two cannot differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Served {
     /// A gRPC listener runs. It serves `AgentService` and `OperatorService`.
     pub grpc: bool,
     /// The approval desk exists (`[iam]` and `[approvals]`), so `ApprovalService` is mounted.
     pub approvals: bool,
+}
+
+impl Served {
+    /// The services of a config. The desk needs `[iam]` and `[approvals]`.
+    #[must_use]
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            grpc: config.grpc_addr.is_some(),
+            approvals: config.iam.is_some() && config.approvals.is_some(),
+        }
+    }
 }
 
 /// The capabilities that this host reports. `agents.registry` means that `AgentService` is

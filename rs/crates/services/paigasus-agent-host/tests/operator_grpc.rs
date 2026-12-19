@@ -21,6 +21,7 @@ use paigasus_agent_host::adapters::approvals::token::TokenKeys;
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_service;
 use paigasus_agent_host::adapters::grpc::{ApprovalGrpcSlot, OperatorGrpcSlot};
+use paigasus_agent_host::adapters::http::service_info::Served;
 use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
 use paigasus_agent_host::application::approvals::ApprovalDesk;
@@ -47,6 +48,9 @@ const ADMIN: Uuid = Uuid::from_u128(0xb3);
 const ADMIN_TOKEN: &str = "oidc-admin";
 const ORG_ADMIN: Uuid = Uuid::from_u128(0xb4);
 const ORG_ADMIN_TOKEN: &str = "oidc-org-admin";
+/// An admin of another org: `ManageAgents` in `OTHER_ORG` only.
+const OTHER_ORG_ADMIN: Uuid = Uuid::from_u128(0xb6);
+const OTHER_ORG_ADMIN_TOKEN: &str = "oidc-other-org-admin";
 const FOREIGN: Uuid = Uuid::from_u128(0xb5);
 const FOREIGN_TOKEN: &str = "oidc-foreign";
 const WRONG_CLIENT_TOKEN: &str = "oidc-owner-cli";
@@ -214,6 +218,7 @@ enum Who {
     OrgAdmin,
     Member,
     Foreign,
+    OtherOrgAdmin,
     ApiKey,
     WrongClient,
     Marked,
@@ -221,12 +226,13 @@ enum Who {
     NoCredential,
 }
 
-const ALL: [Who; 10] = [
+const ALL: [Who; 11] = [
     Who::Owner,
     Who::Admin,
     Who::OrgAdmin,
     Who::Member,
     Who::Foreign,
+    Who::OtherOrgAdmin,
     Who::ApiKey,
     Who::WrongClient,
     Who::Marked,
@@ -242,6 +248,7 @@ impl Who {
             Who::OrgAdmin => Some(ORG_ADMIN_TOKEN),
             Who::Member => Some(OTHER_USER_TOKEN),
             Who::Foreign => Some(FOREIGN_TOKEN),
+            Who::OtherOrgAdmin => Some(OTHER_ORG_ADMIN_TOKEN),
             Who::ApiKey => Some(OWNER_KEY),
             Who::WrongClient => Some(WRONG_CLIENT_TOKEN),
             Who::OwnerOutside => Some(OWNER_OUTSIDE_TOKEN),
@@ -369,8 +376,13 @@ async fn fixture() -> Option<Fixture> {
     fake.add_oidc_user(ADMIN_TOKEN, ADMIN, &[ORG]);
     fake.add_oidc_user(ORG_ADMIN_TOKEN, ORG_ADMIN, &[ORG]);
     fake.add_oidc_user(FOREIGN_TOKEN, FOREIGN, &[OTHER_ORG]);
+    fake.add_oidc_user(OTHER_ORG_ADMIN_TOKEN, OTHER_ORG_ADMIN, &[OTHER_ORG]);
     fake.add_oidc_user_from(WRONG_CLIENT_TOKEN, OWNER, &[ORG], FAKE_ISSUER, "paigasus-cli");
-    // The grants of IAM: only the admin has `ManageAgents`. The `org_admin` has `ReadAgents`
+    // The grants of IAM: the admin has `ManageAgents` in `ORG` only, and the admin of another org
+    // has it in `OTHER_ORG` only. An answer for the wrong org is a refusal.
+    fake.grant_action_in_org(ADMIN, MANAGE_AGENTS_ACTION, ORG);
+    fake.grant_action_in_org(OTHER_ORG_ADMIN, MANAGE_AGENTS_ACTION, OTHER_ORG);
+    // The `org_admin` has `ReadAgents` only. The `org_admin` has `ReadAgents`
     // only. Nobody else has a role, and the owner needs none.
     for principal in [OWNER, OTHER_USER, ORG_ADMIN, FOREIGN] {
         fake.deny_action_for(principal, MANAGE_AGENTS_ACTION);
@@ -408,7 +420,7 @@ async fn fixture() -> Option<Fixture> {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let operator = mount_operator_service(&operator_slot);
+    let operator = mount_operator_service(Served { grpc: true, approvals: true }, &operator_slot).expect("mounted");
     let approvals = mount_approval_service(true, &approval_slot).expect("mounted");
     tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -728,8 +740,9 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 let want = expected(rpc, who, t);
                 let log_from = logs.text().len();
                 let (seen, bytes) = f.call(rpc, who, t).await;
+                let cell_logs = logs.text()[log_from..].to_owned();
                 if who == Who::Admin {
-                    admin_logs.push_str(&logs.text()[log_from..]);
+                    admin_logs.push_str(&cell_logs);
                 }
                 cells += 1;
                 let got: Seen = seen;
@@ -748,6 +761,20 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 };
                 if wrote != want_effect {
                     failures.push(format!("{}: the rows are {wrote}, expected {want_effect}", describe(rpc, who, t)));
+                }
+                // No log line of a cell holds private text, with one exception: the line of a
+                // successful decision names the tool (SMA-795 requires it). The exception is
+                // asserted too, so the capture is proven live for this very line.
+                let own_decision = who == Who::Owner && rpc == Rpc::Decide && ok;
+                for seed in [&I1, &I2] {
+                    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+                        let s = secret(kind, seed);
+                        let found = cell_logs.contains(&s);
+                        let allowed = own_decision && *kind == "TOOL" && seed.tag == "I1";
+                        if found != allowed {
+                            failures.push(format!("{}: log text {s}: found {found}, allowed {allowed}", describe(rpc, who, t)));
+                        }
+                    }
                 }
                 match who {
                     Who::Owner => owner_bytes.extend_from_slice(&bytes),
@@ -780,24 +807,10 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
         let s = secret(kind, &I2);
         assert!(!admin_text.contains(&s), "{s} reached the admin of a service account");
     }
-    // No log line of an admin cell holds any secret text. The scan reads exactly the lines that
-    // the admin cells wrote.
-    for seed in [&I1, &I2] {
-        for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
-            let s = secret(kind, seed);
-            assert!(!admin_logs.contains(&s), "{s} is in a log line of an admin cell");
-        }
-    }
-    // No log line of any caller holds event, run, prompt or argument text. The desk logs the tool
-    // name when the owner decides (existing behaviour of SMA-954), so the name is not scanned here.
-    let log_text = logs.text();
-    assert!(!log_text.is_empty(), "the capture must hold log lines");
-    for seed in [&I1, &I2] {
-        for kind in EVENT_SECRETS.iter().chain(["PROMPT", "ARGS"].iter()) {
-            let s = secret(kind, seed);
-            assert!(!log_text.contains(&s), "{s} is in a log line");
-        }
-    }
+    // Positive control for the capture: the admin replay wrote its log line, with the inbox PRN.
+    // The per-cell scan above found no secret in it, so a silent capture cannot hide a leak.
+    assert!(admin_logs.contains("an inbox event was replayed"), "the admin replay must write its log line");
+    assert!(admin_logs.contains(&inbox_prn(&I1)) && admin_logs.contains(&inbox_prn(&I2)), "the replay lines name the inboxes");
     eprintln!("operator matrix: {cells} cells checked");
 }
 
@@ -846,8 +859,76 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
     assert_eq!(effects(&f.db).await, UNTOUCHED);
 }
 
-/// Order of a call: the marker, then the credential, then the ids. A bad id must not answer
-/// before the caller is checked, and no error text holds a value of the caller.
+/// A request with a bad field that is not an inbox or an event id.
+#[derive(Clone, Copy, Debug)]
+enum Bad {
+    InboxesOrg,
+    InboxesAgent,
+    ApprovalsOrg,
+    EventsStatus,
+}
+
+impl Fixture {
+    async fn call_bad(&mut self, bad: Bad, who: Who) -> (Seen, Vec<u8>) {
+        let result = match bad {
+            Bad::InboxesOrg => self
+                .op
+                .list_operated_inboxes(req(
+                    pb::ListOperatedInboxesRequest {
+                        org_prn: "not-a-prn".to_owned(),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+                .map(|r| r.into_inner().encode_to_vec()),
+            Bad::InboxesAgent => self
+                .op
+                .list_operated_inboxes(req(
+                    pb::ListOperatedInboxesRequest {
+                        org_prn: org_prn(),
+                        agent_prn: Some("not-a-prn".to_owned()),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+                .map(|r| r.into_inner().encode_to_vec()),
+            Bad::ApprovalsOrg => self
+                .ap
+                .list_pending_approvals(req(
+                    pb::ListPendingApprovalsRequest {
+                        org_prn: "not-a-prn".to_owned(),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+                .map(|r| r.into_inner().encode_to_vec()),
+            // The status number is not in the enum. The inbox is valid.
+            Bad::EventsStatus => self
+                .op
+                .list_inbox_events(req(
+                    pb::ListInboxEventsRequest {
+                        inbox_prn: inbox_prn(&I1),
+                        status: 99,
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+                .map(|r| r.into_inner().encode_to_vec()),
+        };
+        match result {
+            Ok(bytes) => (Ok(vec!["ok".to_owned()]), bytes),
+            Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+        }
+    }
+}
+
+/// Order of a call: the marker, then the credential, then the refusal of an API key, then the
+/// fields. A bad field must not answer before the caller is checked, and no error text holds a
+/// value of the caller. An API key gets `forbidden` and never a verdict on the fields.
 #[tokio::test]
 async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
     let Some(mut f) = fixture().await else { return };
@@ -857,6 +938,10 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         approval: "not-a-uuid".to_owned(),
         agent: "not-a-prn".to_owned(),
         label: "bad ids",
+    };
+    let leaks = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        text.contains("not-a-prn") || text.contains("not-a-uuid")
     };
     for rpc in [
         Rpc::GetInbox,
@@ -868,19 +953,27 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         Rpc::ListApprovalsInbox,
         Rpc::Decide,
     ] {
-        let approval = rpc == Rpc::Decide;
-        let refused = if approval { APPROVAL_FORBIDDEN } else { FORBIDDEN };
-        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused)] {
+        let refused = if rpc == Rpc::Decide { APPROVAL_FORBIDDEN } else { FORBIDDEN };
+        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused), (Who::ApiKey, refused)] {
             let (seen, bytes) = f.call(rpc, who, &bad).await;
-            // The approval list answers the API key by its own rule: the same refusal.
             assert_eq!(seen, Err((want.0, want.1.to_owned())), "{}", describe(rpc, who, &bad));
-            assert!(!String::from_utf8_lossy(&bytes).contains("not-a-prn"), "the answer repeats a value of the caller");
+            assert!(!leaks(&bytes), "the answer repeats a value of the caller");
         }
         // A checked caller learns that the id is malformed, with no copy of it.
         let (seen, bytes) = f.call(rpc, Who::Owner, &bad).await;
         let (code, _) = seen.expect_err("a bad id is refused");
         assert_eq!(code, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &bad));
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(!text.contains("not-a-prn") && !text.contains("not-a-uuid"), "the answer repeats a value of the caller: {text}");
+        assert!(!leaks(&bytes), "the answer repeats a value of the caller: {}", String::from_utf8_lossy(&bytes));
+    }
+    // The other bad fields: the PRN of an org, the PRN of an agent, and a status number.
+    for bad in [Bad::InboxesOrg, Bad::InboxesAgent, Bad::ApprovalsOrg, Bad::EventsStatus] {
+        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, FORBIDDEN), (Who::ApiKey, FORBIDDEN)] {
+            let (seen, bytes) = f.call_bad(bad, who).await;
+            assert_eq!(seen, Err((want.0, want.1.to_owned())), "{bad:?} / {who:?}");
+            assert!(!leaks(&bytes), "the answer repeats a value of the caller");
+        }
+        let (seen, bytes) = f.call_bad(bad, Who::Owner).await;
+        assert_eq!(seen.expect_err("a bad field is refused").0, Code::InvalidArgument, "{bad:?}");
+        assert!(!leaks(&bytes), "the answer repeats a value of the caller");
     }
 }

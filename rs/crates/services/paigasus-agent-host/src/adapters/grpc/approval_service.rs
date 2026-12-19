@@ -31,7 +31,7 @@ use crate::adapters::http::auth::bearer_token;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::approvals::{ApprovalDesk, ApprovalHidden, ApprovalView, PendingError, PendingView, ReplyError};
-use crate::application::operator::Access;
+use crate::application::operator::{Access, refuse_api_key};
 
 impl GrpcAdmin for ApprovalDesk {
     const SERVICE: &'static str = "ApprovalService";
@@ -177,6 +177,8 @@ impl ApprovalService for ApprovalGrpcSlot {
 
     async fn list_pending_approvals(&self, request: Request<pb::ListPendingApprovalsRequest>) -> Result<Response<pb::ListPendingApprovalsResponse>, Status> {
         self.call("ListPendingApprovals", request, |desk, caller, m| async move {
+            // An API key is refused before any field is parsed, as in `OperatorService`.
+            refuse_api_key(&caller)?;
             let org = parse_org_prn(&m.org_prn).map_err(|_| AdminError::InvalidField("org_prn"))?;
             let inbox = m.inbox_prn.as_deref().map(InboxId::parse).transpose().map_err(|_| AdminError::InvalidField("inbox_prn"))?;
             let (views, next) = desk.list_pending(&caller, org, inbox.as_ref(), m.page_size, &m.page_token).await?;

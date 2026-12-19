@@ -3,11 +3,12 @@
 //! The gRPC `OperatorService` (SMA-799 spec §5.1). It maps each request and calls `OperatorAdmin`,
 //! which owns the access rule and the removal of private fields. This module adds no rule.
 //!
-//! The order of a call is the order of `GrpcSlot::call`: the slot, the agent marker, the
-//! credential, and only then the fields of the message. A bad id cannot answer before the caller
-//! is checked. No method of this service is in `AGENT_EGRESS_ALLOWED_METHODS`, so a marked
+//! The order of a call: the slot, the agent marker, the credential, the refusal of an API key, and
+//! only then the fields of the message. A bad id cannot answer before the caller is checked, and
+//! an API key gets `forbidden` before any id is parsed. `OperatorAdmin` refuses a key again. No method of this service is in `AGENT_EGRESS_ALLOWED_METHODS`, so a marked
 //! request is refused before the authentication. No log line here holds a caller value.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
@@ -18,9 +19,11 @@ use uuid::Uuid;
 
 use super::slot::{GrpcAdmin, GrpcSlot};
 use crate::adapters::http::agents::dto::parse_org_prn;
+use crate::adapters::http::service_info::Served;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
-use crate::application::operator::{Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, RunScope, RunView};
+use crate::application::auth::Caller;
+use crate::application::operator::{Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, RunScope, RunView, refuse_api_key};
 
 impl GrpcAdmin for OperatorAdmin {
     const SERVICE: &'static str = "OperatorService";
@@ -33,11 +36,11 @@ impl GrpcAdmin for OperatorAdmin {
 /// The slot of the `OperatorService`.
 pub type OperatorGrpcSlot = GrpcSlot<OperatorAdmin>;
 
-/// The service. Boot mounts it with the gRPC listener, and the slot answers `UNAVAILABLE` until
-/// boot installs the admin.
+/// The service, when a gRPC listener runs. The slot answers `UNAVAILABLE` until boot installs the
+/// admin.
 #[must_use]
-pub fn mount_operator_service(slot: &OperatorGrpcSlot) -> OperatorServiceServer<OperatorGrpcSlot> {
-    OperatorServiceServer::new(slot.clone())
+pub fn mount_operator_service(served: Served, slot: &OperatorGrpcSlot) -> Option<OperatorServiceServer<OperatorGrpcSlot>> {
+    served.grpc.then(|| OperatorServiceServer::new(slot.clone()))
 }
 
 fn invalid(field: &'static str) -> AdminError {
@@ -151,10 +154,25 @@ fn run_message(view: &RunView) -> pb::OperatorRun {
     }
 }
 
+impl OperatorGrpcSlot {
+    /// `GrpcSlot::call`, then the refusal of an API key before the handler reads any field.
+    async fn serve<T, R, F, Fut>(&self, method: &'static str, request: Request<T>, f: F) -> Result<Response<R>, Status>
+    where
+        F: FnOnce(Arc<OperatorAdmin>, Caller, T) -> Fut,
+        Fut: Future<Output = Result<R, AdminError>>,
+    {
+        self.call(method, request, move |admin, caller, m| async move {
+            refuse_api_key(&caller)?;
+            f(admin, caller, m).await
+        })
+        .await
+    }
+}
+
 #[tonic::async_trait]
 impl OperatorService for OperatorGrpcSlot {
     async fn list_operated_inboxes(&self, request: Request<pb::ListOperatedInboxesRequest>) -> Result<Response<pb::ListOperatedInboxesResponse>, Status> {
-        self.call("ListOperatedInboxes", request, |admin, caller, m| async move {
+        self.serve("ListOperatedInboxes", request, |admin, caller, m| async move {
             let org = parse_org_prn(&m.org_prn).map_err(|_| invalid("org_prn"))?;
             let agent = m.agent_prn.as_deref().map(AgentId::parse).transpose().map_err(|_| invalid("agent_prn"))?;
             let (views, next) = admin.list_inboxes(&caller, org, agent, m.needs_attention, m.page_size, &m.page_token).await?;
@@ -167,7 +185,7 @@ impl OperatorService for OperatorGrpcSlot {
     }
 
     async fn get_operated_inbox(&self, request: Request<pb::GetOperatedInboxRequest>) -> Result<Response<pb::GetOperatedInboxResponse>, Status> {
-        self.call("GetOperatedInbox", request, |admin, caller, m| async move {
+        self.serve("GetOperatedInbox", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             let view = admin.get_inbox(&caller, &inbox).await?;
             Ok(pb::GetOperatedInboxResponse { inbox: Some(inbox_message(&view)) })
@@ -176,7 +194,7 @@ impl OperatorService for OperatorGrpcSlot {
     }
 
     async fn list_inbox_events(&self, request: Request<pb::ListInboxEventsRequest>) -> Result<Response<pb::ListInboxEventsResponse>, Status> {
-        self.call("ListInboxEvents", request, |admin, caller, m| async move {
+        self.serve("ListInboxEvents", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             let status = status_filter(m.status)?;
             let page = admin.list_events(&caller, &inbox, status, m.page_size, &m.page_token).await?;
@@ -190,7 +208,7 @@ impl OperatorService for OperatorGrpcSlot {
     }
 
     async fn get_inbox_event(&self, request: Request<pb::GetInboxEventRequest>) -> Result<Response<pb::GetInboxEventResponse>, Status> {
-        self.call("GetInboxEvent", request, |admin, caller, m| async move {
+        self.serve("GetInboxEvent", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             let event = event_of(&m.event_id)?;
             let detail = admin.get_event(&caller, &inbox, event).await?;
@@ -205,7 +223,7 @@ impl OperatorService for OperatorGrpcSlot {
     }
 
     async fn replay_inbox_event(&self, request: Request<pb::ReplayInboxEventRequest>) -> Result<Response<pb::ReplayInboxEventResponse>, Status> {
-        self.call("ReplayInboxEvent", request, |admin, caller, m| async move {
+        self.serve("ReplayInboxEvent", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             let event = event_of(&m.event_id)?;
             let view = admin.replay(&caller, &inbox, event, m.confirm_end_approval).await?;
@@ -218,7 +236,7 @@ impl OperatorService for OperatorGrpcSlot {
     }
 
     async fn list_runs(&self, request: Request<pb::ListRunsRequest>) -> Result<Response<pb::ListRunsResponse>, Status> {
-        self.call("ListRuns", request, |admin, caller, m| async move {
+        self.serve("ListRuns", request, |admin, caller, m| async move {
             let scope = match m.scope {
                 Some(pb::list_runs_request::Scope::InboxPrn(raw)) => RunScope::Inbox(inbox_of(&raw)?),
                 Some(pb::list_runs_request::Scope::AgentPrn(raw)) => RunScope::Agent(AgentId::parse(&raw).map_err(|_| invalid("agent_prn"))?),

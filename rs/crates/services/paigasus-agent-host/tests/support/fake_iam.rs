@@ -64,6 +64,9 @@ pub struct FakeIam {
     denied_actions: std::sync::Mutex<Vec<String>>,
     /// The `(principal_prn, action)` pairs that the self-query refuses: a grant for each caller.
     denied_for: std::sync::Mutex<Vec<(String, String)>>,
+    /// The grants `(principal_prn, action, resource_prn)`. A principal with a grant for an action is
+    /// allowed that action in the listed resources only, and refused in any other.
+    grants: std::sync::Mutex<Vec<(String, String, String)>>,
     /// Whether `IsAuthorized` fails with `unavailable`.
     authorization_fails: std::sync::atomic::AtomicBool,
     /// Whether `CheckAgentPrincipal` fails with `unavailable`.
@@ -111,6 +114,7 @@ impl FakeIam {
             self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
             denied_for: std::sync::Mutex::default(),
+            grants: std::sync::Mutex::default(),
             authorization_fails: std::sync::atomic::AtomicBool::new(false),
             principal_check_fails: std::sync::atomic::AtomicBool::new(false),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
@@ -208,6 +212,16 @@ impl FakeIam {
             .lock()
             .expect("the denied-for lock")
             .push((format!("prn:pgs:iam:::principal/{principal}"), action.to_owned()));
+    }
+
+    /// Grant `action` to `principal` in the org `org` only. Once a principal has a grant for an
+    /// action, the self-query refuses that action for that principal in every other org. A
+    /// principal with no grant for the action keeps the default (allowed).
+    pub fn grant_action_in_org(&self, principal: Uuid, action: &str, org: Uuid) {
+        self.grants
+            .lock()
+            .expect("the grants lock")
+            .push((format!("prn:pgs:iam:::principal/{principal}"), action.to_owned(), format!("prn:pgs:iam:::organization/{org}")));
     }
 
     /// Make `IsAuthorized` fail with `unavailable`, or stop failing. `Introspect` is not affected.
@@ -364,9 +378,15 @@ impl AuthorizationService for Svc {
         if self.0.authorization_fails.load(Ordering::SeqCst) {
             return Err(Status::unavailable("the fake IAM fails the self-query"));
         }
-        let denied_for = self.0.denied_for.lock().expect("the denied-for lock").contains(&(request.principal_prn.clone(), action.clone()));
-        self.0.self_query_principals.lock().expect("the principal lock").push(request.principal_prn);
-        let allowed = !denied_for && !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
+        let principal_prn = request.principal_prn.clone();
+        let denied_for = self.0.denied_for.lock().expect("the denied-for lock").contains(&(principal_prn.clone(), action.clone()));
+        self.0.self_query_principals.lock().expect("the principal lock").push(request.principal_prn.clone());
+        let granted = {
+            let grants = self.0.grants.lock().expect("the grants lock");
+            let mut mine = grants.iter().filter(|(p, a, _)| *p == principal_prn && *a == action).peekable();
+            mine.peek().is_none() || mine.any(|(_, _, r)| *r == request.resource_prn)
+        };
+        let allowed = granted && !denied_for && !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
         self.0.actions.lock().expect("the action lock").push(action);
         Ok(Response::new(IsAuthorizedResponse { allowed, ..Default::default() }))
     }
