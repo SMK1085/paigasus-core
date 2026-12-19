@@ -175,6 +175,12 @@ fn every_generated_rule_is_prefiltered() {
                 // `gone` left the catalog.
                 names: set(&["b", "gone"]),
             },
+            ProjectRuleInput {
+                project: Uuid::from_u128(0x23),
+                project_prn: ProjectId::from_parts(org(), Uuid::from_u128(0x23)).canonical(),
+                // An empty grant: the rule has no `unless`.
+                names: BTreeSet::new(),
+            },
         ],
         keys: vec![
             KeyRuleInput {
@@ -197,7 +203,7 @@ fn every_generated_rule_is_prefiltered() {
     let catalog = set(&CATALOG);
     let generated = generate_grant_rules(&model, &catalog);
     let rules = generated.lines().filter(|l| l.contains("@id(\"grant/")).count();
-    assert!(rules >= 5, "the model produces rules:\n{generated}");
+    assert!(rules >= 6, "the model produces rules:\n{generated}");
     let p = compile(&model);
     let counts = p.grant_prefilter();
     assert_eq!(counts.unshaped, 0, "a generated rule is not recognised by the kernel:\n{generated}");
