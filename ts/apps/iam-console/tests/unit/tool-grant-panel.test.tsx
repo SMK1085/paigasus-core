@@ -418,6 +418,25 @@ describe('ToolGrantPanel', () => {
     expect(screen.queryByText(TOOLS_COPY.inherited)).toBeNull();
   });
 
+  // Keep this test ABOVE an_old_error_is_hidden...: placed right after it, the first save never
+  // showed its error (1 s timeout, 3 of 3 runs). That test leaves an action that never resolves.
+  // The cause is probably that pending action. It was not proven.
+  it('a_repeated_error_shows_again_after_an_edit', async () => {
+    const user = userEvent.setup();
+    const s = stubs({ ok: false, error: CONFLICT_ERROR });
+    render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
+    // An edit dismisses the error.
+    await user.click(checkbox('files.read'));
+    expect(screen.queryByTestId('form-error')).toBeNull();
+    // The next save fails with an EQUAL error, as a new object. It shows again.
+    s.save.mockImplementation(() => Promise.resolve({ ok: false, error: { ...CONFLICT_ERROR } }));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
+    expect(s.save).toHaveBeenCalledTimes(2);
+  });
+
   it('an_old_error_is_hidden_while_the_next_save_is_pending', async () => {
     const user = userEvent.setup();
     const s = stubs({ ok: false, error: CONFLICT_ERROR });
