@@ -2,12 +2,14 @@
 //
 // The approvals that wait for a decision. The owner with an approver client sees the request. Every
 // other caller sees a fixed text that says why not. The tool, the prompt and the arguments are agent
-// text: ApprovalDetails renders them as plain text. This list has no button: a decision comes with a
-// later change.
+// text: ApprovalDetails renders them as plain text. The owner with an approver client gets the two
+// buttons of ApprovalDecision for an open request. The host decides: a decision of any other caller is
+// refused there.
 import type { ReactElement } from 'react';
 import { ApprovalDetails, Link } from '@paigasus/ui';
-import { inboxPath } from '../../lib/nav';
+import { approvalsPath, inboxPath } from '../../lib/nav';
 import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
+import { ApprovalDecision } from './approval-decision';
 import { Time } from './event-table';
 import { OWNER_ONLY_TEXT } from './private-field';
 import { Untrusted } from './untrusted';
@@ -57,7 +59,14 @@ export function PendingApprovals({
             {' · '}
             <span data-testid="pending-access">Your access: {item.accessLabel}</span>
           </p>
-          {item.approval === null ? <p data-testid="approval-hidden">{HIDDEN_TEXT[item.hidden ?? 'unknown']}</p> : <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />}
+          {item.approval === null ? (
+            <p data-testid="approval-hidden">{HIDDEN_TEXT[item.hidden ?? 'unknown']}</p>
+          ) : (
+            <>
+              <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />
+              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={approvalsPath(orgId)} /> : null}
+            </>
+          )}
         </li>
       ))}
     </ul>

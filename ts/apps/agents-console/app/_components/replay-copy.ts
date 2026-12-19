@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The fixed texts of the replay (SMA-799 Task 11). No text comes from the agent host.
+import type { ReplayFailure } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
+
+export const REPLAY_COPY = {
+  trigger: 'Replay',
+  title: 'Replay this event?',
+  // A tool call of an earlier attempt can run again.
+  confirm: 'A tool call that already ran can run again.',
+  // A screened event did not reach a tool.
+  confirmScreened: 'No tool ran. The screen checks the event again.',
+  secondTitle: 'End the approval request?',
+  secondConfirm: 'This replay ends your open approval request.',
+  secondButton: 'Replay and end the request',
+  cancel: 'Cancel',
+  archived: 'The agent is archived. A replay is not possible.',
+  pending: 'The event is pending. The page updates until the run ends.',
+  waitsOnApproval: 'The event waits for an approval in its thread.',
+  notDead: 'The event is not dead any more. Reload to see its state.',
+  reload: 'Reload',
+  endsApprovalRefused: 'This replay ends an approval request of the owner. Only the owner can confirm it.',
+  failure: {
+    archived: 'The agent is archived. The event cannot be replayed.',
+    'ends-approval': 'This replay ends an approval request of the owner. Only the owner can confirm it.',
+    forbidden: 'You cannot replay this event.',
+    'not-found': 'This inbox has no such event.',
+    relogin: 'Your session ended. Sign in again to replay.',
+    unavailable: 'The agent host is not available. Try again later.',
+  } satisfies Record<ReplayFailure, string>,
+  progress: {
+    pending: 'The event is pending.',
+    done: 'The run ended.',
+    dead: 'The event is dead again. Reload to see the reason.',
+    failure: 'The progress is not available. Reload to see the state.',
+    relogin: 'Your session ended. Sign in again to see the progress.',
+    limit: 'The page stopped to ask for the progress. Reload to see the state.',
+    reload: 'Reload',
+    approvalsLink: 'Go to the approvals',
+  },
+} as const;
+
+/** "1 call waits for your approval", "2 calls wait for your approval". The owner decides. */
+export function waitsForOwnerText(count: number): string {
+  return count === 1 ? '1 call waits for the owner.' : `${String(count)} calls wait for the owner.`;
+}
+
+export function waitsForYouText(count: number): string {
+  return count === 1 ? '1 call waits for your approval' : `${String(count)} calls wait for your approval`;
+}

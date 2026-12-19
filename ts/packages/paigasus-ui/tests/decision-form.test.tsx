@@ -43,6 +43,21 @@ describe('DecisionForm', () => {
     expect(container.querySelector('[data-testid="approval-decision"]')).not.toBeNull();
   });
 
+  it('disables both buttons from outside, for example until hydration', () => {
+    renderForm(() => Promise.resolve(null), { disabled: true });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' }).disabled).toBe(true);
+  });
+
+  it('shows the approver client text, and never the recorded text, for a refused decision', async () => {
+    const user = userEvent.setup();
+    renderForm(() => Promise.resolve<DecideState>({ kind: 'failure', failure: 'approver-client-required', correlationId: null }));
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(await screen.findByText(APPROVAL_COPY.approverClientRequired)).toBeTruthy();
+    expect(screen.queryByText(APPROVAL_COPY.recordedApprove)).toBeNull();
+    expect(screen.queryByTestId('approval-outcome')).toBeNull();
+  });
+
   it('renders one hidden input for each field', () => {
     const { container } = renderForm(() => Promise.resolve(null), { fields: { approvalId: 'ap-1', inbox: 'ib-9' } });
 

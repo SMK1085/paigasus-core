@@ -18,6 +18,7 @@ export type EventPage =
   | {
       readonly kind: 'ok';
       readonly agentName: string;
+      readonly agentArchived: boolean;
       readonly principalPrn: string;
       readonly labels: ReadonlyMap<string, string>;
       readonly event: EventSummaryView;
@@ -49,5 +50,15 @@ export async function loadEvent(input: { orgId: string; inboxId: string; eventId
   const runs = result.value.runs.filter((run) => run.inboxPrn === found.prn).map((run) => toRunView(run));
   const labels = new Map(labelsOfPrincipal);
   if (event.replayedBy !== '' && !labels.has(event.replayedBy)) for (const [prn, label] of await principalLabels([event.replayedBy], input.orgId)) labels.set(prn, label);
-  return { kind: 'ok', agentName: found.inbox.agentName, principalPrn: found.inbox.principalPrn, labels, event, access, content: toContentView(access, result.value.content), runs };
+  return {
+    kind: 'ok',
+    agentName: found.inbox.agentName,
+    agentArchived: found.inbox.agentArchived,
+    principalPrn: found.inbox.principalPrn,
+    labels,
+    event,
+    access,
+    content: toContentView(access, result.value.content),
+    runs,
+  };
 }

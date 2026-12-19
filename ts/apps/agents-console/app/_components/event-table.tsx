@@ -4,8 +4,9 @@
 // The type and the source come from the sender of the event, so they are React text children.
 import type { ReactElement } from 'react';
 import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { eventPath } from '../../lib/nav';
+import { eventPath, inboxPath } from '../../lib/nav';
 import type { EventSummaryView, TimeView } from '../../lib/operator-view';
+import { ReplayButton } from './replay-button';
 import { Untrusted } from './untrusted';
 
 export function Time({ value }: { readonly value: TimeView }): ReactElement | null {
@@ -19,11 +20,14 @@ export function EventTable({
   inboxId,
   events,
   labels,
+  replay,
 }: {
   readonly orgId: string;
   readonly inboxId: string;
   readonly events: readonly EventSummaryView[];
   readonly labels: ReadonlyMap<string, string>;
+  /** What the Replay button of a dead event needs. The host decides on access: `owner` only chooses what the page offers. */
+  readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean };
 }): ReactElement {
   return (
     <Table data-testid="event-table">
@@ -36,6 +40,7 @@ export function EventTable({
           <TableHead>Status</TableHead>
           <TableHead>Attempts</TableHead>
           <TableHead>Replays</TableHead>
+          <TableHead>Action</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -72,6 +77,19 @@ export function EventTable({
                   {event.replayedBy === '' ? '' : ` by ${labels.get(event.replayedBy) ?? event.replayedBy}`})
                 </>
               )}
+            </TableCell>
+            <TableCell className="min-w-40">
+              {event.status === 'dead' ? (
+                <ReplayButton
+                  inboxPrn={replay.inboxPrn}
+                  eventId={event.eventId.toLowerCase()}
+                  screened={event.screened}
+                  owner={replay.owner}
+                  archived={replay.archived}
+                  approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
+                  reloadHref={`${inboxPath(orgId, inboxId)}?tab=events&status=dead`}
+                />
+              ) : null}
             </TableCell>
           </TableRow>
         ))}

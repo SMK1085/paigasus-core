@@ -20,11 +20,13 @@ import { AgentsUnavailable } from '../../../../../../../_components/agents-unava
 import { Time } from '../../../../../../../_components/event-table';
 import { OperationsNotConfigured } from '../../../../../../../_components/operations-not-configured';
 import { PageError } from '../../../../../../../_components/page-error';
+import { ReplayButton } from '../../../../../../../_components/replay-button';
 import { BODY_CUT_NOTE, PrivateField } from '../../../../../../../_components/private-field';
 import { RunFacts, RunPrivateFields } from '../../../../../../../_components/run-table';
 import { Untrusted } from '../../../../../../../_components/untrusted';
-import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../../../lib/nav';
+import { AGENTS_BASE_PATH, eventPath, inboxPath, orgPath } from '../../../../../../../../lib/nav';
 import { myScopes } from '../../../../../../../../lib/console';
+import { inboxPrn } from '../../../../../../../../lib/inbox-prn';
 import { EVENT_RUNS_MAX } from '../../../../../../../../lib/operator-view';
 import { loadEvent } from './load';
 
@@ -112,6 +114,19 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           )}
         </dd>
       </dl>
+      {summary.status === 'dead' ? (
+        <section aria-label="Replay" data-testid="event-replay">
+          <ReplayButton
+            inboxPrn={inboxPrn(orgId, inboxId)}
+            eventId={eventId}
+            screened={summary.screened}
+            owner={access.owner}
+            archived={data.agentArchived}
+            approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
+            reloadHref={eventPath(orgId, inboxId, eventId)}
+          />
+        </section>
+      ) : null}
       <section aria-labelledby="event-content-title" className="flex flex-col gap-4" data-testid="event-content">
         <h2 id="event-content-title" className="text-lg font-semibold">
           Content

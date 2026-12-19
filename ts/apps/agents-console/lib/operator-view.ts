@@ -21,6 +21,7 @@ import {
   type PendingApproval,
 } from '@paigasus/sdk/agents';
 import { toApprovalView, type ApprovalViewData } from '@paigasus/console-core';
+import { phaseOf } from '@paigasus/ui';
 import { parseInboxPrn } from './inbox-prn';
 import { cutText } from './text';
 import { timeOf } from './time';
@@ -28,18 +29,19 @@ import { timeOf } from './time';
 /** What the caller may read of the private fields of an inbox. */
 export type PrivateState = 'visible' | 'owner-only' | 'unknown';
 
-export type AccessView = { readonly label: string; readonly privateState: PrivateState };
+/** `owner` is true only for the inbox owner. The host decides: the page uses it to choose what it offers. */
+export type AccessView = { readonly label: string; readonly privateState: PrivateState; readonly owner: boolean };
 
 export function accessOf(access: InboxAccess): AccessView {
   switch (access) {
     case InboxAccess.OWNER:
-      return { label: 'Owner', privateState: 'visible' };
+      return { label: 'Owner', privateState: 'visible', owner: true };
     case InboxAccess.ADMIN:
-      return { label: 'Administrator', privateState: 'owner-only' };
+      return { label: 'Administrator', privateState: 'owner-only', owner: false };
     case InboxAccess.ADMIN_SERVICE_ACCOUNT:
-      return { label: 'Administrator of a service account', privateState: 'visible' };
+      return { label: 'Administrator of a service account', privateState: 'visible', owner: false };
     default:
-      return { label: 'Unknown', privateState: 'unknown' };
+      return { label: 'Unknown', privateState: 'unknown', owner: false };
   }
 }
 
@@ -56,6 +58,8 @@ export type EventSummaryView = {
   readonly attempts: number;
   /** The reason of a dead event: `unknown` when the host gives none. `null` for an event that is not dead. */
   readonly deadReason: string | null;
+  /** The event died because the screen stopped it. This is the STORED reason of the host, never a text. */
+  readonly screened: boolean;
   readonly waitingOnApproval: boolean;
   readonly replayCount: number;
   readonly replayedAt: TimeView;
@@ -90,6 +94,7 @@ export function toEventSummary(event: InboxEventSummary): EventSummaryView {
     status,
     attempts: event.attempts,
     deadReason: status === 'dead' ? deadReasonText(event.deadReason) : null,
+    screened: status === 'dead' && event.deadReason === EventDeadReason.SCREENED,
     waitingOnApproval: event.waitingOnApproval,
     replayCount: event.replayCount,
     replayedAt: timeOf(event.replayedAt),
@@ -197,6 +202,8 @@ export type ApprovalHidden = 'owner-only' | 'approver-client-required' | 'unknow
 export type PendingApprovalView = {
   readonly approvalId: string;
   readonly inboxId: string;
+  /** The canonical PRN of the inbox: a hidden field of the decision form. */
+  readonly inboxPrn: string;
   readonly agentName: string;
   readonly createdAt: TimeView;
   readonly expiresAt: TimeView;
@@ -205,6 +212,8 @@ export type PendingApprovalView = {
   readonly approval: ApprovalViewData | null;
   /** Set when `approval` is null. */
   readonly hidden: ApprovalHidden | null;
+  /** The approval is open now, so the page offers the two buttons. The host still decides on every decision. */
+  readonly decidable: boolean;
 };
 
 /**
@@ -226,11 +235,13 @@ export function toPendingView(orgId: string, pending: PendingApproval): PendingA
   return {
     approvalId: pending.approvalId,
     inboxId: ref.inboxId.toLowerCase(),
+    inboxPrn: pending.inboxPrn,
     agentName: pending.agentName,
     createdAt: timeOf(pending.createdAt),
     expiresAt: timeOf(pending.expiresAt),
     accessLabel: access.label,
     approval,
     hidden,
+    decidable: approval !== null && phaseOf(approval, Date.now()) === 'open',
   };
 }

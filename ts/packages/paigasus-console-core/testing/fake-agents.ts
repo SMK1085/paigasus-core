@@ -38,6 +38,10 @@ import {
   type ListPendingApprovalsResponseSchema,
   type ListRunsRequest,
   type ListRunsResponseSchema,
+  type DecidePendingApprovalRequest,
+  type DecidePendingApprovalResponseSchema,
+  type ReplayInboxEventRequest,
+  type ReplayInboxEventResponseSchema,
   OperatorService,
 } from '@paigasus/proto/agents';
 
@@ -59,7 +63,7 @@ export type FakeAgentsRegistryCall = {
 
 /** One call of OperatorService, or of the two list RPCs of ApprovalService that the console reads (SMA-799). */
 export type FakeAgentsOperatorCall = {
-  readonly method: 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ListPendingApprovals';
+  readonly method: 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ReplayInboxEvent' | 'ListPendingApprovals' | 'DecidePendingApproval';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -79,6 +83,9 @@ export type FakeAgentsHandlers = {
   getInboxEvent?: (req: GetInboxEventRequest) => MessageInitShape<typeof GetInboxEventResponseSchema>;
   listRuns?: (req: ListRunsRequest) => MessageInitShape<typeof ListRunsResponseSchema>;
   listPendingApprovals?: (req: ListPendingApprovalsRequest) => MessageInitShape<typeof ListPendingApprovalsResponseSchema>;
+  // The two writes of the console (SMA-799). No handler: the host answers `forbidden`.
+  replayInboxEvent?: (req: ReplayInboxEventRequest) => MessageInitShape<typeof ReplayInboxEventResponseSchema>;
+  decidePendingApproval?: (req: DecidePendingApprovalRequest) => MessageInitShape<typeof DecidePendingApprovalResponseSchema>;
 };
 
 export type FakeAgents = {
@@ -130,7 +137,6 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             return handlers.listInboxes(req);
           },
         });
-        // Only the reads have a handler. ReplayInboxEvent answers Unimplemented.
         router.service(OperatorService, {
           listOperatedInboxes(req: ListOperatedInboxesRequest, ctx: HandlerContext) {
             operatorCalls.push({ method: 'ListOperatedInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
@@ -157,12 +163,22 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             if (handlers.listRuns === undefined) throw registryForbidden();
             return handlers.listRuns(req);
           },
+          replayInboxEvent(req: ReplayInboxEventRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ReplayInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.replayInboxEvent === undefined) throw registryForbidden();
+            return handlers.replayInboxEvent(req);
+          },
         });
         router.service(ApprovalService, {
           listPendingApprovals(req: ListPendingApprovalsRequest, ctx: HandlerContext) {
             operatorCalls.push({ method: 'ListPendingApprovals', authorization: ctx.requestHeader.get('authorization'), request: req });
             if (handlers.listPendingApprovals === undefined) throw registryForbidden();
             return handlers.listPendingApprovals(req);
+          },
+          decidePendingApproval(req: DecidePendingApprovalRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'DecidePendingApproval', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.decidePendingApproval === undefined) throw registryForbidden();
+            return handlers.decidePendingApproval(req);
           },
           getApproval(req: GetApprovalRequest, ctx: HandlerContext) {
             calls.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });

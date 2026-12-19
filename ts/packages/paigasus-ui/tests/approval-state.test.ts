@@ -43,6 +43,7 @@ describe('failureCopy', () => {
     ['relogin', APPROVAL_COPY.relogin],
     ['unavailable', APPROVAL_COPY.unavailable],
     ['invalid-input', APPROVAL_COPY.invalidInput],
+    ['approver-client-required', APPROVAL_COPY.approverClientRequired],
   ])('%s', (kind, text) => {
     expect(failureCopy(kind)).toBe(text);
   });

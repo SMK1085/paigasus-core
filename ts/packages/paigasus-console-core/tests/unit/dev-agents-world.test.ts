@@ -81,4 +81,41 @@ describe('devAgentsWorld', () => {
     expect((handlers.listPendingApprovals?.({ orgPrn: other } as never) as { approvals: unknown[] }).approvals).toEqual([]);
     expect(() => handlers.getOperatedInbox?.({ inboxPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000ffff' } as never)).toThrow();
   });
+
+  // SMA-799 Task 11: the browser can replay the dead event and decide the approval.
+  describe('the writes', () => {
+    const inboxPrn = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000b001';
+    const eventId = '0190a1f2-0000-7000-8000-00000000c001';
+    const approvalId = '0190a1f3-0000-7000-8000-00000000d001';
+
+    it('replays the dead event: pending, then done after the third read, with the approval still open', () => {
+      const handlers = devAgentsWorld();
+      const status = (): number => (handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { event: { status: number } }).event.status;
+      expect(handlers.replayInboxEvent?.({ inboxPrn, eventId, confirmEndApproval: false } as never)).toMatchObject({ waitingOnApproval: false });
+      expect([status(), status(), status()]).toEqual([1, 1, 2]);
+      const inbox = handlers.getOperatedInbox?.({ inboxPrn } as never) as { inbox: { deadEvents: bigint; openApprovals: bigint } };
+      expect(inbox.inbox).toMatchObject({ deadEvents: 0n, openApprovals: 1n });
+    });
+
+    it('answers a second replay with event-not-dead', () => {
+      const handlers = devAgentsWorld();
+      handlers.replayInboxEvent?.({ inboxPrn, eventId } as never);
+      expect(() => handlers.replayInboxEvent?.({ inboxPrn, eventId } as never)).toThrow();
+    });
+
+    it('records one decision, removes the approval from the list, and closes a different second decision', () => {
+      const handlers = devAgentsWorld();
+      const approve = { inboxPrn, approvalId, decision: 1 } as never;
+      expect(handlers.decidePendingApproval?.(approve)).toMatchObject({ approval: { decision: 1 } });
+      expect(handlers.decidePendingApproval?.(approve)).toMatchObject({ approval: { decision: 1 } });
+      expect(() => handlers.decidePendingApproval?.({ inboxPrn, approvalId, decision: 2 } as never)).toThrow();
+      expect((handlers.listPendingApprovals?.({ orgPrn: ORG_PRN } as never) as { approvals: unknown[] }).approvals).toEqual([]);
+    });
+
+    it('keeps the state in one world, so a new world starts again', () => {
+      devAgentsWorld().replayInboxEvent?.({ inboxPrn, eventId } as never);
+      const fresh = devAgentsWorld().getInboxEvent?.({ inboxPrn, eventId } as never) as { event: { status: number } };
+      expect(fresh.event.status).toBe(3);
+    });
+  });
 });

@@ -26,6 +26,7 @@ import { SectionError } from '../../../../../_components/section-error';
 import { OperationsNotConfigured } from '../../../../../_components/operations-not-configured';
 import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav';
 import { myScopes } from '../../../../../../lib/console';
+import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
 import { filterOf, loadInbox, tabOf, type Section } from './load';
 
@@ -127,7 +128,17 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         {problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
           <>
-            {content.section.value.length === 0 ? <EmptyState title="No event has this status." /> : <EventTable orgId={orgId} inboxId={inboxId} events={content.section.value} labels={labels} />}
+            {content.section.value.length === 0 ? (
+              <EmptyState title="No event has this status." />
+            ) : (
+              <EventTable
+                orgId={orgId}
+                inboxId={inboxId}
+                events={content.section.value}
+                labels={labels}
+                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived }}
+              />
+            )}
             <Pager label="Events pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}

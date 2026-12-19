@@ -72,9 +72,13 @@ describe('the approvals page', () => {
     // The expiry has the same text on the server and in the browser: it is a server-made time.
     expect(html).toContain('<time dateTime="2100-01-01T00:00:00Z">2100-01-01 00:00 UTC</time>');
     expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');
-    // This page has no button: a decision comes later.
-    expect(html).not.toContain('<button');
-    expect(html).not.toContain('<form');
+    // The owner gets the decision form. Both buttons are disabled in the server render, until hydration.
+    expect(html).toContain('data-testid="approval-decision"');
+    expect(html.match(/<button[^>]*disabled=""[^>]*name="decision"/g)).toHaveLength(2);
+    // The hidden fields are the inbox PRN and the approval id. `decision` belongs to the buttons.
+    expect(html).toContain('name="inboxPrn"');
+    expect(html).toContain('name="approvalId"');
+    expect(html).not.toContain('type="hidden" name="decision"');
   });
 
   it('asks the host for the organization, with the page size', async () => {
@@ -142,7 +146,8 @@ describe('the approvals page', () => {
       }),
     });
     const html = await renderPage();
-    expect(html).not.toContain('<script>');
+    // The text of the agent is escaped. (React adds its own form replay script after the markup.)
+    expect(html).not.toContain('<script>x');
     expect(html).not.toMatch(/<a [^>]*evil\.example/);
     expect(html).toContain('&lt;script&gt;x&lt;/script&gt; https://evil.example/a');
   });

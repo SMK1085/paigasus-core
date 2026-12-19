@@ -21,9 +21,11 @@ export type DecisionFormProps = {
   readonly fields: DecisionFormFields;
   readonly action: (previous: DecideState, form: FormData) => Promise<DecideState>;
   readonly failureTail?: (state: Extract<DecideState, { kind: 'failure' }>) => ReactNode;
+  /** Disables both buttons from outside, for example until the page has hydrated. */
+  readonly disabled?: boolean;
 };
 
-export function DecisionForm({ fields, action, failureTail }: DecisionFormProps): ReactElement {
+export function DecisionForm({ fields, action, failureTail, disabled = false }: DecisionFormProps): ReactElement {
   const [state, submit, pending] = useActionState(action, null);
   const names = Object.keys(fields);
   if (names.includes('decision')) throw new Error('DecisionForm: the field name "decision" is reserved for the buttons');
@@ -34,10 +36,10 @@ export function DecisionForm({ fields, action, failureTail }: DecisionFormProps)
         {names.map((name) => (
           <input key={name} type="hidden" name={name} value={fields[name]} />
         ))}
-        <button type="submit" name="decision" value="approve" disabled={pending} className="rounded border px-4 py-2 text-sm font-medium">
+        <button type="submit" name="decision" value="approve" disabled={pending || disabled} className="rounded border px-4 py-2 text-sm font-medium">
           Approve
         </button>
-        <button type="submit" name="decision" value="deny" disabled={pending} className="rounded border px-4 py-2 text-sm font-medium">
+        <button type="submit" name="decision" value="deny" disabled={pending || disabled} className="rounded border px-4 py-2 text-sm font-medium">
           Deny
         </button>
       </form>

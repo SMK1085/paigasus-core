@@ -25,13 +25,14 @@ const pendingOf = (over: Record<string, unknown> = {}): PendingApproval =>
 
 describe('accessOf', () => {
   it.each([
-    [InboxAccess.OWNER, 'Owner', 'visible'],
-    [InboxAccess.ADMIN, 'Administrator', 'owner-only'],
-    [InboxAccess.ADMIN_SERVICE_ACCOUNT, 'Administrator of a service account', 'visible'],
-    [InboxAccess.UNSPECIFIED, 'Unknown', 'unknown'],
-    [99 as InboxAccess, 'Unknown', 'unknown'],
-  ])('maps %s', (access, label, privateState) => {
-    expect(accessOf(access)).toEqual({ label, privateState });
+    [InboxAccess.OWNER, 'Owner', 'visible', true],
+    [InboxAccess.ADMIN, 'Administrator', 'owner-only', false],
+    [InboxAccess.ADMIN_SERVICE_ACCOUNT, 'Administrator of a service account', 'visible', false],
+    [InboxAccess.UNSPECIFIED, 'Unknown', 'unknown', false],
+    [99 as InboxAccess, 'Unknown', 'unknown', false],
+  ])('maps %s', (access, label, privateState, owner) => {
+    // `owner` is true only for the owner. An administrator of a service account is no owner.
+    expect(accessOf(access)).toEqual({ label, privateState, owner });
   });
 });
 

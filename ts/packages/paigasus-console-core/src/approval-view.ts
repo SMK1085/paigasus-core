@@ -26,7 +26,10 @@ export type ApprovalViewData = {
   readonly decidedAt: string | null;
 };
 
-export type ApprovalFailure = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input';
+// `approver-client-required` is never returned by approvalFailureOf: the host answers `approval-forbidden` for
+// it too. The agents console finds it from the open row (SMA-799 Task 11). The kind is here so the type
+// test of each console can keep the two unions equal.
+export type ApprovalFailure = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input' | 'approver-client-required';
 
 const STATE_NAME: Readonly<Record<number, ApprovalStateName>> = {
   [ApprovalState.OPEN]: 'open',

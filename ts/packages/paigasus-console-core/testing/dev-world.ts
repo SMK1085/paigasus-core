@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
-import { ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus } from '@paigasus/proto/agents';
+import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
@@ -439,6 +439,21 @@ const DEV_OPERATED_INBOX = {
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
 export function devAgentsWorld(): FakeAgentsHandlers {
+  // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
+  // A replay sets the event to `pending`. The third read of the event (the progress asks) sets it to
+  // `done` with a deferred run, and the open approval then waits. A decision removes the approval.
+  const state = { status: InboxEventStatus.DEAD as InboxEventStatus, replays: 0, reads: 0, decision: undefined as ApprovalDecisionKind | undefined };
+  const eventNow = (): Record<string, unknown> => ({
+    ...DEAD_EVENT,
+    status: state.status,
+    replayCount: state.replays,
+    deadReason: state.status === InboxEventStatus.DEAD ? DEAD_EVENT.deadReason : EventDeadReason.UNSPECIFIED,
+  });
+  const operated = (): Record<string, unknown> => ({
+    ...DEV_OPERATED_INBOX,
+    deadEvents: state.status === InboxEventStatus.DEAD ? 1n : 0n,
+    openApprovals: state.decision === undefined && state.status !== InboxEventStatus.PENDING ? 1n : 0n,
+  });
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
@@ -453,28 +468,30 @@ export function devAgentsWorld(): FakeAgentsHandlers {
     },
     // The host filters on the request: an inbox with no dead event and no open approval is not in the "needs attention" list.
     listOperatedInboxes: (req) => {
-      const needsAttention = Number(DEV_OPERATED_INBOX.deadEvents) > 0 || Number(DEV_OPERATED_INBOX.openApprovals) > 0;
+      const now = operated();
+      const needsAttention = Number(now['deadEvents']) > 0 || Number(now['openApprovals']) > 0;
       const listed = req.orgPrn === ORG_PRN && (!req.needsAttention || needsAttention) && (req.agentPrn === undefined || req.agentPrn === DEV_OPERATED_INBOX.agentPrn);
-      return { inboxes: listed ? [DEV_OPERATED_INBOX] : [] };
+      return { inboxes: listed ? [operated()] : [] };
     },
     getOperatedInbox: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { inbox: DEV_OPERATED_INBOX };
+      return { inbox: operated() };
     },
     listInboxEvents: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
-      const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === InboxEventStatus.DEAD;
-      return { events: wanted ? [DEAD_EVENT] : [], access: InboxAccess.OWNER };
+      const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === state.status;
+      return { events: wanted ? [eventNow()] : [], access: InboxAccess.OWNER };
     },
     getInboxEvent: (req) => {
       // An unknown inbox is `forbidden`. An event id that the inbox does not hold is NotFound, as the host answers it.
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
+      if (state.status === InboxEventStatus.PENDING && (state.reads += 1) >= 3) state.status = InboxEventStatus.DONE;
       return {
-        event: DEAD_EVENT,
+        event: eventNow(),
         access: InboxAccess.OWNER,
         content: { subject: 'Printer on fire', dataJson: '{"ticket":42}', dataTruncated: false, lastError: 'the agent timed out' },
-        runs: [DEV_RUN],
+        runs: [state.status === InboxEventStatus.DONE ? { ...DEV_RUN, status: 'deferred', report: 'deferred', errorClass: '' } : DEV_RUN],
       };
     },
     listRuns: (req) => {
@@ -482,6 +499,26 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       return { runs: [DEV_RUN] };
     },
     // The host filters on `inbox_prn` when the request has one.
-    listPendingApprovals: (req) => ({ approvals: req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [DEV_APPROVAL] : [] }),
+    listPendingApprovals: (req) => ({
+      approvals: state.decision === undefined && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [DEV_APPROVAL] : [],
+    }),
+    // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`.
+    replayInboxEvent: (req) => {
+      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
+      if (state.status !== InboxEventStatus.DEAD) throw agentsError(Code.FailedPrecondition, 'event-not-dead');
+      state.status = InboxEventStatus.PENDING;
+      state.replays += 1;
+      state.reads = 0;
+      return { event: eventNow(), waitingOnApproval: false };
+    },
+    // The dev user owns the inbox, so the decision is recorded once. A second decision is `approval-closed`.
+    decidePendingApproval: (req) => {
+      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      if (req.approvalId !== DEV_APPROVAL.approvalId) throw agentsError(Code.NotFound, 'approval-not-found');
+      if (state.decision !== undefined && state.decision !== req.decision) throw agentsError(Code.FailedPrecondition, 'approval-closed');
+      state.decision = req.decision;
+      return { approval: { ...DEV_APPROVAL.approval, state: ApprovalState.DECIDED, decision: req.decision, decidedAt: AGENT_UPDATED } };
+    },
   };
 }
