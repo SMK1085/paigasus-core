@@ -383,8 +383,8 @@ class InboxAccess(betterproto2.Enum):
 
     ADMIN_SERVICE_ACCOUNT = 3
     """
-    The principal of the inbox is a service account, so the private fields are present. No
-    decision is allowed.
+    The principal of the inbox is a service account, so the private fields are present, except
+    the approval: its tool, prompt and arguments stay absent. No decision is allowed.
     """
 
     @classmethod

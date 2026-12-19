@@ -685,8 +685,8 @@ enum InboxAccess {
   INBOX_ACCESS_OWNER = 1;
   // The caller is an admin of the organization. The private fields are absent.
   INBOX_ACCESS_ADMIN = 2;
-  // The principal of the inbox is a service account, so the private fields are present. No
-  // decision is allowed.
+  // The principal of the inbox is a service account, so the private fields are present, except
+  // the approval: its tool, prompt and arguments stay absent. No decision is allowed.
   INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT = 3;
 }
 
