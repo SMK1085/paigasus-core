@@ -25,6 +25,30 @@ use crate::application::error::TenancyError;
 /// The longest URL in bytes, as the caller wrote it and as stored.
 const MAX_URL_BYTES: usize = 2048;
 
+/// The longest label in bytes (the catalog grammar of `is_valid_name_part`).
+const MAX_LABEL_BYTES: usize = 64;
+
+/// The most bytes of one server in a `GetCompiledToolPoliciesResponse`, with its tag and length.
+/// The field numbers are below 16, so each tag is one byte.
+pub(crate) const MAX_MCP_SERVER_RECORD_BYTES: usize = {
+    // A bool is its tag and one byte. A timestamp holds the seconds (at most 5 bytes up to the
+    // year 3058) and the nanoseconds (at most 5 bytes).
+    let enabled = 2;
+    let timestamp = field_bytes((1 + 5) + (1 + 5));
+    field_bytes(field_bytes(MAX_LABEL_BYTES) + field_bytes(MAX_URL_BYTES) + enabled + 2 * timestamp)
+};
+
+/// The encoded size of a protobuf field of `len` bytes: a tag of one byte, the length as a varint
+/// (7 bits in each byte) and the bytes.
+const fn field_bytes(len: usize) -> usize {
+    let (mut prefix, mut rest) = (1, len >> 7);
+    while rest > 0 {
+        prefix += 1;
+        rest >>= 7;
+    }
+    1 + prefix + len
+}
+
 /// An accepted put.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PutMcpOutcome {
@@ -221,6 +245,34 @@ mod tests {
 
     fn url_invalid(raw: &str) -> bool {
         matches!(validate_url(raw), Err(TenancyError::McpServerUrlInvalid { .. }))
+    }
+
+    #[test]
+    fn the_record_bound_is_the_size_of_the_largest_server() {
+        use paigasus_proto::paigasus::iam::v1 as pb;
+        use prost::Message;
+
+        let label = "a".repeat(MAX_LABEL_BYTES);
+        validate_label(&label).expect("the longest label");
+        validate_label(&format!("{label}a")).expect_err("one byte more");
+        let at = prost_types::Timestamp {
+            seconds: (1 << 35) - 1,
+            nanos: 999_999_999,
+        };
+        let url = format!("https://h/{}", "a".repeat(MAX_URL_BYTES - "https://h/".len()));
+        validate_url(&url).expect("the longest URL");
+        let server = pb::McpServer {
+            label,
+            url,
+            enabled: true,
+            created_at: Some(at),
+            updated_at: Some(at),
+        };
+        let response = |servers: usize| pb::GetCompiledToolPoliciesResponse {
+            mcp_servers: vec![server.clone(); servers],
+            ..Default::default()
+        };
+        assert_eq!(response(3).encoded_len(), 3 * MAX_MCP_SERVER_RECORD_BYTES);
     }
 
     #[test]

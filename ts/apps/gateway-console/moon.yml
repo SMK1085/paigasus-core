@@ -308,6 +308,10 @@ tasks:
       # inherited input reaches a root-level config file: without this entry, lowering `timeout:`
       # below the constant leaves the cache key unchanged and Moon serves a cached PASS.
       - 'playwright.config.ts'
+      # tests/unit/tool-grants-copy-parity.test.ts compares two files of iam-console with the
+      # copies of this app. An edit of the iam-console file must select this task.
+      - '/ts/apps/iam-console/app/(console)/orgs/_tools/copy.ts'
+      - '/ts/apps/iam-console/app/(console)/orgs/_tools/revalidation.ts'
       # SMA-655: `build`'s script stages the standalone tree and tests/standalone-staging.test.ts
       # checks it. This task carries `merge: replace`, and nothing else makes a moon.yml-only edit
       # select it, so without this entry a PR that removes the staging runs no check at all.
@@ -405,6 +409,8 @@ tasks:
       - 'next.config.ts'
       - 'postcss.config.mjs'
       - 'playwright.config.ts'
+      # The CI reporter of playwright.config.ts (T4). A change of it must re-run this tier.
+      - '/ts/scripts/playwright-outcome-reporter.mjs'
       - '/ts/pnpm-lock.yaml'
       - '/ts/tsconfig.base.json'
       - '/ts/packages/paigasus-next-config/src/**/*'

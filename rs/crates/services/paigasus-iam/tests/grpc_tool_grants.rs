@@ -444,6 +444,148 @@ async fn a_grant_save_waits_for_the_grants_lock() {
     assert!(saved.revision > 0);
 }
 
+/// The answer of a grant write: the rejection reasons, or the gRPC code.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Accepted,
+    Rejected(Vec<String>),
+    Failed(Code),
+}
+
+impl Answer {
+    fn rejected(reason: &str) -> Self {
+        Self::Rejected(vec![reason.to_string()])
+    }
+}
+
+/// A put when `put` is true, else a delete.
+async fn write_grant(ch: Channel, token: &str, subject: Option<ToolGrantSubject>, put: bool, expected: u64) -> Answer {
+    if put {
+        return match put_grant(ch, token, subject, &["a"], expected).await {
+            Ok(response) => match response.result.expect("a result") {
+                put_tool_grant_response::Result::Accepted(_) => Answer::Accepted,
+                put_tool_grant_response::Result::Rejected(r) => Answer::Rejected(r.rejections.into_iter().map(|x| x.reason).collect()),
+            },
+            Err(status) => Answer::Failed(status.code()),
+        };
+    }
+    let request = DeleteToolGrantRequest { subject, expected_revision: expected };
+    match ToolPolicyServiceClient::new(ch).delete_tool_grant(authed(request, token)).await {
+        Ok(response) => match response.into_inner().result.expect("a result") {
+            delete_tool_grant_response::Result::Accepted(_) => Answer::Accepted,
+            delete_tool_grant_response::Result::Rejected(r) => Answer::Rejected(r.rejections.into_iter().map(|x| x.reason).collect()),
+        },
+        Err(status) => Answer::Failed(status.code()),
+    }
+}
+
+/// The change that another caller commits while the grant write waits for the lock.
+enum Change {
+    ArchiveProject(Uuid),
+    ArchiveTeam(Uuid),
+    RevokeKey(String),
+}
+
+/// A write of each kind passes its checks, waits for the grants lock, and then the subject
+/// changes. The write must get the answer that it gets when the change comes first, and the
+/// stored grant must stay as it is.
+async fn a_change_during_the_wait_refuses(put: bool) {
+    let Some(env) = setup(None).await else { return };
+    env.prepare().await;
+    let repo = PgToolGrants::new(env.state.db.clone());
+
+    let own_team = env.team("own").await;
+    let own_project = env.project(&own_team, "own-api").await;
+    let key_project = env.project(&own_team, "key-api").await;
+    let (key, _) = env.key("ci-bot", &key_project).await;
+    let scope_project = env.project(&own_team, "scope-api").await;
+    let (scope_key, _) = env.key("scope-bot", &scope_project).await;
+    let team = env.team("gone").await;
+    let project_of_team = env.project(&team, "team-api").await;
+    let lone_team = env.team("lone").await;
+
+    let cases = [
+        (
+            "archived project",
+            SubjectKind::Project,
+            own_project.clone(),
+            Change::ArchiveProject(id_of(&own_project)),
+            Answer::rejected("tool-grant-subject-archived"),
+        ),
+        (
+            "archived team, itself",
+            SubjectKind::Team,
+            lone_team.clone(),
+            Change::ArchiveTeam(id_of(&lone_team)),
+            Answer::rejected("tool-grant-subject-archived"),
+        ),
+        ("revoked key", SubjectKind::Key, key.clone(), Change::RevokeKey(key), Answer::rejected("tool-grant-subject-invalid")),
+        // The parent is archived: `forbid-archived-writes` denies the write.
+        (
+            "archived team of a project",
+            SubjectKind::Project,
+            project_of_team,
+            Change::ArchiveTeam(id_of(&team)),
+            Answer::Failed(Code::PermissionDenied),
+        ),
+        (
+            "archived scope of a key",
+            SubjectKind::Key,
+            scope_key,
+            Change::ArchiveProject(id_of(&scope_project)),
+            Answer::Failed(Code::PermissionDenied),
+        ),
+    ];
+    for (what, kind, name, change, want) in cases {
+        let (subject, id) = match kind {
+            SubjectKind::Key => (key_subject(&name), name.parse::<paigasus_iam_core::ApiKeyId>().expect("a key id").uuid()),
+            _ => (node(&name), id_of(&name)),
+        };
+        let grant_key = GrantKey { org: env.org, kind, id };
+        // A delete needs a grant to remove. A put starts with none.
+        let expected = if put { 0 } else { env.admin_put(subject.clone(), &["a"]).await };
+        seed_lock_row(&env).await;
+        let before = repo.grant(&grant_key).await.unwrap();
+
+        let holder = SeaOrmUnitOfWork::new(env.state.db.clone()).begin().await.unwrap();
+        repo.lock_state_in(&*holder, env.org).await.unwrap();
+        let holder_pid = support::race::backend_pid(recover_txn(&*holder).unwrap()).await;
+        let mut racer = tokio::spawn({
+            let (ch, token, subject) = (env.ch.clone(), env.admin.clone(), subject.clone());
+            async move { write_grant(ch, &token, subject, put, expected).await }
+        });
+        support::race::expect_racer_blocked(&env.state.db, holder_pid, &mut racer, LOCK_PREFIX, |r| format!("{r:?}")).await;
+
+        // None of these takes the grants lock, so each commits while the write waits.
+        match change {
+            Change::ArchiveProject(id) => drop(env.state.projects.archive(id, &env.admin_id()).await.expect("archive the project")),
+            Change::ArchiveTeam(id) => drop(env.state.teams.archive(id, &env.admin_id()).await.expect("archive the team")),
+            Change::RevokeKey(id) => drop(
+                ServiceAccountServiceClient::new(env.ch.clone())
+                    .revoke_api_key(authed(RevokeApiKeyRequest { id }, &env.admin))
+                    .await
+                    .expect("revoke the key"),
+            ),
+        }
+        holder.commit().await.unwrap();
+
+        assert_eq!(racer.await.unwrap(), want, "{what}: the answer after the lock");
+        assert_eq!(repo.grant(&grant_key).await.unwrap(), before, "{what}: the stored grant");
+        // The same write, sent after the change, is refused by the checks before the lock.
+        assert_eq!(write_grant(env.ch.clone(), &env.admin, subject, put, expected).await, want, "{what}: the answer before the lock");
+    }
+}
+
+#[tokio::test]
+async fn a_put_that_waits_for_the_lock_is_refused_when_its_subject_changes() {
+    a_change_during_the_wait_refuses(true).await;
+}
+
+#[tokio::test]
+async fn a_delete_that_waits_for_the_lock_is_refused_when_its_subject_changes() {
+    a_change_during_the_wait_refuses(false).await;
+}
+
 #[tokio::test]
 async fn create_project_waits_for_a_held_grants_lock() {
     let Some(env) = setup(None).await else { return };

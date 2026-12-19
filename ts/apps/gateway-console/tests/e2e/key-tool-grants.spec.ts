@@ -4,7 +4,7 @@
 // gives the key every tool again. The fake IAM keeps the grant in the world's own state, so the
 // reload reads what the save wrote.
 import { signIn, waitForHydration } from './support/login';
-import { ORG_ID, PRINCIPAL_PRN, SEEDED_KEY_ID, SEEDED_KEY_PREFIX, SEEDED_SA_NAME } from './support/world';
+import { ORG_ID, SEEDED_KEY_ID, SEEDED_KEY_PREFIX, SEEDED_SA_NAME } from './support/world';
 import { TOOLS_COPY } from '../../app/(console)/tool-grants/copy';
 import { expect, test } from './support/harness';
 
@@ -42,7 +42,7 @@ test('R31: restrict the tools of an API key, then inherit all (SMA-917)', async 
   const result = page.getByTestId('tool-grant-result');
   await expect(result.getByText(TOOLS_COPY.saved, { exact: true })).toBeVisible();
   // Only the refreshed server data shows this line, so the checks below run on the refreshed page.
-  const setBy = page.getByText(TOOLS_COPY.setBy(PRINCIPAL_PRN, 'organization', '2026-12-17'), { exact: true });
+  const setBy = page.getByText(TOOLS_COPY.setBy('You', 'organization', '2026-12-17'), { exact: true });
   await expect(setBy).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'web.search', exact: true })).not.toBeChecked();
   await expect(result.getByText(TOOLS_COPY.saved, { exact: true })).toBeVisible();

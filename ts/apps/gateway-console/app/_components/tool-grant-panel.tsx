@@ -179,7 +179,7 @@ function ToolGrantEditor({
   return (
     <div className="flex flex-col gap-3">
       {header}
-      {view.restricted && view.setBy !== null ? <p className="text-muted-foreground text-sm break-all">{TOOLS_COPY.setBy(view.setBy, view.setAtLevel, view.updatedAt)}</p> : null}
+      {view.restricted && view.setByLabel !== null ? <p className="text-muted-foreground text-sm break-all">{TOOLS_COPY.setBy(view.setByLabel, view.setAtLevel, view.updatedAt)}</p> : null}
       {view.canManage ? null : (
         <>
           <p className="text-sm">{TOOLS_COPY.readOnly}</p>

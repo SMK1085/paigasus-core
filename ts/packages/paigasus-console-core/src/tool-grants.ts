@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import type { MayI } from './authorize';
 import { callIam, neverReachedIam } from './errors';
+import { organizationPrn, parseTenancyPrn } from './prn-tenancy';
 import { formFields, formValues, prnField, toActionResult, type ActionResult } from './form';
 import type { IamClients } from './iam-clients';
 
@@ -38,7 +39,13 @@ export type ToolGrantOk = {
   readonly revision: string;
   readonly names: readonly StoredNameView[];
   readonly parentEffective: readonly ParentNameView[];
+  /** The PRN of the actor that saved the grant. */
   readonly setBy: string | null;
+  /**
+   * What the page prints for `setBy`: `SET_BY_CALLER_LABEL` when the caller saved it, else the
+   * display name of the user, else the PRN. The label never uses the email field. null when `setBy` is null.
+   */
+  readonly setByLabel: string | null;
   readonly setAtLevel: ToolGrantLevelView | null;
   readonly updatedAt: string | null;
   readonly canManage: boolean;
@@ -49,8 +56,14 @@ export type ToolGrantView = { readonly kind: 'disabled' } | { readonly kind: 'de
 /** The answer of GetToolGrant. */
 export type GetToolGrantResponseShape = Awaited<ReturnType<IamClients['toolPolicies']['getToolGrant']>>;
 
+/** The label for a grant that the caller saved. */
+export const SET_BY_CALLER_LABEL = 'You';
+
 export type ToolGrantDeps = {
   readonly toolPolicies: Pick<IamClients['toolPolicies'], 'getToolGrant'>;
+  readonly users: Pick<IamClients['users'], 'batchGetUsers'>;
+  /** The PRN of the signed-in principal, from the server session. null when it is not known. */
+  readonly callerPrn: string | null;
   readonly mayI: MayI;
   readonly iam: ServiceState;
 };
@@ -115,6 +128,7 @@ function isoDate(seconds: bigint): string {
   return new Date(Number(seconds) * 1000).toISOString().slice(0, 10);
 }
 
+/** The view of an answer. `setByLabel` is the PRN here. `loadToolGrant` replaces it. */
 export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGrantSubjectRef): Omit<ToolGrantOk, 'canManage'> {
   const names: StoredNameView[] = answer.names
     .map((entry) => {
@@ -123,6 +137,7 @@ export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGran
     })
     .sort((a, b) => compare(a.name, b.name));
   const restricted = answer.restricted;
+  const setBy = restricted && answer.setBy !== '' ? answer.setBy : null;
   return {
     kind: 'ok',
     subject,
@@ -130,7 +145,8 @@ export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGran
     revision: restricted ? answer.revision.toString() : '0',
     names,
     parentEffective: answer.parentEffective.map((entry) => ({ name: entry.name, newNotSelected: entry.newNotSelected })),
-    setBy: restricted && answer.setBy !== '' ? answer.setBy : null,
+    setBy,
+    setByLabel: setBy,
     setAtLevel: restricted ? levelOf(answer.setAtLevel) : null,
     updatedAt: restricted && answer.updatedAt !== undefined ? isoDate(answer.updatedAt.seconds) : null,
     enforcement: enforcementOf(answer.enforcement),
@@ -141,7 +157,71 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   if (!toolPoliciesCapabilityOf(deps.iam)) return { kind: 'disabled' };
   const [result, mayManage] = await Promise.all([callIam(() => deps.toolPolicies.getToolGrant({ subject: subjectToPb(params.subject) })), deps.mayI('ManageToolGrants', params.managePrn)]);
   if (!result.ok) return result.error.presentation === 'forbidden' ? { kind: 'denied' } : { kind: 'error', error: result.error };
-  return { ...grantViewOf(result.value, params.subject), canManage: params.writable && mayManage };
+  const view = grantViewOf(result.value, params.subject);
+  const setByLabel = view.setBy === null ? null : await setByLabelOf(deps, view.setBy, params.subject.kind === 'node' ? params.subject.prn : params.managePrn);
+  return { ...view, setByLabel, canManage: params.writable && mayManage };
+}
+
+/**
+ * The time limit of the name lookup: the permission question and the user call together. A slow IAM
+ * must not slow the page: the PRN is shown instead.
+ */
+export const SET_BY_LOOKUP_TIMEOUT_MS = 2000;
+
+type SetByDeps = Pick<ToolGrantDeps, 'users' | 'callerPrn' | 'mayI'>;
+
+/** The organization PRN of a tenancy PRN, or null when the PRN is not a tenancy PRN. */
+function organizationOf(prn: string): string | null {
+  const ref = parseTenancyPrn(prn);
+  return ref === null ? null : organizationPrn(ref.orgId);
+}
+
+/**
+ * The label of the actor that saved the grant. No call when the caller saved it. Else `savedByName`
+ * looks for the display name, and SET_BY_LOOKUP_TIMEOUT_MS bounds all of it. IAM omits a PRN that
+ * the caller may not read, and a refusal, a time out, an outage or a thrown error is the same case
+ * here. Each of them gives the PRN, and the page stays whole.
+ */
+async function setByLabelOf(deps: SetByDeps, setBy: string, pageScopePrn: string): Promise<string> {
+  if (deps.callerPrn !== null && deps.callerPrn === setBy) return SET_BY_CALLER_LABEL;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+    }, SET_BY_LOOKUP_TIMEOUT_MS);
+  });
+  try {
+    // The race also handles a lookup that fails after the time limit, so no rejection is unhandled.
+    return (await Promise.race([savedByName(deps, setBy, pageScopePrn), timeUp])) ?? setBy;
+  } catch {
+    return setBy;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The display name of the saver, or null. One BatchGetUsers call with the caller's own authority.
+ * IAM names only a user that has a membership or a role grant on the scope node or below. The usual
+ * saver is an organization or team admin, so a team or project page would not find them. The scope
+ * is therefore the organization when `mayI('ListMemberships')` allows it there, else the scope of
+ * the page. IAM audits a denied `mayI`, as for each other permission question of the page. When
+ * `mayI` fails open, IAM can refuse the call at the organization. `mayI` takes no time limit of its
+ * own, so the user call gets only the time that the question left. When the question used all of it,
+ * there is no user call. The label never uses the email field of the answer.
+ */
+async function savedByName(deps: SetByDeps, setBy: string, pageScopePrn: string): Promise<string | null> {
+  const started = performance.now();
+  const orgPrn = organizationOf(pageScopePrn);
+  const scopePrn = orgPrn !== null && (await deps.mayI('ListMemberships', orgPrn)) ? orgPrn : pageScopePrn;
+  // gRPC sends the time limit as a whole number of milliseconds.
+  const timeoutMs = Math.floor(SET_BY_LOOKUP_TIMEOUT_MS - (performance.now() - started));
+  if (timeoutMs < 1) return null;
+  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }, { timeoutMs }));
+  if (!result.ok) return null;
+  const name = result.value.users.find((user) => user.prn === setBy)?.displayName.trim();
+  // A name equal to the caller label would read as the caller. Show the PRN then.
+  return name === undefined || name === '' || name.toLowerCase() === SET_BY_CALLER_LABEL.toLowerCase() ? null : name;
 }
 
 /**

@@ -82,6 +82,11 @@ async fn serve() -> anyhow::Result<()> {
         tracing::warn!("outbox.wake_on_commit = true with outbox.relay_enabled = false — no relay is spawned, so no listener is spawned either and the setting has no effect");
     }
 
+    // Like the two warnings above: `validate()` accepts these limits.
+    if let Some(warning) = config.tool_policies.response_size_warning() {
+        tracing::warn!("{warning}");
+    }
+
     // Metrics (SMA-446 Unit 3, mirrors `paigasus-gateway::main`'s identical Unit 2 wiring):
     // install the global Prometheus recorder only when `[metrics]` is enabled — `!enabled`
     // means no recorder is installed AND `/metrics` is never mounted below (a `None` handle

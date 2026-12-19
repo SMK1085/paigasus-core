@@ -56,6 +56,7 @@ function view(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
       { name: 'web.fetch', newNotSelected: false },
     ],
     setBy: null,
+    setByLabel: null,
     setAtLevel: null,
     updatedAt: null,
     canManage: true,
@@ -73,6 +74,7 @@ function restrictedView(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
       { name: 'web.fetch', state: 'effective', blockedAt: null },
     ],
     setBy: PRINCIPAL_PRN,
+    setByLabel: PRINCIPAL_PRN,
     setAtLevel: 'team',
     updatedAt: '2026-12-17',
     ...overrides,
@@ -250,6 +252,15 @@ describe('ToolGrantPanel', () => {
     cleanup();
     render(panel(restrictedView({ setAtLevel: null }), stubs().actions));
     expect(screen.getByText(`Last saved by ${PRINCIPAL_PRN} on 2026-12-17.`)).toBeDefined();
+  });
+
+  it('shows_the_label_of_the_saver_and_not_the_prn', () => {
+    render(panel(restrictedView({ setByLabel: 'You' }), stubs().actions));
+    expect(screen.getByText('Last saved by You, a team admin, on 2026-12-17.')).toBeDefined();
+    cleanup();
+    render(panel(restrictedView({ setByLabel: 'Ada Admin' }), stubs().actions));
+    expect(screen.getByText('Last saved by Ada Admin, a team admin, on 2026-12-17.')).toBeDefined();
+    expect(screen.queryByText(new RegExp(PRINCIPAL_PRN))).toBeNull();
   });
 
   it('cancel_goes_back_to_the_read_only_list_and_sends_nothing', async () => {

@@ -369,6 +369,18 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   new worker starts a new one. A measured run showed the old container up at t=15s, no container at
   all at t=16s, and a brand-new container at t=17s. So this pull request needed no deterministic
   container label and no stale-container sweep.
+- **The e2e tiers write the name and the outcome of each test in CI.** Moon discards the output of
+  a task that passes, and CI retries a failed test twice. So a test that failed once and then passed
+  left no name. `playwright.config.ts` of the three console apps adds the reporter
+  `ts/scripts/playwright-outcome-reporter.mjs` when `CI` is set. It writes `<app>.json` to
+  `PLAYWRIGHT_OUTCOME_DIR` (`ci.yml` sets it), outside the app directory. `ci.yml` uploads the files
+  as `playwright-outcomes`. The reporter writes no error text, no stdout and no attachment path,
+  because a failed assertion can print a token. Do not replace it with the JUnit or JSON reporter of
+  Playwright. A test with the outcome `flaky` is the one to look at. The `test-e2e` tasks have
+  `cache: false`, so an affected tier always writes its file. A tier that the affected graph did
+  not select writes no file, and the upload step ignores that. The file has a `status` field for the
+  whole run, so a failure of `globalSetup` does not look clean. A report that cannot be written
+  prints one line to stderr and does not change the result of the run.
 - Playwright's `locator.waitFor()` defaults to **no timeout** (1.63.0), and no `playwright.config.ts`
   in this repo sets `use.actionTimeout`. So an unbounded `waitFor` is bounded only by the TEST
   budget — 120 s in CI, 60 s locally — and when it expires it reports the locator, not a cause.

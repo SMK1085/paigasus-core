@@ -35,6 +35,9 @@ export type SectionDeps = {
   readonly serviceAccounts: Pick<ServiceAccounts, 'listServiceAccounts' | 'getServiceAccount' | 'listApiKeys'>;
   readonly authz: Pick<IamClients['authz'], 'isAuthorized'>;
   readonly toolPolicies: ToolGrantDeps['toolPolicies'];
+  readonly users: ToolGrantDeps['users'];
+  /** The PRN of the signed-in principal. The Tools panel prints "You" for a grant that this principal saved. */
+  readonly callerPrn: string | null;
   readonly mayI: MayI;
   /** This request's IAM discovery state (memoized per request by discovery()). */
   readonly iam: ServiceState;

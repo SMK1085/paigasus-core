@@ -17,7 +17,7 @@ pub mod ports;
 pub mod validate;
 
 pub use effective::{ChainLink, blocked_by, effective_tools};
-pub use generate::{GRANT_ID_PREFIX, TOOL_GRANT_GENERATOR_REVISION, cedar_string, generate_grant_rules, key_group_id, reserved_grant_ids};
+pub use generate::{GRANT_ID_PREFIX, ReservedGrantId, TOOL_GRANT_GENERATOR_REVISION, cedar_string, check_no_reserved_grant_id, generate_grant_rules, key_group_id, reserved_grant_ids};
 pub use ports::{GrantHookError, ToolGrantRepository, ToolGrantsHook};
 pub use validate::{GrantViolation, validate_grant};
 
@@ -129,6 +129,9 @@ pub struct ResolvedSubject {
     pub ancestors: Vec<GrantKey>,
     /// The own or scope node is effectively archived.
     pub archived: bool,
+    /// The node at `parent_prn` is effectively archived. For a key this is the scope node, so it
+    /// equals `archived`.
+    pub parent_archived: bool,
     /// Keys only.
     pub revoked: bool,
 }

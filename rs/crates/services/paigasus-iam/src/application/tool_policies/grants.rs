@@ -187,7 +187,7 @@ impl<I: IdGenerator, C: Clock> GrantRegenerator<I, C> {
 /// project joins the team scope.
 #[async_trait::async_trait]
 impl<I: IdGenerator + 'static, C: Clock + 'static> ToolGrantsHook for GrantRegenerator<I, C> {
-    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn) -> Result<(), GrantHookError> {
+    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn, corr: Uuid) -> Result<(), GrantHookError> {
         self.lock_in(tx, org).await.map_err(|err| backend_error(org, err))?;
         let key = GrantKey {
             org,
@@ -199,7 +199,6 @@ impl<I: IdGenerator + 'static, C: Clock + 'static> ToolGrantsHook for GrantRegen
         }
         let (catalog, _revision) = self.repo.catalog_in(tx, org).await?;
         let author = Author::of(Some(actor));
-        let corr = self.ids.new_correlation_id();
         match self.regenerate_in(tx, org, &catalog, GrantOrigin::TenancyChange, &author, corr).await {
             Ok(_) => Ok(()),
             Err(RegenError::TooLarge { bytes, limit }) => Err(GrantHookError::SetTooLarge { bytes, limit }),
@@ -404,6 +403,46 @@ mod tests {
         assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn the_sweep_skips_a_failing_org_and_continues() {
+        let r = rig(4096);
+        // The lower uuid comes first in the sweep. Its team rule lists 100 projects and is over the limit.
+        let (bad, good) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let stale = ToolGrantState {
+            live_version: 0,
+            next_revision: 1,
+            generator_revision: 0,
+        };
+        for org in [bad, good] {
+            r.grants.set_state(org, stale);
+            r.grants.seed_catalog(org, catalog(), 1);
+            let tx = r.uow.begin().await.unwrap();
+            let grant = StoredGrant {
+                key: GrantKey {
+                    org,
+                    kind: SubjectKind::Team,
+                    id: Uuid::from_u128(TEAM),
+                },
+                names: BTreeSet::from(["web.search".to_owned()]),
+                revision: 1,
+                set_by: "prn".to_owned(),
+                set_at_level: GrantLevel::Org,
+                catalog_revision: 1,
+                updated_at: chrono::DateTime::UNIX_EPOCH,
+            };
+            r.grants.put_grant_in(&*tx, &grant).await.unwrap();
+        }
+        let projects = (0..100).map(|n| Prn::build("iam", "", None, "project", Uuid::from_u128(1000 + n)).unwrap().canonical()).collect();
+        r.grants.seed_team_projects(bad, Uuid::from_u128(TEAM), projects);
+
+        assert_eq!(r.regen.sweep_generator_revision(&r.uow).await.unwrap(), 1);
+
+        assert_eq!(r.grants.state(good).await.unwrap().generator_revision, TOOL_GRANT_GENERATOR_REVISION);
+        assert!(r.grants.live(good).await.unwrap().is_some());
+        assert_eq!(r.grants.state(bad).await.unwrap(), stale);
+        assert!(r.grants.live(bad).await.unwrap().is_none());
+    }
+
     // --- The CreateProject hook (Task 14) ---------------------------------------------------
 
     #[tokio::test]
@@ -411,7 +450,7 @@ mod tests {
         let r = rig(524_288);
         let tx = r.uow.begin().await.unwrap();
         let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
-        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor).await.unwrap();
+        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor, Uuid::from_u128(99)).await.unwrap();
         assert_eq!(r.grants.lock_calls(), 1);
         assert_eq!(r.grants.state(r.org).await.unwrap().live_version, 0);
         assert!(r.outbox.0.lock().unwrap().is_empty());
@@ -426,10 +465,13 @@ mod tests {
         r.grants.seed_team_projects(r.org, Uuid::from_u128(TEAM), vec![project_prn.clone()]);
         let tx = r.uow.begin().await.unwrap();
         let actor = Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
-        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor).await.unwrap();
+        r.regen.on_project_created(&*tx, r.org, Uuid::from_u128(TEAM), &actor, Uuid::from_u128(99)).await.unwrap();
         let live = r.grants.live(r.org).await.unwrap().expect("a live version");
         assert!(live.cedar.contains(&project_prn), "{}", live.cedar);
         assert_eq!(live.origin, GrantOrigin::TenancyChange);
-        assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
+        let events = r.outbox.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        // The correlation id of the caller, not a new one.
+        assert_eq!(events[0].correlation_id, Some(Uuid::from_u128(99)));
     }
 }

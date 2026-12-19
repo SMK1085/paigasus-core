@@ -3,7 +3,7 @@
 //! Docker-free tests for the crate's `mapped_port` and `try_mapped_port` retry loop (SMA-521).
 //! Moved from `paigasus-iam`'s `tests/support_docker_retry.rs` by SMA-726.
 
-use paigasus_test_docker::{ContainerRunState, PortSource, mapped_port, try_mapped_port};
+use paigasus_test_docker::{ContainerRunState, PortSource, StartFailure, mapped_port, start_with_retry, try_mapped_port};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -211,4 +211,56 @@ async fn try_mapped_port_bounds_a_hung_inspection_by_the_budget() {
 
     assert!(err.contains("state unknown"), "a timed-out inspection is an unknown state: {err}");
     assert!(err.contains("within 300ms"), "{err}");
+}
+
+fn no_port() -> StartFailure {
+    StartFailure::PortNotPublished("no port".to_string())
+}
+
+fn wrong_server() -> StartFailure {
+    StartFailure::WrongServer("an HTTP answer".to_string())
+}
+
+fn not_ready() -> StartFailure {
+    StartFailure::NotReady("still starting".to_string())
+}
+
+/// Runs `start_with_retry` with 3 attempts over the given results. Returns its result and the
+/// number of starts.
+async fn run_starts(results: Vec<Result<u8, StartFailure>>) -> (Result<u8, String>, usize) {
+    let starts = std::cell::Cell::new(0);
+    let result = start_with_retry("postgres", 3, || {
+        let result = results[starts.get()].clone();
+        starts.set(starts.get() + 1);
+        async move { result }
+    })
+    .await;
+    (result, starts.get())
+}
+
+#[tokio::test]
+async fn a_start_with_no_port_or_a_wrong_server_gets_a_new_container() {
+    assert_eq!(run_starts(vec![Ok(7)]).await, (Ok(7), 1));
+    assert_eq!(run_starts(vec![Err(no_port()), Err(wrong_server()), Ok(7)]).await, (Ok(7), 3));
+}
+
+#[tokio::test]
+async fn a_server_that_is_not_ready_gets_no_new_container() {
+    let (result, starts) = run_starts(vec![Err(not_ready()), Ok(7)]).await;
+    assert_eq!(starts, 1);
+    assert!(result.unwrap_err().contains("server not ready: still starting"));
+}
+
+#[tokio::test]
+async fn the_start_ends_after_three_failures_and_names_every_cause() {
+    let (result, starts) = run_starts(vec![Err(no_port()), Err(wrong_server()), Err(no_port()), Ok(7)]).await;
+    assert_eq!(starts, 3);
+    let error = result.unwrap_err();
+    for cause in [
+        "postgres: start 1 of 3 failed: no host port: no port",
+        "postgres: start 2 of 3 failed: wrong server on the host port: an HTTP answer",
+        "postgres: start 3 of 3 failed: no host port: no port",
+    ] {
+        assert!(error.contains(cause), "{cause} is missing from: {error}");
+    }
 }

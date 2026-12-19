@@ -51,6 +51,8 @@ test('R23: Add a member offers an invite after a missing email, the Invited sect
   await row.getByRole('button', { name: `Cancel invite for ${EMAIL}` }).click();
   const confirm = page.getByRole('dialog', { name: 'Cancel invite' });
   await confirm.getByRole('button', { name: 'Cancel invite', exact: true }).click();
+  // An open dialog hides the page from a role query. Without this wait, the next check passes before the cancel call.
+  await expect(confirm).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Invited' })).toHaveCount(0);
   expect(harness.iam.callsTo('invitations.cancelInvitation').slice(cancelsBefore)).toHaveLength(1);
   await expect(page.getByRole('row').filter({ hasText: EMAIL })).toHaveCount(0);

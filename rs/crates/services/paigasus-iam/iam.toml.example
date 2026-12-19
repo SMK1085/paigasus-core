@@ -321,6 +321,7 @@
 #                                  # register. A put of a new label over it is
 #                                  # mcp-server-limit-exceeded. From 1 to 1000
 #                                  # (env IAM_TOOL_POLICIES__MAX_MCP_SERVERS).
+#                                  # Over 121 with the default byte limits, IAM logs a size warning at start-up.
 #
 # Operator note: with enabled = true, IAM on Linux makes itself non-dumpable
 # (prctl PR_SET_DUMPABLE 0) before it starts the first compiler child. Then a process under the

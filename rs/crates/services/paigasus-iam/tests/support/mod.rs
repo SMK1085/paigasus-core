@@ -50,7 +50,7 @@ use paigasus_iam_core::{
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::{DpopContext, IntrospectRequest};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
 use sea_orm_migration::MigratorTrait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -81,27 +81,60 @@ pub mod race;
 /// at the `OidcAuthenticator` seam so it stays Docker-free — so this is unused there.
 #[allow(dead_code)]
 pub async fn start_migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let node = docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_migrated_postgres").await?;
-
-    let url = connection_url(&node).await;
-    let db = connect_when_ready(&url).await;
+    let (node, db) = start_postgres("start_migrated_postgres", ConnectOptions::new).await?;
+    // Outside the retry: a migration error is a real failure.
     Migrator::up(&db, None).await.unwrap();
 
     Some((node, db))
 }
 
+/// The most containers that one [`start_postgres`] starts.
+const PG_START_ATTEMPTS: usize = 3;
+
+/// How long one start waits for the host port. Three of these are 90 s, the budget of
+/// `docker::mapped_port`, so the port waits take no longer than one wait without a retry. The
+/// container starts and the connect waits come on top.
+const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Starts a Postgres container and connects with the options that `options` makes from its URL.
+/// `docker::StartFailure` tells which failures get a new container. Each failed container is
+/// removed before the next start. Panics with every cause when no start succeeds.
+#[allow(dead_code)]
+pub async fn start_postgres(what: &str, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
+    let start = || async {
+        let Some(node) = docker::start_or_skip(Postgres::default().with_tag("16-alpine"), what).await else {
+            return Ok(None);
+        };
+        let failure = match docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await {
+            Ok(port) => match connect_when_ready(options(url_of_port(port)), PG_READY_BUDGET).await {
+                Ok(db) => return Ok(Some((node, db))),
+                Err(failure) => failure,
+            },
+            Err(cause) => docker::StartFailure::PortNotPublished(cause),
+        };
+        if let Err(e) = node.rm().await {
+            eprintln!("{what}: the failed container was not removed: {e}");
+        }
+        Err(failure)
+    };
+    docker::start_with_retry(what, PG_START_ATTEMPTS, start).await.unwrap_or_else(|causes| panic!("{causes}"))
+}
+
+fn url_of_port(port: u16) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
+}
+
 /// The `postgres://` URL of an already-started container from [`start_migrated_postgres`] /
-/// [`start_raw_postgres`]. The SINGLE definition of that URL: `start_migrated_postgres` builds its
-/// own connection through this too, so a caller that needs the string and a caller that needs the
+/// [`start_raw_postgres`]. `start_postgres` builds its own connection from the same `url_of_port`, so a caller that needs the string and a caller that needs the
 /// pool can never drift apart.
 ///
 /// SeaORM's `DatabaseConnection` deliberately does not expose the URL it was built from, and the
 /// SMA-489 nudge tests need one for components that take a connection string rather than a pool
 /// handle — `PgOutboxListener::new(url, ..)` and a bare `sqlx::PgListener::connect(&url)` used as
 /// an independent observer of `pg_notify`. Both must reach the SAME database as `db`.
+#[allow(dead_code)]
 pub async fn connection_url(pg: &ContainerAsync<Postgres>) -> String {
-    let port = docker::mapped_port(pg, 5432, "postgres").await;
-    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
+    url_of_port(docker::mapped_port(pg, 5432, "postgres").await)
 }
 
 /// How long [`connect_when_ready`] waits for a freshly-started Postgres to accept connections.
@@ -122,17 +155,24 @@ const PG_READY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 /// start concurrently, and SMA-471 added twelve more Docker-backed tests to this crate, which
 /// makes it fire measurably more often (observed here: `api_key_auth` failing 1 run in 3 at
 /// `Database::connect`). Retrying is the standard fix and costs nothing on the happy path.
-async fn connect_when_ready(opts: impl Into<ConnectOptions>) -> DatabaseConnection {
-    let opts = opts.into();
-    let deadline = std::time::Instant::now() + PG_READY_BUDGET;
+///
+/// A protocol error means that another server answers on the host port, for example an HTTP server
+/// of another process. A wait does not help then, so the function returns at once.
+#[allow(dead_code)]
+pub async fn connect_when_ready(opts: ConnectOptions, budget: std::time::Duration) -> Result<DatabaseConnection, docker::StartFailure> {
+    let deadline = std::time::Instant::now() + budget;
     loop {
-        match Database::connect(opts.clone()).await {
-            Ok(db) => return db,
-            Err(e) => {
-                assert!(std::time::Instant::now() < deadline, "postgres did not accept connections within {PG_READY_BUDGET:?}: {e}");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+        let e = match Database::connect(opts.clone()).await {
+            Ok(db) => return Ok(db),
+            Err(e) => e,
+        };
+        if matches!(&e, DbErr::Conn(RuntimeErr::SqlxError(cause)) if matches!(**cause, sea_orm::SqlxError::Protocol(_))) {
+            return Err(docker::StartFailure::WrongServer(e.to_string()));
         }
+        if std::time::Instant::now() >= deadline {
+            return Err(docker::StartFailure::NotReady(format!("postgres did not accept connections within {budget:?}: {e}")));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 
@@ -164,14 +204,12 @@ pub fn steps_down_to(keep: &str) -> u32 {
 /// CodeRabbit SMA-467 round 2).
 #[allow(dead_code)]
 pub async fn start_raw_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let node = docker::start_or_skip(Postgres::default().with_tag("16-alpine"), "start_raw_postgres").await?;
-    // Through `connection_url`, not a second inline `format!` — one definition of the URL, as
-    // that helper's doc claims (CodeRabbit SMA-489 round 1).
-    let mut opts = ConnectOptions::new(connection_url(&node).await);
-    opts.max_connections(1).min_connections(1);
-    // Same startup race as `start_migrated_postgres` — see `connect_when_ready`'s doc.
-    let db = connect_when_ready(opts).await;
-    Some((node, db))
+    start_postgres("start_raw_postgres", |url| {
+        let mut opts = ConnectOptions::new(url);
+        opts.max_connections(1).min_connections(1);
+        opts
+    })
+    .await
 }
 
 /// An in-process mock OIDC IdP: an HTTPS axum server (self-signed runtime cert) serving

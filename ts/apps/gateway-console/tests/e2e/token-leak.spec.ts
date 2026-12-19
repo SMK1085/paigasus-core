@@ -9,6 +9,7 @@
 //
 // The buffering, the quiesce wait and the Seen shape live in ./support/response-scan.ts, shared with
 // Task 19's R16 (controller ruling F5) rather than copied.
+import { describeUnread } from '@paigasus/console-core/testing';
 import { ORG_ID, SEEDED_KEY_ID, SEEDED_SA_ID } from './support/world';
 import { signIn, waitForHydration } from './support/login';
 import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS } from './support/response-scan';
@@ -56,18 +57,33 @@ test('R5: no response body, header, RSC payload or action result contains a fake
 
   // The RESIDUE: every response that should carry a body, and whose body this row did not read,
   // must belong to the one measured class.
-  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map(describeUnread)).toEqual([]);
   console.log(
     `R5 scan: ${String(seen.length)} responses, ${String(seen.filter(scanned).length)} scanned, ${String(seen.filter((response) => response.buffered).length)} buffered, ${String(seen.filter((response) => response.action).length)} action, ${String(seen.filter((response) => response.expectsBody && !response.bodyRead).length)} unread`,
   );
 
   // Vacuity guards: for each kind of response the row names, at least one non-empty body was READ
   // and scanned.
-  expect(seen.some((response) => response.contentType.startsWith('text/html') && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.method === 'POST' && response.action && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/html') && scanned(response)),
+    'the scan read no HTML document with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response)),
+    'the scan read no RSC payload with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.method === 'POST' && response.action && scanned(response)),
+    'the scan read no Server Action result with a body',
+  ).toBe(true);
   // The load regressions stay visible: the action body AND an RSC GET body were scanned FROM THE
   // ROUTE BUFFER, not merely because response.body() happened to work.
-  expect(seen.some((response) => response.action && response.method === 'POST' && response.buffered && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.method === 'GET' && !response.action && response.contentType.startsWith('text/x-component') && response.buffered && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)),
+    'no Server Action body was scanned from the route buffer',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.method === 'GET' && !response.action && response.contentType.startsWith('text/x-component') && response.buffered && scanned(response)),
+    'no RSC GET body was scanned from the route buffer',
+  ).toBe(true);
 });

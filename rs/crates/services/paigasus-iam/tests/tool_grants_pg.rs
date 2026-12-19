@@ -75,26 +75,78 @@ async fn m0021_creates_the_grant_tables_and_backfills_first_seen() {
     assert_eq!(rows[0].try_get::<i64>("", "catalog_revision").unwrap(), 0);
 }
 
-#[tokio::test]
-async fn m0021_refuses_a_live_tenant_set_with_a_grant_id() {
-    let Some((_node, db)) = support::start_migrated_postgres().await else {
-        return;
-    };
-    down_to_m0020(&db).await;
-    let org = support::seed_org_ref(&db).await.resource_uuid();
+async fn store_live_set(db: &DatabaseConnection, org: Uuid, source: &str) {
     raw(
-        &db,
+        db,
         format!(
             "INSERT INTO tool_policy_set_version (kind, org_id, version, source, compiled, compiler_generation, schema_revision, catalog_revision, status, origin, created_by, created_at) \
-             VALUES ('tenant', '{org}', 1, '@id(\"grant/x\") forbid(principal, action, resource);', '\\x00', 1, 3, 0, 'live', 'save', 't', now())"
+             VALUES ('tenant', '{org}', 1, $src${source}$src$, '\\x00', 1, 3, 0, 'live', 'save', 't', now())"
         ),
     )
     .await
     .unwrap();
-    let err = Migrator::up(&db, None).await.expect_err("m0021 must refuse the live set");
-    let text = err.to_string();
+}
+
+/// Stores `source` as the live tenant set of a new org at m0020, then runs m0021.
+async fn m0021_over_a_live_set(source: &str) -> Option<(Uuid, Result<(), sea_orm::DbErr>)> {
+    let (_node, db) = support::start_migrated_postgres().await?;
+    down_to_m0020(&db).await;
+    let org = support::seed_org_ref(&db).await.resource_uuid();
+    store_live_set(&db, org, source).await;
+    let result = Migrator::up(&db, None).await;
+    assert_eq!(table_exists(&db, "tool_grant").await, result.is_ok(), "the tables exist only after a successful step");
+    Some((org, result))
+}
+
+#[tokio::test]
+async fn m0021_refuses_a_live_tenant_set_with_a_grant_id() {
+    let Some((org, result)) = m0021_over_a_live_set("@id(\"grant/x\") forbid(principal, action, resource);").await else {
+        return;
+    };
+    let text = result.expect_err("m0021 must refuse the live set").to_string();
     assert!(text.contains("reserved @id prefix \"grant/\""), "unexpected error: {text}");
     assert!(text.contains(&org.to_string()), "the error must name the organization: {text}");
+}
+
+#[tokio::test]
+async fn m0021_accepts_a_grant_id_that_is_only_in_a_comment() {
+    let source = "// The old form was @id(\"grant/x\").\n@id(\"all\") permit(principal, action, resource);";
+    let Some((_org, result)) = m0021_over_a_live_set(source).await else {
+        return;
+    };
+    result.expect("a comment is not an id");
+}
+
+#[tokio::test]
+async fn m0021_refuses_a_grant_id_text_in_a_set_that_does_not_parse() {
+    let source = "// @id(\"grant/x\")\n@id(\"all\") permit(principal, action, resource";
+    let Some((org, result)) = m0021_over_a_live_set(source).await else {
+        return;
+    };
+    let text = result.expect_err("m0021 must refuse a set that it cannot read").to_string();
+    assert!(text.contains("reserved @id prefix \"grant/\""), "unexpected error: {text}");
+    assert!(text.contains("does not parse"), "the error must tell the cause: {text}");
+    assert!(text.contains(&org.to_string()), "the error must name the organization: {text}");
+}
+
+/// A candidate that passes does not end the check: a later org with a real id still stops the step.
+#[tokio::test]
+async fn m0021_checks_every_candidate() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    down_to_m0020(&db).await;
+    let mut orgs = [seed_org(&db).await, seed_org(&db).await];
+    orgs.sort();
+    let sources = [
+        "// @id(\"grant/x\")\n@id(\"all\") permit(principal, action, resource);",
+        "@id(\"grant/x\") forbid(principal, action, resource);",
+    ];
+    for (org, source) in orgs.iter().zip(sources) {
+        store_live_set(&db, *org, source).await;
+    }
+    let text = Migrator::up(&db, None).await.expect_err("the second set has a reserved id").to_string();
+    assert!(text.contains(&orgs[1].to_string()), "the error must name the second organization: {text}");
 }
 
 #[tokio::test]
@@ -342,6 +394,84 @@ async fn put_and_read_a_grant_round_trips() {
         .try_get("", "origin")
         .unwrap();
     assert_eq!(GrantOrigin::parse(&stored), Some(GrantOrigin::TenancyChange));
+}
+
+/// The row and the names of a grant come from one statement. A lock on the entry table holds the
+/// reader while the writer stores revision 2. A read in two statements would give revision 1 with
+/// the names of revision 2.
+#[tokio::test]
+async fn a_grant_read_never_mixes_two_revisions() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let first = grant(org, SubjectKind::Team, fresh(), &["alpha"], 1);
+    let key = first.key;
+    let tx = uow.begin().await.unwrap();
+    repo.put_grant_in(&*tx, &first).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let writer = uow.begin().await.unwrap();
+    let txn = recover_txn(&*writer).unwrap();
+    let writer_pid = support::race::backend_pid(txn).await;
+    txn.execute_raw(Statement::from_string(DbBackend::Postgres, "LOCK TABLE tool_grant_entry IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .unwrap();
+    let reader = tokio::spawn({
+        let repo = repo.clone();
+        async move { repo.grant(&key).await }
+    });
+    // `support::race` looks for row locks only. This reader waits for a table lock.
+    let deadline = std::time::Instant::now() + support::race::RACER_BLOCK_BUDGET;
+    loop {
+        let blocked: i64 = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                [writer_pid.into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "n")
+            .unwrap();
+        if blocked > 0 {
+            break;
+        }
+        assert!(!reader.is_finished(), "the reader finished before it waited for the table lock");
+        assert!(std::time::Instant::now() < deadline, "the reader did not wait for the table lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let second = StoredGrant {
+        revision: 2,
+        names: BTreeSet::from(["beta".to_owned()]),
+        ..first
+    };
+    repo.put_grant_in(&*writer, &second).await.unwrap();
+    writer.commit().await.unwrap();
+
+    let read = reader.await.unwrap().unwrap().expect("stored");
+    assert_eq!((read.revision, read.names), (2, second.names));
+}
+
+/// A grant with no names is a grant. It is not the same as no grant.
+#[tokio::test]
+async fn an_empty_grant_reads_as_an_empty_set() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org = seed_org(&db).await;
+    let repo = PgToolGrants::new(db.clone());
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let empty = grant(org, SubjectKind::Team, fresh(), &[], 1);
+    assert_eq!(repo.grant(&empty.key).await.unwrap(), None);
+    let tx = uow.begin().await.unwrap();
+    repo.put_grant_in(&*tx, &empty).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(repo.grant(&empty.key).await.unwrap().expect("stored").names, BTreeSet::new());
 }
 
 #[tokio::test]
@@ -645,12 +775,24 @@ async fn resolve_subject_follows_the_table() {
         (project.canonical(), project.canonical(), Some(team.canonical()), vec![project_key, team_key], true)
     );
 
+    // `parent_archived` is the state of the node at `parent_prn`, not of the subject.
+    let parents = async |subjects: [SubjectRef; 4]| {
+        let mut out = Vec::new();
+        for subject in subjects {
+            out.push(repo.resolve_subject(&subject).await.unwrap().unwrap().parent_archived);
+        }
+        out
+    };
+    let four = || [node(&team), node(&project), SubjectRef::Key(key_team), SubjectRef::Key(key_org)];
+    assert_eq!(parents(four()).await, [false; 4]);
+
     // An archived team archives its project and its keys.
     raw(&db, format!("UPDATE \"team\" SET status = 'archived' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_project)).await.unwrap().unwrap().archived);
     assert!(!repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [false, true, true, false]);
 
     // A project archived by its own status, in an active team, is archived.
     raw(&db, format!("UPDATE \"team\" SET status = 'active' WHERE id = '{}'", team.resource_uuid())).await.unwrap();
@@ -658,6 +800,7 @@ async fn resolve_subject_follows_the_table() {
     raw(&db, format!("UPDATE \"project\" SET status = 'archived' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(!repo.resolve_subject(&node(&team)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [false; 4]);
     raw(&db, format!("UPDATE \"project\" SET status = 'active' WHERE id = '{}'", project.resource_uuid())).await.unwrap();
     // An archived organization archives its team, its project and its keys.
     raw(&db, format!("UPDATE \"organization\" SET status = 'archived' WHERE id = '{org}'")).await.unwrap();
@@ -665,6 +808,7 @@ async fn resolve_subject_follows_the_table() {
     assert!(repo.resolve_subject(&node(&project)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_org)).await.unwrap().unwrap().archived);
     assert!(repo.resolve_subject(&SubjectRef::Key(key_team)).await.unwrap().unwrap().archived);
+    assert_eq!(parents(four()).await, [true; 4]);
 
     // A forged project PRN (another org in the slot) gives None.
     let forged_project = ProjectId::from_parts(fresh(), project.resource_uuid());
