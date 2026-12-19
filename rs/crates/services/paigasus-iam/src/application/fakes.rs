@@ -1854,6 +1854,9 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
+/// A clock and the time that it takes at the next `lock_email_in`.
+type ClockStep = (FixedClock, DateTime<Utc>);
+
 /// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
 /// status. A row lives in one `Vec`, and `calls()` lists the names of the `_in` methods that were
 /// called, in order, so a test can pin the lock order of `InvitationService::create`.
@@ -1865,6 +1868,7 @@ pub struct InMemoryInvitations {
     calls: Arc<Mutex<Vec<&'static str>>>,
     lose_next_delete: Arc<AtomicBool>,
     arrivals: Arc<Mutex<VecDeque<Invitation>>>,
+    lock_clock: Arc<Mutex<Option<ClockStep>>>,
 }
 
 impl InMemoryInvitations {
@@ -1897,6 +1901,11 @@ impl InMemoryInvitations {
     /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
     pub fn arrive_at_lock(&self, invitation: Invitation) {
         self.arrivals.lock().unwrap().push_back(invitation);
+    }
+
+    /// The next `lock_email_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
+        *self.lock_clock.lock().unwrap() = Some((clock, later));
     }
 
     /// The `_in` methods that were called, in call order.
@@ -1952,6 +1961,9 @@ impl InvitationStore for InMemoryInvitations {
         self.record("lock_email_in");
         let arrived = self.arrivals.lock().unwrap().pop_front();
         self.rows.lock().unwrap().extend(arrived);
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
         Ok(())
     }
 

@@ -187,7 +187,6 @@ impl InvitationService {
         }
         let email = parse_invite_email(email)?;
         let key = email.match_key();
-        let now = self.clock.now();
 
         let tx = self.uow.begin().await?;
         self.invitations.lock_email_in(&*tx, &key).await?;
@@ -213,6 +212,8 @@ impl InvitationService {
             Some(NodeStatus::Archived) => return Err(TenancyError::Forbidden),
             Some(NodeStatus::Active) => {}
         }
+        // The clock is read after the locks are held. A wait for a lock can cross the expiry of an old invite.
+        let now = self.clock.now();
         self.invitations.delete_dead_in(&*tx, &key, &stored, now).await?;
         self.invitations.purge_in(&*tx, now).await?;
         let invitation = Invitation {
@@ -296,6 +297,7 @@ mod tests {
         invites: InMemoryInvitations,
         audit: FakeAuditLog,
         uow: FakeUnitOfWork,
+        clock: FixedClock,
         org: OrganizationId,
         team: TeamId,
         project: ProjectId,
@@ -323,7 +325,7 @@ mod tests {
             uow: Arc::new(uow.clone()),
             audit: audit_port.unwrap_or_else(|| Arc::new(audit.clone())),
             ids: Arc::new(SeqIds::default()),
-            clock: Arc::new(clock),
+            clock: Arc::new(clock.clone()),
             available,
         });
         Fixture {
@@ -333,6 +335,7 @@ mod tests {
             invites,
             audit,
             uow,
+            clock,
             org,
             team,
             project,
@@ -520,6 +523,20 @@ mod tests {
         f.allow_org();
         f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
         assert_eq!(f.invites.calls(), vec!["lock_email_in", "user_has_email_in", "lock_node_in", "delete_dead_in", "purge_in", "insert_in"]);
+    }
+
+    /// The wait for the lock lasts past the expiry of the old row. The clock is read after the locks.
+    #[tokio::test]
+    async fn an_invite_that_expires_during_the_lock_wait_is_replaced() {
+        let f = fixture();
+        f.allow_org();
+        let old = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(14) + TimeDelta::minutes(1), None);
+        f.invites.seed(old.clone());
+        let later = now() + TimeDelta::minutes(5);
+        f.invites.advance_clock_at_lock(f.clock.clone(), later);
+        let view = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
+        assert_eq!(view.invitation.created_at, later);
+        assert_eq!(f.invites.all(), vec![view.invitation]);
     }
 
     #[tokio::test]
