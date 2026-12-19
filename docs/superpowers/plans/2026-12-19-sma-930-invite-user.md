@@ -49,7 +49,7 @@
 |---|---|
 | `contracts/proto/paigasus/iam/v1/iam.proto`, `common/v1/{error,service_info}.proto` | The service, three reasons, one capability |
 | `rs/crates/libs/paigasus-iam-core/src/invitation.rs` (new) | Domain types, state rule, the `InvitationStore` port |
-| `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0021_invitation.rs`, `entities/invitation.rs`, `pg_invitations.rs` (new) | Table and Postgres adapter |
+| `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0022_invitation.rs`, `entities/invitation.rs`, `pg_invitations.rs` (new) | Table and Postgres adapter |
 | `rs/crates/services/paigasus-iam/src/application/invitations.rs` (new) | `InvitationService` and the shared permission rule |
 | `rs/crates/services/paigasus-iam/src/application/first_login.rs` (new) | The `FirstLogin` port and `FirstLoginService` |
 | `rs/crates/services/paigasus-iam/src/adapters/{grpc,http}/invitations.rs` (new) | Transports |
@@ -94,9 +94,9 @@ message CancelInvitationResponse {}
 
 | Reason | Number | `TenancyError` variant | Class | TS presentation |
 |---|---|---|---|---|
-| `user-already-exists` | 71 | `UserAlreadyExists` | `Conflict` | `from-transport` |
-| `invitation-already-exists` | 72 | `InvitationAlreadyExists` | `Conflict` | `from-transport` |
-| `invitations-unavailable` | 73 | `InvitationsUnavailable` | `Precondition` | `from-transport` |
+| `user-already-exists` | 76 | `UserAlreadyExists` | `Conflict` | `from-transport` |
+| `invitation-already-exists` | 77 | `InvitationAlreadyExists` | `Conflict` | `from-transport` |
+| `invitations-unavailable` | 78 | `InvitationsUnavailable` | `Precondition` | `from-transport` |
 
 `CAPABILITY_IAM_INVITATIONS = 9`, wire key `iam.invitations`.
 
@@ -170,7 +170,7 @@ If the crate has no parameterized-test dependency, use one `for` loop over a tab
 ### Task 3: Domain type, table and Postgres store
 
 **Files:**
-- Create: `rs/crates/libs/paigasus-iam-core/src/invitation.rs`; in `paigasus-iam/src/adapters/persistence/`: `migration/m0021_invitation.rs`, `entities/invitation.rs`, `pg_invitations.rs`
+- Create: `rs/crates/libs/paigasus-iam-core/src/invitation.rs`; in `paigasus-iam/src/adapters/persistence/`: `migration/m0022_invitation.rs`, `entities/invitation.rs`, `pg_invitations.rs`
 - Modify: `paigasus-iam-core/src/{lib.rs,value.rs,ports.rs,authz/roles.rs}`, `migration/mod.rs`, `entities/mod.rs`, `persistence/mod.rs`, `application/{fakes.rs,error.rs}`
 - Test: unit tests in `invitation.rs`; create `tests/invitations_pg.rs`
 
@@ -251,7 +251,7 @@ async fn the_email_lookup_uses_the_expression_index()                // EXPLAIN 
 ```
 
 - [ ] **Step 4: Run** `cargo nextest run -p paigasus-iam --test invitations_pg`. Expected: FAIL to compile.
-- [ ] **Step 5: Write m0021**, raw SQL in the style of `m0020_mcp_server.rs`, with `SET LOCAL lock_timeout = '5s'` and a working `down`. Columns and indexes as in § 6. Names: `uq_invitation_org`, `uq_invitation_team`, `uq_invitation_project`, `ix_invitation_email_key`, `ix_user_email_lower`, `ck_invitation_one_node`, `fk_invitation_role` (`ON DELETE CASCADE`).
+- [ ] **Step 5: Write m0022**, raw SQL in the style of `m0020_mcp_server.rs`, with `SET LOCAL lock_timeout = '5s'` and a working `down`. Columns and indexes as in § 6. Names: `uq_invitation_org`, `uq_invitation_team`, `uq_invitation_project`, `ix_invitation_email_key`, `ix_user_email_lower`, `ck_invitation_one_node`, `fk_invitation_role` (`ON DELETE CASCADE`).
 - [ ] **Step 6: Implement `PgInvitationStore` and the fake.** Map `uq_invitation_` to `InvitationExists` in `conflict_kind`, and add the row to its test. The lock statement is `SELECT pg_advisory_xact_lock(hashtextextended('invitation:' || $1::text, 0))`. `purge_in` deletes through a `SELECT id … FOR UPDATE SKIP LOCKED`, so two creates cannot deadlock. Update each test that pins the migration count or `steps_down_to`.
 - [ ] **Step 7: Run** the two test commands again, and `cargo nextest run -p paigasus-iam --test tenancy_schema --test roundtrip --test migration_lock_pg`. Expected: PASS.
 - [ ] **Step 8: Commit** `feat(rs): add the invitation table and its store (SMA-930)`.

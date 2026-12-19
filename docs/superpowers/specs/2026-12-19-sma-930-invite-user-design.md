@@ -56,7 +56,7 @@ option (§ 8.1), and that an invite does not open an issuer with JIT off (§ 8.4
 
 ## 6. Data
 
-A new migration, m0021, adds the table `invitation`:
+A new migration, m0022, adds the table `invitation`:
 
 | Column | Meaning |
 |---|---|
