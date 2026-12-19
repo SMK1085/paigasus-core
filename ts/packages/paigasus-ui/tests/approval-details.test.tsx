@@ -65,3 +65,19 @@ describe('ApprovalDetails arguments', () => {
     expect(renderToStaticMarkup(<ApprovalDetails approval={{ ...VIEW, displayArgsTruncated: true }} />)).toContain(APPROVAL_COPY.argsCut);
   });
 });
+
+describe('ApprovalDetails agent text layout', () => {
+  const html = renderToStaticMarkup(<ApprovalDetails approval={{ ...VIEW, agentName: 'a\u202Eb', tool: 'x'.repeat(200), prompt: 'line one\nline two' }} />);
+  const tag = (id: string): string => new RegExp(`<(?:dd|pre)[^>]*data-testid="${id}"[^>]*>`).exec(html)?.[0] ?? '';
+
+  it('keeps the line breaks of the prompt and breaks a long word', () => {
+    expect(tag('approval-prompt')).toContain('whitespace-pre-wrap');
+    expect(tag('approval-prompt')).toContain('break-words');
+    expect(tag('approval-tool')).toContain('break-words');
+    expect(tag('approval-agent')).toContain('break-words');
+  });
+
+  it('isolates each agent text against bidirectional control characters', () => {
+    for (const id of ['approval-agent', 'approval-tool', 'approval-prompt', 'approval-args']) expect(tag(id), id).toContain('unicode-bidi:isolate');
+  });
+});
