@@ -627,8 +627,8 @@ export enum ErrorReason {
   INVITATION_ALREADY_EXISTS = 72,
 
   /**
-   * "invitations-unavailable" — the issuer of the caller cannot accept invites. gRPC
-   * FAILED_PRECONDITION, HTTP 409.
+   * "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
+   * not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
    *
    * @generated from enum value: ERROR_REASON_INVITATIONS_UNAVAILABLE = 73;
    */

@@ -249,8 +249,9 @@ pub enum TenancyError {
     /// SMA-930. A live invite for the same email and node exists.
     #[error("a live invitation for this email and node exists")]
     InvitationAlreadyExists,
-    /// SMA-930. The issuer of the caller cannot accept invites.
-    #[error("invitations are not available for this issuer")]
+    /// SMA-930. No configured issuer can accept invites. The condition is global, not about the
+    /// caller.
+    #[error("invitations are not available: no configured issuer can accept them")]
     InvitationsUnavailable,
     #[error("internal server error")]
     Internal,

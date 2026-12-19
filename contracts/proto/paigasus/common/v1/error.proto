@@ -300,8 +300,8 @@ enum ErrorReason {
   // "invitation-already-exists" — a live invite for the same email and node exists. An expired or
   // failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
   ERROR_REASON_INVITATION_ALREADY_EXISTS = 72;
-  // "invitations-unavailable" — the issuer of the caller cannot accept invites. gRPC
-  // FAILED_PRECONDITION, HTTP 409.
+  // "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
+  // not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_INVITATIONS_UNAVAILABLE = 73;
 
   // ---- Gateway (300-599) ---------------------------------------------------

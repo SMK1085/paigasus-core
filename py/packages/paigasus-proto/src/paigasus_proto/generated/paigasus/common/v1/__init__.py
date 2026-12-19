@@ -110,7 +110,8 @@ class Capability(betterproto2.Enum):
     IAM_INVITATIONS = 9
     """
     "iam.invitations" — an admin can invite a person by email before the first login
-    (InvitationService, SMA-930). Absent when the issuer of the service cannot accept invites.
+    (InvitationService, SMA-930). Present when at least one configured issuer can accept
+    invites. Absent otherwise.
     """
 
     @classmethod
@@ -681,8 +682,8 @@ class ErrorReason(betterproto2.Enum):
 
     INVITATIONS_UNAVAILABLE = 73
     """
-    "invitations-unavailable" — the issuer of the caller cannot accept invites. gRPC
-    FAILED_PRECONDITION, HTTP 409.
+    "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
+    not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
     MISSING_AUTHORIZATION = 300

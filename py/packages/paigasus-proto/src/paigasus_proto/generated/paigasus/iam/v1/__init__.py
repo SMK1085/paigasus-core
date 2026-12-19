@@ -418,16 +418,34 @@ class InvitationFailure(betterproto2.Enum):
     UNSPECIFIED = 0
 
     EMAIL_NOT_VERIFIED = 1
+    """
+    The provider says that the email is not verified.
+    """
 
     EMAIL_VERIFICATION_UNKNOWN = 2
+    """
+    The provider sends no `email_verified` claim.
+    """
 
     NODE_ARCHIVED = 3
+    """
+    The node or a parent is archived.
+    """
 
     INVITER_NOT_PERMITTED = 4
+    """
+    The inviter no longer has the permissions to invite.
+    """
 
     INTERNAL = 5
+    """
+    A permanent defect of the invite, such as a role that IAM no longer knows.
+    """
 
     USER_EXISTS = 6
+    """
+    A user holds the email. Computed at read time, never stored.
+    """
 
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
@@ -469,7 +487,7 @@ class InvitationState(betterproto2.Enum):
 
     EXPIRED = 2
     """
-    Older than 14 days after `created_at`.
+    `expires_at` is not after now (14 days after `created_at`).
     """
 
     FAILED = 3
@@ -2690,6 +2708,9 @@ class Invitation(betterproto2.Message):
     id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
     email: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The email as typed. The match ignores ASCII letter case.
+    """
 
     node_prn: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
 
@@ -5093,6 +5114,10 @@ class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "CreateInvitationResponse":
+        """
+        POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+        team or project AttachMembership at the organization.
+        """
 
         return await self._unary_unary(
             "/paigasus.iam.v1.InvitationService/CreateInvitation",
@@ -5111,6 +5136,9 @@ class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "ListInvitationsResponse":
+        """
+        GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
+        """
 
         return await self._unary_unary(
             "/paigasus.iam.v1.InvitationService/ListInvitations",
@@ -5129,6 +5157,9 @@ class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "CancelInvitationResponse":
+        """
+        DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
+        """
 
         return await self._unary_unary(
             "/paigasus.iam.v1.InvitationService/CancelInvitation",

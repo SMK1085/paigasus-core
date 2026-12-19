@@ -1624,7 +1624,7 @@ enum InvitationState {
   INVITATION_STATE_UNSPECIFIED = 0;
   // Live: not expired and not failed.
   INVITATION_STATE_PENDING = 1;
-  // Older than 14 days after `created_at`.
+  // `expires_at` is not after now (14 days after `created_at`).
   INVITATION_STATE_EXPIRED = 2;
   // The first login could not apply it. See `failure`.
   INVITATION_STATE_FAILED = 3;
@@ -1633,16 +1633,23 @@ enum InvitationState {
 // Why the first login could not apply an invite.
 enum InvitationFailure {
   INVITATION_FAILURE_UNSPECIFIED = 0;
+  // The provider says that the email is not verified.
   INVITATION_FAILURE_EMAIL_NOT_VERIFIED = 1;
+  // The provider sends no `email_verified` claim.
   INVITATION_FAILURE_EMAIL_VERIFICATION_UNKNOWN = 2;
+  // The node or a parent is archived.
   INVITATION_FAILURE_NODE_ARCHIVED = 3;
+  // The inviter no longer has the permissions to invite.
   INVITATION_FAILURE_INVITER_NOT_PERMITTED = 4;
+  // A permanent defect of the invite, such as a role that IAM no longer knows.
   INVITATION_FAILURE_INTERNAL = 5;
+  // A user holds the email. Computed at read time, never stored.
   INVITATION_FAILURE_USER_EXISTS = 6;
 }
 
 message Invitation {
   string id = 1;
+  // The email as typed. The match ignores ASCII letter case.
   string email = 2;
   string node_prn = 3;
   string role_key = 4;
@@ -1681,7 +1688,11 @@ message CancelInvitationRequest {
 message CancelInvitationResponse {}
 
 service InvitationService {
+  // POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+  // team or project AttachMembership at the organization.
   rpc CreateInvitation(CreateInvitationRequest) returns (CreateInvitationResponse);
+  // GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
   rpc ListInvitations(ListInvitationsRequest) returns (ListInvitationsResponse);
+  // DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
   rpc CancelInvitation(CancelInvitationRequest) returns (CancelInvitationResponse);
 }

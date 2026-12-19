@@ -5594,6 +5594,8 @@ export type Invitation = Message<"paigasus.iam.v1.Invitation"> & {
   id: string;
 
   /**
+   * The email as typed. The match ignores ASCII letter case.
+   *
    * @generated from field: string email = 2;
    */
   email: string;
@@ -6324,7 +6326,7 @@ export enum InvitationState {
   PENDING = 1,
 
   /**
-   * Older than 14 days after `created_at`.
+   * `expires_at` is not after now (14 days after `created_at`).
    *
    * @generated from enum value: INVITATION_STATE_EXPIRED = 2;
    */
@@ -6356,31 +6358,43 @@ export enum InvitationFailure {
   UNSPECIFIED = 0,
 
   /**
+   * The provider says that the email is not verified.
+   *
    * @generated from enum value: INVITATION_FAILURE_EMAIL_NOT_VERIFIED = 1;
    */
   EMAIL_NOT_VERIFIED = 1,
 
   /**
+   * The provider sends no `email_verified` claim.
+   *
    * @generated from enum value: INVITATION_FAILURE_EMAIL_VERIFICATION_UNKNOWN = 2;
    */
   EMAIL_VERIFICATION_UNKNOWN = 2,
 
   /**
+   * The node or a parent is archived.
+   *
    * @generated from enum value: INVITATION_FAILURE_NODE_ARCHIVED = 3;
    */
   NODE_ARCHIVED = 3,
 
   /**
+   * The inviter no longer has the permissions to invite.
+   *
    * @generated from enum value: INVITATION_FAILURE_INVITER_NOT_PERMITTED = 4;
    */
   INVITER_NOT_PERMITTED = 4,
 
   /**
+   * A permanent defect of the invite, such as a role that IAM no longer knows.
+   *
    * @generated from enum value: INVITATION_FAILURE_INTERNAL = 5;
    */
   INTERNAL = 5,
 
   /**
+   * A user holds the email. Computed at read time, never stored.
+   *
    * @generated from enum value: INVITATION_FAILURE_USER_EXISTS = 6;
    */
   USER_EXISTS = 6,
@@ -7112,6 +7126,9 @@ export const ToolPolicyService: GenService<{
  */
 export const InvitationService: GenService<{
   /**
+   * POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+   * team or project AttachMembership at the organization.
+   *
    * @generated from rpc paigasus.iam.v1.InvitationService.CreateInvitation
    */
   createInvitation: {
@@ -7120,6 +7137,8 @@ export const InvitationService: GenService<{
     output: typeof CreateInvitationResponseSchema;
   },
   /**
+   * GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
+   *
    * @generated from rpc paigasus.iam.v1.InvitationService.ListInvitations
    */
   listInvitations: {
@@ -7128,6 +7147,8 @@ export const InvitationService: GenService<{
     output: typeof ListInvitationsResponseSchema;
   },
   /**
+   * DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
+   *
    * @generated from rpc paigasus.iam.v1.InvitationService.CancelInvitation
    */
   cancelInvitation: {

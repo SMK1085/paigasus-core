@@ -8139,7 +8139,9 @@ pub mod invitation_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
-        ///
+        /** POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+ team or project AttachMembership at the organization.
+*/
         pub async fn create_invitation(
             &mut self,
             request: impl tonic::IntoRequest<super::CreateInvitationRequest>,
@@ -8169,7 +8171,8 @@ pub mod invitation_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
+        /** GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
+*/
         pub async fn list_invitations(
             &mut self,
             request: impl tonic::IntoRequest<super::ListInvitationsRequest>,
@@ -8199,7 +8202,8 @@ pub mod invitation_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        ///
+        /** DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
+*/
         pub async fn cancel_invitation(
             &mut self,
             request: impl tonic::IntoRequest<super::CancelInvitationRequest>,
@@ -8244,7 +8248,9 @@ pub mod invitation_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with InvitationServiceServer.
     #[async_trait]
     pub trait InvitationService: std::marker::Send + std::marker::Sync + 'static {
-        ///
+        /** POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
+ team or project AttachMembership at the organization.
+*/
         async fn create_invitation(
             &self,
             request: tonic::Request<super::CreateInvitationRequest>,
@@ -8252,7 +8258,8 @@ pub mod invitation_service_server {
             tonic::Response<super::CreateInvitationResponse>,
             tonic::Status,
         >;
-        ///
+        /** GET /v1/invitations?node_prn=. Needs ListMemberships at the node.
+*/
         async fn list_invitations(
             &self,
             request: tonic::Request<super::ListInvitationsRequest>,
@@ -8260,7 +8267,8 @@ pub mod invitation_service_server {
             tonic::Response<super::ListInvitationsResponse>,
             tonic::Status,
         >;
-        ///
+        /** DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
+*/
         async fn cancel_invitation(
             &self,
             request: tonic::Request<super::CancelInvitationRequest>,

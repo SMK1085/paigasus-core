@@ -193,7 +193,8 @@ export enum Capability {
 
   /**
    * "iam.invitations" — an admin can invite a person by email before the first login
-   * (InvitationService, SMA-930). Absent when the issuer of the service cannot accept invites.
+   * (InvitationService, SMA-930). Present when at least one configured issuer can accept
+   * invites. Absent otherwise.
    *
    * @generated from enum value: CAPABILITY_IAM_INVITATIONS = 9;
    */
