@@ -15,6 +15,16 @@ consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
    `@source` obligation" below. Skipping this is the single most likely way to break a new
    consumer, and the breakage looks like missing styling, not a build error.
 
+## The approval view (`src/approval/`)
+
+`ApprovalDetails`, `DecisionForm` and the texts in `APPROVAL_COPY` are shared by the gateway console and
+the agents console. Only `decision-form.tsx` is a `'use client'` module. `state.ts` and
+`approval-details.tsx` can run in a server component. `DecisionForm` takes the hidden inputs as
+`fields` and rejects a field named `decision`. A server component cannot pass `failureTail` to it, so
+a console wraps the form in its own client component (see gateway-console's `decision-form.tsx`).
+`tests/approval-structure.test.ts` bans next, SDK and `server-only` imports, `console.*` and the IAM
+runtime names in that directory, because the approval path holds a token.
+
 ## The axe limit: contrast is not covered
 
 The jsdom test tier runs `axe-core` against rendered components (see

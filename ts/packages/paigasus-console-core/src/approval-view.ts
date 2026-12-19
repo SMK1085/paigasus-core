@@ -1,12 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The approval view model, server part (SMA-795): the agent host's Approval as the page shows it,
-// and the mapping from an SDK error to a fixed failure kind. It branches on `reason`,
+// The approval view model, server part (SMA-795, SMA-799): the agent host's Approval as a page
+// shows it, and the mapping from an SDK error to a fixed failure kind. It branches on `reason`,
 // `presentation` and the transport code, never on `message`.
+//
+// This package does not depend on @paigasus/ui, so the two types below repeat the shapes of
+// ApprovalView and FailureKind. A type test in each console proves that they fit.
 import 'server-only';
 import { ApprovalDecisionKind, ApprovalState, type Approval } from '@paigasus/sdk/agents';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
-import type { ApprovalStateName, ApprovalView, FailureKind } from './state';
+
+export type ApprovalStateName = 'open' | 'decided' | 'expired' | 'superseded' | 'executing' | 'resolved' | 'unknown';
+
+/** Times are UTC RFC 3339 with whole seconds, for example `2026-12-18T10:00:00Z`. */
+export type ApprovalViewData = {
+  readonly agentName: string;
+  readonly tool: string;
+  readonly prompt: string;
+  readonly displayArgs: string;
+  readonly displayArgsTruncated: boolean;
+  readonly argsHash: string;
+  readonly expiresAt: string;
+  readonly state: ApprovalStateName;
+  readonly decision: 'approve' | 'deny' | null;
+  readonly decidedAt: string | null;
+};
+
+export type ApprovalFailure = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input';
 
 const STATE_NAME: Readonly<Record<number, ApprovalStateName>> = {
   [ApprovalState.OPEN]: 'open',
@@ -29,7 +49,7 @@ function rfc3339(value: { readonly seconds: bigint } | undefined): string | null
   return `${new Date(ms).toISOString().slice(0, 19)}Z`;
 }
 
-export function toApprovalView(approval: Approval): ApprovalView {
+export function toApprovalView(approval: Approval): ApprovalViewData {
   return {
     agentName: approval.agentName,
     tool: approval.tool,
@@ -44,7 +64,7 @@ export function toApprovalView(approval: Approval): ApprovalView {
   };
 }
 
-export function failureOf(error: PaigasusError): FailureKind {
+export function approvalFailureOf(error: PaigasusError): ApprovalFailure {
   switch (error.reason) {
     case ErrorReason.APPROVAL_NOT_FOUND:
       return 'invalid-link';

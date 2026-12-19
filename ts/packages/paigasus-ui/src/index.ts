@@ -20,3 +20,6 @@ export { ErrorState, type ErrorStateProps } from './components/error-state';
 export { cn } from './lib/cn';
 export { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from './lib/button-class';
 export { Link, LinkProvider, useLinkComponent, type LinkComponent, type LinkProps } from './nav/link';
+export { APPROVAL_COPY, failureCopy, phaseOf, storedDecisionText, type ApprovalStateName, type ApprovalView, type DecideState, type FailureKind, type Phase } from './approval/state';
+export { ApprovalDetails, type ApprovalDetailsProps } from './approval/approval-details';
+export { DecisionForm, type DecisionFormFields, type DecisionFormProps } from './approval/decision-form';

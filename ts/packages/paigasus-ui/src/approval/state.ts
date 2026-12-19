@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The approval view model, client-safe part (SMA-795): the types, the fixed copy and the phase.
-// This file holds no value import, so a client component can import it. The page and the server
-// action show these texts and never a message from the agent host.
+// The approval view model, shared part (SMA-795, SMA-799): the types, the fixed copy and the phase.
+// This file holds no value import and no 'use client' directive, so a server component and a client
+// component can both import it. Both consoles show these texts and never a message from the agent
+// host. Page-specific types stay in the console that owns the page.
 
 export type ApprovalStateName = 'open' | 'decided' | 'expired' | 'superseded' | 'executing' | 'resolved' | 'unknown';
 
@@ -24,16 +25,13 @@ export type Phase = 'open' | 'expired' | 'decided' | 'closed';
 
 export type FailureKind = 'not-configured' | 'invalid-link' | 'forbidden' | 'expired' | 'closed' | 'relogin' | 'unavailable' | 'invalid-input';
 
-export type ApprovalPageState =
-  { readonly kind: 'approval'; readonly approval: ApprovalView; readonly phase: Phase } | { readonly kind: 'failure'; readonly failure: FailureKind; readonly correlationId: string | null };
-
 export type DecideState =
   | null
   | { readonly kind: 'recorded'; readonly approval: ApprovalView }
   | { readonly kind: 'closed'; readonly approval: ApprovalView | null }
   | { readonly kind: 'failure'; readonly failure: FailureKind; readonly correlationId: string | null };
 
-export const COPY = {
+export const APPROVAL_COPY = {
   notConfigured: 'Approvals are not available in this deployment.',
   invalidLink: 'This approval link is not valid.',
   forbidden: 'Only the owner of this agent inbox can decide.',
@@ -73,21 +71,21 @@ export function phaseOf(view: ApprovalView, nowMs: number): Phase {
 export function failureCopy(kind: FailureKind): string {
   switch (kind) {
     case 'not-configured':
-      return COPY.notConfigured;
+      return APPROVAL_COPY.notConfigured;
     case 'invalid-link':
-      return COPY.invalidLink;
+      return APPROVAL_COPY.invalidLink;
     case 'forbidden':
-      return COPY.forbidden;
+      return APPROVAL_COPY.forbidden;
     case 'expired':
-      return COPY.expired;
+      return APPROVAL_COPY.expired;
     case 'closed':
-      return COPY.closedNoRecord;
+      return APPROVAL_COPY.closedNoRecord;
     case 'relogin':
-      return COPY.relogin;
+      return APPROVAL_COPY.relogin;
     case 'unavailable':
-      return COPY.unavailable;
+      return APPROVAL_COPY.unavailable;
     case 'invalid-input':
-      return COPY.invalidInput;
+      return APPROVAL_COPY.invalidInput;
   }
 }
 
@@ -96,7 +94,7 @@ export function failureCopy(kind: FailureKind): string {
  * text. A row with no decision is a closed row that was read, so it gets `closed`.
  */
 export function storedDecisionText(approval: ApprovalView): string {
-  if (approval.decision === null) return COPY.closed;
-  if (approval.decision === 'approve') return approval.decidedAt === null ? COPY.approvedNoTime : COPY.approvedAt(approval.decidedAt);
-  return approval.decidedAt === null ? COPY.deniedNoTime : COPY.deniedAt(approval.decidedAt);
+  if (approval.decision === null) return APPROVAL_COPY.closed;
+  if (approval.decision === 'approve') return approval.decidedAt === null ? APPROVAL_COPY.approvedNoTime : APPROVAL_COPY.approvedAt(approval.decidedAt);
+  return approval.decidedAt === null ? APPROVAL_COPY.deniedNoTime : APPROVAL_COPY.deniedAt(approval.decidedAt);
 }
