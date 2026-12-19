@@ -6,9 +6,10 @@
 //! The order, and why:
 //!
 //! 1. **Decide, before the transaction.** Read the live invites and decide for each one whether the
-//!    inviter still has the rights of `required_rights`. A decision reads through the connection
-//!    pool. A request that holds one connection and waits for a second can block all of IAM, so no
-//!    decision runs inside the transaction.
+//!    inviter is still an active principal and still has the rights of `required_rights`. The status
+//!    needs its own read: no Cedar policy reads it, and the archive of a service account leaves its
+//!    grants. A decision reads through the connection pool. A request that holds one connection and
+//!    waits for a second can block all of IAM, so no decision runs inside the transaction.
 //! 2. `lock_email_in`, the first statement of the transaction. `CreateInvitation` takes the same
 //!    lock, so an invite and a first login for one email cannot miss each other.
 //! 3. `user_has_email_in`, BEFORE the insert. After the insert it is always true. When a user
@@ -39,8 +40,8 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::roles as authz_roles;
 use paigasus_iam_core::{
     AccessRequest, AuditEntry, AuditLog, AuditOutcome, AuthzError, Clock, DomainEvent, Effect, EmailVerification, ExternalIdentity, GrantScope, IdGenerator, Invitation, InvitationFailure,
-    InvitationStore, Issuer, Membership, MembershipRepository, NodeStatus, Outbox, PolicyGenBumper, Principal, PrincipalId, RepositoryError, RequestContext, RoleGrant, RoleGrantStore, Stamp,
-    TenancyNodeRef, Transaction, UnitOfWork, User,
+    InvitationStore, Issuer, Membership, MembershipRepository, NodeStatus, Outbox, PolicyGenBumper, Principal, PrincipalId, PrincipalRepository, PrincipalStatus, RepositoryError, RequestContext,
+    RoleGrant, RoleGrantStore, Stamp, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -80,6 +81,8 @@ pub trait FirstLoginWriter: Send + Sync {
 pub struct FirstLoginDeps {
     pub writer: Arc<dyn FirstLoginWriter>,
     pub invitations: Arc<dyn InvitationStore>,
+    /// Reads the status of the inviter.
+    pub principals: Arc<dyn PrincipalRepository>,
     pub memberships: Arc<dyn MembershipRepository>,
     pub grants: Arc<dyn RoleGrantStore>,
     pub authorize: Authorize,
@@ -134,6 +137,10 @@ impl FirstLoginService {
     async fn decide(&self, invitation: &Invitation) -> Result<Option<InvitationFailure>, RepositoryError> {
         if !authz_roles::is_level_role(&invitation.role_key, GrantScope::Node(invitation.node.clone()).kind()) {
             return Ok(Some(InvitationFailure::Internal));
+        }
+        let inviter = self.deps.principals.find_principal(&invitation.invited_by).await?;
+        if inviter.is_none_or(|inviter| inviter.status != PrincipalStatus::Active) {
+            return Ok(Some(InvitationFailure::InviterNotPermitted));
         }
         for (action, resource) in required_rights(&invitation.node, &invitation.role_key) {
             let request = AccessRequest {
@@ -340,11 +347,11 @@ impl FirstLogin for FirstLoginService {
 mod tests {
     use super::*;
     use crate::application::fakes::{
-        BumpSnapshotBumper, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryInvitations, InMemoryMemberships, InMemoryRoleGrants, SeqIds, TenancyStore, seed_org,
-        seed_project, seed_team,
+        BumpSnapshotBumper, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryInvitations, InMemoryMemberships, InMemoryRoleGrants, InMemoryTenancyPrincipals, SeqIds,
+        TenancyStore, seed_org, seed_project, seed_team,
     };
     use chrono::{TimeDelta, TimeZone};
-    use paigasus_iam_core::{Action, Authorizer, ConflictKind, Decision, Email, EventType, INVITATION_TTL_DAYS, OrganizationId, PrincipalKind, PrincipalStatus, ProjectId, TeamId};
+    use paigasus_iam_core::{Action, Authorizer, ConflictKind, Decision, Email, EventType, INVITATION_TTL_DAYS, OrganizationId, PrincipalKind, ProjectId, TeamId};
     use paigasus_kernel::Prn;
 
     const ISSUER: &str = "https://idp.example.com/realm";
@@ -426,6 +433,7 @@ mod tests {
         let org = seed_org(&store, 100);
         let team = seed_team(&store, &org, 101);
         let project = seed_project(&store, &team, 102);
+        store.principals.lock().unwrap().insert(inviter().uuid(), inviter().canonical());
         let authz = FakeAuthorizer::default();
         for prn in [org.prn(), team.prn(), project.prn()] {
             authz.allow(Action::AttachMembership, prn);
@@ -446,6 +454,7 @@ mod tests {
                 conflict,
             }),
             invitations: Arc::new(invites.clone()),
+            principals: Arc::new(InMemoryTenancyPrincipals(store.clone())),
             memberships: Arc::new(InMemoryMemberships(store.clone())),
             grants: Arc::new(grants.clone()),
             authorize: Authorize::new(authorizer.unwrap_or_else(|| Arc::new(authz.clone()))),
@@ -670,6 +679,44 @@ mod tests {
             assert_eq!(f.invites.all()[0].failure, Some(InvitationFailure::InviterNotPermitted), "without {:?}", rights[missing].0);
             assert!(f.granted().is_empty());
         }
+    }
+
+    /// The authorizer allows everything here, because no Cedar policy reads the principal status.
+    #[tokio::test]
+    async fn a_disabled_inviter_gives_nothing() {
+        let f = fixture();
+        f.store.principal_statuses.lock().unwrap().insert(inviter().uuid(), PrincipalStatus::Disabled);
+        assert_the_inviter_is_refused(&f).await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_inviter_gives_nothing() {
+        let f = fixture();
+        f.store.principals.lock().unwrap().remove(&inviter().uuid());
+        assert_the_inviter_is_refused(&f).await;
+    }
+
+    async fn assert_the_inviter_is_refused(f: &Fixture) {
+        f.invites.seed(invite(900, &f.org_node(), "org_admin"));
+        f.login(EmailVerification::Verified).await.unwrap();
+        assert!(f.user_was_written());
+        assert!(f.member_of().is_empty(), "{:?}", f.member_of());
+        assert!(f.granted().is_empty(), "{:?}", f.granted());
+        assert_eq!(f.invites.all()[0].failure, Some(InvitationFailure::InviterNotPermitted));
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_inviter_read_is_a_backend_error() {
+        let f = fixture();
+        // The fake answers a backend error for a stored PRN that does not parse.
+        f.store.principals.lock().unwrap().insert(inviter().uuid(), "not a prn".to_string());
+        f.invites.seed(invite(900, &f.org_node(), "org_member"));
+        let err = f.login(EmailVerification::Verified).await.unwrap_err();
+        assert!(matches!(err, RepositoryError::Backend(_)), "{err:?}");
+        assert!(!f.user_was_written());
+        assert_eq!(f.invites.all()[0].failure, None);
+        // The read runs before the transaction, so no statement of the transaction ran.
+        assert!(f.invites.calls().is_empty());
     }
 
     #[tokio::test]

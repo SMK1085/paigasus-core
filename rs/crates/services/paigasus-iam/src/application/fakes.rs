@@ -61,6 +61,9 @@ pub struct TenancyStore {
     /// 6). A principal with no entry has no known kind and drops out of every kind-filtered
     /// listing — mirroring the real inner join on `principal` dropping the same row.
     pub principal_kinds: Arc<Mutex<HashMap<Uuid, PrincipalKind>>>,
+    /// SMA-930: the `principal.status` column, read by [`InMemoryTenancyPrincipals`]. A principal
+    /// with no entry is `Active`.
+    pub principal_statuses: Arc<Mutex<HashMap<Uuid, PrincipalStatus>>>,
 }
 
 /// In-memory `OrganizationRepository` fake, faithful to the port's doc contracts:
@@ -757,7 +760,7 @@ impl MembershipListQuery for InMemoryMemberships {
 /// `RoleService::resolve_principal`. `find_principal` reads `store.principals` (uuid -> stored
 /// canonical PRN) and builds the `Principal` FROM THE STORED PRN, exactly as
 /// `PgPrincipalRepository::find_principal` does (`map_principal_row`). The kind comes from
-/// `store.principal_kinds` (else `User`); the status is `Active`. `RoleService` calls no other
+/// `store.principal_kinds` (else `User`), the status from `store.principal_statuses` (else `Active`). `RoleService` calls no other
 /// method, so the other three panic.
 #[derive(Clone, Default)]
 pub struct InMemoryTenancyPrincipals(pub TenancyStore);
@@ -783,7 +786,8 @@ impl PrincipalRepository for InMemoryTenancyPrincipals {
         let prn = Prn::parse(&stored).map_err(|e| RepositoryError::Backend(Box::new(std::io::Error::other(e.to_string()))))?;
         let kind = self.0.principal_kinds.lock().unwrap().get(&id.uuid()).copied().unwrap_or(PrincipalKind::User);
         let epoch = DateTime::<Utc>::UNIX_EPOCH;
-        Ok(Some(Principal::new(PrincipalId::from_prn(prn), kind, PrincipalStatus::Active, epoch, epoch)))
+        let status = self.0.principal_statuses.lock().unwrap().get(&id.uuid()).copied().unwrap_or(PrincipalStatus::Active);
+        Ok(Some(Principal::new(PrincipalId::from_prn(prn), kind, status, epoch, epoch)))
     }
 }
 

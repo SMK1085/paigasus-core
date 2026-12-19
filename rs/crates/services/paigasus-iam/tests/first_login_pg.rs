@@ -251,6 +251,29 @@ async fn a_refused_invite_stores_its_failure_and_one_audit_record() {
     refused("late@example.com", h.token("late@example.com"), InvitationFailure::InviterNotPermitted).await;
 }
 
+/// An archive sets the principal to `disabled` and leaves its grants, and no Cedar policy reads the
+/// status. So the grants of the archived service account alone would still allow the invite.
+#[tokio::test]
+async fn an_invite_of_an_archived_service_account_gives_nothing() {
+    let Some(h) = harness().await else { return };
+    let account = h.state.service_accounts.create(&h.admin, h.org.clone(), "inviter").await.expect("create the service account");
+    let inviter = account.account.principal_id;
+    h.state.roles.grant(&h.admin, &inviter.canonical(), "org_admin", &h.org.canonical()).await.expect("grant org_admin");
+    h.state
+        .invitations
+        .create(inviter.prn(), &h.org.canonical(), "anna@example.com", "org_admin")
+        .await
+        .expect("the active service account invites");
+    h.state.service_accounts.archive(&h.admin, &inviter).await.expect("archive the service account");
+    assert_eq!(h.state.role_grant_store.list_by_principal(&inviter).await.unwrap().len(), 1, "the archive leaves the grant");
+
+    let person = h.login("anna@example.com").await.unwrap();
+    assert_eq!(count(&h.db, &format!("principal WHERE id = '{}'", person.principal_id.uuid())).await, 1);
+    assert_eq!(h.membership_count(&person).await, 0);
+    assert!(h.grants(&person).await.is_empty());
+    assert_eq!(h.states(&h.org).await, vec![InvitationState::Failed(InvitationFailure::InviterNotPermitted)]);
+}
+
 #[tokio::test]
 async fn a_backend_error_leaves_no_user() {
     let Some(h) = harness().await else { return };

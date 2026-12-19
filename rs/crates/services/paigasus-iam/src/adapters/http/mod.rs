@@ -939,6 +939,7 @@ impl AppState {
         let authn = authn.with_first_login(Arc::new(FirstLoginService::new(FirstLoginDeps {
             writer: Arc::new(PgExternalIdentityRepository::new(db.clone())),
             invitations: invitation_store.clone(),
+            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
             memberships: Arc::new(PgMembershipRepository::new(db.clone())),
             grants: role_grant_store.clone(),
             authorize: authorize.clone(),
