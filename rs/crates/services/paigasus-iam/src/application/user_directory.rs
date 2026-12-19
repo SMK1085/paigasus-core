@@ -227,8 +227,9 @@ impl UserDirectoryService {
         })
     }
 
-    /// Finds one user by exact email for the member picker, and audits the lookup. Module docs
-    /// give the order of the steps.
+    /// Finds one user by email for the member picker, and audits the lookup. The exact email comes
+    /// first, then the one user whose email differs only in letter case. Module docs give the order
+    /// of the steps.
     pub async fn lookup_for_membership(&self, actor: &Prn, node_prn: &str, email: &str) -> Result<UserSummary, TenancyError> {
         let prn = Prn::parse(node_prn.trim()).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
         let claimed = TenancyNodeRef::from_prn(prn)?;

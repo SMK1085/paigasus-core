@@ -26,10 +26,15 @@ struct Harness {
 
 /// A router over a fresh database, a platform admin and one organization made through the API.
 async fn harness_with(enforce_tenancy: bool) -> Option<Harness> {
+    harness_with_config(|cfg| cfg.authz.enforce_tenancy = enforce_tenancy).await
+}
+
+/// [`harness_with`], with the change of the test to the default config.
+async fn harness_with_config(change: impl FnOnce(&mut IamConfig)) -> Option<Harness> {
     let (node, db) = support::start_migrated_postgres().await?;
     let idp = support::start_mock_idp().await;
     let mut cfg: IamConfig = support::test_config(&idp);
-    cfg.authz.enforce_tenancy = enforce_tenancy;
+    change(&mut cfg);
     let (app, state) = support::app_with_config(db, &cfg).await;
     let admin = idp.bearer("http-invite-admin", Some("http-invite-admin@example.com"), "paigasus", 3600);
     provision_platform_admin(&state, &admin).await;
@@ -191,4 +196,16 @@ async fn the_error_reasons_are_on_the_wire() {
     let (status, body) = h.create("a b@example.com", Some(&h.admin)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], "invalid-email");
+}
+
+#[tokio::test]
+async fn create_is_refused_when_no_issuer_accepts_invitations() {
+    let Some(h) = harness_with_config(|cfg| cfg.authn.issuers[0].accept_invitations = Some(false)).await else {
+        return;
+    };
+    let (status, body) = h.create("anna@example.com", Some(&h.admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "invitations-unavailable");
+    let (_, listed) = h.list(Some(&h.admin)).await;
+    assert!(listed.as_array().unwrap().is_empty(), "{listed}");
 }

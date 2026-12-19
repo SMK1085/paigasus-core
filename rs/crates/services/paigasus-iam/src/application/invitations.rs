@@ -432,6 +432,24 @@ mod tests {
         assert_eq!(err, TenancyError::Forbidden);
     }
 
+    /// A denied caller learns nothing about the role or the email that it sent.
+    #[tokio::test]
+    async fn a_denied_caller_with_a_bad_role_and_a_bad_email_is_forbidden() {
+        let f = fixture();
+        let err = f.svc.create(&actor(), &f.org_prn(), "bad", "nope").await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+    }
+
+    /// The organization check of step 3 comes before the availability check of step 4.
+    #[tokio::test]
+    async fn a_team_admin_without_the_org_right_does_not_learn_that_invites_are_off() {
+        let f = fixture_with(false, None);
+        f.authz.allow(Action::AttachMembership, f.team.prn());
+        f.authz.allow(Action::GrantRole, f.team.prn());
+        let err = f.svc.create(&actor(), &f.team_prn(), "anna@x.io", "team_member").await.unwrap_err();
+        assert_eq!(err, TenancyError::Forbidden);
+    }
+
     #[tokio::test]
     async fn unavailable_comes_before_the_email_check() {
         let f = fixture_with(false, None);
