@@ -164,6 +164,14 @@ enum Capability {
   // "agents.registry" — the agent host serves AgentService over gRPC: agent definitions and their
   // inboxes can be read and changed. Absent when the host has no gRPC listener.
   CAPABILITY_AGENTS_REGISTRY = 9;
+
+  // "agents.operations" — the agent host serves OperatorService over gRPC: operators can read
+  // inboxes, events and runs, and replay a dead event (SMA-799).
+  CAPABILITY_AGENTS_OPERATIONS = 10;
+
+  // "agents.approvals" — the agent host lists the pending approvals of an organization and decides
+  // one through the console (SMA-799).
+  CAPABILITY_AGENTS_APPROVALS = 11;
 }
 
 message GetServiceInfoRequest {}

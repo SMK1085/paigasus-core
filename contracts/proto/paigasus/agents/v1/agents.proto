@@ -666,4 +666,234 @@ service ApprovalService {
   // `approvals.approver_clients`, is accepted (SMA-954). A request with the header
   // `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
   rpc DecideApproval(DecideApprovalRequest) returns (DecideApprovalResponse);
+  // Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
+  // an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
+  // refused. The owner of an inbox sees the approval. An admin sees the row. The field
+  // `approval` is absent for an admin: the tool, the prompt and the arguments are private.
+  rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
+  // Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
+  // call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
+  // service-account inbox.
+  rpc DecidePendingApproval(DecidePendingApprovalRequest) returns (DecidePendingApprovalResponse);
+}
+
+// How the caller relates to an inbox (SMA-799).
+enum InboxAccess {
+  INBOX_ACCESS_UNSPECIFIED = 0;
+  // The caller owns the inbox. The private fields are present.
+  INBOX_ACCESS_OWNER = 1;
+  // The caller is an admin of the organization. The private fields are absent.
+  INBOX_ACCESS_ADMIN = 2;
+  // The principal of the inbox is a service account, so the private fields are present. No
+  // decision is allowed.
+  INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT = 3;
+}
+
+// The state of an inbox event.
+enum InboxEventStatus {
+  INBOX_EVENT_STATUS_UNSPECIFIED = 0;
+  INBOX_EVENT_STATUS_PENDING = 1;
+  INBOX_EVENT_STATUS_DONE = 2;
+  INBOX_EVENT_STATUS_DEAD = 3;
+}
+
+// Why an event is dead. UNSPECIFIED on a dead event means "unknown".
+enum EventDeadReason {
+  EVENT_DEAD_REASON_UNSPECIFIED = 0;
+  EVENT_DEAD_REASON_MAX_ATTEMPTS = 1;
+  EVENT_DEAD_REASON_SCREENED = 2;
+}
+
+// One inbox, seen by an operator. All fields are safe for an admin.
+message OperatedInbox {
+  string inbox_prn = 1;
+  string agent_prn = 2;
+  string agent_name = 3;
+  string principal_prn = 4;
+  InboxAccess access = 5;
+  uint64 dead_events = 6;
+  uint64 open_approvals = 7;
+  bool agent_archived = 8;
+}
+
+// One event in an inbox. It holds no event body. All fields are safe for an admin.
+message InboxEventSummary {
+  string event_id = 1;
+  string type = 2;
+  string source = 3;
+  google.protobuf.Timestamp received_at = 4;
+  InboxEventStatus status = 5;
+  uint32 attempts = 6;
+  EventDeadReason dead_reason = 7;
+  // The event waits for an approval in its thread.
+  bool waiting_on_approval = 8;
+  uint32 replay_count = 9;
+  google.protobuf.Timestamp replayed_at = 10;
+  string replayed_by = 11;
+}
+
+// One run of an agent. The fields `final_output` and `error` are private.
+message OperatorRun {
+  string run_id = 1;
+  string inbox_prn = 2;
+  string status = 3;
+  string report = 4;
+  string error_class = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp finished_at = 7;
+  optional uint64 input_tokens = 8;
+  optional uint64 output_tokens = 9;
+  InboxAccess access = 10;
+  // Private. Absent for INBOX_ACCESS_ADMIN.
+  optional string final_output = 11;
+  // Private. Absent for INBOX_ACCESS_ADMIN.
+  optional string error = 12;
+}
+
+// The body of an event. Private. Absent for INBOX_ACCESS_ADMIN.
+message InboxEventContent {
+  string subject = 1;
+  string data_json = 2;
+  bool data_truncated = 3;
+  string last_error = 4;
+}
+
+message ListOperatedInboxesRequest {
+  string org_prn = 1;
+  optional string agent_prn = 2;
+  // Only the inboxes with a dead event or an open approval.
+  bool needs_attention = 3;
+  uint32 page_size = 4;
+  string page_token = 5;
+}
+
+message ListOperatedInboxesResponse {
+  repeated OperatedInbox inboxes = 1;
+  string next_page_token = 2;
+}
+
+message GetOperatedInboxRequest {
+  string inbox_prn = 1;
+}
+
+message GetOperatedInboxResponse {
+  OperatedInbox inbox = 1;
+}
+
+message ListInboxEventsRequest {
+  string inbox_prn = 1;
+  InboxEventStatus status = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListInboxEventsResponse {
+  repeated InboxEventSummary events = 1;
+  string next_page_token = 2;
+  InboxAccess access = 3;
+}
+
+message GetInboxEventRequest {
+  string inbox_prn = 1;
+  string event_id = 2;
+}
+
+message GetInboxEventResponse {
+  InboxEventSummary event = 1;
+  InboxAccess access = 2;
+  // Private. Absent for INBOX_ACCESS_ADMIN.
+  InboxEventContent content = 3;
+  // The fields `final_output` and `error` of each run are private.
+  repeated OperatorRun runs = 4;
+}
+
+message ReplayInboxEventRequest {
+  string inbox_prn = 1;
+  string event_id = 2;
+  // The caller accepts that the replay ends the approval that waits in the thread.
+  bool confirm_end_approval = 3;
+}
+
+message ReplayInboxEventResponse {
+  InboxEventSummary event = 1;
+  bool waiting_on_approval = 2;
+}
+
+message ListRunsRequest {
+  oneof scope {
+    string inbox_prn = 1;
+    string agent_prn = 2;
+  }
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListRunsResponse {
+  repeated OperatorRun runs = 1;
+  string next_page_token = 2;
+}
+
+// The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
+// API key and a request with the header `paigasus-agent-egress` are refused before any store read.
+// An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
+// give the same answer. The private fields of the messages above are absent for an admin.
+service OperatorService {
+  // Lists the inboxes of an organization with their counts. No private field.
+  rpc ListOperatedInboxes(ListOperatedInboxesRequest) returns (ListOperatedInboxesResponse);
+  // Reads one inbox with its counts. No private field.
+  rpc GetOperatedInbox(GetOperatedInboxRequest) returns (GetOperatedInboxResponse);
+  // Lists the events of an inbox. No private field.
+  rpc ListInboxEvents(ListInboxEventsRequest) returns (ListInboxEventsResponse);
+  // Reads one event. The field `content` and the run fields `final_output` and `error` are private.
+  rpc GetInboxEvent(GetInboxEventRequest) returns (GetInboxEventResponse);
+  // Sets a dead event to pending again. An admin may call it. The reason `event-not-dead` and the
+  // reason `replay-ends-approval` are possible refusals.
+  rpc ReplayInboxEvent(ReplayInboxEventRequest) returns (ReplayInboxEventResponse);
+  // Lists the runs of an inbox or of an agent. The fields `final_output` and `error` are private.
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+}
+
+// Why the approval content is hidden in a PendingApproval.
+enum PendingApprovalHidden {
+  PENDING_APPROVAL_HIDDEN_UNSPECIFIED = 0;
+  // The caller does not own the inbox.
+  PENDING_APPROVAL_HIDDEN_NOT_OWNER = 1;
+  // The caller owns the inbox, but the token does not come from an approver client.
+  PENDING_APPROVAL_HIDDEN_APPROVER_CLIENT_REQUIRED = 2;
+}
+
+// One approval that waits for a decision.
+message PendingApproval {
+  string approval_id = 1;
+  string inbox_prn = 2;
+  string agent_name = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  InboxAccess access = 6;
+  // Set when `approval` is absent.
+  PendingApprovalHidden hidden = 7;
+  // Private. Present only for the owner with an approver client.
+  Approval approval = 8;
+}
+
+message ListPendingApprovalsRequest {
+  string org_prn = 1;
+  optional string inbox_prn = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListPendingApprovalsResponse {
+  repeated PendingApproval approvals = 1;
+  string next_page_token = 2;
+}
+
+message DecidePendingApprovalRequest {
+  string inbox_prn = 1;
+  string approval_id = 2;
+  ApprovalDecisionKind decision = 3;
+}
+
+message DecidePendingApprovalResponse {
+  Approval approval = 1;
 }

@@ -113,6 +113,18 @@ class Capability(betterproto2.Enum):
     inboxes can be read and changed. Absent when the host has no gRPC listener.
     """
 
+    AGENTS_OPERATIONS = 10
+    """
+    "agents.operations" — the agent host serves OperatorService over gRPC: operators can read
+    inboxes, events and runs, and replay a dead event (SMA-799).
+    """
+
+    AGENTS_APPROVALS = 11
+    """
+    "agents.approvals" — the agent host lists the pending approvals of an organization and decides
+    one through the console (SMA-799).
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -126,6 +138,8 @@ class Capability(betterproto2.Enum):
             7: "CAPABILITY_IAM_TOOL_POLICIES",
             8: "CAPABILITY_GATEWAY_DECISION_TRACE",
             9: "CAPABILITY_AGENTS_REGISTRY",
+            10: "CAPABILITY_AGENTS_OPERATIONS",
+            11: "CAPABILITY_AGENTS_APPROVALS",
         }
 
     @classmethod
@@ -141,6 +155,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
             "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
             "CAPABILITY_AGENTS_REGISTRY": 9,
+            "CAPABILITY_AGENTS_OPERATIONS": 10,
+            "CAPABILITY_AGENTS_APPROVALS": 11,
         }
 
 
@@ -1098,6 +1114,20 @@ class ErrorReason(betterproto2.Enum):
     409, gRPC FAILED_PRECONDITION.
     """
 
+    EVENT_NOT_DEAD = 931
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "event-not-dead" — the event is not dead, so it cannot be replayed. HTTP 409, gRPC
+    FAILED_PRECONDITION. Not retryable.
+    """
+
+    REPLAY_ENDS_APPROVAL = 932
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "replay-ends-approval" — the replay ends an approval that waits in the thread, and the caller
+    did not confirm it. HTTP 409, gRPC FAILED_PRECONDITION. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1238,6 +1268,8 @@ class ErrorReason(betterproto2.Enum):
             928: "ERROR_REASON_APPROVAL_EXPIRED",
             929: "ERROR_REASON_APPROVAL_CLOSED",
             930: "ERROR_REASON_SANDBOX_NOT_CONFIGURED",
+            931: "ERROR_REASON_EVENT_NOT_DEAD",
+            932: "ERROR_REASON_REPLAY_ENDS_APPROVAL",
         }
 
     @classmethod
@@ -1380,6 +1412,8 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_APPROVAL_EXPIRED": 928,
             "ERROR_REASON_APPROVAL_CLOSED": 929,
             "ERROR_REASON_SANDBOX_NOT_CONFIGURED": 930,
+            "ERROR_REASON_EVENT_NOT_DEAD": 931,
+            "ERROR_REASON_REPLAY_ENDS_APPROVAL": 932,
         }
 
 

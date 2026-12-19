@@ -163,6 +163,15 @@ impl ApprovalService for ApprovalGrpcSlot {
         })
         .await
     }
+
+    // Task 6 of SMA-799 replaces both methods below.
+    async fn list_pending_approvals(&self, _request: Request<pb::ListPendingApprovalsRequest>) -> Result<Response<pb::ListPendingApprovalsResponse>, Status> {
+        Err(Status::unimplemented("ListPendingApprovals is not implemented yet"))
+    }
+
+    async fn decide_pending_approval(&self, _request: Request<pb::DecidePendingApprovalRequest>) -> Result<Response<pb::DecidePendingApprovalResponse>, Status> {
+        Err(Status::unimplemented("DecidePendingApproval is not implemented yet"))
+    }
 }
 
 #[cfg(test)]

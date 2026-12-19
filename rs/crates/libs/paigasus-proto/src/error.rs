@@ -310,6 +310,8 @@ mod tests {
         "approval-expired",
         "approval-closed",
         "sandbox-not-configured",
+        "event-not-dead",
+        "replay-ends-approval",
     ];
 
     #[test]
@@ -321,7 +323,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 136, "the registry should hold 136 reasons");
+        assert_eq!(actual.len(), 138, "the registry should hold 138 reasons");
     }
 
     #[test]

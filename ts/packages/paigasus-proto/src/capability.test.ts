@@ -16,6 +16,8 @@ describe('capabilityWireKey', () => {
     expect(capabilityWireKey(Capability.IAM_TOOL_POLICIES)).toBe('iam.tool.policies');
     expect(capabilityWireKey(Capability.GATEWAY_DECISION_TRACE)).toBe('gateway.decision.trace');
     expect(capabilityWireKey(Capability.AGENTS_REGISTRY)).toBe('agents.registry');
+    expect(capabilityWireKey(Capability.AGENTS_OPERATIONS)).toBe('agents.operations');
+    expect(capabilityWireKey(Capability.AGENTS_APPROVALS)).toBe('agents.approvals');
   });
 
   it('has no wire key for the zero sentinel', () => {
@@ -29,10 +31,10 @@ describe('capabilityWireKey', () => {
   });
 
   it('covers exactly the registered capabilities', () => {
-    // Guards against a tenth capability being registered without a
-    // corresponding assertion above. Ten members: UNSPECIFIED plus nine keys.
+    // Guards against a twelfth capability being registered without a
+    // corresponding assertion above. Twelve members: UNSPECIFIED plus eleven keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
-    expect(members).toHaveLength(10);
+    expect(members).toHaveLength(12);
   });
 
   it('produces keys matching the documented grammar for every non-sentinel capability', () => {
