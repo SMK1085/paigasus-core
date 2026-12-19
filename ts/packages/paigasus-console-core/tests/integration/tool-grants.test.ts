@@ -3,14 +3,15 @@
 // SMA-917: loadToolGrant against the fake IAM over real gRPC. The call log is shared by the file,
 // so every case compares lengths and never asserts an empty log.
 import { Code } from '@connectrpc/connect';
+import { ErrorReason } from '@paigasus/sdk/errors';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { ToolGrantEnforcement } from '@paigasus/sdk/iam/types';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IamAction, MayI } from '../../src/authorize';
 import { createIamClients } from '../../src/iam-clients';
 import { projectPrn, teamPrn } from '../../src/prn-tenancy';
-import { loadToolGrant, TOOL_POLICIES_CAPABILITY, type ToolGrantDeps } from '../../src/tool-grants';
+import { deleteToolGrant, loadToolGrant, putToolGrant, TOOL_POLICIES_CAPABILITY, type ToolGrantDeps } from '../../src/tool-grants';
 import { denial, startFakeIam, type FakeIam } from '@paigasus/console-core/testing';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -42,8 +43,10 @@ describe('loadToolGrant', () => {
   it('makes_no_call_without_the_capability', async () => {
     iam.setHandlers({ 'toolPolicies.getToolGrant': () => ({ restricted: false }) });
     const before = iam.calls.length;
-    const view = await loadToolGrant(deps(undefined, available(['iam.audit'])), params);
+    const mayI = vi.fn<MayI>(() => Promise.resolve(true));
+    const view = await loadToolGrant(deps(mayI, available(['iam.audit'])), params);
     expect(view).toEqual({ kind: 'disabled' });
+    expect(mayI).not.toHaveBeenCalled();
     expect(iam.calls.length).toBe(before);
   });
 
@@ -84,6 +87,7 @@ describe('loadToolGrant', () => {
     });
     const view = await loadToolGrant(deps(), params);
     expect(view.kind).toBe('error');
+    if (view.kind === 'error') expect(view.error.presentation).toBe('degraded');
   });
 
   it('read_only_when_not_writable_even_if_may_manage', async () => {
@@ -122,5 +126,66 @@ describe('loadToolGrant', () => {
     await loadToolGrant(deps(), params);
     expect(iam.callsTo('toolPolicies.getToolPolicySettings').length).toBe(settings);
     expect(iam.callsTo('toolPolicies.getToolPolicySet').length).toBe(set);
+  });
+});
+
+describe('the grant commands', () => {
+  const KEY = '0190a1d4-0000-7000-8000-0000000000b1';
+  const putDeps = () => ({ toolPolicies: createIamClients({ baseUrl: iam.grpcUrl, token: 'tok-tg' }).toolPolicies });
+  const keyGrant = { subjectKind: 'key', subject: KEY } as const;
+
+  it('put_sends_the_names_as_given', async () => {
+    iam.setHandlers({ 'toolPolicies.putToolGrant': () => ({ result: { case: 'accepted', value: { revision: 4n } } }) });
+    const before = iam.callsTo('toolPolicies.putToolGrant').length;
+    await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '3', names: ['b', 'a', 'gone.tool'] });
+    const calls = iam.callsTo('toolPolicies.putToolGrant');
+    expect(calls.length).toBe(before + 1);
+    const request = calls[before]?.request as { names: string[]; expectedRevision: bigint; subject: { subject: { case: string; value: string } } };
+    expect(request.names).toEqual(['b', 'a', 'gone.tool']);
+    expect(request.expectedRevision).toBe(3n);
+    expect(request.subject.subject.case).toBe('apiKeyId');
+    expect(request.subject.subject.value).toBe(KEY);
+  });
+
+  it('an_accepted_put_is_ok', async () => {
+    iam.setHandlers({ 'toolPolicies.putToolGrant': () => ({ result: { case: 'accepted', value: { revision: 1n } } }) });
+    expect(await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '0', names: [] })).toEqual({ ok: true });
+  });
+
+  it('a_rejected_answer_is_a_failed_result_with_the_reason', async () => {
+    iam.setHandlers({ 'toolPolicies.putToolGrant': () => ({ result: { case: 'rejected', value: { rejections: [{ reason: 'tool-grant-exceeds-parent', message: 'raw' }] } } }) });
+    const result = await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '0', names: ['a'] });
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input', rawReason: 'tool-grant-exceeds-parent' } });
+  });
+
+  it('the_version_conflict_has_the_conflict_presentation', async () => {
+    iam.setHandlers({
+      'toolPolicies.putToolGrant': () => {
+        throw denial({ code: Code.Aborted, reason: 'tool-policy-version-conflict' });
+      },
+    });
+    const result = await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '2', names: ['a'] });
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'conflict', reason: ErrorReason.TOOL_POLICY_VERSION_CONFLICT } });
+  });
+
+  it('delete_sends_the_expected_revision', async () => {
+    iam.setHandlers({ 'toolPolicies.deleteToolGrant': () => ({}) });
+    const before = iam.callsTo('toolPolicies.deleteToolGrant').length;
+    expect(await deleteToolGrant(putDeps(), { grant: { subjectKind: 'node', subject: PROJECT_PRN }, expectedRevision: '7' })).toEqual({ ok: true });
+    const calls = iam.callsTo('toolPolicies.deleteToolGrant');
+    expect(calls.length).toBe(before + 1);
+    const request = calls[before]?.request as { expectedRevision: bigint; subject: { subject: { case: string; value: string } } };
+    expect(request.expectedRevision).toBe(7n);
+    expect(request.subject.subject.case).toBe('nodePrn');
+  });
+
+  it('a_denied_put_is_forbidden', async () => {
+    iam.setHandlers({
+      'toolPolicies.putToolGrant': () => {
+        throw denial({ code: Code.PermissionDenied, reason: 'forbidden' });
+      },
+    });
+    const result = await putToolGrant(putDeps(), { grant: keyGrant, expectedRevision: '0', names: ['a'] });
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
   });
 });

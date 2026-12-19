@@ -8,10 +8,13 @@
 // read the mode. mayI() is cosmetic: IAM decides every read and write.
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
-import type { PaigasusError } from '@paigasus/sdk/errors';
+import { Code } from '@connectrpc/connect';
+import { ErrorDomain, reasonFromWire, type PaigasusError } from '@paigasus/sdk/errors';
+import { z } from 'zod';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import type { MayI } from './authorize';
-import { callIam } from './errors';
+import { callIam, neverReachedIam } from './errors';
+import { formFields, formValues, prnField, toActionResult, type ActionResult } from './form';
 import type { IamClients } from './iam-clients';
 
 export const TOOL_POLICIES_CAPABILITY = 'iam.tool.policies';
@@ -139,4 +142,84 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   const [result, mayManage] = await Promise.all([callIam(() => deps.toolPolicies.getToolGrant({ subject: subjectToPb(params.subject) })), deps.mayI('ManageToolGrants', params.managePrn)]);
   if (!result.ok) return result.error.presentation === 'forbidden' ? { kind: 'denied' } : { kind: 'error', error: result.error };
   return { ...grantViewOf(result.value, params.subject), canManage: params.writable && mayManage };
+}
+
+/** A request bound only. IAM's limits.max_tools decides what a grant may hold. */
+export const MAX_GRANT_NAMES = 2000;
+const UINT64_MAX = 18_446_744_073_709_551_615n;
+// The refine tests the regex itself, so BigInt never sees a value that is not a decimal number.
+const revisionField = z
+  .string()
+  .trim()
+  .regex(/^\d{1,20}$/)
+  .refine((value) => /^\d{1,20}$/.test(value) && BigInt(value) <= UINT64_MAX);
+
+export const toolGrantSubjectForm = z.discriminatedUnion('subjectKind', [
+  z.object({ subjectKind: z.literal('node'), subject: prnField }),
+  z.object({ subjectKind: z.literal('key'), subject: z.string().trim().pipe(z.uuid()) }),
+]);
+export const putToolGrantForm = z.object({
+  grant: toolGrantSubjectForm,
+  expectedRevision: revisionField,
+  names: z.array(z.string().trim().min(1).max(256)).max(MAX_GRANT_NAMES),
+});
+export const deleteToolGrantForm = z.object({ grant: toolGrantSubjectForm, expectedRevision: revisionField });
+export type PutToolGrantInput = z.infer<typeof putToolGrantForm>;
+export type DeleteToolGrantInput = z.infer<typeof deleteToolGrantForm>;
+
+/** Builds the zod input from a form: subjectKind, subject, expectedRevision (formFields) and every `names` field (formValues). */
+export function toolGrantFormInput(form: FormData, withNames: boolean): unknown {
+  const fields = formFields(form, ['subjectKind', 'subject', 'expectedRevision']);
+  const input = { grant: { subjectKind: fields.subjectKind, subject: fields.subject }, expectedRevision: fields.expectedRevision };
+  return withNames ? { ...input, names: formValues(form, 'names') } : input;
+}
+
+const REJECTION_PRIORITY = ['tool-grant-subject-invalid', 'tool-grant-subject-archived', 'tool-grant-exceeds-parent', 'tool-grant-unknown-tool', 'tool-grant-set-too-large'];
+
+/**
+ * The rejection with the highest priority. IAM answered OK with a rejection; the console reports it
+ * in the shape of a precondition failure. The user never sees IAM's message.
+ */
+export function toolGrantRejection(rejections: readonly { readonly reason: string; readonly message: string }[]): PaigasusError {
+  const picked = REJECTION_PRIORITY.map((reason) => rejections.find((entry) => entry.reason === reason)).find((entry) => entry !== undefined) ?? rejections[0];
+  if (picked === undefined) return neverReachedIam({ presentation: 'generic', message: 'IAM refused the change.', transport: { kind: 'http', status: 500 } });
+  const raw = picked.reason;
+  return {
+    ...neverReachedIam({
+      presentation: 'invalid-input',
+      message: 'IAM refused the change.',
+      transport: { kind: 'grpc', code: Code.FailedPrecondition, codeName: 'FailedPrecondition' },
+    }),
+    domain: ErrorDomain.IAM,
+    rawDomain: 'iam.paigasus.io',
+    reason: reasonFromWire(raw),
+    rawReason: raw,
+  };
+}
+
+function noResultError(): PaigasusError {
+  return neverReachedIam({ presentation: 'generic', message: 'IAM gave no result.', transport: { kind: 'http', status: 500 } });
+}
+
+/** Sends the names exactly as given. IAM canonicalises them. A revision mismatch is gRPC ABORTED, which callIam maps. */
+export async function putToolGrant(deps: { readonly toolPolicies: Pick<IamClients['toolPolicies'], 'putToolGrant'> }, input: PutToolGrantInput): Promise<ActionResult> {
+  const result = await callIam(() => deps.toolPolicies.putToolGrant({ subject: subjectToPb(grantSubjectRef(input.grant)), names: [...input.names], expectedRevision: BigInt(input.expectedRevision) }));
+  if (!result.ok) return toActionResult(result);
+  switch (result.value.result.case) {
+    case 'accepted':
+      return { ok: true };
+    case 'rejected':
+      return { ok: false, error: toolGrantRejection(result.value.result.value.rejections) };
+    default:
+      return { ok: false, error: noResultError() };
+  }
+}
+
+export async function deleteToolGrant(deps: { readonly toolPolicies: Pick<IamClients['toolPolicies'], 'deleteToolGrant'> }, input: DeleteToolGrantInput): Promise<ActionResult> {
+  const result = await callIam(() => deps.toolPolicies.deleteToolGrant({ subject: subjectToPb(grantSubjectRef(input.grant)), expectedRevision: BigInt(input.expectedRevision) }));
+  return toActionResult(result);
+}
+
+function grantSubjectRef(grant: z.infer<typeof toolGrantSubjectForm>): ToolGrantSubjectRef {
+  return grant.subjectKind === 'node' ? { kind: 'node', prn: grant.subject } : { kind: 'key', id: grant.subject };
 }

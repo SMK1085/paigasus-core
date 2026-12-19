@@ -6,7 +6,8 @@ import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { GetToolGrantResponseSchema } from '@paigasus/proto/iam';
 import { ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 import { describe, expect, it } from 'vitest';
-import { enforcementOf, grantViewOf, subjectToPb, type ToolGrantSubjectRef } from '../../src/tool-grants';
+import { ErrorDomain } from '@paigasus/sdk/errors';
+import { enforcementOf, grantViewOf, putToolGrantForm, subjectToPb, toolGrantRejection, type ToolGrantSubjectRef } from '../../src/tool-grants';
 
 const NODE: ToolGrantSubjectRef = { kind: 'node', prn: 'prn:pgs:iam:::team/x' };
 
@@ -82,5 +83,61 @@ describe('subjectToPb', () => {
   it('subject_to_pb_uses_the_oneof', () => {
     expect(subjectToPb(NODE)).toEqual({ subject: { case: 'nodePrn', value: 'prn:pgs:iam:::team/x' } });
     expect(subjectToPb({ kind: 'key', id: 'k1' })).toEqual({ subject: { case: 'apiKeyId', value: 'k1' } });
+  });
+});
+
+describe('toolGrantRejection', () => {
+  const entry = (reason: string) => ({ reason, message: `IAM says ${reason}` });
+
+  it('rejection_priority_picks_subject_invalid_before_exceeds_parent', () => {
+    const error = toolGrantRejection([entry('tool-grant-exceeds-parent'), entry('tool-grant-subject-invalid')]);
+    expect(error.rawReason).toBe('tool-grant-subject-invalid');
+    expect(toolGrantRejection([entry('tool-grant-set-too-large'), entry('tool-grant-unknown-tool'), entry('x-other')]).rawReason).toBe('tool-grant-unknown-tool');
+    expect(toolGrantRejection([entry('x-other'), entry('x-second')]).rawReason).toBe('x-other');
+  });
+
+  it('a_rejection_error_is_a_complete_paigasus_error', () => {
+    const error = toolGrantRejection([entry('tool-grant-exceeds-parent')]);
+    expect(error).toMatchObject({
+      presentation: 'invalid-input',
+      domain: ErrorDomain.IAM,
+      rawDomain: 'iam.paigasus.io',
+      rawReason: 'tool-grant-exceeds-parent',
+      correlationId: null,
+      requestId: null,
+      retryable: false,
+      metadata: {},
+    });
+    expect(error.reason).not.toBeNull();
+    expect(error.message).toBe('IAM refused the change.');
+    expect(error.message).not.toContain('IAM says');
+    expect(structuredClone(error)).toEqual(error);
+  });
+
+  it('an_unknown_rejection_reason_keeps_the_raw_reason', () => {
+    const error = toolGrantRejection([entry('x-new')]);
+    expect(error.reason).toBeNull();
+    expect(error.rawReason).toBe('x-new');
+  });
+
+  it('an_empty_list_is_generic', () => {
+    expect(toolGrantRejection([])).toMatchObject({ presentation: 'generic', domain: null });
+  });
+});
+
+describe('putToolGrantForm', () => {
+  const base = { grant: { subjectKind: 'node', subject: 'prn:pgs:iam:::team/x' }, expectedRevision: '3', names: ['a'] };
+
+  it('put_form_refuses_a_bad_revision_and_a_bad_key_id', () => {
+    for (const expectedRevision of ['-1', 'abc', '18446744073709551616', '']) {
+      expect(putToolGrantForm.safeParse({ ...base, expectedRevision }).success).toBe(false);
+    }
+    expect(putToolGrantForm.safeParse({ ...base, expectedRevision: '18446744073709551615' }).success).toBe(true);
+    expect(putToolGrantForm.safeParse({ ...base, grant: { subjectKind: 'key', subject: 'not-a-uuid' } }).success).toBe(false);
+    expect(putToolGrantForm.safeParse({ ...base, grant: { subjectKind: 'key', subject: '0190a1b2-0000-7000-8000-0000000000a1' } }).success).toBe(true);
+  });
+
+  it('put_form_accepts_an_empty_name_list', () => {
+    expect(putToolGrantForm.safeParse({ ...base, names: [] }).success).toBe(true);
   });
 });
