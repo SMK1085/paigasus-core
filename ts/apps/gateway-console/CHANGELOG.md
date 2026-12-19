@@ -25,6 +25,8 @@ A maintainer writes this file by hand. The version source is the `version` field
   necessary. Set an API key grant only when every gateway is 0.5.0 or newer. Gateway 0.4.0 does
   not send the API key to the policy, so the rule of one key grant gives an error, and the gateway
   denies the tool calls of the whole organization.
+- The tool grant panel of an API key shows who saved the grant: "You", or the display name of the
+  user. If IAM does not give a name within 2 s, the panel shows the PRN (SMA-917, #667).
 
 ### Changed
 
