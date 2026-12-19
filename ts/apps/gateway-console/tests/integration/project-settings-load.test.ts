@@ -13,6 +13,7 @@ import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paiga
 import { loadProjectSettings, type ProjectSettingsDeps } from '../../app/(console)/orgs/[org]/projects/[project]/load';
 import { IDS, callsSince, clientsFor, scriptedMayI } from './support';
 
+const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 const ORG = organizationPrn(IDS.orgA);
 const TEAM = teamPrn(IDS.orgA, IDS.teamA1);
 const PROJECT = projectPrn(IDS.orgA, IDS.projectA1);
@@ -42,7 +43,17 @@ afterAll(async () => {
 
 function deps(): ProjectSettingsDeps {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: scriptedMayI({}), iam: IAM, now: () => NOW };
+  return {
+    tenancy: clients.tenancy,
+    serviceAccounts: clients.serviceAccounts,
+    authz: clients.authz,
+    toolPolicies: clients.toolPolicies,
+    users: clients.users,
+    callerPrn: CALLER_PRN,
+    mayI: scriptedMayI({}),
+    iam: IAM,
+    now: () => NOW,
+  };
 }
 
 const params = (project: string = IDS.projectA1, org: string = IDS.orgA) => ({ org, project, saOffset: 0, keyOffset: 0, sa: null, tools: null });

@@ -35,6 +35,7 @@ export {
   toolGrantSubjectForm,
   levelOf,
   loadToolGrant,
+  SET_BY_CALLER_LABEL,
   subjectToPb,
   toolPoliciesCapabilityOf,
   type EnforcementView,

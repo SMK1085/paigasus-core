@@ -16,6 +16,7 @@ import { serviceAccountPrn } from '../../app/(console)/service-accounts/service-
 import type { SectionOk, SelectedView } from '../../app/(console)/service-accounts/view';
 import { IDS, callsSince, clientsFor, scriptedMayI } from './support';
 
+const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 const OWNER = organizationPrn(IDS.orgA);
 const OTHER_OWNER = organizationPrn(IDS.orgB);
 const PROJECT = projectPrn(IDS.orgA, IDS.projectA1);
@@ -73,7 +74,17 @@ afterAll(async () => {
 
 function deps(overrides: Partial<SectionDeps> = {}): SectionDeps {
   const clients = clientsFor(iam);
-  return { serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: scriptedMayI(ALL), iam: FULL, now: () => NOW, ...overrides };
+  return {
+    serviceAccounts: clients.serviceAccounts,
+    authz: clients.authz,
+    toolPolicies: clients.toolPolicies,
+    users: clients.users,
+    callerPrn: CALLER_PRN,
+    mayI: scriptedMayI(ALL),
+    iam: FULL,
+    now: () => NOW,
+    ...overrides,
+  };
 }
 
 function params(overrides: Partial<SectionParams> = {}): SectionParams {
@@ -296,6 +307,25 @@ describe('loadServiceAccountSection: the tool grant of a key (SMA-917)', () => {
     if (keys.kind !== 'ok') throw new Error('expected keys');
     return keys.rows;
   }
+
+  it('the_key_tools_view_names_the_saver_at_the_scope_of_the_key', async () => {
+    const OTHER_ADMIN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
+    iam.setHandlers({
+      ...toolsWorld(() => ({ restricted: true, revision: 2n, setBy: OTHER_ADMIN })),
+      'users.batchGetUsers': () => ({ users: [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
+    });
+    const mayI = scriptedMayI({ ...ALL, ReadToolGrants: true });
+    const calls = callsSince(iam);
+    const view = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_OTHER }));
+    const tools = okSelected(view.selected).tools;
+    expect(tools).toMatchObject({ kind: 'loaded', view: { kind: 'ok', setBy: OTHER_ADMIN, setByLabel: 'Ada Admin' } });
+    expect(JSON.stringify(tools)).not.toContain('ada.admin@example.test');
+    expect(calls('users.batchGetUsers')[0]?.request).toMatchObject({ scopePrn: PROJECT, principalPrns: [OTHER_ADMIN] });
+    // The caller saved it: "You", and no user call.
+    iam.setHandlers(toolsWorld(() => ({ restricted: true, revision: 2n, setBy: CALLER_PRN })));
+    const own = await loadOk(deps({ iam: WITH_TOOLS, mayI }), params({ sa: IDS.saA, tools: K_OTHER }));
+    expect(okSelected(own.selected).tools).toMatchObject({ view: { setByLabel: 'You' } });
+  });
 
   it('key_rows_show_tools_with_read_tool_grants_at_the_key_scope', async () => {
     iam.setHandlers(toolsWorld());

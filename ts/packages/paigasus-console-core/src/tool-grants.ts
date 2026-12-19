@@ -38,7 +38,13 @@ export type ToolGrantOk = {
   readonly revision: string;
   readonly names: readonly StoredNameView[];
   readonly parentEffective: readonly ParentNameView[];
+  /** The PRN of the actor that saved the grant. */
   readonly setBy: string | null;
+  /**
+   * What the page prints for `setBy`: `SET_BY_CALLER_LABEL` when the caller saved it, else the
+   * display name of the user, else the PRN. Never an email. null when `setBy` is null.
+   */
+  readonly setByLabel: string | null;
   readonly setAtLevel: ToolGrantLevelView | null;
   readonly updatedAt: string | null;
   readonly canManage: boolean;
@@ -49,8 +55,14 @@ export type ToolGrantView = { readonly kind: 'disabled' } | { readonly kind: 'de
 /** The answer of GetToolGrant. */
 export type GetToolGrantResponseShape = Awaited<ReturnType<IamClients['toolPolicies']['getToolGrant']>>;
 
+/** The label for a grant that the caller saved. */
+export const SET_BY_CALLER_LABEL = 'You';
+
 export type ToolGrantDeps = {
   readonly toolPolicies: Pick<IamClients['toolPolicies'], 'getToolGrant'>;
+  readonly users: Pick<IamClients['users'], 'batchGetUsers'>;
+  /** The PRN of the signed-in principal, from the server session. null when it is not known. */
+  readonly callerPrn: string | null;
   readonly mayI: MayI;
   readonly iam: ServiceState;
 };
@@ -115,6 +127,7 @@ function isoDate(seconds: bigint): string {
   return new Date(Number(seconds) * 1000).toISOString().slice(0, 10);
 }
 
+/** The view of an answer. `setByLabel` is the PRN here. `loadToolGrant` replaces it. */
 export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGrantSubjectRef): Omit<ToolGrantOk, 'canManage'> {
   const names: StoredNameView[] = answer.names
     .map((entry) => {
@@ -123,6 +136,7 @@ export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGran
     })
     .sort((a, b) => compare(a.name, b.name));
   const restricted = answer.restricted;
+  const setBy = restricted && answer.setBy !== '' ? answer.setBy : null;
   return {
     kind: 'ok',
     subject,
@@ -130,7 +144,8 @@ export function grantViewOf(answer: GetToolGrantResponseShape, subject: ToolGran
     revision: restricted ? answer.revision.toString() : '0',
     names,
     parentEffective: answer.parentEffective.map((entry) => ({ name: entry.name, newNotSelected: entry.newNotSelected })),
-    setBy: restricted && answer.setBy !== '' ? answer.setBy : null,
+    setBy,
+    setByLabel: setBy,
     setAtLevel: restricted ? levelOf(answer.setAtLevel) : null,
     updatedAt: restricted && answer.updatedAt !== undefined ? isoDate(answer.updatedAt.seconds) : null,
     enforcement: enforcementOf(answer.enforcement),
@@ -141,7 +156,24 @@ export async function loadToolGrant(deps: ToolGrantDeps, params: ToolGrantParams
   if (!toolPoliciesCapabilityOf(deps.iam)) return { kind: 'disabled' };
   const [result, mayManage] = await Promise.all([callIam(() => deps.toolPolicies.getToolGrant({ subject: subjectToPb(params.subject) })), deps.mayI('ManageToolGrants', params.managePrn)]);
   if (!result.ok) return result.error.presentation === 'forbidden' ? { kind: 'denied' } : { kind: 'error', error: result.error };
-  return { ...grantViewOf(result.value, params.subject), canManage: params.writable && mayManage };
+  const view = grantViewOf(result.value, params.subject);
+  const setByLabel = view.setBy === null ? null : await setByLabelOf(deps, view.setBy, params.subject.kind === 'node' ? params.subject.prn : params.managePrn);
+  return { ...view, setByLabel, canManage: params.writable && mayManage };
+}
+
+/**
+ * The label of the actor that saved the grant. No call when the caller saved it. Else one
+ * BatchGetUsers call with the caller's own authority, scoped to the node of the page, as the
+ * members page does. IAM omits a PRN that the caller may not read, and a refusal or an outage
+ * is the same case here. Each of them gives the PRN, and the page stays whole. Only the display
+ * name leaves this function: never the email.
+ */
+async function setByLabelOf(deps: Pick<ToolGrantDeps, 'users' | 'callerPrn'>, setBy: string, scopePrn: string): Promise<string> {
+  if (deps.callerPrn !== null && deps.callerPrn === setBy) return SET_BY_CALLER_LABEL;
+  const result = await callIam(() => deps.users.batchGetUsers({ scopePrn, principalPrns: [setBy] }));
+  if (!result.ok) return setBy;
+  const name = result.value.users.find((user) => user.prn === setBy)?.displayName.trim();
+  return name === undefined || name === '' ? setBy : name;
 }
 
 /**

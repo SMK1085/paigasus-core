@@ -5,7 +5,7 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../../../../../_components/page-error';
-import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../../../lib/console';
+import { currentPrincipal, discovery, iamClients, mayI, sessionToken } from '../../../../../../../../../lib/console';
 import { NodeHeader } from '../../../../../../node-header';
 import { ToolsPage } from '../../../../../../_tools/tools-page';
 import { loadProject, loadProjectTools } from '../load';
@@ -14,13 +14,13 @@ type Props = { params: Promise<{ org: string; team: string; project: string }> }
 
 export default async function ProjectToolsPage({ params }: Props): Promise<ReactElement> {
   const { org, team, project } = await params;
-  const [clients, may] = await Promise.all([iamClients(), mayI()]);
+  const [clients, may, principal] = await Promise.all([iamClients(), mayI(), currentPrincipal()]);
   const loaded = await loadProject({ tenancy: clients.tenancy }, { org, team, project });
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
   const iam = await discovery().getServiceState('iam', await sessionToken());
-  const view = await loadProjectTools({ toolPolicies: clients.toolPolicies, mayI: may, iam }, node);
+  const view = await loadProjectTools({ toolPolicies: clients.toolPolicies, users: clients.users, callerPrn: principal.ok ? principal.value.prn : null, mayI: may, iam }, node);
   const teamPath = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   const base = `${teamPath}/projects/${node.projectId}`;
   return (

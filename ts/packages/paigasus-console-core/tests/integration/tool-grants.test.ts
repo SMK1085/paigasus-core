@@ -17,6 +17,8 @@ import { denial, startFakeIam, type FakeIam } from '@paigasus/console-core/testi
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const TEAM = '0190a1b2-0000-7000-8000-0000000000a1';
 const PROJECT = '0190a1c3-0000-7000-8000-0000000000a1';
+const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
+const OTHER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
 const TEAM_PRN = teamPrn(ORG, TEAM);
 const PROJECT_PRN = projectPrn(ORG, PROJECT);
 
@@ -33,11 +35,80 @@ afterAll(async () => {
 
 const available = (capabilities: string[]): ServiceState => ({ state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1', capabilities }, capabilities });
 
-function deps(mayI: MayI = () => Promise.resolve(true), state: ServiceState = available([TOOL_POLICIES_CAPABILITY])): ToolGrantDeps {
-  return { toolPolicies: createIamClients({ baseUrl: iam.grpcUrl, token: 'tok-tg' }).toolPolicies, mayI, iam: state };
+function deps(mayI: MayI = () => Promise.resolve(true), state: ServiceState = available([TOOL_POLICIES_CAPABILITY]), callerPrn: string | null = CALLER_PRN): ToolGrantDeps {
+  const clients = createIamClients({ baseUrl: iam.grpcUrl, token: 'tok-tg' });
+  return { toolPolicies: clients.toolPolicies, users: clients.users, callerPrn, mayI, iam: state };
 }
 
 const params = { subject: { kind: 'node', prn: PROJECT_PRN } as const, managePrn: TEAM_PRN, writable: true };
+
+describe('loadToolGrant: the label of the saver', () => {
+  const grantBy = (setBy: string) => ({ 'toolPolicies.getToolGrant': () => ({ restricted: true, revision: 2n, setBy }) }) as const;
+  const batchCalls = () => iam.callsTo('users.batchGetUsers');
+
+  it('the_caller_is_you_and_no_user_call_is_made', async () => {
+    iam.setHandlers(grantBy(CALLER_PRN));
+    const before = batchCalls().length;
+    const view = await loadToolGrant(deps(), params);
+    expect(view).toMatchObject({ kind: 'ok', setBy: CALLER_PRN, setByLabel: 'You' });
+    expect(batchCalls().length).toBe(before);
+  });
+
+  it('another_user_is_resolved_at_the_scope_of_the_page_and_no_email_leaves', async () => {
+    iam.setHandlers({
+      ...grantBy(OTHER_PRN),
+      'users.batchGetUsers': () => ({ users: [{ prn: OTHER_PRN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
+    });
+    const before = batchCalls().length;
+    const view = await loadToolGrant(deps(), params);
+    expect(view).toMatchObject({ kind: 'ok', setBy: OTHER_PRN, setByLabel: 'Ada Admin' });
+    expect(batchCalls().length).toBe(before + 1);
+    expect(batchCalls()[before]?.request).toMatchObject({ scopePrn: PROJECT_PRN, principalPrns: [OTHER_PRN] });
+    expect(JSON.stringify(view)).not.toContain('ada.admin@example.test');
+  });
+
+  it('a_key_is_resolved_at_the_scope_of_the_key', async () => {
+    iam.setHandlers({ ...grantBy(OTHER_PRN), 'users.batchGetUsers': () => ({ users: [{ prn: OTHER_PRN, email: 'x@example.test', displayName: 'Ada Admin', status: 'active' }] }) });
+    const before = batchCalls().length;
+    await loadToolGrant(deps(), { subject: { kind: 'key', id: '0190a1b2-0000-7000-8000-0000000000b1' }, managePrn: TEAM_PRN, writable: true });
+    expect(batchCalls()[before]?.request).toMatchObject({ scopePrn: TEAM_PRN });
+  });
+
+  it('a_user_that_iam_omits_shows_the_prn', async () => {
+    iam.setHandlers({ ...grantBy(OTHER_PRN), 'users.batchGetUsers': () => ({ users: [] }) });
+    expect(await loadToolGrant(deps(), params)).toMatchObject({ kind: 'ok', setByLabel: OTHER_PRN });
+  });
+
+  it('an_empty_display_name_shows_the_prn', async () => {
+    iam.setHandlers({ ...grantBy(OTHER_PRN), 'users.batchGetUsers': () => ({ users: [{ prn: OTHER_PRN, email: 'x@example.test', displayName: '  ', status: 'active' }] }) });
+    expect(await loadToolGrant(deps(), params)).toMatchObject({ kind: 'ok', setByLabel: OTHER_PRN });
+  });
+
+  it.each([
+    ['a_refusal', Code.PermissionDenied, 'forbidden'],
+    ['an_unavailable_iam', Code.Unavailable, 'unavailable'],
+  ] as const)('%s_shows_the_prn_and_the_page_stays_whole', async (_name, code, reason) => {
+    iam.setHandlers({
+      ...grantBy(OTHER_PRN),
+      'users.batchGetUsers': () => {
+        throw denial({ code, reason });
+      },
+    });
+    expect(await loadToolGrant(deps(), params)).toMatchObject({ kind: 'ok', setByLabel: OTHER_PRN, canManage: true });
+  });
+
+  it('a_caller_without_a_known_prn_resolves_the_name', async () => {
+    iam.setHandlers({ ...grantBy(CALLER_PRN), 'users.batchGetUsers': () => ({ users: [{ prn: CALLER_PRN, email: 'x@example.test', displayName: 'Caller Name', status: 'active' }] }) });
+    expect(await loadToolGrant(deps(undefined, undefined, null), params)).toMatchObject({ setByLabel: 'Caller Name' });
+  });
+
+  it('no_grant_means_no_user_call', async () => {
+    iam.setHandlers({ 'toolPolicies.getToolGrant': () => ({ restricted: false }) });
+    const before = batchCalls().length;
+    expect(await loadToolGrant(deps(), params)).toMatchObject({ kind: 'ok', setBy: null, setByLabel: null });
+    expect(batchCalls().length).toBe(before);
+  });
+});
 
 describe('loadToolGrant', () => {
   it('makes_no_call_without_the_capability', async () => {

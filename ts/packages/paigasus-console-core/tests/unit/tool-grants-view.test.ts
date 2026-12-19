@@ -35,18 +35,23 @@ describe('grantViewOf', () => {
 
   it('grant_view_of_an_unrestricted_answer_has_no_set_by', () => {
     const view = grantViewOf(create(GetToolGrantResponseSchema, { restricted: false, revision: 0n }), NODE);
-    expect(view).toMatchObject({ restricted: false, revision: '0', setBy: null, setAtLevel: null, updatedAt: null });
+    expect(view).toMatchObject({ restricted: false, revision: '0', setBy: null, setByLabel: null, setAtLevel: null, updatedAt: null });
   });
 
   it('a_restricted_answer_carries_set_by_level_and_a_utc_date', () => {
     const answer = create(GetToolGrantResponseSchema, {
       restricted: true,
       revision: 3n,
-      setBy: 'prn:pgs:iam:::principal/p',
+      setBy: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1',
       setAtLevel: ToolGrantLevel.PROJECT,
       updatedAt: timestampFromDate(new Date('2026-12-17T23:59:59Z')),
     });
-    expect(grantViewOf(answer, NODE)).toMatchObject({ setBy: 'prn:pgs:iam:::principal/p', setAtLevel: 'project', updatedAt: '2026-12-17' });
+    expect(grantViewOf(answer, NODE)).toMatchObject({
+      setBy: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1',
+      setByLabel: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1',
+      setAtLevel: 'project',
+      updatedAt: '2026-12-17',
+    });
   });
 
   it('grant_view_keeps_parent_new_not_selected', () => {

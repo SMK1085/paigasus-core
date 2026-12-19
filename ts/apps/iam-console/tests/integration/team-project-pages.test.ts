@@ -30,6 +30,7 @@ afterAll(async () => {
   await iam.close();
 });
 
+const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 const ORG_A = organizationPrn(IDS.orgA);
 const ORG_B = organizationPrn(IDS.orgB);
 const TEAM_A1 = teamPrn(IDS.orgA, IDS.teamA1);
@@ -96,7 +97,13 @@ const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}, state: S
   const clients = clientsFor(iam);
   return { tenancy: clients.tenancy, authz: clients.authz, iam: state, mayI: scriptedMayI(allowed) };
 };
-const toolDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ toolPolicies: clientsFor(iam).toolPolicies, iam: WITH_TOOLS, mayI: scriptedMayI(allowed) });
+const toolDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({
+  toolPolicies: clientsFor(iam).toolPolicies,
+  users: clientsFor(iam).users,
+  callerPrn: CALLER_PRN,
+  iam: WITH_TOOLS,
+  mayI: scriptedMayI(allowed),
+});
 const GRANT = () => ({ restricted: false, names: [], revision: 0n, parentEffective: [] });
 
 describe('loadTeam', () => {
@@ -282,6 +289,23 @@ describe('the Tools tab and row', () => {
     if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
     expect(view.subject).toEqual({ kind: 'node', prn: TEAM_A1 });
     expect(view.canManage).toBe(true);
+  });
+
+  it('team_tools_shows_you_for_the_caller_and_the_name_of_another_user', async () => {
+    const OTHER_ADMIN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
+    const grantBy = (setBy: string) => () => ({ restricted: true, names: [], revision: 2n, parentEffective: [], setBy });
+    iam.setHandlers({ 'toolPolicies.getToolGrant': grantBy(CALLER_PRN) });
+    expect(await loadTeamTools(toolDeps({ ManageToolGrants: true }), TEAM_NODE)).toMatchObject({ setByLabel: 'You' });
+
+    const calls = callsSince(iam);
+    iam.setHandlers({
+      'toolPolicies.getToolGrant': grantBy(OTHER_ADMIN),
+      'users.batchGetUsers': () => ({ users: [{ prn: OTHER_ADMIN, email: 'ada.admin@example.test', displayName: 'Ada Admin', status: 'active' }] }),
+    });
+    const view = await loadTeamTools(toolDeps({ ManageToolGrants: true }), TEAM_NODE);
+    expect(view).toMatchObject({ setByLabel: 'Ada Admin' });
+    expect(JSON.stringify(view)).not.toContain('ada.admin@example.test');
+    expect(calls('users.batchGetUsers').at(-1)?.request).toMatchObject({ scopePrn: TEAM_A1, principalPrns: [OTHER_ADMIN] });
   });
 
   it('project_tools_checks_manage_at_the_team', async () => {

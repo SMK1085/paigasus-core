@@ -4,7 +4,7 @@
 // then gives the team every tool again. The IAM keeps the grant in the world's own state, so the
 // reload reads what the save wrote.
 import { signIn, waitForHydration } from './support/login';
-import { ORG_ID, PRINCIPAL_PRN, TEAM_ID, TEAM_PRN } from './support/world';
+import { ORG_ID, TEAM_ID, TEAM_PRN } from './support/world';
 import { TOOLS_COPY } from '../../app/(console)/orgs/_tools/copy';
 import { expect, test } from './support/harness';
 
@@ -38,7 +38,7 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
   await expect(result.getByText(TOOLS_COPY.saved)).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('');
   await expect(page.getByRole('checkbox', { name: 'web.search' })).not.toBeChecked();
-  await expect(page.getByText(TOOLS_COPY.setBy(PRINCIPAL_PRN, 'organization', '2026-12-17'))).toBeVisible();
+  await expect(page.getByText(TOOLS_COPY.setBy('You', 'organization', '2026-12-17'))).toBeVisible();
   await expect(result.getByText(TOOLS_COPY.saved)).toBeVisible();
 
   // The save sent the two kept names, against revision 0, for the team.
