@@ -75,6 +75,7 @@ mod tests {
         Capability::IamAuthnGrants,
         Capability::IamToolPolicies,
         Capability::GatewayDecisionTrace,
+        Capability::AgentsRegistry,
         Capability::IamInvitations,
     ];
 
@@ -102,6 +103,8 @@ mod tests {
         assert_eq!(Capability::IamToolPolicies.as_wire_key().unwrap(), "iam.tool.policies");
         // SMA-802. Pins the three-segment spelling.
         assert_eq!(Capability::GatewayDecisionTrace.as_wire_key().unwrap(), "gateway.decision.trace");
+        // SMA-799. Pins the two-segment spelling.
+        assert_eq!(Capability::AgentsRegistry.as_wire_key().unwrap(), "agents.registry");
         // SMA-930. Pins the two-segment spelling.
         assert_eq!(Capability::IamInvitations.as_wire_key().unwrap(), "iam.invitations");
     }

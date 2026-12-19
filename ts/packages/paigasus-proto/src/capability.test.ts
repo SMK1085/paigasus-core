@@ -15,6 +15,7 @@ describe('capabilityWireKey', () => {
     expect(capabilityWireKey(Capability.IAM_AUTHN_GRANTS)).toBe('iam.authn.grants');
     expect(capabilityWireKey(Capability.IAM_TOOL_POLICIES)).toBe('iam.tool.policies');
     expect(capabilityWireKey(Capability.GATEWAY_DECISION_TRACE)).toBe('gateway.decision.trace');
+    expect(capabilityWireKey(Capability.AGENTS_REGISTRY)).toBe('agents.registry');
     // SMA-930: two segments.
     expect(capabilityWireKey(Capability.IAM_INVITATIONS)).toBe('iam.invitations');
   });

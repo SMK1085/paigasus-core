@@ -24,7 +24,7 @@ describe('capability vocabulary', () => {
   });
 
   it('derives service slugs as the first dot-segment of every key', () => {
-    expect([...SERVICE_SLUGS].sort()).toEqual(['gateway', 'iam']);
+    expect([...SERVICE_SLUGS].sort()).toEqual(['agents', 'gateway', 'iam']);
   });
 
   it('every capability key starts with one of the service slugs', () => {
@@ -52,6 +52,7 @@ describe('capability vocabulary', () => {
       'iam.authn.grants',
       'iam.tool.policies',
       'gateway.decision.trace',
+      'agents.registry',
       'iam.invitations',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());

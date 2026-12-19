@@ -2,7 +2,8 @@
 //
 // A fake agent host ApprovalService (SMA-795). HTTP/2 cleartext with connectNodeAdapter, like the
 // gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
-// (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`.
+// (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
+// (`forbidden` for the AgentService reads).
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
@@ -12,8 +13,15 @@ import { Code, ConnectError, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema } from '@paigasus/proto';
 import {
+  AgentService,
   type ApprovalDecisionKind,
   ApprovalService,
+  type GetAgentRequest,
+  type GetAgentResponseSchema,
+  type ListAgentsRequest,
+  type ListAgentsResponseSchema,
+  type ListInboxesRequest,
+  type ListInboxesResponseSchema,
   type DecideApprovalRequest,
   type DecideApprovalResponseSchema,
   type GetApprovalRequest,
@@ -29,15 +37,27 @@ export type FakeAgentsCall = {
   readonly decision: ApprovalDecisionKind | null;
 };
 
+export type FakeAgentsRegistryCall = {
+  readonly method: 'ListAgents' | 'GetAgent' | 'ListInboxes';
+  readonly authorization: string | null;
+  /** The decoded request message. A test asserts on its fields. */
+  readonly request: unknown;
+};
+
 /** Scripted answers. A handler throws a ConnectError (use `agentsError`) for an error answer. */
 export type FakeAgentsHandlers = {
   getApproval?: (req: GetApprovalRequest) => MessageInitShape<typeof GetApprovalResponseSchema>;
   decideApproval?: (req: DecideApprovalRequest) => MessageInitShape<typeof DecideApprovalResponseSchema>;
+  listAgents?: (req: ListAgentsRequest) => MessageInitShape<typeof ListAgentsResponseSchema>;
+  getAgent?: (req: GetAgentRequest) => MessageInitShape<typeof GetAgentResponseSchema>;
+  listInboxes?: (req: ListInboxesRequest) => MessageInitShape<typeof ListInboxesResponseSchema>;
 };
 
 export type FakeAgents = {
   readonly grpcUrl: string;
   readonly calls: FakeAgentsCall[];
+  /** The AgentService reads. Kept apart from `calls`, so the approval tests keep their type. */
+  readonly registryCalls: FakeAgentsRegistryCall[];
   /** Replaces the whole map, as `FakeIam.setHandlers` does. */
   setHandlers(handlers: FakeAgentsHandlers): void;
   close(): Promise<void>;
@@ -51,11 +71,34 @@ export function agentsError(code: Code, reason: string, message = 'the fake agen
 export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = {}): Promise<FakeAgents> {
   let handlers: FakeAgentsHandlers = opts.handlers ?? {};
   const calls: FakeAgentsCall[] = [];
+  const registryCalls: FakeAgentsRegistryCall[] = [];
   const notFound = (): ConnectError => agentsError(Code.NotFound, 'approval-not-found');
+
+  // The real agent host answers an unknown id with PermissionDenied and the reason `forbidden`, so a
+  // caller cannot probe for ids (`deny_unknown`). The fake gives the same answer.
+  const registryForbidden = (): ConnectError => agentsError(Code.PermissionDenied, 'forbidden');
 
   const server = createServer(
     connectNodeAdapter({
       routes(router) {
+        // Only the three reads have a handler. Any other AgentService RPC answers Unimplemented.
+        router.service(AgentService, {
+          listAgents(req: ListAgentsRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listAgents === undefined) throw registryForbidden();
+            return handlers.listAgents(req);
+          },
+          getAgent(req: GetAgentRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'GetAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getAgent === undefined) throw registryForbidden();
+            return handlers.getAgent(req);
+          },
+          listInboxes(req: ListInboxesRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'ListInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listInboxes === undefined) throw registryForbidden();
+            return handlers.listInboxes(req);
+          },
+        });
         router.service(ApprovalService, {
           getApproval(req: GetApprovalRequest, ctx: HandlerContext) {
             calls.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });
@@ -91,6 +134,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   return {
     grpcUrl,
     calls,
+    registryCalls,
     setHandlers(next) {
       handlers = next;
     },

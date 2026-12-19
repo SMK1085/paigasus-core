@@ -62,8 +62,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   running it. (SMA-503)
   Since SMA-512 the guard is **per app**: `ci/tailwind-source/run.mjs --app <dir>`, invoked by each
   app's own `test` task, and a BARE run now exits 2 rather than silently checking `iam-console`.
-  `TAILWIND_GUARD_INVOCATIONS` holds **two** apps today (`iam-console`, `gateway-console` — SMA-512
-  pull request 3), each invoking the guard for itself in its own `test` task; a third app repeats
+  `TAILWIND_GUARD_INVOCATIONS` holds **three** apps today (`iam-console`, `gateway-console`,
+  `agents-console`), each invoking the guard for itself in its own `test` task; a new app repeats
   the same shape. That registry, in `ci/affected-graph/ci_targets.py`, fails `repo:affected-smoke` if
   a `ts/apps/*` directory with a `package.json` does not invoke all three modes for itself, in its
   Moon project's resolved `test` script — the fix wave closed three ways to defeat this: an entry
@@ -80,16 +80,16 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   asserts the list is complete, so a new app must add its own `<app>-ts:build` edge. Since the
   follow-up sweep after PR 516, `next typegen` runs in a scratch copy with its own `.next`, but on
   drift the gate still replaces the app's `next-env.d.ts`.
-- `repo:next-public-free`'s `APP_CONFIG_FLOOR` is **2** since the second console zone landed,
-  pinned as a whole line (`"APP_CONFIG_FLOOR=2"`) in `ci/affected-graph/ci_targets.py:1251`, so
+- `repo:next-public-free`'s `APP_CONFIG_FLOOR` is **3** since the third console zone landed (SMA-799),
+  pinned as a whole line (`"APP_CONFIG_FLOOR=3"`) in `ci/affected-graph/ci_targets.py`, so
   the constant in `ci/next-public/run.sh` and its pin move together or the gate reds. It is a
   **collapse detector**, not a per-app assertion. MEASURED reason: `APP_CONFIG_GLOB='ts/apps/*/
-  next.config.[tjmc][sj]*'` matches **four** tracked paths today, not two — the two real apps'
+  next.config.[tjmc][sj]*'` matches **five** tracked paths today, not three — the three real apps'
   configs plus `ts/apps/iam-console/tests/fixtures/{client,server}-imports-sdk/next.config.ts` —
   because a git pathspec's `*` spans `/`, the same pathspec trap this file already records for the
   ruff gate's `ci/**/*.py` corpus. The gate's own `app_configs()` then filters with
   `grep -E '/next\.config\.(ts|js|mjs|cjs)$'`, which does **not** exclude those fixtures, since
-  they end in `next.config.ts` too. So deleting one app's `next.config.ts` leaves 3 ≥ 2 and the
+  they end in `next.config.ts` too. So deleting one app's `next.config.ts` leaves 4 ≥ 3 and the
   gate stays **green**. What actually holds a specific app's config in place is that app's own
   build and `ci/next-env/run.sh`'s per-app discovery — not this floor.
 - **Turbopack (Next 16.3.4) does NOT resolve a `.js` relative specifier to a `.ts` file** (MEASURED,
@@ -245,7 +245,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   matter). This holds only as long as no proxy or router in front of the app decodes or case-folds
   a path before routing on it.
 - **`@paigasus/console-core`** (`ts/packages/paigasus-console-core`, SMA-512 PR 2) is a source-only,
-  private, server-only package holding the console composition both zones share: the IAM client
+  private, server-only package holding the console composition that every zone shares: the IAM client
   factory, provisioning and the principal resolver, `mayI()`, `myScopes()`, `callIam`, the
   JSON-lines logger, discovery, the correlation helpers and the PRN readers. It is the ONE package
   allowed to import both `@paigasus/auth` and `@paigasus/sdk`: `@paigasus/auth` must not import
@@ -306,6 +306,18 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   (`app/_components/gateway-state.ts`) counts only when the service's state is `available`; a
   `degraded` service can still carry the descriptor of its last good probe, and treating that
   stale descriptor as a live capability would report a feature the gateway cannot currently serve.
+- **`ts/apps/agents-console`** (SMA-799) is the third console zone, mounted at `/agents`, Moon id
+  `agents-console-ts`. It has no backend and no Rust binary of its own: the agent host serves it. Its
+  `lib/config.ts` demands an `iam` and an `agents` entry in `PAIGASUS_SERVICES`, plus
+  `PAIGASUS_IAM_GRPC_URL` and `PAIGASUS_AGENTS_GRPC_URL`. No task of it needs Docker.
+  - **The capability gate.** Each agent page checks `agents.registry` first. With no capability, or a
+    state other than `available`, the loader answers `unavailable` and makes no call to the host.
+  - **`page_token` paging.** The token is opaque. A list has a Next link and a First page link, and no
+    previous link and no page number (`lib/page-token.ts`). The host answers a bad token with the
+    reason `invalid-cursor`.
+  - **An unknown agent id is `forbidden`, not `not-found`.** The host answers `PermissionDenied` for an
+    id that it does not know, so it does not tell the caller which agents exist. The fake and the dev
+    world answer the same. `not-found` is only for an agent of another organization than the URL.
 
 ## End-to-end tiers
 
@@ -343,8 +355,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `cleanDistDir`), and `moon run <app>-ts:build` without `--force` sees an unchanged hash and
   skips; use `--force`. Residuals: the scan does not see a write through `child_process` or
   through a helper outside `tests/e2e/`; a Moon cache-hit restore MERGES into `.next`, so a
-  deleted stable-named `public/` file can survive; nothing asserts that a third console app has
-  these tests.
+  deleted stable-named `public/` file can survive; nothing asserts that a new console app has
+  these tests (agents-console has them).
 - **`gateway-console-ts:test-e2e` now needs Docker** (SMA-512 PR 4). It fails loudly when Docker is
   not reachable. `iam-console`'s own e2e tier does not need Docker. The `PAIGASUS_SESSION_STORE`
   memory setting is refused when `PAIGASUS_ZONES` names two zones, so a two-zone tier has no
@@ -360,8 +372,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - Playwright's `locator.waitFor()` defaults to **no timeout** (1.63.0), and no `playwright.config.ts`
   in this repo sets `use.actionTimeout`. So an unbounded `waitFor` is bounded only by the TEST
   budget — 120 s in CI, 60 s locally — and when it expires it reports the locator, not a cause.
-  That cost SMA-512 pull request 4 two minutes of CI for an unexplained R4 flake. Both consoles'
-  hydration waits now go through `tests/e2e/support/hydration.ts`, bounded at
+  That cost SMA-512 pull request 4 two minutes of CI for an unexplained R4 flake. The
+  hydration waits of every console now go through `tests/e2e/support/hydration.ts`, bounded at
   `HYDRATION_TIMEOUT_MS = 15_000` (one value, deliberately not a `process.env.CI` branch: both
   configs set `retries: isCI ? 2 : 0`, so a branched constant would put the TIGHTER bound on the
   run with NO retry). The helper takes a hand-written STRUCTURAL page type rather than `Page`,

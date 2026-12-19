@@ -411,7 +411,7 @@ SELF_TASK_EXPECTED_GLOBS = {
     # `/` < `t`). The two helm files are the byte pin the golden files depend on: drop them and a
     # helm bump serves a cached PASS. The proto and the two TypeScript files are what check 1a
     # reads; drop one and a new capability slug or a changed derivation line no longer re-keys it.
-    # SMA-688: the chain registry and the version files are what row 8a reads (SMA-911: five).
+    # SMA-688: the chain registry and the version files are what row 8a reads (SMA-799: six).
     "helm-render": (
         "charts/**/*",
         "ci/helm-render/**/*",
@@ -425,6 +425,7 @@ SELF_TASK_EXPECTED_GLOBS = {
         "rs/crates/services/paigasus-agent-host/Cargo.toml",
         "rs/crates/services/paigasus-gateway/Cargo.toml",
         "rs/crates/services/paigasus-iam/Cargo.toml",
+        "ts/apps/agents-console/package.json",
         "ts/apps/gateway-console/package.json",
         "ts/apps/iam-console/package.json",
         "ts/packages/paigasus-discovery/src/core/state.ts",
@@ -830,7 +831,7 @@ SELF_SCHEDULED_COVERAGE_EXEMPT = {}
 # `_expected_tailwind_lines` below, so there is nowhere left to write the wrong one: naming an app
 # here means "this app's guard invocation must match `_expected_tailwind_lines(<name>)`," full
 # stop.
-TAILWIND_GUARD_INVOCATIONS = {"gateway-console", "iam-console"}
+TAILWIND_GUARD_INVOCATIONS = {"agents-console", "gateway-console", "iam-console"}
 
 
 def _expected_tailwind_lines(app):
@@ -1341,7 +1342,7 @@ RELEASE_PLAN_SH_CALL_SITES = (
     "printf 'nothing_to_release=false\\n' >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf 'skip_%s=false\\nversion_%s=\\n' \"$key\" \"$key\" >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf '%s\\n' \"$out\" | grep -E \"^skip_${key}=(true|false)\\$\" | tail -n 1 \\",
-    'if [ "$n" != "11" ]; then',
+    'if [ "$n" != "13" ]; then',
     'if [ "$rc6" -ne 0 ]; then',
     "if ! grep -qx 'nothing_to_release=false' \"$nouv_out\"; then",
     '_expect_failsafe_outputs "row 6 (package manager unreachable)" "$nouv_out"',
@@ -1464,7 +1465,7 @@ NEXT_PUBLIC_FREE_SH_CALL_SITES = (
     "check)    check_prefix; check_factory ;;",
     "negctl)   negative_control ;;",
     "CORPUS_FLOOR=48",
-    "APP_CONFIG_FLOOR=2",
+    "APP_CONFIG_FLOOR=3",
     "APP_CONFIG_GLOB='ts/apps/*/next.config.[tjmc][sj]*'",
     '( cd "$tmp" && check_prefix "$tmp" ) >/dev/null 2>&1 || negctl_rc=$?',
     'if [ "$negctl_rc" != 1 ]; then',

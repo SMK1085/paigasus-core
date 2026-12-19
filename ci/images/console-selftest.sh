@@ -5,7 +5,7 @@
 #
 # Each check that SMA-670 added to assert_console_pins and smoke_consoles gets a surgical mutation
 # here that must red with that check's own named ::error:: substring, and the clean baseline must
-# stay green. .github/workflows/images.yml runs it directly before "Build + smoke both consoles".
+# stay green. .github/workflows/images.yml runs it directly before "Build + smoke the consoles".
 # It is NOT a Moon task, for the reason in the header of ci/images/run.sh.
 #
 # How it loads the code under test: awk copies each function named in FUNCS out of run.sh, from
@@ -37,7 +37,7 @@ REPO="$(cd "$HERE/../.." && pwd)"
 RUN_SH="$HERE/run.sh"
 
 # The functions copied out of run.sh. A task that adds a function to run.sh adds its name here.
-FUNCS="assert_console_pins with_deadline console_node_version_row smoke_consoles console_image_config_row console_healthcheck_row console_smoke_cleanup app_for base_path_for console_probe_path_for console_new_sid console_container_args console_smoke_redis_start console_seed_session console_kernel_route_row console_kernel_control_row console_kernel_control_probe kernel_control_flag parity_required_flag console_staged_parity_row docker_context_leaks"
+FUNCS="assert_console_pins with_deadline console_node_version_row smoke_consoles console_image_config_row console_healthcheck_row console_smoke_cleanup app_for base_path_for console_probe_path_for console_other_base_paths console_new_sid console_container_args console_smoke_redis_start console_seed_session console_kernel_route_row console_kernel_control_row console_kernel_control_probe kernel_control_flag parity_required_flag console_staged_parity_row docker_context_leaks"
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/paigasus-console-selftest.XXXXXX")"
 HC_CTR="selftest-hc-$$"
@@ -927,11 +927,11 @@ case "$SID0_OUT" in
 esac
 
 printf '%s\n' -e "PAIGASUS_OIDC_ISSUER=https://idp.example.com" > "$T/a-env"
-A_ZONES='{"iam":"/iam","gateway":"/gateway"}'
+A_ZONES='{"iam":"/iam","gateway":"/gateway","agents":"/agents"}'
 printf '%s\n' -e "PAIGASUS_OIDC_ISSUER=https://idp.example.com" -e "PAIGASUS_ZONE=iam" \
   -e "PAIGASUS_ZONES=${A_ZONES}" --network smoke-net-1 -e "PAIGASUS_SESSION_STORE=redis" \
   -e "PAIGASUS_SESSION_REDIS_URL=redis://smoke-redis-1:6379" --add-host iam:127.0.0.1 \
-  --add-host gateway:127.0.0.1 -p 0:3000 > "$T/a-want-net"
+  --add-host gateway:127.0.0.1 --add-host agent-host:127.0.0.1 -p 0:3000 > "$T/a-want-net"
 printf '%s\n' -e "PAIGASUS_OIDC_ISSUER=https://idp.example.com" -e "PAIGASUS_ZONE=iam" \
   -e "PAIGASUS_ZONES=${A_ZONES}" -e "PAIGASUS_SESSION_STORE=memory" -p 0:3000 > "$T/a-want-mem"
 
@@ -1199,14 +1199,19 @@ z_curl() {
   curl_reset "$1"
   curl_resp 1 "200" "" 0; curl_resp 2 "302" "" 0; curl_resp 3 "<html></html>" "" 0
   curl_resp 4 "200" "" 0; curl_resp 5 "302" "" 0; curl_resp 6 "<html></html>" "" 0
+  curl_resp 7 "200" "" 0; curl_resp 8 "302" "" 0; curl_resp 9 "<html></html>" "" 0
 }
 
 stub_reset; z_curl Z1; rm -f "$Z_CALLS"; Z_REDIS_RC=0
-run_fn Z1 1 "" "" any smoke_case --kernel-control=off --parity=optional iam=img:dev gateway=img:dev
+run_fn Z1 1 "" "" any smoke_case --kernel-control=off --parity=optional iam=img:dev gateway=img:dev agents=img:dev
 expect_in Z1-skip-iam "$T/Z1.out" "iam-console: kernel control row skipped (PAIGASUS_SMOKE_KERNEL_CONTROL=off, the release path; SMA-675 Q5)"
 expect_in Z1-skip-gw "$T/Z1.out" "gateway-console: kernel control row skipped (PAIGASUS_SMOKE_KERNEL_CONTROL=off"
+expect_in Z1-skip-ac "$T/Z1.out" "agents-console: kernel control row skipped (PAIGASUS_SMOKE_KERNEL_CONTROL=off"
 expect_in Z1-route-iam "$Z_CALLS" "route /iam/orgs"
 expect_in Z1-route-gw "$Z_CALLS" "route /gateway/overview"
+expect_in Z1-route-ac "$Z_CALLS" "route /agents/overview"
+# SMA-799: every container gets the whole zone map, the three zones of production.
+expect_call Z1-zones "PAIGASUS_ZONES=${A_ZONES}"
 expect_not_in Z1-nocontrol "$Z_CALLS" "control"
 expect_no_call Z1 "-nokernel-"
 expect_call Z1-net "--network smoke-net-z"
@@ -1214,20 +1219,23 @@ expect_call Z1-redis "PAIGASUS_SESSION_REDIS_URL=redis://smoke-redis-z:6379"
 expect_no_call Z1-nomem "PAIGASUS_SESSION_STORE=memory"
 expect_in Z1-parity-iam "$Z_CALLS" "parity iam-console optional"
 expect_in Z1-parity-gw "$Z_CALLS" "parity gateway-console optional"
+expect_in Z1-parity-ac "$Z_CALLS" "parity agents-console optional"
 stub_reset; z_curl Z2; rm -f "$Z_CALLS"; Z_REDIS_RC=0
-run_fn Z2 1 "" "" any smoke_case --kernel-control=on --parity=required iam=img:dev gateway=img:dev
+run_fn Z2 1 "" "" any smoke_case --kernel-control=on --parity=required iam=img:dev gateway=img:dev agents=img:dev
 expect_in Z2-control-iam "$Z_CALLS" "control iam-console"
 expect_in Z2-control-gw "$Z_CALLS" "control gateway-console"
+expect_in Z2-control-ac "$Z_CALLS" "control agents-console"
 expect_not_in Z2-noskip "$T/Z2.out" "kernel control row skipped"
 expect_in Z2-parity-iam "$Z_CALLS" "parity iam-console required"
 expect_in Z2-parity-gw "$Z_CALLS" "parity gateway-console required"
+expect_in Z2-parity-ac "$Z_CALLS" "parity agents-console required"
 stub_reset
 run_fn Z3 1 "the first argument must be --kernel-control=on or --kernel-control=off, not 'iam=img:dev'" "" none smoke_case iam=img:dev
 stub_reset
 run_fn Z4 1 "not '--kernel-control=maybe'" "" none smoke_case --kernel-control=maybe iam=img:dev
 # D6: with no Redis, the kernel rows do not run and the containers get the memory store.
 stub_reset; z_curl Z5; rm -f "$Z_CALLS"; Z_REDIS_RC=1
-run_fn Z5 1 "iam-console: kernel rows NOT run" "" any smoke_case --kernel-control=on --parity=optional iam=img:dev gateway=img:dev
+run_fn Z5 1 "iam-console: kernel rows NOT run" "" any smoke_case --kernel-control=on --parity=optional iam=img:dev gateway=img:dev agents=img:dev
 expect_not_in Z5-norows "$Z_CALLS" "route"
 expect_call Z5-mem "PAIGASUS_SESSION_STORE=memory"
 expect_no_call Z5 "--network"
@@ -1238,10 +1246,56 @@ run_fn Z6 1 "the second argument must be --parity=required or --parity=optional,
 stub_reset
 run_fn Z6b 1 "the second argument must be --parity=required or --parity=optional, not 'iam=img:dev'" "" none smoke_case --kernel-control=on iam=img:dev
 
+# SMA-799 (OZ rows): step 4 of the smoke probes the chunk under the base path of EVERY other zone.
+# One control row per zone (404 everywhere), and one row per pair (zone, other base path) in which
+# only that other path answers 200. Each pair row must red, and the message must name that path.
+# The pairs are literal here, not read from run.sh, so a zone that run.sh forgets reds its rows.
+# The rc is always 1: the stub docker has no `top`, so the uid row reds. So the rows read the text.
+# oz_curl <row> <base> <code of the first other path> <code of the second other path>
+oz_curl() {
+  curl_reset "$1"
+  curl_resp 1 "200" "" 0; curl_resp 2 "302" "" 0
+  curl_resp 3 "<script src=\"$2/_next/static/chunks/a.js\"></script>" "" 0
+  curl_resp 4 "chunk body" "" 0; curl_resp 5 "$3" "" 0; curl_resp 6 "$4" "" 0
+}
+# oz_rows <zone> <first other zone> <second other zone>, in the order of the zone map.
+oz_rows() {
+  local z="$1" a="$2" b="$3"
+  stub_reset; oz_curl "OZ-$z" "/$z" 404 404
+  run_fn "OZ-$z" 1 "" "also served the chunk" any smoke_case --kernel-control=off --parity=optional "$z=img:dev"
+  curl_count_is "OZ-$z" 6
+  expect_in "OZ-$z-probe-$a" "$STUB_CURL_DIR/argv" "http://127.0.0.1:32768/$a/_next/static/chunks/a.js"
+  expect_in "OZ-$z-probe-$b" "$STUB_CURL_DIR/argv" "http://127.0.0.1:32768/$b/_next/static/chunks/a.js"
+  expect_in "OZ-$z-404-$a" "$T/OZ-$z.out" "404 under /$a "
+  expect_in "OZ-$z-404-$b" "$T/OZ-$z.out" "404 under /$b "
+  stub_reset; oz_curl "OZ-$z-on-$a" "/$z" 200 404
+  run_fn "OZ-$z-on-$a" 1 "$z-console: /$a also served the chunk (HTTP 200)" "/$b also served" any smoke_case --kernel-control=off --parity=optional "$z=img:dev"
+  stub_reset; oz_curl "OZ-$z-on-$b" "/$z" 404 200
+  run_fn "OZ-$z-on-$b" 1 "$z-console: /$b also served the chunk (HTTP 200)" "/$a also served" any smoke_case --kernel-control=off --parity=optional "$z=img:dev"
+}
+oz_rows iam gateway agents
+oz_rows gateway iam agents
+oz_rows agents iam gateway
+# OB rows: the list of the other base paths fails closed. An empty list would make step 4 vacuous.
+stub_reset
+run_fn OB0 0 "" "::error::" none console_other_base_paths "$A_ZONES" /gateway
+OB0_OUT="$(cat "$T/OB0.out")"
+if [ "$OB0_OUT" = "/iam /agents" ]; then say_pass OB0-list; else say_fail OB0-list "got '${OB0_OUT}', expected '/iam /agents'"; fi
+stub_reset
+run_fn OB1 1 "the zone map does not hold the own base path '/zzz'" "" none console_other_base_paths "$A_ZONES" /zzz
+stub_reset
+run_fn OB2 1 "the zone map holds no other base path" "" none console_other_base_paths '{"iam":"/iam"}' /iam
+stub_reset
+run_fn OB3 1 "is not a base path" "" none console_other_base_paths '{"iam":"/iam","gateway":""}' /iam
+
 # AC 3: CONSOLE_SMOKE_ENV sets no session store any more; console_container_args owns it.
 awk '/^CONSOLE_SMOKE_ENV=\($/ { on = 1 } on { print } on && /^\)$/ { on = 0 }' "$RUN_SH" > "$T/env-block"
 if [ -s "$T/env-block" ]; then say_pass ENV0-found; else say_fail ENV0-found "no CONSOLE_SMOKE_ENV=( block in run.sh"; fi
 expect_not_in ENV0 "$T/env-block" "PAIGASUS_SESSION_STORE"
+# SMA-799: the keys that agents-console requires (ts/apps/agents-console/lib/config.ts).
+# shellcheck disable=SC2016 # the expected text is literal
+expect_in ENV1 "$T/env-block" '\"agents\":\"http://agent-host:8086\"'
+expect_in ENV2 "$T/env-block" 'PAIGASUS_AGENTS_GRPC_URL=http://agent-host:'
 
 # D1: the dispatch arm, through the REAL script. It must stop before any docker call.
 rm -f "$T/argv"
@@ -1411,17 +1465,17 @@ w1_mut W1-m1 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" &
 stub_reset
 run_fn W1-m1 1 "step 'Console release sequence' runs a console smoke, but its own step env has no CONSOLE_PARITY_REQUIRED line" "" none w1_check "$T/W1-m1.yml"
 # m2: the env line moved to the cargo smoke step.
-w1_mut W1-m2 '{ l = $0; sub(/^ +/, "", l) } step == "Build + smoke both consoles" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { next } { print } $0 == "      - name: Smoke each service on its own" { print "        env:"; print "          CONSOLE_PARITY_REQUIRED: " q "1" q }'
+w1_mut W1-m2 '{ l = $0; sub(/^ +/, "", l) } step == "Build + smoke the consoles" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { next } { print } $0 == "      - name: Smoke each service on its own" { print "        env:"; print "          CONSOLE_PARITY_REQUIRED: " q "1" q }'
 stub_reset
-run_fn W1-m2 1 "step 'Build + smoke both consoles' runs a console smoke, but its own step env has no|step 'Smoke each service on its own' sets CONSOLE_PARITY_REQUIRED, but it runs no console smoke" "" none w1_check "$T/W1-m2.yml"
+run_fn W1-m2 1 "step 'Build + smoke the consoles' runs a console smoke, but its own step env has no|step 'Smoke each service on its own' sets CONSOLE_PARITY_REQUIRED, but it runs no console smoke" "" none w1_check "$T/W1-m2.yml"
 # m3: '1' changed to true.
 w1_mut W1-m3 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" && l == "CONSOLE_PARITY_REQUIRED: " q "1" q { sub(q "1" q, "true") } { print }'
 stub_reset
 run_fn W1-m3 1 "step 'Console release sequence' sets CONSOLE_PARITY_REQUIRED: true; the only accepted line" "" none w1_check "$T/W1-m3.yml"
 # m4: the host-build step moved after the release sequence.
-w1_mut W1-m4 '/^      [-#]/ { if (inrel && hold != "") { printf "%s", hold; hold = "" } inrel = 0; inhost = 0 } /^      - name: Host build of both consoles/ { inhost = 1 } inhost { hold = hold $0 "\n"; next } { print } /^      - name: Console release sequence$/ { inrel = 1 }'
+w1_mut W1-m4 '/^      [-#]/ { if (inrel && hold != "") { printf "%s", hold; hold = "" } inrel = 0; inhost = 0 } /^      - name: Host build of the consoles/ { inhost = 1 } inhost { hold = hold $0 "\n"; next } { print } /^      - name: Console release sequence$/ { inrel = 1 }'
 stub_reset
-run_fn W1-m4 1 "the host-build step 'Host build of both consoles (staged-tree parity reference)' comes after the console smoke step 'Console release sequence'" "" none w1_check "$T/W1-m4.yml"
+run_fn W1-m4 1 "the host-build step 'Host build of the consoles (staged-tree parity reference)' comes after the console smoke step 'Console release sequence'" "" none w1_check "$T/W1-m4.yml"
 # m5: the cargo smoke step turned into a console smoke step.
 w1_mut W1-m5 '/ci\/images\/run\.sh smoke iam$/ { sub(/smoke iam$/, "smoke iam-console") } { print }'
 stub_reset
@@ -1435,7 +1489,7 @@ w1_mut W1-m7 '{ l = $0; sub(/^ +/, "", l) } step == "Console release sequence" &
 stub_reset
 run_fn W1-m7 1 "step 'Console release sequence' runs a console smoke, but its own step env has no CONSOLE_PARITY_REQUIRED line" "" none w1_check "$T/W1-m7.yml"
 # m8: the host-build step deleted.
-w1_mut W1-m8 '/^      [-#]/ { inhost = 0 } /^      - name: Host build of both consoles/ { inhost = 1 } inhost { next } { print }'
+w1_mut W1-m8 '/^      [-#]/ { inhost = 0 } /^      - name: Host build of the consoles/ { inhost = 1 } inhost { next } { print }'
 stub_reset
 run_fn W1-m8 1 "W1: no host-build step in W1-m8.yml" "" none w1_check "$T/W1-m8.yml"
 # m9: no console smoke step at all must not read as a pass.
@@ -1445,8 +1499,8 @@ run_fn W1-m9 1 "W1: found no console smoke step in W1-m9.yml" "" none w1_check "
 
 # --- SMA-671: the "Console release sequence" loop (RS rows, Review Focus 2) -------------------
 # The step's real run: body, copied out of images.yml, runs under GitHub's own shell flags against
-# a stub ci/images/run.sh, syft and uv. A failure on iam-console must still run gateway-console,
-# stop the rest of iam-console, and fail the step.
+# a stub ci/images/run.sh, syft and uv. A failure on iam-console must still run gateway-console
+# and agents-console, stop the rest of iam-console, and fail the step.
 awk 'index($0, "      - name: Console release sequence") == 1 { on = 1; next }
      on && /^        run: \|/ { body = 1; next }
      on && body && /^          / { print substr($0, 11); next }
@@ -1476,14 +1530,18 @@ stub_reset
 run_fn RS1 1 "Console release sequence: iam-console failed (rc 1)" "" any rs_case build-oci iam-console RS1
 expect_in RS1-gw-build "$T/rs-log-RS1" "build-oci gateway-console out"
 expect_in RS1-gw-smoke "$T/rs-log-RS1" "smoke gateway-console"
+expect_in RS1-ac-build "$T/rs-log-RS1" "build-oci agents-console out"
+expect_in RS1-ac-smoke "$T/rs-log-RS1" "smoke agents-console"
 expect_not_in RS1-iam-stopped "$T/rs-log-RS1" "smoke iam-console"
 stub_reset
 run_fn RS2 0 "" "::error::" any rs_case none none RS2
 expect_in RS2-iam "$T/rs-log-RS2" "smoke iam-console"
 expect_in RS2-gw "$T/rs-log-RS2" "smoke gateway-console"
+expect_in RS2-ac "$T/rs-log-RS2" "smoke agents-console"
 stub_reset
 run_fn RS3 1 "Console release sequence: iam-console failed (rc 1)" "" any rs_case smoke iam-console RS3
 expect_in RS3-gw "$T/rs-log-RS3" "smoke gateway-console"
+expect_in RS3-ac "$T/rs-log-RS3" "smoke agents-console"
 
 # --- summary -----------------------------------------------------------------------------------
 echo "console-selftest: ${N_PASS} passed, ${N_FAIL} failed, ${N_SKIP} skipped"

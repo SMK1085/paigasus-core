@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# One image definition for both console zones, selected by APP. Mirrors rs/Dockerfile's BIN arg.
+# One image definition for every console zone, selected by APP. Mirrors rs/Dockerfile's BIN arg.
 #
 # Exec-form ENTRYPOINT and HEALTHCHECK do NOT expand ARG or ENV. rs/Dockerfile solves that with a
 # fixed binary path; this solves it with two fixed-path .mjs files the builder writes. They are

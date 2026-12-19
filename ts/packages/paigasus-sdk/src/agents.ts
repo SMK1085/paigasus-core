@@ -3,18 +3,19 @@ import './server-guard';
 
 import { createClient } from '@connectrpc/connect';
 import type { Client } from '@connectrpc/connect';
-import { ApprovalService } from '@paigasus/proto/agents';
+import { AgentService, ApprovalService } from '@paigasus/proto/agents';
 
 import { bindAuth } from './iam';
 import { getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
-export { ApprovalDecisionKind, ApprovalService, ApprovalState } from '@paigasus/proto/agents';
-export type { Approval } from '@paigasus/proto/agents';
+export { AgentService, ApprovalDecisionKind, ApprovalService, ApprovalState, Compaction, PromptCache } from '@paigasus/proto/agents';
+export type { Agent, Approval, ContextPolicy, Inbox } from '@paigasus/proto/agents';
 export { disposeTransports } from './transport';
 export type { Auth, TransportOptions } from './transport';
 
 export type ApprovalClient = Client<typeof ApprovalService>;
+export type AgentServiceClient = Client<typeof AgentService>;
 
 /**
  * Build a request-scoped client for the agent host `ApprovalService` (SMA-795).
@@ -25,4 +26,14 @@ export type ApprovalClient = Client<typeof ApprovalService>;
  */
 export function createAgentsClient(options: TransportOptions, auth: Auth): ApprovalClient {
   return bindAuth(createClient(ApprovalService, getTransport(options)), auth);
+}
+
+/**
+ * Build a request-scoped client for the agent host `AgentService` (SMA-799).
+ *
+ * The rules of `createAgentsClient` hold. `auth` is required. The transport is cached and shared.
+ * The client holds a bearer, so its lifetime is one request.
+ */
+export function createAgentServiceClient(options: TransportOptions, auth: Auth): AgentServiceClient {
+  return bindAuth(createClient(AgentService, getTransport(options)), auth);
 }

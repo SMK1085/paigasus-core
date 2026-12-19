@@ -107,7 +107,13 @@ class Capability(betterproto2.Enum):
     "gateway.decision.trace" — the tenant decision trace export route is mounted (SMA-802).
     """
 
-    IAM_INVITATIONS = 9
+    AGENTS_REGISTRY = 9
+    """
+    "agents.registry" — the agent host serves AgentService over gRPC: agent definitions and their
+    inboxes can be read and changed. Absent when the host has no gRPC listener.
+    """
+
+    IAM_INVITATIONS = 10
     """
     "iam.invitations" — an admin can invite a person by email before the first login
     (InvitationService, SMA-930). Present when at least one configured issuer can accept
@@ -126,7 +132,8 @@ class Capability(betterproto2.Enum):
             6: "CAPABILITY_IAM_AUTHN_GRANTS",
             7: "CAPABILITY_IAM_TOOL_POLICIES",
             8: "CAPABILITY_GATEWAY_DECISION_TRACE",
-            9: "CAPABILITY_IAM_INVITATIONS",
+            9: "CAPABILITY_AGENTS_REGISTRY",
+            10: "CAPABILITY_IAM_INVITATIONS",
         }
 
     @classmethod
@@ -141,7 +148,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_AUTHN_GRANTS": 6,
             "CAPABILITY_IAM_TOOL_POLICIES": 7,
             "CAPABILITY_GATEWAY_DECISION_TRACE": 8,
-            "CAPABILITY_IAM_INVITATIONS": 9,
+            "CAPABILITY_AGENTS_REGISTRY": 9,
+            "CAPABILITY_IAM_INVITATIONS": 10,
         }
 
 

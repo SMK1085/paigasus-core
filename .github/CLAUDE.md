@@ -349,7 +349,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - `release.yml` must never gain a `pull_request` or `pull_request_target` trigger (SMA-579).
 - Each image releases through **its own chain** in `release.yml`: `images-build-<key>` →
   `approve-images-<key>` → `publish-images-<key>` → `tag-<key>`, for `iam`, `gateway`,
-  `iam-console` and `gateway-console` (SMA-688), and `agent-host` (SMA-911).
+  `iam-console` and `gateway-console` (SMA-688), `agent-host` (SMA-911), and `agents-console`
+  (SMA-799).
   `ci/images/chains.toml` is the one registry of the chain keys, their kind, version file,
   changelog and image names. The `agent-host` entry also sets `values_path`, because the agent
   host is no zone: `repo:helm-render` row 8a reads its image at `agentHost.image`.
@@ -363,10 +364,10 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 
   `release_guard.py` V8 asserts that a publisher's job depends, in the job graph,
   on the approval job of ITS OWN chain — a kernel approval job never gates an image push job. All
-  six approval jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
-  `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`)
-  share the
-  one `release-approval` environment, though. GitHub approves a pending deployment by environment,
+  seven approval jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
+  `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`,
+  `approve-images-agents-console`) share the one `release-approval` environment, though.
+  GitHub approves a pending deployment by environment,
   not by job, so one human approval releases every chain that waits for approval in the same run.
   MEASURED on the first live release (run 35648073131, 2026-09-21): the run listed one pending
   deployment for the two waiting approval jobs, and one approval released both chains.

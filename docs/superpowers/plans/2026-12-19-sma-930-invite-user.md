@@ -98,7 +98,7 @@ message CancelInvitationResponse {}
 | `invitation-already-exists` | 77 | `InvitationAlreadyExists` | `Conflict` | `from-transport` |
 | `invitations-unavailable` | 78 | `InvitationsUnavailable` | `Precondition` | `from-transport` |
 
-`CAPABILITY_IAM_INVITATIONS = 9`, wire key `iam.invitations`.
+`CAPABILITY_IAM_INVITATIONS = 10`, wire key `iam.invitations`.
 
 - [ ] **Step 1: Write the failing registry tests.** Add the three `(ErrorReason::…, "<kebab>")` rows to the table in `rs/crates/libs/paigasus-proto/src/error.rs`. Add `assert_eq!(Capability::IamInvitations.as_wire_key().unwrap(), "iam.invitations");` in `capability.rs`. Add the same key to the two TypeScript vocabulary tests, and `InvitationService` to the two SDK surface tests.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-proto`. Expected: FAIL to compile, because the enum values are missing.

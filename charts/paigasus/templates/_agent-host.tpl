@@ -73,6 +73,14 @@ paigasus.validateAgentHost (R9) refuses every other kind, so the cast never sees
 {{- if $w.v -}}true{{- end -}}
 {{- end -}}
 
+{{/*
+paigasus.agentHostHttpPort: the HTTP port of the agent host, as decimal text. The Service port and
+PAIGASUS_SERVICES.agents (SMA-799) both read it. The Service, the container port and AGENT_HOST_HTTP_ADDR read it too.
+*/}}
+{{- define "paigasus.agentHostHttpPort" -}}
+8086
+{{- end -}}
+
 {{/* paigasus.agentHostName: the name of every agent-host object. */}}
 {{- define "paigasus.agentHostName" -}}
 {{- include "paigasus.name" (list . "agent-host") -}}

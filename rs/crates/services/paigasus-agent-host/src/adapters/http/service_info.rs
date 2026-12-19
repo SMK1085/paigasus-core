@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use paigasus_proto::paigasus::common::v1::Capability;
 use paigasus_service_info::{ServiceInfoDto, descriptor};
 
 use super::Ingress;
@@ -29,7 +30,30 @@ pub async fn authenticate_middleware(State(ingress): State<Arc<Ingress>>, req: R
     next.run(req).await
 }
 
-/// The descriptor of this service. The service has no capability yet.
-pub async fn service_info() -> Json<ServiceInfoDto> {
-    Json(ServiceInfoDto::from(&descriptor(SERVICE, env!("CARGO_PKG_VERSION"), &[])))
+/// The capabilities that this host reports. `agents.registry` means that `AgentService` is served
+/// over gRPC. `main` mounts that service exactly when `grpc_addr` is set. So a host with no gRPC
+/// listener reports no capability.
+#[must_use]
+pub fn enabled(grpc_listener: bool) -> Vec<Capability> {
+    if grpc_listener { vec![Capability::AgentsRegistry] } else { Vec::new() }
+}
+
+/// The descriptor of this service, with the capabilities that the boot code chose.
+pub async fn service_info(State(ingress): State<Arc<Ingress>>) -> Json<ServiceInfoDto> {
+    Json(ServiceInfoDto::from(&descriptor(SERVICE, env!("CARGO_PKG_VERSION"), &ingress.capabilities)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_with_a_grpc_listener_reports_the_registry() {
+        assert_eq!(enabled(true), vec![Capability::AgentsRegistry]);
+    }
+
+    #[test]
+    fn a_host_with_no_grpc_listener_reports_nothing() {
+        assert!(enabled(false).is_empty());
+    }
 }

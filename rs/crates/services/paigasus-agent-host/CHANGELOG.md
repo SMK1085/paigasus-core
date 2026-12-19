@@ -12,6 +12,8 @@ manifest sets `publish = false`.
 
 ### Added
 
+- `GET /v1/service-info` reports `agents.registry` when `grpc_addr` is set (SMA-799). The agents
+  console needs this capability.
 - Deferred tool call approvals (SMA-795): the `[approvals]` section, the gRPC `ApprovalService`,
   the reply routes and the approval metrics.
 - `approvals.approver_clients` (required), step 2a of the reply, and the counter

@@ -339,6 +339,62 @@ print("OK" if not problems else "; ".join(problems))' "$mode" 2>&1)" || true
   fi
 }
 
+# SMA-799. The agents zone has no backend. PAIGASUS_SERVICES.agents is the HTTP address of the
+# agent-host Service: its name and port come from the rendered Service, not from a literal.
+# PAIGASUS_ZONES.agents is its base path. PAIGASUS_AGENTS_GRPC_URL is set, and the Deployment of
+# the agents console exists, with PAIGASUS_ZONE agents. The render holds no agents backend object.
+agents_zone_projection() {  # agents_zone_projection <label> <args...>
+  local label="$1"; shift
+  local out verdict
+  if ! out="$(helm template t "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" 2>&1)"; then
+    echo "FAIL [$label]: expected a successful render"; printf '%s\n' "$out"; ec=1; return
+  fi
+  verdict="$(printf '%s' "$out" | python3 -c '
+import sys, yaml, json
+docs = [d for d in yaml.safe_load_all(sys.stdin.read()) if d]
+problems = []
+def of(kind, suffix):
+    return [d for d in docs if d.get("kind") == kind and d["metadata"]["name"].endswith(suffix)]
+zm = of("ConfigMap", "-zonemap")
+env = of("ConfigMap", "-console-env")
+svcs = of("Service", "-agent-host")
+if len(zm) != 1 or len(env) != 1 or len(svcs) != 1:
+    print("want one zonemap, one console-env and one agent-host Service; got %d, %d, %d" % (len(zm), len(env), len(svcs))); sys.exit(0)
+zones = json.loads(zm[0]["data"]["PAIGASUS_ZONES"])
+services = json.loads(zm[0]["data"]["PAIGASUS_SERVICES"])
+http = [p for p in svcs[0]["spec"]["ports"] if p.get("name") == "http"]
+if len(http) != 1:
+    problems.append("agent-host Service has %d ports named http" % len(http))
+else:
+    want = "http://%s:%d" % (svcs[0]["metadata"]["name"], http[0]["port"])
+    if services.get("agents") != want:
+        problems.append("PAIGASUS_SERVICES.agents is %r, want %r" % (services.get("agents"), want))
+if zones.get("agents") != "/agents":
+    problems.append("PAIGASUS_ZONES.agents is %r, want /agents" % zones.get("agents"))
+want_grpc = "http://%s:9096" % svcs[0]["metadata"]["name"]
+if env[0]["data"].get("PAIGASUS_AGENTS_GRPC_URL") != want_grpc:
+    problems.append("PAIGASUS_AGENTS_GRPC_URL is %r, want %r" % (env[0]["data"].get("PAIGASUS_AGENTS_GRPC_URL"), want_grpc))
+deps = of("Deployment", "-agents-console")
+if len(deps) != 1:
+    problems.append("%d agents console Deployments, want 1" % len(deps))
+else:
+    zone_env = [e.get("value") for c in deps[0]["spec"]["template"]["spec"]["containers"] for e in c.get("env", []) if e.get("name") == "PAIGASUS_ZONE"]
+    if zone_env != ["agents"]:
+        problems.append("agents console PAIGASUS_ZONE is %r" % zone_env)
+    image = deps[0]["spec"]["template"]["spec"]["containers"][0]["image"]
+    if not image.startswith("ghcr.io/smk1085/paigasus-agents-console:"):
+        problems.append("agents console image is %r" % image)
+bad = [d["kind"] + "/" + d["metadata"]["name"] for d in docs if d.get("kind") in ("Deployment", "Service") and d["metadata"]["name"].endswith("-agents-backend")]
+if bad:
+    problems.append("agents backend objects: " + " ".join(bad))
+print("OK" if not problems else "; ".join(problems))' 2>&1)" || true
+  if [ "$verdict" = "OK" ]; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: $verdict"; ec=1
+  fi
+}
+
 check "iam only"        "iam"         --set zones.gateway.enabled=false
 check "iam and gateway" "gateway iam" --set zones.gateway.enabled=true
 agent_host_projection "agent host" -f "$HERE/agent-host/values.yaml" \
@@ -353,6 +409,14 @@ agent_host_grpc_projection "agent host without grpc port" off -f "$HERE/agent-ho
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host.toml"
 agent_host_grpc_projection "grpc port with agent host off" none \
   --set agentHost.enabled=false --set agentHost.grpcPort=9096
+
+agents_zone_projection "agents zone" -f "$HERE/agent-host/values.yaml" --set zones.agents.enabled=true \
+  --set agentHost.grpcPort=9096 --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
+check "iam, gateway and agents" "agents gateway iam" --set zones.gateway.enabled=true --set zones.agents.enabled=true \
+  -f "$HERE/agent-host/values.yaml" --set agentHost.grpcPort=9096 \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
+# A release made before the zone existed has no zones.agents key under --reuse-values.
+check "agents key absent" "iam" --set zones.gateway.enabled=false --set zones.agents=null
 
 if [ "$ec" -eq 0 ]; then echo "== chart maps OK =="; fi
 exit "$ec"
