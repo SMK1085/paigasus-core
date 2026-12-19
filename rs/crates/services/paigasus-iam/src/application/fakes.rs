@@ -3437,7 +3437,7 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
     }
 
     async fn orgs_with_generator_other_than(&self, generator_revision: u32) -> Result<Vec<Uuid>, RepositoryError> {
-        Ok(self
+        let mut orgs: Vec<Uuid> = self
             .0
             .lock()
             .unwrap()
@@ -3445,7 +3445,10 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
             .iter()
             .filter(|(_, st)| st.generator_revision != generator_revision)
             .map(|(org, _)| *org)
-            .collect())
+            .collect();
+        // The same order as the SQL (`ORDER BY org_id`).
+        orgs.sort();
+        Ok(orgs)
     }
 
     async fn resolve_subject(&self, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {

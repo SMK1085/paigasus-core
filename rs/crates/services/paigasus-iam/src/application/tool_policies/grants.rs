@@ -404,6 +404,46 @@ mod tests {
         assert_eq!(r.outbox.0.lock().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn the_sweep_skips_a_failing_org_and_continues() {
+        let r = rig(4096);
+        // The lower uuid comes first in the sweep. Its team rule lists 100 projects and is over the limit.
+        let (bad, good) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let stale = ToolGrantState {
+            live_version: 0,
+            next_revision: 1,
+            generator_revision: 0,
+        };
+        for org in [bad, good] {
+            r.grants.set_state(org, stale);
+            r.grants.seed_catalog(org, catalog(), 1);
+            let tx = r.uow.begin().await.unwrap();
+            let grant = StoredGrant {
+                key: GrantKey {
+                    org,
+                    kind: SubjectKind::Team,
+                    id: Uuid::from_u128(TEAM),
+                },
+                names: BTreeSet::from(["web.search".to_owned()]),
+                revision: 1,
+                set_by: "prn".to_owned(),
+                set_at_level: GrantLevel::Org,
+                catalog_revision: 1,
+                updated_at: chrono::DateTime::UNIX_EPOCH,
+            };
+            r.grants.put_grant_in(&*tx, &grant).await.unwrap();
+        }
+        let projects = (0..100).map(|n| Prn::build("iam", "", None, "project", Uuid::from_u128(1000 + n)).unwrap().canonical()).collect();
+        r.grants.seed_team_projects(bad, Uuid::from_u128(TEAM), projects);
+
+        assert_eq!(r.regen.sweep_generator_revision(&r.uow).await.unwrap(), 1);
+
+        assert_eq!(r.grants.state(good).await.unwrap().generator_revision, TOOL_GRANT_GENERATOR_REVISION);
+        assert!(r.grants.live(good).await.unwrap().is_some());
+        assert_eq!(r.grants.state(bad).await.unwrap(), stale);
+        assert!(r.grants.live(bad).await.unwrap().is_none());
+    }
+
     // --- The CreateProject hook (Task 14) ---------------------------------------------------
 
     #[tokio::test]
