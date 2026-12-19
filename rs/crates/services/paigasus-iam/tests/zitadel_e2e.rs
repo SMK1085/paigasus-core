@@ -1154,6 +1154,8 @@ fn zitadel_config_with_rules(issuer: &str, project_id: &str, markers: &[&str], r
                 jit_provisioning: true,
                 id_token_marker_claims: markers.iter().map(|name| (*name).to_string()).collect(),
                 access_token_required_claims: required.iter().map(|name| (*name).to_string()).collect(),
+                accept_invitations: None,
+                assume_email_verified: false,
             }],
         },
         authz: AuthzConfig::default(),

@@ -25,7 +25,7 @@ use chrono::{DateTime, Utc};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::{AlgorithmParameters, Jwk};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use paigasus_iam_core::{Authenticator, AuthnError, Clock, Issuer, Jkt, TokenDefect, TokenScheme, ValidatedClaims};
+use paigasus_iam_core::{Authenticator, AuthnError, Clock, EmailVerification, Issuer, Jkt, TokenDefect, TokenScheme, ValidatedClaims};
 use serde::Deserialize;
 use std::time::Instant;
 
@@ -82,13 +82,15 @@ enum RefusalDetail<'a> {
 
 /// One configured issuer, parsed once at construction — replacing the per-request
 /// `Issuer::parse` the request path used to run after every issuer match.
-/// `jit_provisioning` is deliberately absent: the validator never reads it.
+/// `jit_provisioning` and `accept_invitations` are deliberately absent: the validator never reads them.
 struct ConfiguredIssuer {
     issuer: Issuer,
     audiences: Vec<String>,
     /// SMA-703 D1 and SMA-731 D1: the configured claim lists. Both empty keep the SMA-686 decode
     /// path unchanged.
     claim_rules: ClaimRules,
+    /// SMA-930: an absent `email_verified` claim counts as verified.
+    assume_email_verified: bool,
 }
 
 /// The configured claim rules of one issuer (SMA-731 D3): the SMA-703 marker claims and the
@@ -167,6 +169,7 @@ impl<F: JwksFetcher, K: JwksCache, C: Clock> OidcAuthenticator<F, K, C> {
                         id_token_markers: cfg.id_token_marker_claims,
                         required: cfg.access_token_required_claims,
                     },
+                    assume_email_verified: cfg.assume_email_verified,
                 })
             })
             .collect::<Result<Vec<_>, AuthnError>>()?;
@@ -326,6 +329,9 @@ struct WireClaims {
     client_id: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "keep_member")]
     act: Option<serde_json::Value>,
+    // SMA-930: untyped, and a JSON `null` is PRESENT, so `null` differs from an absent claim.
+    #[serde(default, deserialize_with = "keep_member")]
+    email_verified: Option<serde_json::Value>,
 }
 
 /// Reads a member that is present as `Some`, a JSON `null` included. An absent member stays `None`
@@ -510,6 +516,20 @@ fn dpop_key_binding(claims: &WireClaims) -> Option<Jkt> {
     (!jkt.is_empty()).then(|| Jkt::new(jkt))
 }
 
+/// The verification state of the email (SMA-930 § 8.1). Only the JSON boolean `true` and the string
+/// `"true"` (some providers send a string; the match is exact) are verified. Any other value that
+/// is present is not verified, `null` included, and the issuer setting never overrides it. An
+/// absent claim is verified only when the issuer sets `assume_email_verified`.
+fn email_verification(claims: &WireClaims, assume_email_verified: bool) -> EmailVerification {
+    match claims.email_verified.as_ref() {
+        Some(serde_json::Value::Bool(true)) => EmailVerification::Verified,
+        Some(serde_json::Value::String(text)) if text == "true" => EmailVerification::Verified,
+        Some(_) => EmailVerification::NotVerified,
+        None if assume_email_verified => EmailVerification::Verified,
+        None => EmailVerification::Unknown,
+    }
+}
+
 #[async_trait]
 impl<F: JwksFetcher, K: JwksCache, C: Clock> Authenticator for OidcAuthenticator<F, K, C> {
     async fn authenticate(&self, token: &str, scheme: TokenScheme) -> Result<ValidatedClaims, AuthnError> {
@@ -602,6 +622,7 @@ impl<F: JwksFetcher, K: JwksCache, C: Clock> Authenticator for OidcAuthenticator
             .ok_or_else(|| invalid(TokenDefect::Malformed))?;
 
         let authorized_party = authorized_party(&claims, &issuer_config.claim_rules);
+        let email_verification = email_verification(&claims, issuer_config.assume_email_verified);
 
         Ok(ValidatedClaims {
             issuer,
@@ -611,6 +632,7 @@ impl<F: JwksFetcher, K: JwksCache, C: Clock> Authenticator for OidcAuthenticator
             audiences: claims.aud.map(WireAudience::into_vec).ok_or_else(|| invalid(TokenDefect::Malformed))?,
             expires_at,
             email: claims.email,
+            email_verification,
             name: claims.name,
             locale: claims.locale,
             zoneinfo: claims.zoneinfo,
@@ -770,6 +792,8 @@ mod tests {
             jit_provisioning: true,
             id_token_marker_claims: Vec::new(),
             access_token_required_claims: Vec::new(),
+            accept_invitations: None,
+            assume_email_verified: false,
         }
     }
 
@@ -1105,6 +1129,59 @@ mod tests {
         let claims = claims_with(serde_json::json!({ "typ": "ID", "exp": Utc::now().timestamp() - 120 }));
         let err = authenticate_json(&claims).await.unwrap_err();
         assert!(matches!(err, AuthnError::InvalidToken(TokenDefect::Expired)), "got {err:?}");
+    }
+
+    // ---- SMA-930: the `email_verified` claim (spec § 8.1) --------------------------------
+
+    /// Signs `claims` and runs the validator on an issuer with `assume_email_verified` set to
+    /// `assume`.
+    async fn authenticate_assuming(claims: &serde_json::Value, assume: bool) -> Result<ValidatedClaims, AuthnError> {
+        let (encoding_key, jwk, kid) = es256_keypair();
+        let token = sign(&encoding_key, Some(&kid), claims);
+        let issuer = IssuerConfig {
+            assume_email_verified: assume,
+            ..issuer_config(ISSUER, &["aud"])
+        };
+        make_authenticator(StubFetcher::new(jwk), vec![issuer], 60, 16_384).authenticate(&token, TokenScheme::Bearer).await
+    }
+
+    #[tokio::test]
+    async fn the_email_verified_claim_gives_the_value_of_the_table() {
+        // One token per row, through the real validator. The setting never overrides a claim that
+        // is present, and a wrong type never makes the token malformed.
+        let rows = [
+            (serde_json::json!(true), false, EmailVerification::Verified),
+            (serde_json::json!("true"), false, EmailVerification::Verified),
+            (serde_json::json!(true), true, EmailVerification::Verified),
+            (serde_json::json!(false), false, EmailVerification::NotVerified),
+            (serde_json::json!(false), true, EmailVerification::NotVerified),
+            (serde_json::json!("false"), false, EmailVerification::NotVerified),
+            (serde_json::json!("TRUE"), false, EmailVerification::NotVerified),
+            (serde_json::json!("True"), true, EmailVerification::NotVerified),
+            (serde_json::json!(1), false, EmailVerification::NotVerified),
+            (serde_json::json!(null), false, EmailVerification::NotVerified),
+            (serde_json::json!(null), true, EmailVerification::NotVerified),
+            (serde_json::json!({"a": 1}), false, EmailVerification::NotVerified),
+            (serde_json::json!(["true"]), true, EmailVerification::NotVerified),
+        ];
+        for (value, assume, want) in rows {
+            let validated = authenticate_assuming(&claims_with(serde_json::json!({ "email_verified": value })), assume)
+                .await
+                .unwrap_or_else(|err| panic!("email_verified {value}: the token must stay valid, got {err:?}"));
+            assert_eq!(validated.email_verification, want, "email_verified {value}, assume_email_verified {assume}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_absent_claim_is_unknown() {
+        let validated = authenticate_assuming(&claims_with(serde_json::json!({})), false).await.unwrap();
+        assert_eq!(validated.email_verification, EmailVerification::Unknown);
+    }
+
+    #[tokio::test]
+    async fn an_absent_claim_is_verified_if_assumed() {
+        let validated = authenticate_assuming(&claims_with(serde_json::json!({})), true).await.unwrap();
+        assert_eq!(validated.email_verification, EmailVerification::Verified);
     }
 
     // ---- SMA-690: the sender-constraint check ---------------------------------------------

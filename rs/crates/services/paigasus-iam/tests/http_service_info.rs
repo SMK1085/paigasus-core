@@ -54,8 +54,33 @@ async fn the_descriptor_requires_a_bearer_and_reports_every_enabled_capability()
             "iam.apikeys".to_string(),
             "iam.audit".to_string(),
             "iam.deadletters".to_string(),
-            "iam.authn.grants".to_string()
+            "iam.authn.grants".to_string(),
+            "iam.invitations".to_string()
         ])
+    );
+}
+
+/// SMA-930 § 7.3: `iam.invitations` is present with one issuer, and absent when the issuer sets
+/// `accept_invitations = false`. The sibling keys stay.
+#[tokio::test]
+async fn disabling_accept_invitations_removes_only_the_invitations_key() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let mut cfg = test_config(&idp);
+    cfg.authn.issuers[0].accept_invitations = Some(false);
+    let (app, state) = app_with_config(db, &cfg).await;
+
+    let token = idp.bearer("descriptor-reader", Some("reader@example.com"), "paigasus", 3600);
+    provision(&state, &token).await;
+
+    let (_, body) = send(&app, "GET", "/v1/service-info", None, Some(token.as_str())).await;
+    let caps = capability_set(&body);
+    assert!(!caps.contains("iam.invitations"), "the disabled key must be absent: {body}");
+    assert!(
+        caps.contains("iam.authz.cedar") && caps.contains("iam.apikeys") && caps.contains("iam.audit") && caps.contains("iam.deadletters") && caps.contains("iam.authn.grants"),
+        "siblings must survive: {body}"
     );
 }
 
@@ -187,6 +212,8 @@ async fn all_flags_off_advertises_only_the_unconditional_keys() {
     cfg.authz.admin_enabled = false;
     cfg.api_keys.management_enabled = false;
     cfg.audit.query_enabled = false;
+    // The one test issuer accepts invites by default (SMA-930 § 8.1). Turn that off too.
+    cfg.authn.issuers[0].accept_invitations = Some(false);
     let (app, state) = app_with_config(db, &cfg).await;
 
     let token = idp.bearer("descriptor-reader", Some("reader@example.com"), "paigasus", 3600);

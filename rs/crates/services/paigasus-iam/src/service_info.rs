@@ -39,6 +39,8 @@ pub struct Capabilities {
     /// probe found a working compiler. `from_config` leaves it false: the probe runs later, and
     /// `AppState::with_tool_policies` sets it.
     pub tool_policies: bool,
+    /// `iam.invitations` (SMA-930 § 7.3). True when at least one issuer can accept an invite.
+    pub invitations: bool,
 }
 
 impl Capabilities {
@@ -49,6 +51,7 @@ impl Capabilities {
             apikeys_management: cfg.api_keys.management_enabled,
             audit_query: cfg.audit.query_enabled,
             tool_policies: false,
+            invitations: !cfg.authn.invitation_issuers().is_empty(),
         }
     }
 
@@ -75,6 +78,9 @@ impl Capabilities {
         }
         if self.tool_policies {
             caps.push(Capability::IamToolPolicies);
+        }
+        if self.invitations {
+            caps.push(Capability::IamInvitations);
         }
         caps.push(Capability::IamDeadletters);
         // SMA-633 D9: unconditional, for the same reason as `iam.deadletters`. The population
@@ -106,6 +112,7 @@ mod tests {
             apikeys_management,
             audit_query,
             tool_policies,
+            invitations: false,
         }
         .enabled()
         .into_iter()
@@ -202,6 +209,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_invitations_key_follows_its_flag_and_leaves_the_other_keys() {
+        let on = Capabilities {
+            authz_admin: true,
+            apikeys_management: false,
+            audit_query: false,
+            tool_policies: false,
+            invitations: true,
+        };
+        let off = Capabilities { invitations: false, ..on };
+        let on_keys: HashSet<Capability> = on.enabled().into_iter().collect();
+        let off_keys: HashSet<Capability> = off.enabled().into_iter().collect();
+        assert!(on_keys.contains(&Capability::IamInvitations));
+        assert!(!off_keys.contains(&Capability::IamInvitations));
+        // Only that key differs. The siblings stay.
+        assert_eq!(on_keys.difference(&off_keys).copied().collect::<Vec<_>>(), vec![Capability::IamInvitations]);
+        assert!(off_keys.contains(&Capability::IamAuthzCedar));
+        assert!(off_keys.contains(&Capability::IamDeadletters));
+        assert!(off_keys.contains(&Capability::IamAuthnGrants));
+    }
+
+    #[test]
+    fn the_projection_turns_invitations_on_with_one_issuer_and_off_with_accept_invitations_false() {
+        let mut cfg = iam_config_with_empty_authn(AuthzConfig::default(), ApiKeyConfig::default(), AuditConfig::default());
+        cfg.authn.issuers = vec![crate::config::IssuerConfig {
+            issuer: "https://idp.example.com".to_string(),
+            audiences: vec!["paigasus".to_string()],
+            jit_provisioning: true,
+            id_token_marker_claims: Vec::new(),
+            access_token_required_claims: Vec::new(),
+            accept_invitations: None,
+            assume_email_verified: false,
+        }];
+        assert!(Capabilities::from_config(&cfg).invitations, "one issuer accepts invites by default");
+        assert!(Capabilities::from_config(&cfg).enabled().contains(&Capability::IamInvitations));
+        cfg.authn.issuers[0].accept_invitations = Some(false);
+        let caps = Capabilities::from_config(&cfg);
+        assert!(!caps.invitations);
+        assert!(!caps.enabled().contains(&Capability::IamInvitations));
+        assert!(caps.enabled().contains(&Capability::IamDeadletters), "the other keys stay");
+    }
+
     /// `IamConfig` has no `Default` (`database_url`/`authn.issuers` have no sensible default),
     /// so this builds the config the same way `tests/support/mod.rs::test_config_with` does —
     /// by hand, with the four sub-configs that DO have `Default` delegated to it and `authn`
@@ -260,7 +309,8 @@ mod tests {
                 authz_admin: false,
                 apikeys_management: true,
                 audit_query: false,
-                tool_policies: false
+                tool_policies: false,
+                invitations: false
             }
         );
     }
@@ -272,6 +322,7 @@ mod tests {
             apikeys_management: true,
             audit_query: true,
             tool_policies: true,
+            invitations: true,
         }
         .descriptor();
         assert_eq!(info.service, "iam");
@@ -304,6 +355,7 @@ mod tests {
             apikeys_management: true,
             audit_query: true,
             tool_policies: true,
+            invitations: true,
         }
         .descriptor();
         for key in &info.capabilities {

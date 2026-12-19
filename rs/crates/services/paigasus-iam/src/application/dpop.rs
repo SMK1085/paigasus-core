@@ -346,6 +346,7 @@ mod tests {
             audiences: vec!["aud".into()],
             expires_at: Utc.timestamp_opt(NOW + 3600, 0).unwrap(),
             email: None,
+            email_verification: paigasus_iam_core::EmailVerification::Unknown,
             name: None,
             locale: None,
             zoneinfo: None,

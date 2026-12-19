@@ -472,6 +472,7 @@ mod tests {
             audiences: vec!["aud".to_string()],
             expires_at: Utc.timestamp_opt(2_000_000_000, 0).unwrap(),
             email: email.map(str::to_string),
+            email_verification: paigasus_iam_core::EmailVerification::Unknown,
             name: name.map(str::to_string),
             locale: locale.map(str::to_string),
             zoneinfo: zoneinfo.map(str::to_string),
