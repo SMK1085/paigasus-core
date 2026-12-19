@@ -3,7 +3,7 @@
 //   node --test scripts/playwright-outcome-reporter.test.mjs
 // `moon run ts:test` runs them.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -61,4 +61,42 @@ test('the reporter writes nothing without an output file', () => {
   const reporter = new OutcomeReporter({});
   reporter.onBegin({ rootDir: '/app' }, { allTests: () => TESTS });
   assert.doesNotThrow(() => reporter.onEnd());
+});
+
+test('a failed write prints one line to stderr and does not throw', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'outcome-reporter-'));
+  const lines = [];
+  const original = process.stderr.write;
+  process.stderr.write = (text) => {
+    lines.push(String(text));
+    return true;
+  };
+  try {
+    // A file stands where the directory must be, so mkdir fails.
+    const blocker = join(dir, 'blocker');
+    writeFileSync(blocker, 'x');
+    const reporter = new OutcomeReporter({ outputFile: join(blocker, 'report.json') });
+    reporter.onBegin({ rootDir: '/app' }, { allTests: () => TESTS });
+    assert.doesNotThrow(() => reporter.onEnd({ status: 'passed' }));
+  } finally {
+    process.stderr.write = original;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^playwright-outcome-reporter: cannot write .*report\.json: \w+\n$/);
+});
+
+test('the status of the run is in the file, also with no test', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'outcome-reporter-'));
+  try {
+    const outputFile = join(dir, 'report.json');
+    const reporter = new OutcomeReporter({ outputFile });
+    reporter.onBegin({ rootDir: '/app' }, { allTests: () => [] });
+    reporter.onEnd({ status: 'failed' });
+    const report = JSON.parse(readFileSync(outputFile, 'utf8'));
+    assert.equal(report.status, 'failed');
+    assert.equal(report.total, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

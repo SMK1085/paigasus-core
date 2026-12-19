@@ -16,7 +16,7 @@ import { dirname, relative } from 'node:path';
  * The summary of the tests. `tests` is a list of Playwright `TestCase` objects, or any object with
  * `outcome()`, `titlePath()`, `location.file` and `results[]`.
  */
-export function summarize(rootDir, tests) {
+export function summarize(rootDir, tests, runStatus = 'unknown') {
   const entries = tests.map((test) => ({
     file: relative(rootDir, test.location.file),
     // titlePath() is [root, project, file, ...describes, title]. The first three are not a name.
@@ -26,6 +26,9 @@ export function summarize(rootDir, tests) {
   }));
   const count = (outcome) => entries.filter((entry) => entry.outcome === outcome).length;
   return {
+    // The status of the whole run (`passed`, `failed`, `timedout`, `interrupted`). A failure of
+    // globalSetup has no test, so without this field the file would look clean.
+    status: runStatus,
     total: entries.length,
     unexpected: count('unexpected'),
     flaky: count('flaky'),
@@ -46,10 +49,15 @@ export default class OutcomeReporter {
     this.suite = suite;
   }
 
-  onEnd() {
+  onEnd(result) {
     if (this.outputFile === undefined || this.suite === undefined) return;
-    mkdirSync(dirname(this.outputFile), { recursive: true });
-    writeFileSync(this.outputFile, `${JSON.stringify(summarize(this.rootDir, this.suite.allTests()), null, 2)}\n`);
+    // A report that cannot be written must not change the result of the run: one line, no throw.
+    try {
+      mkdirSync(dirname(this.outputFile), { recursive: true });
+      writeFileSync(this.outputFile, `${JSON.stringify(summarize(this.rootDir, this.suite.allTests(), result?.status), null, 2)}\n`);
+    } catch (error) {
+      process.stderr.write(`playwright-outcome-reporter: cannot write ${this.outputFile}: ${error?.code ?? 'error'}\n`);
+    }
   }
 
   printsToStdio() {

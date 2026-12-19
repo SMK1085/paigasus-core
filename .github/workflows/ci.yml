@@ -463,8 +463,9 @@ jobs:
       # (`flaky` for such a test) and nothing else: no error text, no stdout, no attachment. A failed
       # assertion can print a token, so a JUnit or JSON reporter of Playwright is not used here.
       # The files are in the runner temp directory, which is new for each job, so no stale file
-      # can exist. A task that Moon served from its cache writes no file, so `ignore` is correct:
-      # the artifact is then absent, and the step does not fail.
+      # can exist. The `test-e2e` tasks have `cache: false`, so an affected tier always runs and
+      # writes its file. A tier that the affected graph did not select writes no file, so `ignore`
+      # is correct: the artifact is then absent, and the step does not fail.
       - name: Upload Playwright outcomes (flaky-test visibility)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
