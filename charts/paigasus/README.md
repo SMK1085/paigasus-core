@@ -330,6 +330,9 @@ one setting, `oidc.assumeEmailVerified`. The chart configures one issuer, so the
 - **The render fails** for a value that is not a boolean, such as the string `"true"`. The message
   names `oidc.assumeEmailVerified` (`paigasus.validateIamAssumeEmailVerified`).
 - A change of the value restarts the IAM pod and no console pod.
+- **Needs an IAM image that has SMA-930.** The `0.6.0` image does not have it. That image ignores
+  the unknown key `assume_email_verified`: it starts with no error, and it applies no invitation.
+  Use the IAM image of the first release after SMA-930.
 
 `tests/env.sh` holds the rows `V1 default` to `V4 explicit-false`, with a row counter.
 `tests/refusals.sh` holds one refusal row and one valid render. See `docs/ops/RUNBOOK-chart.md`

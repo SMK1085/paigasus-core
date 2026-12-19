@@ -36,7 +36,8 @@ that person logs in for the first time with a verified email, the access is ther
 
 - A person takes the access of another person with an unverified email.
 - An admin gives through an invite what that admin cannot give directly.
-- An admin who lost the admin role still gives access through an old invite.
+- An admin who lost the admin role still gives access through an old invite. One window stays open: see
+  the accepted window at the end of § 8.2.
 - An invite looks pending when it can never give access.
 
 ## 5. Approaches
@@ -77,7 +78,9 @@ A new migration, m0022, adds the table `invitation`:
   the table holds only invites that an admin can still act on. (My call.)
 - **Old rows go away too.** `CreateInvitation` deletes every row that expired more than 30 days ago,
   and `ListInvitations` does not return such rows. So IAM does not keep the emails of people who
-  never joined, and no new background job is needed. (My call.)
+  never joined, and no new background job is needed. The delete occurs only at a later
+  `CreateInvitation` call. So a row and its email can stay longer than 30 days when nobody creates
+  an invite. (My call.)
 - The 14 days and the 30 days are constants, not settings. (My call.)
 
 **The state of an invite** is computed at read time, in this order:
@@ -243,6 +246,12 @@ Rules:
 - **`Introspect` never provisions**, so it never applies an invite.
 - **A known identity never reads invites.** The path of a normal request does not change.
 - **No log line holds the email.** One line for each invite gives its id and the outcome.
+
+**Accepted window.** The decision of the permission checks is made before the transaction. An inviter
+who loses the role, or is disabled, between that decision and the commit still gives the access of the
+invite. This is accepted. Every admin action of IAM authorizes before its transaction, and a decision
+inside the transaction would need a second connection. The transaction reads the invites and the node
+status again, but not the grants or the status of the inviter.
 
 ### 8.3 When an invite is not applied
 
