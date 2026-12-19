@@ -8,14 +8,17 @@
 // with the same bytes. This zone has no Server Action today. The POST branch stays, so a future action
 // is in the scan from its first day.
 //
-// The scan never uses `networkidle`. `finish()` waits for the response stream to go quiet with a
-// bounded poll of the pending count, so a page that never goes quiet fails the test and does not hang.
+// The scan never uses `networkidle`. `finish()` waits, with a bounded poll, until every request that
+// started while it recorded has a response or has failed, and the stream was quiet for QUIESCE_MS. A page
+// that never goes quiet, or a request that never answers, fails the test and does not hang.
 import type { Page, Request, Response } from '@playwright/test';
 
-/** The response stream counts as quiet after this long with no new response. */
+/** The scan counts as quiet after this long with no request, response or failure. */
 export const QUIESCE_MS = 500;
 /** The limit of that wait. */
 export const QUIESCE_TIMEOUT_MS = 10_000;
+/** The poll step of that wait. */
+const POLL_MS = 50;
 
 export type Seen = {
   readonly url: string;
@@ -43,9 +46,10 @@ export type Seen = {
 
 export type ResponseScan = {
   /**
-   * Wait, with a limit, for the stream to go quiet, detach the `response` listener, and return
-   * every response seen. `quiesced` is false when the bound expired first, in which case
-   * the scan may be missing late responses and the caller must not trust it.
+   * Wait, with a limit, until every tracked request has a response or has failed and the stream
+   * was quiet. Detach the listeners and return every response seen. `quiesced` is false when the
+   * limit expired first (a request is still open, or the stream never went quiet). The scan may then
+   * be missing late responses and the caller must not trust it.
    */
   finish(): Promise<{ readonly seen: readonly Seen[]; readonly quiesced: boolean }>;
 };
@@ -118,7 +122,13 @@ export function scanned(response: Seen): boolean {
  * Server Action POST or an RSC GET is actually intercepted; anything else `matches` catches falls
  * through untouched, so the interception cannot change how the page loads.
  */
-export async function startResponseScan(page: Page, matches: (url: URL) => boolean): Promise<ResponseScan> {
+export async function startResponseScan(
+  page: Page,
+  matches: (url: URL) => boolean,
+  /** `quiesceTimeoutMs` shortens the limit of finish(). A test of the limit uses it to stay fast. */
+  options: { readonly quiesceTimeoutMs?: number } = {},
+): Promise<ResponseScan> {
+  const quiesceTimeoutMs = options.quiesceTimeoutMs ?? QUIESCE_TIMEOUT_MS;
   // The buffered bodies, keyed by the Request the response carries — the SAME object the route
   // handler saw, so no url or timing match is needed.
   const buffered = new Map<Request, string>();
@@ -146,27 +156,46 @@ export async function startResponseScan(page: Page, matches: (url: URL) => boole
   });
 
   const pending: Promise<Seen>[] = [];
-  // NAMED, so the listener can be detached before the drain in finish(). An anonymous listener
+  // Every request that started while the scan records and has neither a response nor a failure yet.
+  // A redirect makes a new Request object. The response of the first one still arrives and ends it.
+  const open = new Set<Request>();
+  let lastActivity = Date.now();
+  // NAMED, so the listeners can be detached before the drain in finish(). An anonymous listener
   // cannot be, and a response arriving after Promise.all consumed the array would be silently
   // unscanned.
+  const onRequest = (request: Request): void => {
+    open.add(request);
+    lastActivity = Date.now();
+  };
   const onResponse = (response: Response): void => {
     pending.push(capture(response, buffered));
+    open.delete(response.request());
+    lastActivity = Date.now();
   };
+  // A request that never gets a response event (an aborted prefetch, for example) ends here.
+  const onRequestFailed = (request: Request): void => {
+    open.delete(request);
+    lastActivity = Date.now();
+  };
+  page.on('request', onRequest);
   page.on('response', onResponse);
+  page.on('requestfailed', onRequestFailed);
 
   return {
     async finish() {
-      // Wait for the stream to go quiet BEFORE detaching the listener, so a late payload is
-      // scanned and not dropped. The limit stops a page that never goes quiet.
-      const quiesceDeadline = Date.now() + QUIESCE_TIMEOUT_MS;
-      let settledCount = -1;
-      while (pending.length !== settledCount && Date.now() < quiesceDeadline) {
-        settledCount = pending.length;
-        await page.waitForTimeout(QUIESCE_MS);
+      // Wait BEFORE detaching the listeners, so a late payload is scanned and not dropped. The scan
+      // is quiet when no tracked request is open AND no event came for QUIESCE_MS. The limit stops a
+      // page that never goes quiet, and a request that never answers.
+      const deadline = Date.now() + quiesceTimeoutMs;
+      const isQuiet = (): boolean => open.size === 0 && Date.now() - lastActivity >= QUIESCE_MS;
+      while (!isQuiet() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
-      const quiesced = pending.length === settledCount;
-      // Detach FIRST, then drain: after this line the array cannot grow, so one Promise.all is total.
+      const quiesced = isQuiet();
+      // Detach FIRST, then drain: after these lines the array cannot grow, so one Promise.all is total.
+      page.off('request', onRequest);
       page.off('response', onResponse);
+      page.off('requestfailed', onRequestFailed);
       const seen = await Promise.all(pending);
       return { seen, quiesced };
     },
