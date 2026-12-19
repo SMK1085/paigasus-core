@@ -15,7 +15,7 @@ use uuid::Uuid;
 pub use access::{Access, AccessRule, InboxFacts, OrgStanding, refuse_api_key};
 pub use cursor::Cursor;
 pub use lists::{
-    EventContent, EventDeadReason, EventDetail, EventPage, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxQuery, InboxRow, OperatedInboxView, OperatorAdmin, RunQuery, RunRow, RunScope,
+    EventContent, EventDeadReason, EventDetail, EventPage, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxQuery, InboxRow, OperatedInboxView, OperatorAdmin, RunRef, RunRow, RunScope,
     RunView,
 };
 
@@ -47,7 +47,21 @@ pub trait OperatorStore: Send + Sync {
     /// are selected in SQL only when `private` is true.
     async fn event_runs(&self, inbox: &InboxId, event: Uuid, private: bool, limit: u32) -> Result<Vec<RunRow>, RepositoryError>;
 
-    /// One page of runs of the inboxes in `query.visible`, newest first by (time, id). The private
-    /// columns are selected for each row, by the inbox of the row.
-    async fn list_runs(&self, query: &RunQuery) -> Result<Vec<RunRow>, RepositoryError>;
+    /// One page of runs of one inbox, newest first by (time, id). The query binds the inbox, so
+    /// the order of the index `run_by_time` serves it. The private columns are selected in SQL
+    /// only when `private` is true.
+    async fn list_inbox_runs(&self, inbox: &InboxId, private: bool, after: Option<Cursor>, limit: u32) -> Result<Vec<RunRow>, RepositoryError>;
+
+    /// One page of runs of the inboxes of an agent, newest first by (time, id), with no private
+    /// column. Each inbox reads its own page in the order of `run_by_time`. With `principal` set,
+    /// only the inbox of this principal is read.
+    async fn agent_run_page(&self, agent: &AgentId, principal: Option<Uuid>, after: Option<Cursor>, limit: u32) -> Result<Vec<RunRef>, RepositoryError>;
+
+    /// The facts of the inboxes with these ids in one org. An id of another org gives no row.
+    async fn inboxes_by_ids(&self, org: Uuid, ids: &[Uuid]) -> Result<Vec<InboxFacts>, RepositoryError>;
+
+    /// The runs of `refs`, read by run id and inbox id, in one org. The private columns are
+    /// selected in SQL for the rows of an inbox that is in `private`. The order of the answer is
+    /// not defined.
+    async fn runs_by_ids(&self, org: Uuid, refs: &[RunRef], private: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError>;
 }

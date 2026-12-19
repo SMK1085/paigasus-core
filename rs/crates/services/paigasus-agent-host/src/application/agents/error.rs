@@ -94,7 +94,9 @@ impl From<RepositoryError> for AdminError {
                 tracing::error!(error = %detail, "the operator store failed");
                 AdminError::StoreUnavailable
             }
-            // The operator store returns `None` for a missing row, never `NotFound`.
+            // Most reads of the operator store give `None` for a missing row. `inbox_counts` gives
+            // `NotFound` when the inbox vanished after the facts were read. The caller then gets
+            // `Internal`, and not `Forbidden` or `NotFound`, because the access was already decided.
             RepositoryError::NotFound => {
                 tracing::error!("the operator store returned NotFound");
                 AdminError::Internal

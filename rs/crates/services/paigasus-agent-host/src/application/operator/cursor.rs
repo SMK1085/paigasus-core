@@ -13,6 +13,13 @@ use crate::application::agents::AdminError;
 /// The version prefix of the token.
 const VERSION: &str = "v2";
 
+/// The smallest time of a cursor: the lowest instant that Postgres `timestamptz` holds
+/// (4714-11-24 BC), in microseconds since the Unix epoch.
+pub const MICROS_MIN: i64 = -210_866_803_200_000_000;
+/// The largest time of a cursor: the end of the year 9999, the largest instant that the time
+/// type of the host reads. A row never holds a later time.
+pub const MICROS_MAX: i64 = 253_402_300_799_999_999;
+
 /// The place after which a list continues: the time of the last row in microseconds since the
 /// Unix epoch, and its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +58,10 @@ pub fn decode(token: &str, scope: &str) -> Result<Option<Cursor>, AdminError> {
     };
     let micros: i64 = micros.parse().map_err(|_| AdminError::InvalidPageToken)?;
     let id = Uuid::parse_str(id).map_err(|_| AdminError::InvalidPageToken)?;
+    // A time that Postgres refuses would make the query fail, so it is a bad token.
+    if !(MICROS_MIN..=MICROS_MAX).contains(&micros) {
+        return Err(AdminError::InvalidPageToken);
+    }
     let cursor = Cursor { micros, id };
     // The token must be exactly the one this list writes: the same scope and the canonical
     // spelling of the number and the uuid. The parsers also read other spellings.
@@ -75,6 +86,19 @@ mod tests {
         for micros in [0, 1_700_000_000_123_456, -5] {
             let c = Cursor { micros, id: u(9) };
             assert_eq!(decode(&encode(&s, &c), &s), Ok(Some(c)));
+        }
+    }
+
+    #[test]
+    fn a_time_outside_the_range_of_postgres_is_invalid() {
+        let s = scope("events", &[]);
+        for micros in [MICROS_MIN, MICROS_MAX, 0] {
+            let c = Cursor { micros, id: u(1) };
+            assert_eq!(decode(&encode(&s, &c), &s), Ok(Some(c)));
+        }
+        for micros in [MICROS_MIN - 1, MICROS_MAX + 1, i64::MIN, i64::MIN + 1, i64::MAX, -9_223_372_036_854_775_807] {
+            let token = encode(&s, &Cursor { micros, id: u(1) });
+            assert_eq!(decode(&token, &s), Err(AdminError::InvalidPageToken), "{micros}");
         }
     }
 

@@ -9,8 +9,9 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult,
 use uuid::Uuid;
 
 use super::time::from_micros;
+use crate::application::operator::Cursor;
 use crate::application::operator::lists::DATA_JSON_MAX_BYTES;
-use crate::application::operator::{EventContent, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorStore, RunQuery, RunRow};
+use crate::application::operator::{EventContent, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorStore, RunRef, RunRow};
 
 /// The facts of an inbox of one org, with the name and the archive flag of its agent.
 const INBOX_FACTS_SQL: &str = "SELECT i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, \
@@ -132,26 +133,75 @@ fn event_runs_sql() -> String {
     )
 }
 
-/// A page of runs. `$1` visible inbox ids, `$2` the ids whose private columns are selected, then
-/// the two numbers of the cursor when `cursor`, then the limit.
-fn list_runs_sql(cursor: bool) -> String {
+/// A page of runs of one inbox. `$1` inbox, `$2` org, `$3` private, then the two numbers of the
+/// cursor when `cursor`, then the limit. The equality on `r.inbox_id` lets Postgres read the index
+/// `run_by_time` in order, so no sort step reads the runs of the inbox. It is public so that a test
+/// can run `EXPLAIN` on the exact text.
+#[must_use]
+pub fn list_inbox_runs_sql(cursor: bool) -> String {
     let mut sql = format!(
-        "SELECT {} FROM run r JOIN inbox i ON i.id = r.inbox_id WHERE r.inbox_id = ANY($1::uuid[])",
-        run_columns("r.inbox_id = ANY($2::uuid[])")
+        "SELECT {} FROM run r JOIN inbox i ON i.id = r.inbox_id WHERE r.inbox_id = $1 AND i.org_id = $2",
+        run_columns("$3::boolean")
     );
     let limit = if cursor {
         sql.push_str(" AND ");
-        sql.push_str(&before_cursor("r", "started_at", 3, 4));
-        5
+        sql.push_str(&before_cursor("r", "started_at", 4, 5));
+        6
     } else {
-        3
+        4
     };
     sql.push_str(&format!(" ORDER BY r.started_at DESC, r.id DESC LIMIT ${limit}"));
     sql
 }
 
+/// A page of the runs of an agent, with no private column. `$1` agent, `$2` org, `$3` principal or
+/// NULL, then the two numbers of the cursor when `cursor`, then the limit. Each inbox reads its
+/// own page in the order of `run_by_time` (LATERAL with a limit), and the outer query merges them.
+/// It is public so that a test can run `EXPLAIN` on the exact text.
+#[must_use]
+pub fn agent_run_page_sql(cursor: bool) -> String {
+    let (limit, cursor_sql) = if cursor {
+        (6, format!(" AND {}", before_cursor("r", "started_at", 4, 5)))
+    } else {
+        (4, String::new())
+    };
+    format!(
+        "SELECT x.id, x.inbox_id, (EXTRACT(EPOCH FROM x.started_at) * 1000000)::bigint AS started_us \
+         FROM inbox i CROSS JOIN LATERAL ( \
+             SELECT r.id, r.inbox_id, r.started_at FROM run r WHERE r.inbox_id = i.id{cursor_sql} \
+             ORDER BY r.started_at DESC, r.id DESC LIMIT ${limit}) x \
+         WHERE i.agent_id = $1 AND i.org_id = $2 AND ($3::uuid IS NULL OR i.principal_id = $3) \
+         ORDER BY x.started_at DESC, x.id DESC LIMIT ${limit}"
+    )
+}
+
+/// The facts of inboxes by id. `$1` org, `$2` ids.
+const INBOXES_BY_IDS_SQL: &str = "SELECT i.id, i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
+     FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id WHERE i.org_id = $1 AND i.id = ANY($2::uuid[])";
+
+/// Runs by run id and inbox id. `$1` run ids, `$2` the inbox ids of the same positions, `$3` org,
+/// `$4` the inbox ids whose private columns are selected.
+fn runs_by_ids_sql() -> String {
+    format!(
+        "SELECT {} FROM unnest($1::uuid[], $2::uuid[]) AS k(run_id, inbox_id) \
+         JOIN run r ON r.id = k.run_id AND r.inbox_id = k.inbox_id JOIN inbox i ON i.id = r.inbox_id AND i.org_id = $3",
+        run_columns("r.inbox_id = ANY($4::uuid[])")
+    )
+}
+
 fn pg(sql: &str, values: impl IntoIterator<Item = Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
+
+fn to_facts(row: &QueryResult) -> Result<InboxFacts, RepositoryError> {
+    let org: Uuid = get(row, "org_id")?;
+    Ok(InboxFacts {
+        inbox: InboxId::new(org, get(row, "id")?),
+        agent: AgentId::new(org, get(row, "agent_id")?),
+        agent_name: get(row, "agent_name")?,
+        agent_archived: get(row, "archived")?,
+        principal: PrincipalId::from_uuid(get(row, "principal_id")?),
+    })
 }
 
 fn to_time(micros: i64) -> Result<jiff::Timestamp, RepositoryError> {
@@ -310,18 +360,7 @@ impl OperatorStore for PgOperatorStore {
     async fn agent_inboxes(&self, agent: &AgentId, principal: Option<Uuid>) -> Result<Vec<InboxFacts>, RepositoryError> {
         let stmt = pg(AGENT_INBOXES_SQL, [agent.uuid().into(), agent.org().into(), principal.into()]);
         let rows = self.db.query_all_raw(stmt).await.map_err(store_err)?;
-        rows.iter()
-            .map(|row| {
-                let org: Uuid = get(row, "org_id")?;
-                Ok(InboxFacts {
-                    inbox: InboxId::new(org, get(row, "id")?),
-                    agent: AgentId::new(org, get(row, "agent_id")?),
-                    agent_name: get(row, "agent_name")?,
-                    agent_archived: get(row, "archived")?,
-                    principal: PrincipalId::from_uuid(get(row, "principal_id")?),
-                })
-            })
-            .collect()
+        rows.iter().map(to_facts).collect()
     }
 
     async fn list_events(&self, query: &EventQuery) -> Result<Vec<EventSummary>, RepositoryError> {
@@ -356,15 +395,46 @@ impl OperatorStore for PgOperatorStore {
         rows.iter().map(to_run_row).collect()
     }
 
-    async fn list_runs(&self, query: &RunQuery) -> Result<Vec<RunRow>, RepositoryError> {
-        let mut values: Vec<Value> = vec![query.visible.clone().into(), query.private.clone().into()];
-        if let Some(after) = query.after {
+    async fn list_inbox_runs(&self, inbox: &InboxId, private: bool, after: Option<Cursor>, limit: u32) -> Result<Vec<RunRow>, RepositoryError> {
+        let mut values: Vec<Value> = vec![inbox.uuid().into(), inbox.org().into(), private.into()];
+        if let Some(after) = after {
             values.push(after.micros.into());
             values.push(after.id.into());
         }
-        values.push(i64::from(query.limit).into());
-        let sql = list_runs_sql(query.after.is_some());
-        let rows = self.db.query_all_raw(pg(&sql, values)).await.map_err(store_err)?;
+        values.push(i64::from(limit).into());
+        let rows = self.db.query_all_raw(pg(&list_inbox_runs_sql(after.is_some()), values)).await.map_err(store_err)?;
+        rows.iter().map(to_run_row).collect()
+    }
+
+    async fn agent_run_page(&self, agent: &AgentId, principal: Option<Uuid>, after: Option<Cursor>, limit: u32) -> Result<Vec<RunRef>, RepositoryError> {
+        let mut values: Vec<Value> = vec![agent.uuid().into(), agent.org().into(), principal.into()];
+        if let Some(after) = after {
+            values.push(after.micros.into());
+            values.push(after.id.into());
+        }
+        values.push(i64::from(limit).into());
+        let rows = self.db.query_all_raw(pg(&agent_run_page_sql(after.is_some()), values)).await.map_err(store_err)?;
+        rows.iter()
+            .map(|row| {
+                Ok(RunRef {
+                    id: get(row, "id")?,
+                    inbox: InboxId::new(agent.org(), get(row, "inbox_id")?),
+                    started_at: to_time(get(row, "started_us")?)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn inboxes_by_ids(&self, org: Uuid, ids: &[Uuid]) -> Result<Vec<InboxFacts>, RepositoryError> {
+        let rows = self.db.query_all_raw(pg(INBOXES_BY_IDS_SQL, [org.into(), ids.to_vec().into()])).await.map_err(store_err)?;
+        rows.iter().map(to_facts).collect()
+    }
+
+    async fn runs_by_ids(&self, org: Uuid, refs: &[RunRef], private: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError> {
+        let runs: Vec<Uuid> = refs.iter().map(|r| r.id).collect();
+        let inboxes: Vec<Uuid> = refs.iter().map(|r| r.inbox.uuid()).collect();
+        let stmt = pg(&runs_by_ids_sql(), [runs.into(), inboxes.into(), org.into(), private.to_vec().into()]);
+        let rows = self.db.query_all_raw(stmt).await.map_err(store_err)?;
         rows.iter().map(to_run_row).collect()
     }
 }

@@ -10,15 +10,18 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use paigasus_agent_host::adapters::iam::{CallerCredential, Iam};
-use paigasus_agent_host::adapters::persistence::operator_store::{PgOperatorStore, list_events_sql};
+use paigasus_agent_host::adapters::persistence::operator_store::{PgOperatorStore, agent_run_page_sql, list_events_sql, list_inbox_runs_sql};
 use paigasus_agent_host::application::agents::AdminError;
 use paigasus_agent_host::application::auth::{Caller, CallerKind, MANAGE_AGENTS_ACTION};
+use paigasus_agent_host::application::operator::cursor;
 use paigasus_agent_host::application::operator::{
-    Access, AccessRule, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorAdmin, OperatorStore, RunQuery, RunRow, RunScope,
+    Access, AccessRule, Cursor, EventDeadReason, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxFacts, InboxQuery, InboxRow, OperatorAdmin, OperatorStore, RunRef, RunRow, RunScope,
 };
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
-use paigasus_agent_host_core::ports::RepositoryError;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_agent_host_core::ports::{PrincipalCheck, PrincipalCheckError, RepositoryError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::stub_iam::StubIam;
 use uuid::Uuid;
@@ -551,7 +554,16 @@ impl OperatorStore for NoRead {
     async fn event_runs(&self, _: &InboxId, _: Uuid, _: bool, _: u32) -> Result<Vec<RunRow>, RepositoryError> {
         panic!("a store read");
     }
-    async fn list_runs(&self, _: &RunQuery) -> Result<Vec<RunRow>, RepositoryError> {
+    async fn list_inbox_runs(&self, _: &InboxId, _: bool, _: Option<Cursor>, _: u32) -> Result<Vec<RunRow>, RepositoryError> {
+        panic!("a store read");
+    }
+    async fn agent_run_page(&self, _: &AgentId, _: Option<Uuid>, _: Option<Cursor>, _: u32) -> Result<Vec<RunRef>, RepositoryError> {
+        panic!("a store read");
+    }
+    async fn inboxes_by_ids(&self, _: Uuid, _: &[Uuid]) -> Result<Vec<InboxFacts>, RepositoryError> {
+        panic!("a store read");
+    }
+    async fn runs_by_ids(&self, _: Uuid, _: &[RunRef], _: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError> {
         panic!("a store read");
     }
 }
@@ -571,4 +583,235 @@ async fn an_api_key_is_refused_before_any_store_read_or_iam_call() {
     assert_eq!(lists.list_runs(&key, RunScope::Inbox(inbox), 10, "").await.map(|_| ()), Err(forbidden.clone()));
     assert_eq!(lists.list_runs(&key, RunScope::Agent(AgentId::new(u(1), u(3))), 10, "").await.map(|_| ()), Err(forbidden));
     assert_eq!(iam.self_queries(), 0, "no IAM call for an API key");
+}
+
+// ---- fix round 1 ------------------------------------------------------------------------------
+
+/// A principal check that answers with a kind for each principal, and counts the calls.
+struct Kinds {
+    service_accounts: Vec<Uuid>,
+    calls: AtomicUsize,
+}
+
+impl Kinds {
+    fn new(service_accounts: &[u128]) -> Arc<Self> {
+        Arc::new(Self {
+            service_accounts: service_accounts.iter().map(|n| u(*n)).collect(),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl PrincipalCheck for Kinds {
+    async fn check(&self, principal: &PrincipalId, _org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let kind = if self.service_accounts.contains(&principal.uuid()) {
+            PrincipalKind::ServiceAccount
+        } else {
+            PrincipalKind::User
+        };
+        Ok(PrincipalStanding { in_org: true, active: true, kind })
+    }
+}
+
+/// Lists for an admin of `org`, with a principal check.
+fn admin_lists_with_kinds(db: &DatabaseConnection, org: Uuid, kinds: &Arc<Kinds>) -> OperatorAdmin {
+    let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().granting(org, &[MANAGE_AGENTS_ACTION]));
+    let check: Arc<dyn PrincipalCheck> = kinds.clone();
+    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, Some(check)))
+}
+
+#[tokio::test]
+async fn a_service_account_inbox_shows_private_fields_to_an_admin_and_a_person_inbox_does_not() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    seed(&db, 1, 2, 3, 4).await; // inbox P of a person, owner 4
+    seed(&db, 1, 5, 3, 6).await; // inbox S of a service account 6
+    event(
+        &db,
+        2,
+        0x401,
+        "dead",
+        T,
+        r#"{"subject":"SECRET_SUBJECT","data":{"k":"SECRET_DATA"}}"#,
+        Some("SECRET_LAST_ERROR"),
+        Some("max_attempts"),
+    )
+    .await;
+    event(
+        &db,
+        5,
+        0x402,
+        "dead",
+        T,
+        r#"{"subject":"SECRET_SUBJECT","data":{"k":"SECRET_DATA"}}"#,
+        Some("SECRET_LAST_ERROR"),
+        Some("max_attempts"),
+    )
+    .await;
+    run(&db, 2, 0x501, T, Some("SECRET_OUTPUT"), Some("SECRET_RUN_ERROR"), &[0x401]).await;
+    run(&db, 5, 0x502, T + 1, Some("SECRET_OUTPUT"), Some("SECRET_RUN_ERROR"), &[0x402]).await;
+    let kinds = Kinds::new(&[6]);
+    let lists = admin_lists_with_kinds(&db, u(1), &kinds);
+    let agent = || RunScope::Agent(AgentId::new(u(1), u(3)));
+    let (person, service) = (InboxId::new(u(1), u(2)), InboxId::new(u(1), u(5)));
+
+    // A plain admin: only the rows of the service account have private fields.
+    let admin = oidc(8, &[u(1)]);
+    let (runs, _) = lists.list_runs(&admin, agent(), 50, "").await.expect("admin runs");
+    assert_eq!(runs.len(), 2);
+    for r in &runs {
+        if r.run.inbox == service {
+            assert_eq!(
+                (r.access, r.run.final_output.as_deref(), r.run.error.as_deref()),
+                (Access::AdminServiceAccount, Some("SECRET_OUTPUT"), Some("SECRET_RUN_ERROR"))
+            );
+        } else {
+            assert_eq!((r.access, r.run.final_output.as_deref(), r.run.error.as_deref()), (Access::Admin, None, None));
+        }
+    }
+    let on_person = lists.get_event(&admin, &person, u(0x401)).await.expect("event of a person");
+    assert_eq!(
+        (on_person.access, on_person.content.is_none(), on_person.runs[0].run.final_output.is_none()),
+        (Access::Admin, true, true)
+    );
+    let on_service = lists.get_event(&admin, &service, u(0x402)).await.expect("event of a service account");
+    assert_eq!(on_service.access, Access::AdminServiceAccount);
+    assert_eq!(on_service.content.as_ref().expect("content").subject, "SECRET_SUBJECT");
+    assert_eq!(on_service.runs[0].run.final_output.as_deref(), Some("SECRET_OUTPUT"));
+    assert_eq!(leaks(&format!("{runs:?}{on_person:?}{on_service:?}")), Vec::<&str>::new());
+
+    // A caller who owns inbox P and is an admin too: owner of P, admin of the rest.
+    let both = oidc(4, &[u(1)]);
+    let (runs, _) = lists.list_runs(&both, agent(), 50, "").await.expect("owner and admin runs");
+    for r in &runs {
+        let want = if r.run.inbox == service { Access::AdminServiceAccount } else { Access::Owner };
+        assert_eq!((r.access, r.run.final_output.is_some()), (want, true), "{:?}", r.run.inbox);
+    }
+    let on_own = lists.get_event(&both, &person, u(0x401)).await.expect("own event");
+    assert_eq!((on_own.access, on_own.content.is_some()), (Access::Owner, true));
+
+    // A caller with no role, who owns inbox P: only the own row, with private fields.
+    let members = {
+        let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().allowing(false));
+        let check: Arc<dyn PrincipalCheck> = kinds.clone();
+        OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, Some(check)))
+    };
+    let (runs, _) = members.list_runs(&oidc(4, &[u(1)]), agent(), 50, "").await.expect("owner runs");
+    assert_eq!(runs.iter().map(|r| r.run.id).collect::<Vec<_>>(), [u(0x501)]);
+    assert_eq!(runs[0].access, Access::Owner);
+}
+
+#[tokio::test]
+async fn a_page_of_runs_by_agent_makes_at_most_one_kind_lookup_per_inbox_of_the_page() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // Twelve inboxes of one agent, each of another principal, each with one run.
+    for n in 0..12_u128 {
+        seed(&db, 1, 0x10 + n, 3, 0x40 + n).await;
+        run(&db, 0x10 + n, 0x800 + n, T + i64::try_from(n).expect("small"), None, None, &[]).await;
+    }
+    let kinds = Kinds::new(&[]);
+    let lists = admin_lists_with_kinds(&db, u(1), &kinds);
+    let admin = oidc(8, &[u(1)]);
+    let agent = || RunScope::Agent(AgentId::new(u(1), u(3)));
+
+    let (page, next) = lists.list_runs(&admin, agent(), 1, "").await.expect("first page");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].run.id, u(0x800 + 11), "the newest run");
+    assert!(kinds.calls() <= 1, "{} lookups for one inbox", kinds.calls());
+    let first = kinds.calls();
+
+    // A page of three inboxes makes at most three lookups, and the whole list makes twelve.
+    let (page, _) = lists.list_runs(&admin, agent(), 3, &next.expect("next")).await.expect("second page");
+    assert_eq!(page.len(), 3);
+    assert!(kinds.calls() - first <= 3);
+    let mut seen = 0;
+    let mut token = String::new();
+    loop {
+        let (page, next) = lists.list_runs(&admin, agent(), 5, &token).await.expect("page");
+        seen += page.len();
+        match next {
+            Some(next) => token = next,
+            None => break,
+        }
+    }
+    assert_eq!(seen, 12);
+    assert!(kinds.calls() <= 12 + 1 + 3, "the kind of a principal is cached");
+}
+
+#[tokio::test]
+async fn a_forged_time_in_a_token_is_an_invalid_token_and_the_limits_of_the_range_work() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    seed(&db, 1, 2, 3, 4).await;
+    event(&db, 2, 0x101, "pending", T, "{}", None, None).await;
+    run(&db, 2, 0x501, T, None, None, &[]).await;
+    let lists = member_lists(&db);
+    let owner = oidc(4, &[u(1)]);
+    let inbox = InboxId::new(u(1), u(2));
+    let events = cursor::scope("events", &[&u(1).to_string(), &u(2).to_string(), ""]);
+    let runs = cursor::scope("runs-inbox", &[&u(1).to_string(), &u(2).to_string()]);
+    let agent_runs = cursor::scope("runs-agent", &[&u(1).to_string(), &u(3).to_string()]);
+    for micros in [-9_223_372_036_854_775_807, i64::MIN, i64::MAX, cursor::MICROS_MIN - 1, cursor::MICROS_MAX + 1] {
+        let at = |scope: &str| cursor::encode(scope, &Cursor { micros, id: u(1) });
+        assert_eq!(lists.list_events(&owner, &inbox, None, 5, &at(&events)).await.unwrap_err(), AdminError::InvalidPageToken, "{micros}");
+        assert_eq!(
+            lists.list_runs(&owner, RunScope::Inbox(inbox.clone()), 5, &at(&runs)).await.map(|_| ()),
+            Err(AdminError::InvalidPageToken),
+            "{micros}"
+        );
+        assert_eq!(
+            lists.list_runs(&owner, RunScope::Agent(AgentId::new(u(1), u(3))), 5, &at(&agent_runs)).await.map(|_| ()),
+            Err(AdminError::InvalidPageToken),
+            "{micros}"
+        );
+    }
+    // The two limits are accepted, and Postgres runs the page condition at both.
+    for micros in [cursor::MICROS_MIN, cursor::MICROS_MAX] {
+        let at = |scope: &str| cursor::encode(scope, &Cursor { micros, id: u(1) });
+        assert!(lists.list_events(&owner, &inbox, None, 5, &at(&events)).await.is_ok(), "{micros}");
+        assert!(lists.list_runs(&owner, RunScope::Inbox(inbox.clone()), 5, &at(&runs)).await.is_ok(), "{micros}");
+        assert!(lists.list_runs(&owner, RunScope::Agent(AgentId::new(u(1), u(3))), 5, &at(&agent_runs)).await.is_ok(), "{micros}");
+    }
+}
+
+#[tokio::test]
+async fn the_run_queries_read_the_index_of_the_inbox_in_order() {
+    let Some((_node, url, db)) = migrated_postgres().await else { return };
+    seed(&db, 1, 2, 3, 4).await;
+    for n in 0..30_u128 {
+        run(&db, 2, 0x500 + n, T + i64::try_from(n).expect("small"), None, None, &[]).await;
+    }
+    let pinned = support::connect_pinned(&url).await;
+    pinned.execute_unprepared("ANALYZE").await.expect("analyze");
+    // With these two settings a sort step appears only when no index gives the order.
+    pinned.execute_unprepared("SET enable_seqscan = off").await.expect("set");
+    pinned.execute_unprepared("SET enable_sort = off").await.expect("set");
+    let explain = |sql: String, types: &'static str, call: String| {
+        let pinned = pinned.clone();
+        async move {
+            pinned.execute_unprepared("DEALLOCATE ALL").await.expect("deallocate");
+            pinned.execute_unprepared(&format!("PREPARE q({types}) AS {sql}")).await.expect("prepare");
+            let rows = pinned
+                .query_all_raw(Statement::from_string(DatabaseBackend::Postgres, format!("EXPLAIN EXECUTE q({call})")))
+                .await
+                .expect("explain");
+            rows.iter().map(|r| r.try_get::<String>("", "QUERY PLAN").expect("plan line")).collect::<Vec<_>>().join("\n")
+        }
+    };
+    let (inbox, org, agent) = (u(2), u(1), u(3));
+    let first = explain(list_inbox_runs_sql(false), "uuid, uuid, boolean, bigint", format!("'{inbox}', '{org}', false, 10")).await;
+    assert!(first.contains("run_by_time") && !first.contains("Sort"), "{first}");
+    let next = explain(
+        list_inbox_runs_sql(true),
+        "uuid, uuid, boolean, bigint, uuid, bigint",
+        format!("'{inbox}', '{org}', false, {T}, '{}', 10", u(0x510)),
+    )
+    .await;
+    assert!(next.contains("run_by_time") && !next.contains("Sort"), "{next}");
+    let agent_first = explain(agent_run_page_sql(false), "uuid, uuid, uuid, bigint", format!("'{agent}', '{org}', NULL, 10")).await;
+    assert!(agent_first.contains("run_by_time"), "{agent_first}");
 }

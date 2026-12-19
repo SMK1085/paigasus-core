@@ -95,8 +95,10 @@ pub struct EventSummary {
 #[derive(Clone, PartialEq, Eq)]
 pub struct EventContent {
     pub subject: String,
-    /// The `data` member of the envelope as compact JSON text. A body over
-    /// [`DATA_JSON_MAX_BYTES`] is cut, and the cut text is not valid JSON.
+    /// The `data` member of the envelope as JSON text. The limit [`DATA_JSON_MAX_BYTES`] applies
+    /// to the text as Postgres prints it (with a space after each colon and comma). A body over
+    /// the limit is cut on a character border, and the cut text is not valid JSON. A body that
+    /// fits is written again without the spaces.
     pub data_json: String,
     pub data_truncated: bool,
     pub last_error: String,
@@ -210,14 +212,13 @@ pub struct EventQuery {
     pub limit: u32,
 }
 
-/// What the store needs to read a page of runs. A row of an inbox that is in `private` keeps its
-/// private columns. A row of an inbox that is only in `visible` loses them in SQL.
-#[derive(Debug, Clone)]
-pub struct RunQuery {
-    pub visible: Vec<Uuid>,
-    pub private: Vec<Uuid>,
-    pub after: Option<Cursor>,
-    pub limit: u32,
+/// One run of the page of an agent, with no private column. The page of an agent reads these
+/// first, resolves the access of the inboxes of the page, and reads the rows by id after that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRef {
+    pub id: Uuid,
+    pub inbox: InboxId,
+    pub started_at: Timestamp,
 }
 
 /// The operator lists. One value serves all callers.
@@ -347,61 +348,88 @@ impl OperatorAdmin {
     }
 
     /// The runs of an inbox or of an agent, newest first. By agent, an admin of the org sees every
-    /// inbox and another caller sees the own inboxes of the agent. A caller with none gets
-    /// [`AdminError::Forbidden`], the answer for an unknown agent.
+    /// inbox and another caller sees the own inbox of the agent. A caller with none gets
+    /// [`AdminError::Forbidden`], the answer for an unknown agent. By agent, the work of a page
+    /// depends on the page: only the inboxes of the page need an access decision.
     pub async fn list_runs(&self, caller: &Caller, scope: RunScope, page_size: u32, page_token: &str) -> Result<(Vec<RunView>, Option<String>), AdminError> {
         refuse_api_key(caller)?;
-        // The access of each visible inbox. For one inbox the access rule decides. For an agent
-        // the standing of the caller in the org decides, and one inbox can differ from another.
-        let (list, accesses): (String, Vec<(Uuid, Access)>) = match &scope {
+        match scope {
             RunScope::Inbox(inbox) => {
-                let facts = self.store.inbox_facts(inbox).await?;
+                let facts = self.store.inbox_facts(&inbox).await?;
                 let access = self.rule.inbox(caller, facts.as_ref()).await?;
-                (format!("{}/{}", inbox.org(), inbox.uuid()), vec![(inbox.uuid(), access)])
+                let size = page_size_of(page_size)?;
+                let token_scope = cursor::scope("runs-inbox", &[&inbox.org().to_string(), &inbox.uuid().to_string()]);
+                let after = cursor::decode(page_token, &token_scope)?;
+                let mut runs = self.store.list_inbox_runs(&inbox, access.sees_private(), after, size + 1).await?;
+                let next = trim_page(&mut runs, size, &token_scope, |run| (run.started_at, run.id));
+                Ok((runs.into_iter().map(|run| RunView { run, access }).collect(), next))
             }
-            RunScope::Agent(agent) => {
-                let standing = self.rule.standing(caller, agent.org()).await?;
-                let principal = (!standing.is_admin()).then(|| caller.principal.uuid());
-                let inboxes = self.store.agent_inboxes(agent, principal).await?;
-                let known = futures::future::join_all(inboxes.iter().map(|facts| self.rule.known(caller, &standing, facts))).await;
-                let accesses: Vec<(Uuid, Access)> = inboxes.iter().zip(known).filter_map(|(facts, access)| access.map(|access| (facts.inbox.uuid(), access))).collect();
-                if accesses.is_empty() && !standing.is_admin() {
-                    return Err(AdminError::Forbidden);
-                }
-                (format!("{}/{}", agent.org(), agent.uuid()), accesses)
+            RunScope::Agent(agent) => self.list_agent_runs(caller, &agent, page_size, page_token).await,
+        }
+    }
+
+    /// The page of runs of an agent. Order of the work: the class of the caller, the page of run
+    /// ids with no private column, the access of the inboxes of this page only, and then the rows.
+    async fn list_agent_runs(&self, caller: &Caller, agent: &AgentId, page_size: u32, page_token: &str) -> Result<(Vec<RunView>, Option<String>), AdminError> {
+        let standing = self.rule.standing(caller, agent.org()).await?;
+        // A caller who is not an admin is limited to the own inbox of the agent, in SQL.
+        let principal = (!standing.is_admin()).then(|| caller.principal.uuid());
+        if principal.is_some() {
+            // At most one inbox exists for an agent and a principal, and it needs no kind lookup.
+            let own = self.store.agent_inboxes(agent, principal).await?;
+            let known = futures::future::join_all(own.iter().map(|facts| self.rule.known(caller, &standing, facts))).await;
+            if known.iter().all(Option::is_none) {
+                return Err(AdminError::Forbidden);
             }
-        };
-        let list_name = if matches!(scope, RunScope::Inbox(_)) { "runs-inbox" } else { "runs-agent" };
+        }
         let size = page_size_of(page_size)?;
-        let token_scope = cursor::scope(list_name, &[&list]);
+        let token_scope = cursor::scope("runs-agent", &[&agent.org().to_string(), &agent.uuid().to_string()]);
         let after = cursor::decode(page_token, &token_scope)?;
-        let access_of: HashMap<Uuid, Access> = accesses.iter().copied().collect();
-        let query = RunQuery {
-            visible: accesses.iter().map(|(id, _)| *id).collect(),
-            private: accesses.iter().filter(|(_, access)| access.sees_private()).map(|(id, _)| *id).collect(),
-            after,
-            limit: size + 1,
-        };
-        let mut runs = self.store.list_runs(&query).await?;
-        let more = runs.len() > size as usize;
-        runs.truncate(size as usize);
-        let next = match (more, runs.last()) {
-            (true, Some(last)) => Some(cursor::encode(
-                &token_scope,
-                &Cursor {
-                    micros: to_micros(last.started_at),
-                    id: last.id,
-                },
-            )),
-            _ => None,
-        };
-        let mut views = Vec::with_capacity(runs.len());
-        for run in runs {
-            // The query reads only visible inboxes, so a missing access is a fault.
+        let mut refs = self.store.agent_run_page(agent, principal, after, size + 1).await?;
+        let next = trim_page(&mut refs, size, &token_scope, |r| (r.started_at, r.id));
+        if refs.is_empty() {
+            return Ok((Vec::new(), next));
+        }
+        // The access of each inbox of this page, all at the same time.
+        let mut inboxes: Vec<Uuid> = Vec::new();
+        for r in &refs {
+            if !inboxes.contains(&r.inbox.uuid()) {
+                inboxes.push(r.inbox.uuid());
+            }
+        }
+        let facts = self.store.inboxes_by_ids(agent.org(), &inboxes).await?;
+        let known = futures::future::join_all(facts.iter().map(|f| self.rule.known(caller, &standing, f))).await;
+        let access_of: HashMap<Uuid, Access> = facts.iter().zip(known).filter_map(|(f, access)| access.map(|access| (f.inbox.uuid(), access))).collect();
+        // The page query reads only inboxes that the caller may see. A page that has no access
+        // for a row is a fault, and it is an error and never a shorter page.
+        if inboxes.iter().any(|id| !access_of.contains_key(id)) {
+            tracing::error!("a run page of an agent holds an inbox with no access for the caller");
+            return Err(AdminError::Internal);
+        }
+        let private: Vec<Uuid> = access_of.iter().filter(|(_, access)| access.sees_private()).map(|(id, _)| *id).collect();
+        let rows = self.store.runs_by_ids(agent.org(), &refs, &private).await?;
+        let mut by_id: HashMap<Uuid, RunRow> = rows.into_iter().map(|row| (row.id, row)).collect();
+        let mut views = Vec::with_capacity(refs.len());
+        for r in &refs {
+            let run = by_id.remove(&r.id).ok_or(AdminError::Internal)?;
             let access = *access_of.get(&run.inbox.uuid()).ok_or(AdminError::Internal)?;
             views.push(RunView { run, access });
         }
         Ok((views, next))
+    }
+}
+
+/// Cut a page that was read with one row more. The token continues after the last row that stays,
+/// and only when a row was cut. `key` gives the time and the id of a row.
+fn trim_page<T>(rows: &mut Vec<T>, size: u32, scope: &str, key: impl Fn(&T) -> (Timestamp, Uuid)) -> Option<String> {
+    let more = rows.len() > size as usize;
+    rows.truncate(size as usize);
+    match (more, rows.last()) {
+        (true, Some(last)) => {
+            let (time, id) = key(last);
+            Some(cursor::encode(scope, &Cursor { micros: to_micros(time), id }))
+        }
+        _ => None,
     }
 }
 
