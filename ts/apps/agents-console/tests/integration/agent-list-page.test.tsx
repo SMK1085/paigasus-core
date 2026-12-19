@@ -570,3 +570,16 @@ describe('the organization page with operations and no registry', () => {
     expect(html).toContain('Agents are not available');
   });
 });
+
+describe('the link to archived agents', () => {
+  beforeEach(() => {
+    resetHost(env);
+  });
+
+  it('keeps the inbox filter that the query names in the link "Show archived agents"', async () => {
+    env.agents.setHandlers({ ...operatorHost({ inboxes: [operatedInbox()] }), listAgents: () => ({ agents: [agent(AGENT_1)] }) });
+    expect(await renderPage(ORG, { inboxes: 'all' })).toContain(`href="/agents/orgs/${ORG}?archived=1&amp;inboxes=all"`);
+    expect(await renderPage(ORG, { inboxes: 'all', archived: '1' })).toContain(`href="/agents/orgs/${ORG}?inboxes=all"`);
+    expect(await renderPage()).toContain(`href="/agents/orgs/${ORG}?archived=1"`);
+  });
+});

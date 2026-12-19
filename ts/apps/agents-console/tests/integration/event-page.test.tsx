@@ -295,11 +295,11 @@ describe('the checks of the event page', () => {
 
 describe('the facts of a run on the event page', () => {
   it('shows the finish time, the tokens and the report of each run', async () => {
-    serve({ runs: [run({ report: 'Sent the reply to the customer.' })] });
+    serve({ runs: [run({ report: 'message' })] });
     const html = await renderPage();
     expect(html).toContain('data-testid="run-finished"><time dateTime="2023-11-14T22:14:20Z">2023-11-14 22:14 UTC</time>');
     expect(html).toContain('data-testid="run-tokens">120 in, 30 out<');
-    expect(html).toContain('data-testid="run-report"><bdi>Sent the reply to the customer.</bdi>');
+    expect(html).toContain('data-testid="run-report">message<');
   });
 
   it('shows "None" for the tokens that the host does not give, and no report row for an empty report', async () => {
@@ -314,7 +314,7 @@ describe('the facts of a run on the event page', () => {
     serve({ runs: [run({ finalOutput: long })] });
     const html = await renderPage();
     expect(html).toContain('END-OF-OUTPUT');
-    expect(html).not.toContain('data-testid="run-cut"');
+    expect(html).not.toContain('is cut.');
   });
 });
 

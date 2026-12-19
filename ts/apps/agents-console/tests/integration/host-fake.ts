@@ -32,7 +32,9 @@ export function pageOf<T>(rows: readonly T[], list: string, scopeParts: readonly
     if (match === null || match[1] !== scope) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
     offset = Number(match[2]);
   }
-  const size = req.pageSize === 0 ? DEFAULT_PAGE : Math.min(req.pageSize, MAX_PAGE);
+  // The host refuses a page size over the maximum (`page_size_of`): it does not cap it.
+  if (req.pageSize > MAX_PAGE) throw agentsError(Code.InvalidArgument, 'invalid-pagination');
+  const size = req.pageSize === 0 ? DEFAULT_PAGE : req.pageSize;
   const items = rows.slice(offset, offset + size);
   const more = offset + size < rows.length;
   return { items, nextPageToken: more ? `v2.${scope}.${offset + size}` : '' };

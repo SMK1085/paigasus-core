@@ -64,6 +64,8 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
   const attentionKeep: Record<string, string> = { ...archivedEntry, inboxes: filter, ...(pageToken === '' ? {} : { pageToken }) };
   const filterKeep: Record<string, string> = { ...archivedEntry, ...(pageToken === '' ? {} : { pageToken }) };
   const agentsFirst = pathWith(path, agentsKeep);
+  // The archived link keeps the inbox filter that the query names. It drops both page tokens.
+  const archivedHref = pathWith(path, { ...(includeArchived ? {} : { archived: '1' }), ...(named === null ? {} : { inboxes: named }) });
   const attentionFirst = pathWith(path, attentionKeep);
 
   // The page-level answers, in the order of the rules above.
@@ -131,7 +133,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
             Agents
           </h2>
           <p className="text-sm">
-            <Link prefetch={false} href={includeArchived ? path : `${path}?archived=1`} className="hover:underline">
+            <Link prefetch={false} href={archivedHref} className="hover:underline">
               {includeArchived ? 'Hide archived agents' : 'Show archived agents'}
             </Link>
           </p>

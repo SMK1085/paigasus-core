@@ -467,7 +467,9 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       return { events: wanted ? [DEAD_EVENT] : [], access: InboxAccess.OWNER };
     },
     getInboxEvent: (req) => {
-      if (req.inboxPrn !== INBOX_PRN || req.eventId !== EVENT_ID) throw agentsError(Code.PermissionDenied, 'forbidden');
+      // An unknown inbox is `forbidden`. An event id that the inbox does not hold is NotFound, as the host answers it.
+      if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+      if (req.eventId !== EVENT_ID) throw agentsError(Code.NotFound, 'not-found');
       return {
         event: DEAD_EVENT,
         access: InboxAccess.OWNER,
@@ -479,6 +481,7 @@ export function devAgentsWorld(): FakeAgentsHandlers {
       if (req.scope.case !== 'inboxPrn' || req.scope.value !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { runs: [DEV_RUN] };
     },
-    listPendingApprovals: (req) => ({ approvals: req.orgPrn === ORG_PRN ? [DEV_APPROVAL] : [] }),
+    // The host filters on `inbox_prn` when the request has one.
+    listPendingApprovals: (req) => ({ approvals: req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [DEV_APPROVAL] : [] }),
   };
 }

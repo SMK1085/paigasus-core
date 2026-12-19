@@ -127,8 +127,10 @@ export type RunView = {
   /** `null` when the field is not readable, and when the host has no value. */
   readonly finalOutput: string | null;
   readonly error: string | null;
-  /** True when `finalOutput` or `error` was cut at `maxText` characters. */
-  readonly cut: boolean;
+  /** True when `finalOutput` was cut at `maxText` characters. */
+  readonly outputCut: boolean;
+  /** True when `error` was cut at `maxText` characters. */
+  readonly errorCut: boolean;
 };
 
 /**
@@ -159,7 +161,8 @@ export function toRunView(run: OperatorRun, options: { readonly maxText?: number
     privateState,
     finalOutput: output.text,
     error: error.text,
-    cut: output.cut || error.cut,
+    outputCut: output.cut,
+    errorCut: error.cut,
   };
 }
 

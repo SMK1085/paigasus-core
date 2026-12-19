@@ -3,15 +3,15 @@
 // The runs of one inbox as a table, and the facts and the private fields of one run. The output and the
 // error of a run are private: the first is for the owner, and an admin sees "Only the owner can see this".
 // Both are agent text, so they are plain text in a <pre>. The status, the error class and the report are
-// agent text too: each is a React text child inside <bdi>.
+// fixed words of the host (the report is `message` or `silent`), so they need no isolation.
 import type { ReactElement } from 'react';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import type { RunView } from '../../lib/operator-view';
 import { Time } from './event-table';
 import { PrivateField } from './private-field';
-import { Untrusted } from './untrusted';
 
-export const RUN_CUT_NOTE = 'The output is cut.';
+export const RUN_OUTPUT_CUT_NOTE = 'The output is cut. The page of the event shows all of it.';
+export const RUN_ERROR_CUT_NOTE = 'The error is cut. The page of the event shows all of it.';
 
 /** The tokens of a run as text, or `''` when the host gives none. */
 export function tokensText(run: RunView): string {
@@ -30,10 +30,16 @@ export function RunPrivateFields({ run }: { readonly run: RunView }): ReactEleme
       <dd className="min-w-0">
         <PrivateField state={run.privateState} value={run.error} block />
       </dd>
-      {run.cut ? (
+      {run.outputCut ? (
         <>
-          <dt className="font-medium">Note</dt>
-          <dd data-testid="run-cut">{RUN_CUT_NOTE}</dd>
+          <dt className="font-medium">Output note</dt>
+          <dd data-testid="run-output-cut">{RUN_OUTPUT_CUT_NOTE}</dd>
+        </>
+      ) : null}
+      {run.errorCut ? (
+        <>
+          <dt className="font-medium">Error note</dt>
+          <dd data-testid="run-error-cut">{RUN_ERROR_CUT_NOTE}</dd>
         </>
       ) : null}
     </dl>
@@ -47,13 +53,8 @@ export function RunFacts({ run }: { readonly run: RunView }): ReactElement {
     <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm" data-testid="run-facts">
       <dt className="font-medium">Status</dt>
       <dd className="min-w-0 break-words">
-        <Untrusted>{run.status}</Untrusted>
-        {run.errorClass === '' ? null : (
-          <>
-            {' · '}
-            <Untrusted>{run.errorClass}</Untrusted>
-          </>
-        )}
+        {run.status}
+        {run.errorClass === '' ? null : ` · ${run.errorClass}`}
       </dd>
       <dt className="font-medium">Started</dt>
       <dd>
@@ -69,7 +70,7 @@ export function RunFacts({ run }: { readonly run: RunView }): ReactElement {
         <>
           <dt className="font-medium">Report</dt>
           <dd className="min-w-0 whitespace-pre-wrap break-words" data-testid="run-report">
-            <Untrusted>{run.report}</Untrusted>
+            {run.report}
           </dd>
         </>
       )}
@@ -101,15 +102,11 @@ export function RunTable({ runs }: { readonly runs: readonly RunView[] }): React
             <TableCell>
               <Time value={run.finishedAt} />
             </TableCell>
-            <TableCell className="wrap-anywhere">
-              <Untrusted>{run.status}</Untrusted>
-            </TableCell>
-            <TableCell className="wrap-anywhere">
-              <Untrusted>{run.errorClass}</Untrusted>
-            </TableCell>
+            <TableCell className="wrap-anywhere">{run.status}</TableCell>
+            <TableCell className="wrap-anywhere">{run.errorClass}</TableCell>
             <TableCell>{tokensText(run)}</TableCell>
             <TableCell className="min-w-32 whitespace-pre-wrap wrap-anywhere" data-testid="run-report">
-              <Untrusted>{run.report}</Untrusted>
+              {run.report}
             </TableCell>
             <TableCell className="min-w-48">
               <details>

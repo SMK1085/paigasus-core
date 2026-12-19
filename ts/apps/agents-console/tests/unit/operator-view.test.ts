@@ -111,18 +111,27 @@ describe('toRunView: the cut of a long text', () => {
     const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o'.repeat(30), error: 'e'.repeat(5) }), { maxText: 10 });
     expect(view.finalOutput).toBe('o'.repeat(10));
     expect(view.error).toBe('e'.repeat(5));
-    expect(view.cut).toBe(true);
+    expect(view.outputCut).toBe(true);
+    expect(view.errorCut).toBe(false);
   });
 
   it('cuts nothing without maxText, and says nothing', () => {
     const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o'.repeat(30) }));
     expect(view.finalOutput).toBe('o'.repeat(30));
-    expect(view.cut).toBe(false);
+    expect(view.outputCut).toBe(false);
+    expect(view.errorCut).toBe(false);
   });
 
   it('has no text and no cut note for an admin', () => {
     const view = toRunView(run(InboxAccess.ADMIN, { finalOutput: 'o'.repeat(30) }), { maxText: 10 });
     expect(view.finalOutput).toBeNull();
-    expect(view.cut).toBe(false);
+    expect(view.outputCut).toBe(false);
+    expect(view.errorCut).toBe(false);
+  });
+
+  it('says which field was cut: the error alone', () => {
+    const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o', error: 'e'.repeat(30) }), { maxText: 10 });
+    expect(view.outputCut).toBe(false);
+    expect(view.errorCut).toBe(true);
   });
 });

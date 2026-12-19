@@ -520,13 +520,13 @@ describe('the inbox page: a long run text in the list of runs', () => {
   it('shows an output of exactly 20 000 characters whole, with no note', async () => {
     const html = await showRuns(`${'a'.repeat(LIMIT - 3)}END`);
     expect(html).toContain('END');
-    expect(html).not.toContain('The output is cut.');
+    expect(html).not.toContain('is cut.');
   });
 
   it('cuts an output of 20 001 characters and says so', async () => {
     const html = await showRuns(`${'a'.repeat(LIMIT)}END`);
     expect(html).not.toContain('END');
-    expect(html).toContain('data-testid="run-cut">The output is cut.<');
+    expect(html).toContain('data-testid="run-output-cut">The output is cut. The page of the event shows all of it.<');
     expect(html.match(/a/g)?.length ?? 0).toBeGreaterThanOrEqual(LIMIT);
   });
 
@@ -539,7 +539,14 @@ describe('the inbox page: a long run text in the list of runs', () => {
     const html = await showRuns(text);
     expect(html).not.toContain('\u{1F600}');
     expect(html).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
-    expect(html).toContain('The output is cut.');
+    expect(html).toContain('The output is cut. The page of the event shows all of it.');
+  });
+
+  it('says "The error is cut." and not the output note when only the error is long', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ finalOutput: 'short', error: 'e'.repeat(LIMIT + 1) })] }) });
+    const html = await renderPage({ tab: 'runs' });
+    expect(html).toContain('data-testid="run-error-cut">The error is cut. The page of the event shows all of it.<');
+    expect(html).not.toContain('The output is cut.');
   });
 
   it('keeps a whole pair that ends exactly at the border', async () => {
@@ -559,15 +566,15 @@ describe('the inbox page: a long run text in the list of runs', () => {
 
 describe('the inbox page: the facts of a run, an approval and an inbox', () => {
   it('shows the report of a run in the list', async () => {
-    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ report: 'Report of the run.' })] }) });
-    expect(await renderPage({ tab: 'runs' })).toContain('data-testid="run-report"><bdi>Report of the run.</bdi>');
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ report: 'silent' })] }) });
+    expect(await renderPage({ tab: 'runs' })).toContain('data-testid="run-report">silent<');
   });
 
   it('shows each error class of the host: transient, deterministic and host_fault', async () => {
     const runs = ['transient', 'deterministic', 'host_fault'].map((errorClass, i) => run({ runId: `0190a1e2-0000-7000-8000-00000000020${i}`, errorClass }));
     env.agents.setHandlers(operatorHost({ inboxes: [operatedInbox()], runs }));
     const html = await renderPage({ tab: 'runs' });
-    for (const errorClass of ['transient', 'deterministic', 'host_fault']) expect(html).toContain(`<bdi>${errorClass}</bdi>`);
+    for (const errorClass of ['transient', 'deterministic', 'host_fault']) expect(html).toContain(`>${errorClass}<`);
   });
 
   it('shows the creation time and the access of a pending approval', async () => {
