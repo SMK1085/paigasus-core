@@ -137,6 +137,36 @@ describe('ChecklistPicker', () => {
     expect(box.checked).toBe(true);
   });
 
+  it('the_group_box_state_follows_the_filter', async () => {
+    render(<Harness initial={['github.create_issue']} />);
+    const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select all in github' });
+    expect(box.indeterminate).toBe(true);
+    const search = screen.getByRole('searchbox');
+    await userEvent.type(search, 'create');
+    expect(box.indeterminate).toBe(false);
+    expect(box.checked).toBe(true);
+    await userEvent.clear(search);
+    expect(box.indeterminate).toBe(true);
+    expect(box.checked).toBe(false);
+  });
+
+  it('the_group_box_deselects_when_every_visible_item_is_selected', async () => {
+    const onChange = vi.fn();
+    render(<Harness initial={['github.create_issue', 'github.list_repos', 'web.search']} onChange={onChange} />);
+    await userEvent.type(screen.getByRole('searchbox'), 'create');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Select all in github' }));
+    expect([...(onChange.mock.calls[0]?.[0] as Set<string>)].sort()).toEqual(['github.list_repos', 'web.search']);
+  });
+
+  it('the_search_works_in_read_only_mode', async () => {
+    const onChange = vi.fn();
+    render(<Harness readOnly onChange={onChange} />);
+    await userEvent.type(screen.getByRole('searchbox'), 'create');
+    expect(screen.getByLabelText('github.create_issue')).toBeInTheDocument();
+    expect(screen.queryByLabelText('web.search')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('read_only_disables_every_checkbox', async () => {
     const onChange = vi.fn();
     render(<Harness readOnly onChange={onChange} />);
@@ -155,6 +185,7 @@ describe('ChecklistPicker', () => {
     expect(screen.getByText('Blocked by the team grant')).toBeInTheDocument();
     const box = screen.getByRole('checkbox', { name: /web\.search/ });
     expect(within(box.closest('li') as HTMLElement).getByText('Blocked by the team grant')).toBeInTheDocument();
+    expect(box).toHaveAccessibleDescription('New, not selected Blocked by the team grant');
   });
 
   it('shows_the_selected_count', async () => {
