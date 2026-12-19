@@ -690,9 +690,11 @@ mod tests {
     #[tokio::test]
     async fn the_checks_under_the_lock_have_a_fixed_order() {
         let invalid = Some(RejectionReason::GrantSubjectInvalid);
-        let rows: [(Option<(bool, bool, bool)>, Option<RejectionReason>); 4] = [
+        /// Parent archived, revoked, archived.
+        type Flags = (bool, bool, bool);
+        // No flags: the subject is gone. No reason: the answer is `Forbidden`.
+        let rows: [(Option<Flags>, Option<RejectionReason>); 4] = [
             (None, invalid),
-            // (parent archived, revoked, archived). No reason means `Forbidden`.
             (Some((true, true, true)), None),
             (Some((false, true, true)), invalid),
             (Some((false, false, true)), Some(RejectionReason::GrantSubjectArchived)),
