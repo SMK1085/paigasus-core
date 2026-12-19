@@ -31,7 +31,8 @@ use paigasus_agent_host::adapters::boot::{BootSlot, boot_http_router};
 use paigasus_agent_host::adapters::egress::{ControlClient, SidecarRunRegistrar, SidecarSealer};
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
-use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot};
+use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_service;
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot, OperatorGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -41,6 +42,7 @@ use paigasus_agent_host::adapters::helikon::permissions::{ToolCallPolicy, prime_
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::compacted_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
+use paigasus_agent_host::adapters::http::service_info::Served;
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::iam::{CallerCredential, Iam, IamClient};
 use paigasus_agent_host::adapters::id::MintIds;
@@ -65,6 +67,7 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
+use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
 use paigasus_agent_host::adapters::persistence::pending_calls::PgApprovalFacts;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
@@ -82,7 +85,7 @@ use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
-use paigasus_agent_host::application::operator::AccessRule;
+use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
@@ -291,12 +294,14 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let delivery_slot = DeliveryGrpcSlot::default();
     let credential_slot = CredentialGrpcSlot::default();
     let approval_slot = ApprovalGrpcSlot::default();
+    let operator_slot = OperatorGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
         let delivery_service = DeliverySettingsServiceServer::new(delivery_slot.clone());
         let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
         let approval_service = mount_approval_service(config.approvals.is_some(), &approval_slot);
+        let operator_service = mount_operator_service(&operator_slot);
         servers.spawn(async move {
             tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
             tonic::transport::Server::builder()
@@ -305,6 +310,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 .add_service(delivery_service)
                 .add_optional_service(credential_service)
                 .add_optional_service(approval_service)
+                .add_service(operator_service)
                 .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
                     let _ = rx.changed().await;
                 })
@@ -354,7 +360,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
+        r = boot(&db, lease_db, &config, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -818,7 +824,7 @@ async fn boot(
     lease_db: Option<DatabaseConnection>,
     config: &Config,
     slot: &BootSlot,
-    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot),
+    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot, &OperatorGrpcSlot),
     models: Arc<ModelRegistry>,
     sandbox_roots: Option<Arc<[u8]>>,
 ) -> anyhow::Result<BootTasks> {
@@ -873,7 +879,7 @@ async fn boot(
             None
         }
     };
-    let (grpc_slot, delivery_slot, credential_slot, approval_slot) = grpc_slots;
+    let (grpc_slot, delivery_slot, credential_slot, approval_slot, operator_slot) = grpc_slots;
     // One read of the approval token keys for the boot: the issuer of the worker and the reply
     // endpoint share it. `Config::validate` read the files before, only to check them.
     let approval_keys: Option<Arc<TokenKeys>> = match &config.approvals {
@@ -882,19 +888,10 @@ async fn boot(
         )),
         None => None,
     };
-    // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10).
-    let approvals = match (&iam, &approval_keys, &config.approvals) {
-        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(
-            ApprovalDesk::new(
-                Arc::new(PgApprovalStore::new(db.clone())),
-                Arc::clone(keys),
-                Arc::clone(iam),
-                a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
-            )
-            // The queue needs no principal check yet: every principal counts as a person.
-            .with_access_rule(AccessRule::new(Arc::clone(iam), None)),
-        )),
-        _ => None,
+    // One value for the mount and for the report (SMA-799). The desk needs `[iam]` and `[approvals]`.
+    let served = Served {
+        grpc: config.grpc_addr.is_some(),
+        approvals: iam.is_some() && config.approvals.is_some(),
     };
     let (ingress, agents, delivery, credentials) = match &iam {
         Some(iam) => {
@@ -903,7 +900,7 @@ async fn boot(
             let ingress = Arc::new(Ingress {
                 iam: Arc::clone(&iam),
                 max_body_bytes: config.ingress.max_body_bytes,
-                capabilities: paigasus_agent_host::adapters::http::service_info::enabled(config.grpc_addr.is_some()),
+                capabilities: paigasus_agent_host::adapters::http::service_info::enabled(served),
             });
             // SMA-852: the agent API shares the IAM link with the ingress.
             let admin = AgentAdmin::new(
@@ -966,19 +963,43 @@ async fn boot(
     // application state share it. For `s3` the build runs the boot probe (SMA-829).
     let memory = MemoryCommit::build(&config.memory, db.clone(), utf8_env()).await?;
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
-    let (workers, sampler, invalidation) = match lease_db {
+    let (workers, sampler, invalidation, principals) = match lease_db {
         Some(lease_db) => {
             let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
             let sandbox = sandbox_provider(config, db, sandbox_roots);
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, principals, approval_keys.clone(), sandbox)?;
-            (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }))
+            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, Arc::clone(&principals), approval_keys.clone(), sandbox)?;
+            (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }), Some(principals))
         }
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
+    // The reply endpoint needs `[iam]` and `[approvals]` (spec 6.10). The desk and the operator API
+    // share one principal check, the one of the worker, so both treat a service account alike.
+    // It exists only with the worker pool, and without it every principal counts as a person.
+    if principals.is_none() {
+        tracing::info!("no worker pool runs; the access rule of the operator API treats every principal as a person");
+    }
+    let approvals = match (&iam, &approval_keys, &config.approvals) {
+        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(
+            ApprovalDesk::new(
+                Arc::new(PgApprovalStore::new(db.clone())),
+                Arc::clone(keys),
+                Arc::clone(iam),
+                a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
+            )
+            .with_access_rule(AccessRule::new(Arc::clone(iam), principals.clone())),
+        )),
+        _ => None,
+    };
+    let operator = iam
+        .as_ref()
+        .map(|iam| Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(Arc::clone(iam), principals.clone()))));
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
+    }
+    if let Some(admin) = &operator {
+        operator_slot.install(Arc::clone(admin))?;
     }
     if let Some(admin) = &delivery {
         delivery_slot.install(Arc::clone(admin))?;

@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::OperatorStore;
 use super::access::{Access, AccessRule, InboxFacts, refuse_api_key};
 use super::cursor::{self, Cursor};
+use crate::adapters::iam::Iam;
 use crate::adapters::persistence::time::to_micros;
 use crate::application::agents::{AdminError, page_size_of};
 use crate::application::auth::{Caller, may_act_in_org};
@@ -231,6 +232,12 @@ impl OperatorAdmin {
     #[must_use]
     pub fn new(store: Arc<dyn OperatorStore>, rule: AccessRule) -> Self {
         Self { store, rule }
+    }
+
+    /// The IAM link of the access rule.
+    #[must_use]
+    pub fn iam(&self) -> &Arc<dyn Iam> {
+        self.rule.iam()
     }
 
     /// The inboxes of an org, in order of inbox id. An admin gets every inbox. Another member gets

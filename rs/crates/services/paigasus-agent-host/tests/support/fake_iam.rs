@@ -62,6 +62,10 @@ pub struct FakeIam {
     self_query_principals: std::sync::Mutex<Vec<String>>,
     /// The actions that the self-query refuses.
     denied_actions: std::sync::Mutex<Vec<String>>,
+    /// The `(principal_prn, action)` pairs that the self-query refuses: a grant for each caller.
+    denied_for: std::sync::Mutex<Vec<(String, String)>>,
+    /// Whether `IsAuthorized` fails with `unavailable`.
+    authorization_fails: std::sync::atomic::AtomicBool,
     /// Whether `CheckAgentPrincipal` fails with `unavailable`.
     principal_check_fails: std::sync::atomic::AtomicBool,
     /// Whether `GetCompiledAgentPolicies` fails.
@@ -106,6 +110,8 @@ impl FakeIam {
             actions: std::sync::Mutex::default(),
             self_query_principals: std::sync::Mutex::default(),
             denied_actions: std::sync::Mutex::default(),
+            denied_for: std::sync::Mutex::default(),
+            authorization_fails: std::sync::atomic::AtomicBool::new(false),
             principal_check_fails: std::sync::atomic::AtomicBool::new(false),
             policy_read_fails: std::sync::atomic::AtomicBool::new(false),
             agent_set: std::sync::Mutex::new(None),
@@ -193,6 +199,20 @@ impl FakeIam {
     /// Make the self-query refuse `action`.
     pub fn deny_action(&self, action: &str) {
         self.denied_actions.lock().expect("the denied action lock").push(action.to_owned());
+    }
+
+    /// Make the self-query refuse `action` for `principal` only. Any other principal keeps the
+    /// answer of [`FakeIam::deny_action`] and the default (allowed).
+    pub fn deny_action_for(&self, principal: Uuid, action: &str) {
+        self.denied_for
+            .lock()
+            .expect("the denied-for lock")
+            .push((format!("prn:pgs:iam:::principal/{principal}"), action.to_owned()));
+    }
+
+    /// Make `IsAuthorized` fail with `unavailable`, or stop failing. `Introspect` is not affected.
+    pub fn fail_authorizations(&self, fail: bool) {
+        self.authorization_fails.store(fail, Ordering::SeqCst);
     }
 
     /// Make `CheckAgentPrincipal` fail with `unavailable`. The request is still recorded.
@@ -341,8 +361,12 @@ impl AuthorizationService for Svc {
         self.0.authorizations.fetch_add(1, Ordering::SeqCst);
         let request = request.into_inner();
         let action = request.action;
+        if self.0.authorization_fails.load(Ordering::SeqCst) {
+            return Err(Status::unavailable("the fake IAM fails the self-query"));
+        }
+        let denied_for = self.0.denied_for.lock().expect("the denied-for lock").contains(&(request.principal_prn.clone(), action.clone()));
         self.0.self_query_principals.lock().expect("the principal lock").push(request.principal_prn);
-        let allowed = !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
+        let allowed = !denied_for && !self.0.denied_actions.lock().expect("the denied action lock").contains(&action);
         self.0.actions.lock().expect("the action lock").push(action);
         Ok(Response::new(IsAuthorizedResponse { allowed, ..Default::default() }))
     }

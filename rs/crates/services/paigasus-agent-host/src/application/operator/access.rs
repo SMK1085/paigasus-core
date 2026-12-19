@@ -107,6 +107,12 @@ impl AccessRule {
         }
     }
 
+    /// The IAM link of the rule. The gRPC slot authenticates the caller with it.
+    #[must_use]
+    pub fn iam(&self) -> &Arc<dyn Iam> {
+        &self.iam
+    }
+
     /// The org scope: is the caller an admin of `org`? `admin` is false only for a denied action.
     /// An outage and every other error stay errors. An API key is refused.
     pub async fn standing(&self, caller: &Caller, org: Uuid) -> Result<OrgStanding, AdminError> {

@@ -577,8 +577,10 @@ belongs to the inbox. Otherwise the column is null, and the event starts a new t
 the envelope and replaces any value from the caller.
 
 `GET /v1/service-info` uses the same authentication and has no authorisation check. It reports the
-capability `agents.registry` when `grpc_addr` is set, because the host then serves `AgentService`
-over gRPC. Without `grpc_addr` the capability list is empty.
+capabilities `agents.registry` and `agents.operations` when `grpc_addr` is set, because the host
+then serves `AgentService` and `OperatorService` over gRPC. It also reports `agents.approvals`
+when `[iam]` and `[approvals]` are set, because the approval desk then exists. Without
+`grpc_addr` the capability list is empty.
 
 ### Authentication and authorisation
 

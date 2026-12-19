@@ -612,3 +612,58 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
         "the gRPC listener must be closed after the drain"
     );
 }
+
+/// SMA-799: with `[iam]` and a gRPC listener but no `[approvals]`, the binary mounts the
+/// `OperatorService` and reports `agents.registry` and `agents.operations`. It does not report
+/// `agents.approvals`. A mount that `main` forgets answers `UNIMPLEMENTED`, so this test reds.
+#[tokio::test]
+async fn a_boot_without_approvals_serves_the_operator_service_and_reports_two_capabilities() {
+    use paigasus_proto::paigasus::agents::v1::ListOperatedInboxesRequest;
+    use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
+    use support::fake_iam::{FakeIam, serve_grpc};
+
+    let Some((_node, url)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    const TOKEN: &str = "boot-operator-token";
+    let org = uuid::Uuid::from_u128(5);
+    let fake = FakeIam::new("boot-operator-key", uuid::Uuid::from_u128(4));
+    fake.add_oidc_user(TOKEN, uuid::Uuid::from_u128(6), &[org]);
+    let (iam, _server) = serve_grpc(fake).await;
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_with(
+        &url,
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    let mut client = OperatorServiceClient::connect(format!("http://127.0.0.1:{grpc_port}")).await.expect("connect to grpc_addr");
+    let mut request = tonic::Request::new(ListOperatedInboxesRequest {
+        org_prn: format!("prn:pgs:iam:::organization/{org}"),
+        ..Default::default()
+    });
+    request.metadata_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let answer = client
+        .list_operated_inboxes(request)
+        .await
+        .unwrap_or_else(|e| panic!("ListOperatedInboxes must get a verdict, not {e:?}; log:\n{}", child.tail()));
+    assert!(answer.into_inner().inboxes.is_empty());
+
+    let info = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/v1/service-info"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .expect("service-info")
+        .text()
+        .await
+        .expect("service-info body");
+    let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
+    assert_eq!(json["capabilities"], serde_json::json!(["agents.registry", "agents.operations"]), "log:\n{}", child.tail());
+}

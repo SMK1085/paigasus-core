@@ -1,0 +1,886 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The access matrix of the operator API (SMA-799 spec §8, Task 7). One table covers the six
+//! `OperatorService` RPCs and the two approval RPCs of the queue, for each kind of caller, through
+//! a real tonic server and a real Postgres. The expected cells come from spec §3 and §5, and from
+//! the plan, not from what the code answers.
+//!
+//! Each private column of the seed holds its own secret text. For the admin the test encodes
+//! each answer to bytes, and it reads each log line, and no secret text is in them. The same scan
+//! finds each secret text for the owner, which proves that the scan works.
+//!
+//! The ruling of the plan: an admin of a service-account inbox gets the owner view, except the
+//! approval decision and the approval content. This is stricter than spec §3.
+
+mod support;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use paigasus_agent_host::adapters::approvals::token::TokenKeys;
+use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
+use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_service;
+use paigasus_agent_host::adapters::grpc::{ApprovalGrpcSlot, OperatorGrpcSlot};
+use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
+use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+use paigasus_agent_host::application::approvals::ApprovalDesk;
+use paigasus_agent_host::application::auth::MANAGE_AGENTS_ACTION;
+use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin};
+use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_agent_host_core::ports::{PrincipalCheck, PrincipalCheckError};
+use paigasus_proto::paigasus::agents::v1 as pb;
+use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
+use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
+use prost::Message;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use support::approvals::{KEY, ORG, OTHER_ORG, OTHER_USER, OTHER_USER_TOKEN, OWNER, OWNER_KEY, OWNER_OUTSIDE_TOKEN, OWNER_TOKEN, approver_clients};
+use support::fake_iam::{FAKE_ISSUER, FakeIam, serve_grpc};
+use support::inbox::{insert_inbox, migrated_postgres};
+use tonic::metadata::MetadataValue;
+use tonic::transport::Channel;
+use tonic::{Code, Request};
+use tonic_types::StatusExt;
+use uuid::Uuid;
+
+const ADMIN: Uuid = Uuid::from_u128(0xb3);
+const ADMIN_TOKEN: &str = "oidc-admin";
+const ORG_ADMIN: Uuid = Uuid::from_u128(0xb4);
+const ORG_ADMIN_TOKEN: &str = "oidc-org-admin";
+const FOREIGN: Uuid = Uuid::from_u128(0xb5);
+const FOREIGN_TOKEN: &str = "oidc-foreign";
+const WRONG_CLIENT_TOKEN: &str = "oidc-owner-cli";
+/// The principal of the service-account inbox.
+const SERVICE_ACCOUNT: Uuid = Uuid::from_u128(0xb9);
+
+const fn u(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+/// The two inboxes of the seed. `I1` is owned by a person, `I2` by a service account.
+struct Seed {
+    inbox: Uuid,
+    agent: Uuid,
+    event: Uuid,
+    run: Uuid,
+    approval: Uuid,
+    tag: &'static str,
+}
+
+const I1: Seed = Seed {
+    inbox: u(0x2001),
+    agent: u(0xc001),
+    event: u(0x5001),
+    run: u(0x6001),
+    approval: u(0x1001),
+    tag: "I1",
+};
+const I2: Seed = Seed {
+    inbox: u(0x2002),
+    agent: u(0xc002),
+    event: u(0x5002),
+    run: u(0x6002),
+    approval: u(0x1002),
+    tag: "I2",
+};
+
+/// The secret text of a private column, for one inbox.
+fn secret(kind: &str, seed: &Seed) -> String {
+    format!("SECRET-{kind}-{}", seed.tag)
+}
+
+const EVENT_SECRETS: [&str; 5] = ["SUBJECT", "DATA", "LASTERR", "OUT", "RUNERR"];
+const APPROVAL_SECRETS: [&str; 3] = ["TOOL", "PROMPT", "ARGS"];
+
+fn inbox_prn(seed: &Seed) -> String {
+    InboxPrn::of(seed.inbox)
+}
+
+struct InboxPrn;
+impl InboxPrn {
+    fn of(inbox: Uuid) -> String {
+        paigasus_agent_host_core::ids::InboxId::new(ORG, inbox).as_prn().canonical()
+    }
+}
+
+fn agent_prn(agent: Uuid) -> String {
+    paigasus_agent_host_core::ids::AgentId::new(ORG, agent).as_prn().canonical()
+}
+
+fn org_prn() -> String {
+    format!("prn:pgs:iam:::organization/{ORG}")
+}
+
+struct Kinds;
+
+#[async_trait]
+impl PrincipalCheck for Kinds {
+    async fn check(&self, principal: &PrincipalId, _org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
+        let kind = if principal.uuid() == SERVICE_ACCOUNT {
+            PrincipalKind::ServiceAccount
+        } else {
+            PrincipalKind::User
+        };
+        Ok(PrincipalStanding { in_org: true, active: true, kind })
+    }
+}
+
+async fn exec(db: &DatabaseConnection, sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) {
+    db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values))
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// An inbox with a dead event, a run that claimed it, and an open approval. Each private column
+/// holds its own secret text.
+async fn seed(db: &DatabaseConnection, s: &Seed, principal: Uuid) {
+    insert_inbox(db, ORG, s.inbox, s.agent, principal).await;
+    let thread = u(s.inbox.as_u128() + 0x1_0000);
+    exec(db, "INSERT INTO thread (id, inbox_id) VALUES ($1, $2)", [thread.into(), s.inbox.into()]).await;
+    let envelope = format!(r#"{{"subject":"{}","data":{{"k":"{}"}}}}"#, secret("SUBJECT", s), secret("DATA", s));
+    exec(
+        db,
+        "INSERT INTO inbox_event (id, inbox_id, source, ce_id, ce_type, envelope, received_at, status, attempts, last_error, dead_reason) \
+         VALUES ($1, $2, 'src', $1::text, 'type.test', $3::text::jsonb, now(), 'dead', 3, $4, 'max_attempts')",
+        [s.event.into(), s.inbox.into(), envelope.into(), secret("LASTERR", s).into()],
+    )
+    .await;
+    exec(
+        db,
+        "INSERT INTO run (id, inbox_id, thread_id, lease_token, status, started_at, finished_at, final_output, error, error_class, input_tokens, output_tokens, report) \
+         VALUES ($1, $2, $3, 1, 'completed', now(), now(), $4, $5, 'class', 7, 9, 'message')",
+        [s.run.into(), s.inbox.into(), thread.into(), secret("OUT", s).into(), secret("RUNERR", s).into()],
+    )
+    .await;
+    exec(db, "INSERT INTO run_event (run_id, event_id) VALUES ($1, $2)", [s.run.into(), s.event.into()]).await;
+    exec(
+        db,
+        "INSERT INTO pending_tool_call (id, inbox_id, thread_id, run_id, deferral_id, call_id, tool, handoff_path, prompt, display_args, display_truncated, args_hash, token_nonce, state, expires_at) \
+         VALUES ($1, $2, $3, $4, $1::text, 'call', $5, ARRAY[]::text[], $6, $7, false, decode(repeat('00', 32), 'hex'), decode(repeat('00', 16), 'hex'), 'open', date_trunc('second', now() + interval '1 hour'))",
+        [
+            s.approval.into(),
+            s.inbox.into(),
+            thread.into(),
+            s.run.into(),
+            secret("TOOL", s).into(),
+            secret("PROMPT", s).into(),
+            secret("ARGS", s).into(),
+        ],
+    )
+    .await;
+}
+
+/// Put the writable rows back: the event is dead again, the approval is open again.
+async fn reset(db: &DatabaseConnection) {
+    // A decision makes one new event that resumes the run. The next cell must not see it.
+    db.execute_unprepared(&format!("DELETE FROM inbox_event WHERE id NOT IN ('{}', '{}')", I1.event, I2.event))
+        .await
+        .expect("delete resume events");
+    db.execute_unprepared("UPDATE inbox_event SET status = 'dead', dead_reason = 'max_attempts', replay_count = 0, replayed_at = NULL, replayed_by = NULL, parked_on = NULL")
+        .await
+        .expect("reset events");
+    db.execute_unprepared("UPDATE pending_tool_call SET state = 'open', decision = NULL, decided_at = NULL, decided_by = NULL")
+        .await
+        .expect("reset approvals");
+}
+
+async fn text(db: &DatabaseConnection, sql: &str) -> String {
+    let row = db
+        .query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql.to_owned()))
+        .await
+        .expect("query")
+        .expect("a row");
+    row.try_get::<String>("", "v").expect("column v")
+}
+
+/// What a cell wrote: the status of both events and the state of both approvals.
+async fn effects(db: &DatabaseConnection) -> String {
+    text(
+        db,
+        "SELECT (SELECT string_agg(status, ',' ORDER BY id) FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) \
+         || '+' || (SELECT count(*) FROM inbox_event WHERE id NOT IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002'))::text \
+         || '|' || (SELECT string_agg(state, ',' ORDER BY id) FROM pending_tool_call) AS v",
+    )
+    .await
+}
+
+/// The statuses of the two seed events, the count of other events, and the states of the approvals.
+const UNTOUCHED: &str = "dead,dead+0|open,open";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Who {
+    Owner,
+    Admin,
+    OrgAdmin,
+    Member,
+    Foreign,
+    ApiKey,
+    WrongClient,
+    Marked,
+    OwnerOutside,
+    NoCredential,
+}
+
+const ALL: [Who; 10] = [
+    Who::Owner,
+    Who::Admin,
+    Who::OrgAdmin,
+    Who::Member,
+    Who::Foreign,
+    Who::ApiKey,
+    Who::WrongClient,
+    Who::Marked,
+    Who::OwnerOutside,
+    Who::NoCredential,
+];
+
+impl Who {
+    fn token(self) -> Option<&'static str> {
+        match self {
+            Who::Owner | Who::Marked => Some(OWNER_TOKEN),
+            Who::Admin => Some(ADMIN_TOKEN),
+            Who::OrgAdmin => Some(ORG_ADMIN_TOKEN),
+            Who::Member => Some(OTHER_USER_TOKEN),
+            Who::Foreign => Some(FOREIGN_TOKEN),
+            Who::ApiKey => Some(OWNER_KEY),
+            Who::WrongClient => Some(WRONG_CLIENT_TOKEN),
+            Who::OwnerOutside => Some(OWNER_OUTSIDE_TOKEN),
+            Who::NoCredential => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rpc {
+    ListInboxes,
+    GetInbox,
+    ListEvents,
+    GetEvent,
+    Replay,
+    ListRunsInbox,
+    ListRunsAgent,
+    ListApprovalsOrg,
+    ListApprovalsInbox,
+    Decide,
+}
+
+const RPCS: [Rpc; 10] = [
+    Rpc::ListInboxes,
+    Rpc::GetInbox,
+    Rpc::ListEvents,
+    Rpc::GetEvent,
+    Rpc::Replay,
+    Rpc::ListRunsInbox,
+    Rpc::ListRunsAgent,
+    Rpc::ListApprovalsOrg,
+    Rpc::ListApprovalsInbox,
+    Rpc::Decide,
+];
+
+/// What the request names.
+#[derive(Clone, Debug)]
+struct Target {
+    inbox: String,
+    event: String,
+    approval: String,
+    agent: String,
+    label: &'static str,
+}
+
+fn target(seed: &Seed) -> Target {
+    Target {
+        inbox: inbox_prn(seed),
+        event: seed.event.to_string(),
+        approval: seed.approval.to_string(),
+        agent: agent_prn(seed.agent),
+        label: seed.tag,
+    }
+}
+
+fn unknown_inbox() -> Target {
+    Target {
+        inbox: InboxPrn::of(u(0x2999)),
+        event: I1.event.to_string(),
+        approval: I1.approval.to_string(),
+        agent: agent_prn(u(0xc999)),
+        label: "unknown inbox",
+    }
+}
+
+/// An inbox that exists, with an event or an approval that does not, or that is in another inbox.
+fn unknown_event() -> Target {
+    Target {
+        event: u(0x5999).to_string(),
+        approval: u(0x1999).to_string(),
+        label: "unknown event",
+        ..target(&I1)
+    }
+}
+
+fn foreign_event() -> Target {
+    Target {
+        event: I2.event.to_string(),
+        approval: I2.approval.to_string(),
+        label: "event of another inbox",
+        ..target(&I1)
+    }
+}
+
+/// The result of a cell: the labels of what the answer holds, or the code and the reason.
+type Seen = Result<Vec<String>, (Code, String)>;
+
+fn access_label(access: pb::InboxAccess) -> &'static str {
+    match access {
+        pb::InboxAccess::Owner => "Owner",
+        pb::InboxAccess::Admin => "Admin",
+        pb::InboxAccess::AdminServiceAccount => "AdminSA",
+        pb::InboxAccess::Unspecified => "Unspecified",
+    }
+}
+
+fn pending_label(a: &pb::PendingApproval) -> String {
+    let detail = match (a.approval.is_some(), a.hidden()) {
+        (true, _) => "approval".to_owned(),
+        (false, pb::PendingApprovalHidden::NotOwner) => "hidden:NotOwner".to_owned(),
+        (false, pb::PendingApprovalHidden::ApproverClientRequired) => "hidden:ApproverClientRequired".to_owned(),
+        (false, pb::PendingApprovalHidden::Unspecified) => "hidden:none".to_owned(),
+    };
+    format!("{}/{detail}", access_label(a.access()))
+}
+
+struct Fixture {
+    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _iam: tokio::task::JoinHandle<()>,
+    fake: Arc<FakeIam>,
+    db: DatabaseConnection,
+    op: OperatorServiceClient<Channel>,
+    ap: ApprovalServiceClient<Channel>,
+}
+
+async fn fixture() -> Option<Fixture> {
+    let (node, _url, db) = migrated_postgres().await?;
+    seed(&db, &I1, OWNER).await;
+    seed(&db, &I2, SERVICE_ACCOUNT).await;
+
+    let fake = FakeIam::new(OWNER_KEY, OWNER);
+    fake.add_oidc_user(OWNER_TOKEN, OWNER, &[ORG]);
+    fake.add_oidc_user(OTHER_USER_TOKEN, OTHER_USER, &[ORG]);
+    fake.add_oidc_user(OWNER_OUTSIDE_TOKEN, OWNER, &[OTHER_ORG]);
+    fake.add_oidc_user(ADMIN_TOKEN, ADMIN, &[ORG]);
+    fake.add_oidc_user(ORG_ADMIN_TOKEN, ORG_ADMIN, &[ORG]);
+    fake.add_oidc_user(FOREIGN_TOKEN, FOREIGN, &[OTHER_ORG]);
+    fake.add_oidc_user_from(WRONG_CLIENT_TOKEN, OWNER, &[ORG], FAKE_ISSUER, "paigasus-cli");
+    // The grants of IAM: only the admin has `ManageAgents`. The `org_admin` has `ReadAgents`
+    // only. Nobody else has a role, and the owner needs none.
+    for principal in [OWNER, OTHER_USER, ORG_ADMIN, FOREIGN] {
+        fake.deny_action_for(principal, MANAGE_AGENTS_ACTION);
+    }
+    let (iam_addr, iam_task) = serve_grpc(fake.clone()).await;
+    let iam: Arc<dyn paigasus_agent_host::adapters::iam::Iam> = Arc::new(
+        paigasus_agent_host::adapters::iam::IamClient::connect(&paigasus_agent_host::config::IamClientConfig {
+            grpc_addr: format!("http://{iam_addr}"),
+            tls: paigasus_agent_host::config::IamTlsConfig::LoopbackInsecure,
+            call_timeout_ms: 2000,
+        })
+        .expect("connect the IAM client"),
+    );
+
+    // One principal check for the desk and for the operator API, as `main` wires it.
+    let kinds: Arc<dyn PrincipalCheck> = Arc::new(Kinds);
+    let operator_slot = OperatorGrpcSlot::default();
+    operator_slot
+        .install(Arc::new(OperatorAdmin::new(
+            Arc::new(PgOperatorStore::new(db.clone())),
+            AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
+        )))
+        .unwrap();
+    let approval_slot = ApprovalGrpcSlot::default();
+    approval_slot
+        .install(Arc::new(
+            ApprovalDesk::new(
+                Arc::new(PgApprovalStore::new(db.clone())),
+                Arc::new(TokenKeys::from_bytes(KEY, None)),
+                Arc::clone(&iam),
+                approver_clients(),
+            )
+            .with_access_rule(AccessRule::new(Arc::clone(&iam), Some(kinds))),
+        ))
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let operator = mount_operator_service(&operator_slot);
+    let approvals = mount_approval_service(true, &approval_slot).expect("mounted");
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .layer(paigasus_observability::CorrelationLayer)
+            .add_service(operator)
+            .add_service(approvals)
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    let url = format!("http://{addr}");
+    Some(Fixture {
+        _node: node,
+        _iam: iam_task,
+        fake,
+        db,
+        op: OperatorServiceClient::connect(url.clone()).await.unwrap(),
+        ap: ApprovalServiceClient::connect(url).await.unwrap(),
+    })
+}
+
+fn req<T>(message: T, who: Who) -> Request<T> {
+    let mut request = Request::new(message);
+    if let Some(token) = who.token() {
+        request.metadata_mut().insert("authorization", MetadataValue::try_from(format!("Bearer {token}")).unwrap());
+    }
+    if who == Who::Marked {
+        request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::from_static("1"));
+    }
+    request
+}
+
+fn refusal(status: &tonic::Status) -> (Code, String) {
+    (status.code(), status.get_error_details().error_info().map(|i| i.reason.clone()).unwrap_or_default())
+}
+
+impl Fixture {
+    /// One cell. It returns what the answer holds and its bytes (the answer encoded, or the status).
+    async fn call(&mut self, rpc: Rpc, who: Who, t: &Target) -> (Seen, Vec<u8>) {
+        match rpc {
+            Rpc::ListInboxes => {
+                let m = pb::ListOperatedInboxesRequest {
+                    org_prn: org_prn(),
+                    ..Default::default()
+                };
+                match self.op.list_operated_inboxes(req(m, who)).await {
+                    Ok(r) => {
+                        let r = r.into_inner();
+                        (Ok(r.inboxes.iter().map(|i| access_label(i.access()).to_owned()).collect()), r.encode_to_vec())
+                    }
+                    Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+                }
+            }
+            Rpc::GetInbox => match self.op.get_operated_inbox(req(pb::GetOperatedInboxRequest { inbox_prn: t.inbox.clone() }, who)).await {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec![access_label(r.inbox.as_ref().expect("an inbox").access()).to_owned()]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::ListEvents => match self
+                .op
+                .list_inbox_events(req(
+                    pb::ListInboxEventsRequest {
+                        inbox_prn: t.inbox.clone(),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec![format!("{}:{}", access_label(r.access()), r.events.len())]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::GetEvent => match self
+                .op
+                .get_inbox_event(req(
+                    pb::GetInboxEventRequest {
+                        inbox_prn: t.inbox.clone(),
+                        event_id: t.event.clone(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec![format!("{}:{}", access_label(r.access()), r.content.is_some())]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::Replay => match self
+                .op
+                .replay_inbox_event(req(
+                    pb::ReplayInboxEventRequest {
+                        inbox_prn: t.inbox.clone(),
+                        event_id: t.event.clone(),
+                        confirm_end_approval: false,
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec!["replayed".to_owned()]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::ListRunsInbox => match self
+                .op
+                .list_runs(req(
+                    pb::ListRunsRequest {
+                        scope: Some(pb::list_runs_request::Scope::InboxPrn(t.inbox.clone())),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(r.runs.iter().map(|x| access_label(x.access()).to_owned()).collect()), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::ListRunsAgent => match self
+                .op
+                .list_runs(req(
+                    pb::ListRunsRequest {
+                        scope: Some(pb::list_runs_request::Scope::AgentPrn(t.agent.clone())),
+                        ..Default::default()
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(r.runs.iter().map(|x| access_label(x.access()).to_owned()).collect()), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::ListApprovalsOrg | Rpc::ListApprovalsInbox => {
+                let inbox_prn = (rpc == Rpc::ListApprovalsInbox).then(|| t.inbox.clone());
+                match self
+                    .ap
+                    .list_pending_approvals(req(
+                        pb::ListPendingApprovalsRequest {
+                            org_prn: org_prn(),
+                            inbox_prn,
+                            ..Default::default()
+                        },
+                        who,
+                    ))
+                    .await
+                {
+                    Ok(r) => {
+                        let r = r.into_inner();
+                        (Ok(r.approvals.iter().map(pending_label).collect()), r.encode_to_vec())
+                    }
+                    Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+                }
+            }
+            Rpc::Decide => match self
+                .ap
+                .decide_pending_approval(req(
+                    pb::DecidePendingApprovalRequest {
+                        inbox_prn: t.inbox.clone(),
+                        approval_id: t.approval.clone(),
+                        decision: pb::ApprovalDecisionKind::Approve.into(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => (Ok(vec!["decided".to_owned()]), r.into_inner().encode_to_vec()),
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+        }
+    }
+}
+
+type Exp = Result<Vec<&'static str>, (Code, &'static str)>;
+
+const FORBIDDEN: (Code, &str) = (Code::PermissionDenied, "forbidden");
+const APPROVAL_FORBIDDEN: (Code, &str) = (Code::PermissionDenied, "approval-forbidden");
+const UNAUTHENTICATED: (Code, &str) = (Code::Unauthenticated, "invalid-token");
+const NOT_FOUND: (Code, &str) = (Code::NotFound, "not-found");
+const APPROVAL_NOT_FOUND: (Code, &str) = (Code::NotFound, "approval-not-found");
+
+/// The access of the caller to an inbox, from spec §3 and the ruling of the plan. `None` is a
+/// refusal. The owner view of a service-account inbox goes to the admin.
+fn access_to(who: Who, inbox: &str) -> Option<&'static str> {
+    let on_i1 = inbox == "I1";
+    let on_i2 = inbox == "I2";
+    match who {
+        Who::Owner | Who::WrongClient if on_i1 => Some("Owner"),
+        Who::Admin if on_i1 => Some("Admin"),
+        Who::Admin if on_i2 => Some("AdminSA"),
+        _ => None,
+    }
+}
+
+/// The expected cell, built from the spec and the plan.
+fn expected(rpc: Rpc, who: Who, t: &Target) -> Exp {
+    // Step 1: the credential. Only the marker is refused earlier.
+    let approval_rpc = rpc == Rpc::Decide;
+    let refused = if approval_rpc { APPROVAL_FORBIDDEN } else { FORBIDDEN };
+    match who {
+        Who::NoCredential => return Err(UNAUTHENTICATED),
+        // An API key and a marked request are never accepted.
+        Who::ApiKey | Who::Marked => return Err(refused),
+        _ => {}
+    }
+    let inbox = t.label;
+    match rpc {
+        Rpc::ListInboxes => Ok(match who {
+            Who::Owner | Who::WrongClient => vec!["Owner"],
+            Who::Admin => vec!["Admin", "AdminSA"],
+            // A member with no inbox of their own, and a caller of another org: an empty list.
+            _ => vec![],
+        }),
+        Rpc::ListApprovalsOrg => Ok(match who {
+            Who::Owner => vec!["Owner/approval"],
+            // The wrong client sees the row, not its content.
+            Who::WrongClient => vec!["Owner/hidden:ApproverClientRequired"],
+            Who::Admin => vec!["Admin/hidden:NotOwner", "AdminSA/hidden:NotOwner"],
+            _ => vec![],
+        }),
+        Rpc::ListRunsAgent => {
+            // The agent names an inbox: A1 is I1, A2 is I2. An unknown agent: an admin gets an
+            // empty list, and every other caller gets Forbidden.
+            let agent = t.agent.as_str();
+            let seed = if agent == agent_prn(I1.agent) {
+                Some("I1")
+            } else if agent == agent_prn(I2.agent) {
+                Some("I2")
+            } else {
+                None
+            };
+            match (who, seed) {
+                (Who::Admin, None) => Ok(vec![]),
+                (_, None) => Err(FORBIDDEN),
+                (_, Some(inbox)) => access_to(who, inbox).map(|a| vec![a]).ok_or(FORBIDDEN),
+            }
+        }
+        _ => {
+            // Every other RPC names an inbox.
+            let known = matches!(inbox, "I1" | "I2" | "unknown event" | "event of another inbox");
+            let inbox = if matches!(inbox, "unknown event" | "event of another inbox") { "I1" } else { inbox };
+            let Some(access) = known.then(|| access_to(who, inbox)).flatten() else {
+                return Err(refused);
+            };
+            match rpc {
+                Rpc::GetInbox => Ok(vec![access]),
+                Rpc::ListEvents => Ok(vec![Box::leak(format!("{access}:1").into_boxed_str())]),
+                Rpc::ListRunsInbox => Ok(vec![access]),
+                Rpc::GetEvent | Rpc::Replay if matches!(t.label, "unknown event" | "event of another inbox") => Err(NOT_FOUND),
+                Rpc::GetEvent => {
+                    // The owner view holds the content. The admin of a person gets none.
+                    let content = access != "Admin";
+                    Ok(vec![Box::leak(format!("{access}:{content}").into_boxed_str())])
+                }
+                Rpc::Replay => Ok(vec!["replayed"]),
+                Rpc::ListApprovalsInbox => Ok(vec![match access {
+                    "Owner" if who == Who::WrongClient => "Owner/hidden:ApproverClientRequired",
+                    "Owner" => "Owner/approval",
+                    "Admin" => "Admin/hidden:NotOwner",
+                    _ => "AdminSA/hidden:NotOwner",
+                }]),
+                Rpc::Decide => {
+                    // Only the owner, with an approver client, decides. The admin of a service
+                    // account does not (the ruling). A bad approval id gives NotFound.
+                    if who != Who::Owner || access != "Owner" {
+                        Err(APPROVAL_FORBIDDEN)
+                    } else if matches!(t.label, "unknown event" | "event of another inbox") {
+                        Err(APPROVAL_NOT_FOUND)
+                    } else {
+                        Ok(vec!["decided"])
+                    }
+                }
+                _ => unreachable!("handled above"),
+            }
+        }
+    }
+}
+
+fn describe(rpc: Rpc, who: Who, t: &Target) -> String {
+    format!("{rpc:?} / {who:?} / {}", t.label)
+}
+
+#[tokio::test]
+async fn the_access_matrix_holds_for_every_rpc_and_caller() {
+    let Some(mut f) = fixture().await else { return };
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let targets = [target(&I1), target(&I2), unknown_inbox(), unknown_event(), foreign_event()];
+    let mut owner_bytes: Vec<u8> = Vec::new();
+    let mut admin_bytes: Vec<u8> = Vec::new();
+    let mut admin_logs = String::new();
+    let mut cells = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for rpc in RPCS {
+        for who in ALL {
+            for t in &targets {
+                // A cell with an event or an approval that does not exist matters only to the
+                // RPCs that read it. Another RPC would repeat the cell of I1.
+                let by_id = matches!(rpc, Rpc::GetEvent | Rpc::Replay | Rpc::Decide);
+                if matches!(t.label, "unknown event" | "event of another inbox") && !by_id {
+                    continue;
+                }
+                reset(&f.db).await;
+                let want = expected(rpc, who, t);
+                let log_from = logs.text().len();
+                let (seen, bytes) = f.call(rpc, who, t).await;
+                if who == Who::Admin {
+                    admin_logs.push_str(&logs.text()[log_from..]);
+                }
+                cells += 1;
+                let got: Seen = seen;
+                let want_seen: Seen = want.clone().map(|v| v.into_iter().map(str::to_owned).collect()).map_err(|(c, r)| (c, r.to_owned()));
+                if got != want_seen {
+                    failures.push(format!("{}: expected {want_seen:?}, got {got:?}", describe(rpc, who, t)));
+                }
+                // A refused cell writes nothing. A replay or a decision writes exactly its row.
+                let wrote = effects(&f.db).await;
+                let ok = got.is_ok();
+                let want_effect = match (rpc, ok, t.label) {
+                    (Rpc::Replay, true, "I1") => "pending,dead+0|open,open",
+                    (Rpc::Replay, true, "I2") => "dead,pending+0|open,open",
+                    (Rpc::Decide, true, "I1") => "dead,dead+1|decided,open",
+                    _ => UNTOUCHED,
+                };
+                if wrote != want_effect {
+                    failures.push(format!("{}: the rows are {wrote}, expected {want_effect}", describe(rpc, who, t)));
+                }
+                match who {
+                    Who::Owner => owner_bytes.extend_from_slice(&bytes),
+                    Who::Admin => admin_bytes.extend_from_slice(&bytes),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} of {cells} cells disagree with the spec:\n{}", failures.len(), failures.join("\n"));
+
+    // The scan. The owner sees every secret of the inbox I1, so the scan finds them.
+    let owner_text = String::from_utf8_lossy(&owner_bytes).into_owned();
+    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+        let s = secret(kind, &I1);
+        assert!(owner_text.contains(&s), "the scan must find {s} in the answers of the owner");
+    }
+    // The admin sees no secret of a person's inbox, at any RPC.
+    let admin_text = String::from_utf8_lossy(&admin_bytes).into_owned();
+    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+        let s = secret(kind, &I1);
+        assert!(!admin_text.contains(&s), "{s} reached the admin");
+    }
+    // The admin of a service-account inbox gets the owner view, but no approval content.
+    for kind in EVENT_SECRETS {
+        let s = secret(kind, &I2);
+        assert!(admin_text.contains(&s), "the admin of the service-account inbox must see {s}");
+    }
+    for kind in APPROVAL_SECRETS {
+        let s = secret(kind, &I2);
+        assert!(!admin_text.contains(&s), "{s} reached the admin of a service account");
+    }
+    // No log line of an admin cell holds any secret text. The scan reads exactly the lines that
+    // the admin cells wrote.
+    for seed in [&I1, &I2] {
+        for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+            let s = secret(kind, seed);
+            assert!(!admin_logs.contains(&s), "{s} is in a log line of an admin cell");
+        }
+    }
+    // No log line of any caller holds event, run, prompt or argument text. The desk logs the tool
+    // name when the owner decides (existing behaviour of SMA-954), so the name is not scanned here.
+    let log_text = logs.text();
+    assert!(!log_text.is_empty(), "the capture must hold log lines");
+    for seed in [&I1, &I2] {
+        for kind in EVENT_SECRETS.iter().chain(["PROMPT", "ARGS"].iter()) {
+            let s = secret(kind, seed);
+            assert!(!log_text.contains(&s), "{s} is in a log line");
+        }
+    }
+    eprintln!("operator matrix: {cells} cells checked");
+}
+
+/// The cells of an outage. IAM refuses the self-query (the introspection still works), and then
+/// IAM refuses the introspection. The answer is `Unavailable`, never a shorter list.
+#[tokio::test]
+async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
+    let Some(mut f) = fixture().await else { return };
+    let unavailable: (Code, &str) = (Code::Unavailable, "iam-unavailable");
+    let t1 = target(&I1);
+
+    // The self-query fails. The owner needs no IAM call. An admin and an unknown inbox need one.
+    f.fake.fail_authorizations(true);
+    for (rpc, who, t, want) in [
+        (Rpc::GetInbox, Who::Owner, &t1, Ok(vec!["Owner"])),
+        (Rpc::GetInbox, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::GetInbox, Who::Member, &t1, Err(unavailable)),
+        (Rpc::GetInbox, Who::Admin, &unknown_inbox(), Err(unavailable)),
+        (Rpc::GetInbox, Who::Owner, &unknown_inbox(), Err(unavailable)),
+        (Rpc::ListInboxes, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::ListInboxes, Who::Member, &t1, Err(unavailable)),
+        (Rpc::ListRunsAgent, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::ListApprovalsOrg, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::ListApprovalsInbox, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::Replay, Who::Admin, &t1, Err(unavailable)),
+        // The decision has no self-query: the owner decides, the admin is refused.
+        (Rpc::Decide, Who::Admin, &t1, Err(APPROVAL_FORBIDDEN)),
+        (Rpc::Decide, Who::Owner, &t1, Ok(vec!["decided"])),
+    ] {
+        reset(&f.db).await;
+        let (seen, _) = f.call(rpc, who, t).await;
+        let want_seen: Seen = want.map(|v| v.into_iter().map(str::to_owned).collect()).map_err(|(c, r)| (c, r.to_owned()));
+        assert_eq!(seen, want_seen, "authz outage: {}", describe(rpc, who, t));
+    }
+    f.fake.fail_authorizations(false);
+
+    // The introspection fails. Every RPC, for every credential, gives `Unavailable`.
+    f.fake.fail_introspection();
+    for rpc in RPCS {
+        for who in [Who::Owner, Who::Admin, Who::Member, Who::ApiKey, Who::WrongClient, Who::OwnerOutside] {
+            reset(&f.db).await;
+            let (seen, _) = f.call(rpc, who, &t1).await;
+            assert_eq!(seen, Err((unavailable.0, unavailable.1.to_owned())), "introspection outage: {}", describe(rpc, who, &t1));
+        }
+    }
+    assert_eq!(effects(&f.db).await, UNTOUCHED);
+}
+
+/// Order of a call: the marker, then the credential, then the ids. A bad id must not answer
+/// before the caller is checked, and no error text holds a value of the caller.
+#[tokio::test]
+async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
+    let Some(mut f) = fixture().await else { return };
+    let bad = Target {
+        inbox: "not-a-prn".to_owned(),
+        event: "not-a-uuid".to_owned(),
+        approval: "not-a-uuid".to_owned(),
+        agent: "not-a-prn".to_owned(),
+        label: "bad ids",
+    };
+    for rpc in [
+        Rpc::GetInbox,
+        Rpc::ListEvents,
+        Rpc::GetEvent,
+        Rpc::Replay,
+        Rpc::ListRunsInbox,
+        Rpc::ListRunsAgent,
+        Rpc::ListApprovalsInbox,
+        Rpc::Decide,
+    ] {
+        let approval = rpc == Rpc::Decide;
+        let refused = if approval { APPROVAL_FORBIDDEN } else { FORBIDDEN };
+        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused)] {
+            let (seen, bytes) = f.call(rpc, who, &bad).await;
+            // The approval list answers the API key by its own rule: the same refusal.
+            assert_eq!(seen, Err((want.0, want.1.to_owned())), "{}", describe(rpc, who, &bad));
+            assert!(!String::from_utf8_lossy(&bytes).contains("not-a-prn"), "the answer repeats a value of the caller");
+        }
+        // A checked caller learns that the id is malformed, with no copy of it.
+        let (seen, bytes) = f.call(rpc, Who::Owner, &bad).await;
+        let (code, _) = seen.expect_err("a bad id is refused");
+        assert_eq!(code, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &bad));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("not-a-prn") && !text.contains("not-a-uuid"), "the answer repeats a value of the caller: {text}");
+    }
+}
