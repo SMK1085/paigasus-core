@@ -1016,13 +1016,27 @@ chart refuses a render where the two ports differ. If you use your own NetworkPo
 gateway-console to reach the agent-host port `grpc`. The agents console uses the same port for
 `AgentService` (section 6, "The agents console").
 
+#### Upgrade order for migration m0014 (SMA-799)
+
+Migration `m0014_add_replay` adds columns and indexes to `inbox_event`, `run` and `run_event`.
+The egress sidecar waits for the last migration. So after an upgrade, the sidecar of the new
+release does not start until a new agent host pod has applied m0014. Do the upgrade in this order:
+
+1. Deploy the new agent host first. Its boot applies m0014.
+2. Deploy the new egress sidecar after that, or together with the host.
+3. Do not deploy the new sidecar next to an old host. It waits with no time limit.
+
+An old agent host pod keeps working after m0014, because the new columns are nullable or have a
+default. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
+agent host, section "Rollback", `#### m0014`. Run the m0014 block before the m0013 block.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
-   sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
-   the host together. A new sidecar next to an old host waits with no time limit.
+2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0014.
+   The egress sidecar of the same release waits for the last migration, `m0014_add_replay`. Deploy
+   the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
    sets `PAIGASUS_AGENTS_GRPC_URL` of gateway-console. Without the chart, set `grpc_addr` on

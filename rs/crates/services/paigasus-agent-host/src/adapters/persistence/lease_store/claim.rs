@@ -79,7 +79,7 @@ const EXHAUSTED_SQL: &str = concat!("SELECT e.id, e.thread_id FROM inbox_event e
 /// `$1` = inbox, `$2` = token, `$3` = max attempts, `$4` = `DEAD_REASON` (§8.4.1). The error of
 /// the last failure stays; `DEAD_REASON` fills only an empty `last_error` (SMA-790 §6.9).
 const DEAD_SQL: &str = concat!(
-    "UPDATE inbox_event e SET status = 'dead', last_error = COALESCE(e.last_error, $4) WHERE ",
+    "UPDATE inbox_event e SET status = 'dead', dead_reason = 'max_attempts', last_error = COALESCE(e.last_error, $4) WHERE ",
     exhausted!(),
     " RETURNING e.attempts"
 );

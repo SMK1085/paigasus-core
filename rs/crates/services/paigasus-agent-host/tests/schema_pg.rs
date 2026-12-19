@@ -165,9 +165,9 @@ async fn down_drops_every_table_of_m0003_in_dependency_order() {
     // m0004 (the timer table, SMA-788), m0005 (the session table, SMA-790), m0006 (the agent
     // table, SMA-852) and m0007 (the context policy, SMA-883) are newer than m0003, so five steps
     // down reach m0003.
-    Migrator::down(&db, Some(11))
+    Migrator::down(&db, Some(12))
         .await
-        .expect("down of m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
+        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
     for table in ["thread", "inbox_lease", "run", "run_event", "inbox_event"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -320,9 +320,9 @@ async fn m0004_down_drops_only_the_timer_table() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(10))
+    Migrator::down(&db, Some(11))
         .await
-        .expect("down of m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005 and m0004");
+        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005 and m0004");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('timer') IS NULL AS v").await, "timer must be gone");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('inbox_event') IS NOT NULL AS v").await, "m0003 must stay");
 }
@@ -358,7 +358,9 @@ async fn down_of_m0005_drops_session_event_and_the_run_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(9)).await.expect("down of m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006 and m0005");
+    Migrator::down(&db, Some(10))
+        .await
+        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006 and m0005");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('session_event') IS NULL AS v").await);
     assert!(
         support::scalar_bool(
@@ -438,7 +440,7 @@ async fn m0006_down_drops_the_agent_table_and_the_constraint() {
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NOT NULL AS v").await, "agent must exist before down");
     let err = db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect_err("must fail");
     assert!(matches!(err.sql_err(), Some(SqlErr::ForeignKeyConstraintViolation(_))), "expected 23503, got {err:?}");
-    Migrator::down(&db, Some(8)).await.expect("down of m0013, m0012, m0011, m0010, m0009, m0008, m0007 and m0006");
+    Migrator::down(&db, Some(9)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007 and m0006");
     db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect("an inbox without an agent");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NULL AS v").await, "agent must be gone");
 }
@@ -517,7 +519,7 @@ async fn m0007_down_drops_the_three_columns() {
     insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
     insert_thread(&db, id(500), id(1)).await;
     insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
-    Migrator::down(&db, Some(7)).await.expect("down of m0013, m0012, m0011, m0010, m0009, m0008 and m0007");
+    Migrator::down(&db, Some(8)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008 and m0007");
     for (table, col) in [("agent", "prompt_cache"), ("agent", "overhead_budget_tokens"), ("run", "cache_creation_input_tokens")] {
         let sql = format!("SELECT count(*) = 0 AS v FROM information_schema.columns WHERE table_name = '{table}' AND column_name = '{col}'");
         assert!(support::scalar_bool(&db, &sql).await, "{table}.{col} must be gone");
@@ -600,7 +602,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
     );
     let partial = "SELECT indpred IS NOT NULL AS v FROM pg_index WHERE indexrelid = 'session_event_compacted_idx'::regclass";
     assert!(support::scalar_bool(&db, partial).await, "the index must be partial");
-    Migrator::down(&db, Some(6)).await.expect("down of m0013, m0012, m0011, m0010, m0009 and m0008");
+    Migrator::down(&db, Some(7)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009 and m0008");
     for (table, col) in [
         ("agent", "compaction"),
         ("agent", "compact_at_tokens"),
@@ -622,7 +624,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
 }
 
 /// The README section about the rollback of m0007. A binary refuses a database that holds a
-/// migration it does not know: the row `m0014_unknown` stands for a migration after m0013 that this binary does not know.
+/// migration it does not know: the row `m0015_unknown` stands for a migration after m0014 that this binary does not know.
 /// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
 /// again.
 #[tokio::test]
@@ -631,12 +633,12 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0014_unknown', 0)")
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0015_unknown', 0)")
         .await
         .expect("insert the unknown migration");
     let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
-    assert!(err.to_string().contains("Migration file of version 'm0014_unknown' is missing"), "{err}");
-    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0014_unknown'")
+    assert!(err.to_string().contains("Migration file of version 'm0015_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0015_unknown'")
         .await
         .expect("delete the unknown migration");
 
@@ -764,7 +766,7 @@ async fn m0011_down_drops_only_the_two_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(3)).await.expect("down of m0013, m0012 and m0011");
+    Migrator::down(&db, Some(4)).await.expect("down of m0014, m0013, m0012 and m0011");
     let flags = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('released', 'taken_over')";
     assert_eq!(support::scalar_i64(&db, flags).await, 0, "both columns must be gone");
     let rest = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('inbox_id', 'holder', 'token', 'expires_at')";
@@ -782,7 +784,7 @@ async fn m0012_down_drops_the_tables_and_the_column() {
     support::inbox::insert_agent(&db, id(1), id(10), "scripted", "test", &[]).await;
     let column = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'agent' AND column_name = 'egress_domains'";
     assert_eq!(support::scalar_i64(&db, column).await, 1, "m0012 adds the column");
-    Migrator::down(&db, Some(2)).await.expect("down of m0013 and m0012");
+    Migrator::down(&db, Some(3)).await.expect("down of m0014, m0013 and m0012");
     for table in ["credential", "credential_token"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -1177,4 +1179,127 @@ async fn the_manual_rollback_of_m0013_in_the_readme_works() {
     Migrator::up(&db, None).await.expect("up applies m0013 again");
     assert_eq!(support::scalar_i64(&db, row).await, 1);
     assert!(support::scalar_bool(&db, "SELECT to_regclass('pending_tool_call') IS NOT NULL AS v").await);
+}
+
+/// m0014 backfills the reason of the old dead events from `last_error`. A reason of `screened`
+/// starts with `screened: `. A row with a real error is `max_attempts`. A row with no error, or
+/// with the error of the m0013 rollback block, has no known reason, and the column stays NULL.
+#[tokio::test]
+async fn m0014_backfills_the_dead_reason_of_old_rows() {
+    let Some((_node, url, _)) = support::start_raw_postgres().await.map(|(n, u)| (n, u, ())) else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let db = support::connect(&url).await;
+    Migrator::up(&db, Some(13)).await.expect("up to m0013");
+    two_inboxes(&db).await;
+    let rows: [(u128, &str, Option<&str>, Option<&str>); 5] = [
+        (1, "dead", Some("screened: x: y"), Some("screened")),
+        (2, "dead", Some("boom"), Some("max_attempts")),
+        (3, "dead", None, None),
+        (4, "dead", Some("rolled back"), None),
+        (5, "pending", None, None),
+    ];
+    for (n, status, error, _) in rows {
+        db.execute_unprepared(&event_sql(id(1000 + n), id(1), "s", &format!("c{n}"), None, None, status))
+            .await
+            .expect("insert event");
+        if let Some(error) = error {
+            db.execute_unprepared(&format!("UPDATE inbox_event SET last_error = '{error}' WHERE id = '{}'", id(1000 + n)))
+                .await
+                .expect("set last_error");
+        }
+    }
+    Migrator::up(&db, None).await.expect("up applies m0014");
+    for (n, _, _, reason) in rows {
+        let want = reason.map_or("dead_reason IS NULL".to_string(), |r| format!("dead_reason = '{r}'"));
+        let sql = format!(
+            "SELECT {want} AND replay_count = 0 AND replayed_at IS NULL AND replayed_by IS NULL AS v FROM inbox_event WHERE id = '{}'",
+            id(1000 + n)
+        );
+        assert!(support::scalar_bool(&db, &sql).await, "row {n} must have the reason {reason:?}");
+    }
+}
+
+/// The CHECK lists of m0014: a reason is one of two words, and only a dead event has one.
+#[tokio::test]
+async fn m0014_refuses_a_bad_dead_reason() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    for (n, status, reason, ok) in [
+        (1, "dead", "'screened'", true),
+        (2, "dead", "'max_attempts'", true),
+        (3, "dead", "'other'", false),
+        (4, "pending", "'screened'", false),
+        (5, "done", "'max_attempts'", false),
+    ] {
+        db.execute_unprepared(&event_sql(id(1000 + n), id(1), "s", &format!("c{n}"), None, None, "pending"))
+            .await
+            .expect("insert");
+        let result = db
+            .execute_unprepared(&format!("UPDATE inbox_event SET status = '{status}', dead_reason = {reason} WHERE id = '{}'", id(1000 + n)))
+            .await;
+        assert_eq!(result.is_ok(), ok, "case {n}: {result:?}");
+    }
+}
+
+/// The five indexes of m0014 exist, and the dead index is partial.
+#[tokio::test]
+async fn m0014_adds_its_indexes() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let names = "'inbox_event_by_status', 'inbox_event_by_time', 'inbox_event_dead', 'run_by_time', 'run_event_by_event'";
+    let sql = format!("SELECT count(*) AS n FROM pg_indexes WHERE indexname IN ({names})");
+    assert_eq!(support::scalar_i64(&db, &sql).await, 5);
+    let partial = "SELECT indexdef LIKE '%WHERE%' AS v FROM pg_indexes WHERE indexname = 'inbox_event_dead'";
+    assert!(support::scalar_bool(&db, partial).await, "the dead index must be partial");
+}
+
+/// The README section about the rollback of m0014. The test runs the SQL block of that section on
+/// a database with dead events that have a reason and a replay fact. After the statements, m0014
+/// is as if it was never applied: the columns and the indexes are gone, the rows stay, and `up`
+/// applies it again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0014_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    db.execute_unprepared(&event_sql(id(1001), id(1), "s", "c1", None, None, "dead")).await.expect("dead event");
+    db.execute_unprepared(&format!(
+        "UPDATE inbox_event SET dead_reason = 'screened', replay_count = 2, replayed_at = now(), replayed_by = 'prn:x' WHERE id = '{}'",
+        id(1001)
+    ))
+    .await
+    .expect("set the m0014 columns");
+
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0014: the dead reason and the replay facts").nth(1).expect("the m0014 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let block = section.split("```sql\n").nth(1).expect("the SQL block").split("```").next().expect("the end of the block");
+    let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    for sql in &statements[1..statements.len() - 1] {
+        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(!sql.contains("agent_host_migrations") || done.rows_affected() == 1, "{sql}");
+    }
+
+    let columns = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_event' AND column_name IN ('dead_reason', 'replay_count', 'replayed_at', 'replayed_by')";
+    assert_eq!(support::scalar_i64(&db, columns).await, 0, "the four columns must be gone");
+    let indexes = "SELECT count(*) AS n FROM pg_indexes WHERE indexname IN ('inbox_event_by_status', 'inbox_event_by_time', 'inbox_event_dead', 'run_by_time', 'run_event_by_event')";
+    assert_eq!(support::scalar_i64(&db, indexes).await, 0, "the five indexes must be gone");
+    assert!(support::scalar_bool(&db, &format!("SELECT status = 'dead' AS v FROM inbox_event WHERE id = '{}'", id(1001))).await);
+    let row = "SELECT count(*) AS n FROM agent_host_migrations WHERE version = 'm0014_add_replay'";
+    assert_eq!(support::scalar_i64(&db, row).await, 0, "the m0014 row must be gone");
+    Migrator::up(&db, None).await.expect("up applies m0014 again");
+    assert_eq!(support::scalar_i64(&db, row).await, 1);
+    // The old dead row has no reason after the second `up`: the backfill gives NULL for no error.
+    assert!(support::scalar_bool(&db, &format!("SELECT dead_reason IS NULL AND replay_count = 0 AS v FROM inbox_event WHERE id = '{}'", id(1001))).await);
 }

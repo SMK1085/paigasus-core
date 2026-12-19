@@ -761,6 +761,41 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0014: the dead reason and the replay facts
+
+Migration `m0014_add_replay` adds four columns to `inbox_event`: `dead_reason`, `replay_count`,
+`replayed_at` and `replayed_by`. It adds the CHECK `inbox_event_dead_reason_status` and five
+indexes. An older binary reads and writes the table with no change, because the new columns are
+nullable or have a default, and the older writers of `dead` leave `dead_reason` NULL. An old pod
+that RESTARTS after m0014 does not start, for the same reason as with m0013.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. It drops the five indexes, the CHECK and the four columns. It keeps every
+   row. The dead reason and the replay facts are lost.
+3. The block deletes the m0014 row of `agent_host_migrations`.
+
+If you also roll back m0013, run this block first. The m0013 block sets events to `dead`, and it
+needs no m0014 column. The old egress-proxy sidecar waits for m0013, so it starts after step 3 and
+after the m0013 block.
+
+```sql
+BEGIN;
+DROP INDEX run_event_by_event;
+DROP INDEX run_by_time;
+DROP INDEX inbox_event_dead;
+DROP INDEX inbox_event_by_time;
+DROP INDEX inbox_event_by_status;
+ALTER TABLE inbox_event DROP CONSTRAINT inbox_event_dead_reason_status;
+ALTER TABLE inbox_event DROP COLUMN dead_reason, DROP COLUMN replay_count, DROP COLUMN replayed_at, DROP COLUMN replayed_by;
+DELETE FROM agent_host_migrations WHERE version = 'm0014_add_replay';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0014_in_the_readme_works` in `tests/schema_pg.rs` runs the SQL
+block above.
+
 #### m0013: pending tool calls
 
 Migration `m0013_create_pending_tool_call` makes the table `pending_tool_call`. It adds the column
@@ -790,7 +825,7 @@ deferred thread without the resolutions of its open tool calls.
    the two columns with their indexes, and it restores `run_report_check` of m0009.
 7. The block deletes the m0013 row of `agent_host_migrations`.
 
-The old egress-proxy sidecar waits for m0012, so it starts after step 7. If you also roll back
+The old egress-proxy sidecar waits for m0012, so it starts after step 7. If m0014 is applied, roll it back first (`#### m0014` above). The m0013 block also runs after the m0014 rollback. If you also roll back
 m0012 or an older migration, do their steps after these.
 
 ```sql

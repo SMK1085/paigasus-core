@@ -184,7 +184,7 @@ async fn an_injected_event_goes_dead_and_the_batch_runs() {
 
     let dead = support::scalar_bool(
         &db,
-        &format!("SELECT status = 'dead' AND last_error = 'screened: injection_markers: v1 medium ignore_instructions' AS v FROM inbox_event WHERE id = '{b}'"),
+        &format!("SELECT status = 'dead' AND last_error = 'screened: injection_markers: v1 medium ignore_instructions' AND dead_reason = 'screened' AS v FROM inbox_event WHERE id = '{b}'"),
     )
     .await;
     assert!(dead, "the injected event is not dead with the screen reason");
