@@ -51,6 +51,7 @@ vi.mock('../../lib/console', () => {
     archiveServiceAccount: call('serviceAccounts.archiveServiceAccount'),
   };
   const authz = { grantRole: call('authz.grantRole') };
+  const toolPolicies = { putToolGrant: call('toolPolicies.putToolGrant'), deleteToolGrant: call('toolPolicies.deleteToolGrant') };
   const relogin = {
     presentation: 'relogin',
     domain: null,
@@ -65,12 +66,13 @@ vi.mock('../../lib/console', () => {
     transport: { kind: 'http', status: 401 },
   };
   return {
-    iamClientsForAction: () => Promise.resolve(fake.session ? { ok: true, value: { serviceAccounts, authz } } : { ok: false, error: relogin }),
+    iamClientsForAction: () => Promise.resolve(fake.session ? { ok: true, value: { serviceAccounts, authz, toolPolicies } } : { ok: false, error: relogin }),
     optionalSession: () => Promise.resolve(fake.session ? { accessToken: 'tok-action' } : null),
     discovery: () => ({ getServiceState: () => Promise.resolve(fake.iam) }),
   };
 });
 
+const { inheritToolGrantAction, saveToolGrantAction } = await import('../../app/(console)/tool-grants/actions');
 const { allowModelCallsAction, archiveServiceAccountAction, createServiceAccountAction, issueApiKeyAction, revokeApiKeyAction } = await import('../../app/(console)/service-accounts/actions');
 
 function capabilities(list: string[]): ServiceState {
@@ -96,6 +98,8 @@ function happy(): Record<string, Handler> {
     'serviceAccounts.revokeApiKey': () => ({}),
     'serviceAccounts.archiveServiceAccount': () => ({}),
     'authz.grantRole': (req) => ({ grant: { id: 'g-1', ...req } }),
+    'toolPolicies.putToolGrant': () => ({ result: { case: 'accepted' } }),
+    'toolPolicies.deleteToolGrant': () => ({ result: { case: 'accepted' } }),
   };
 }
 
@@ -298,5 +302,96 @@ describe('issueApiKeyAction (§ 5.4)', () => {
 
     expect(lines().length).toBeGreaterThan(0);
     expect(lines().filter((line) => line.includes(TOKEN))).toEqual([]);
+  });
+});
+
+// SMA-917. The key tool grant panel depends on a page refresh after EVERY IAM answer except
+// relogin: after a rejection and after a version conflict the page must show the current data. A
+// form check failure makes no IAM call and refreshes nothing.
+const KEY_ID = '0190a1f0-0000-7000-8000-0000000000b1';
+const KEY_FIELDS = { subjectKind: 'key', subject: KEY_ID, expectedRevision: '3' };
+const TOOL_ACTIONS = [
+  ['saveToolGrantAction', saveToolGrantAction, 'toolPolicies.putToolGrant', (fields: Record<string, string>) => form({ ...KEY_FIELDS, ...fields, names: 'files.read' })],
+  ['inheritToolGrantAction', inheritToolGrantAction, 'toolPolicies.deleteToolGrant', (fields: Record<string, string>) => form({ ...KEY_FIELDS, ...fields })],
+] as const;
+
+describe.each(TOOL_ACTIONS)('%s (SMA-917)', (_name, action, method, build) => {
+  it('revalidates after a success and sends the key id as an apiKeyId subject', async () => {
+    expect(await action(null, build({}))).toEqual({ ok: true });
+    const requests = requestsTo(method);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ subject: { subject: { case: 'apiKeyId', value: KEY_ID } }, expectedRevision: 3n });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('revalidates after an iam rejection', async () => {
+    fake.handlers[method] = () => ({ result: { case: 'rejected', value: { rejections: [{ reason: 'tool-grant-exceeds-parent', message: 'x' }] } } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input', rawReason: 'tool-grant-exceeds-parent' } });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('revalidates after a version conflict', async () => {
+    fake.handlers = failing(method, new ConnectError('stale', Code.Aborted));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'conflict' } });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('does not revalidate after relogin', async () => {
+    fake.handlers = failing(method, new ConnectError('no session', Code.Unauthenticated));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  // Every IAM answer except relogin refreshes the page. A gRPC error with no error detail has
+  // rawReason null, and it must refresh as well.
+  it.each<[string, Code]>([
+    ['PermissionDenied', Code.PermissionDenied],
+    ['Unavailable', Code.Unavailable],
+    ['InvalidArgument without a detail', Code.InvalidArgument],
+    ['FailedPrecondition without a detail', Code.FailedPrecondition],
+  ])('revalidates after a %s answer', async (_label, code) => {
+    fake.handlers = failing(method, new ConnectError('refused', code));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('revalidates after an unusable answer (no result case)', async () => {
+    fake.handlers[method] = () => ({ result: { case: undefined } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('revalidates after a rejection with an unknown reason', async () => {
+    fake.handlers[method] = () => ({ result: { case: 'rejected', value: { rejections: [{ reason: 'a-reason-from-the-future', message: 'x' }] } } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT);
+  });
+
+  it('makes no IAM call and does not revalidate after a form check failure', async () => {
+    const result = await action(null, build({ expectedRevision: 'abc' }));
+    expect(result).toMatchObject({ ok: false });
+    expect(requestsTo(method)).toHaveLength(0);
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('makes no IAM call and does not revalidate for a malformed key id', async () => {
+    const result = await action(null, build({ subject: 'not-a-uuid' }));
+    expect(result).toMatchObject({ ok: false });
+    expect(requestsTo(method)).toHaveLength(0);
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('answers relogin, makes no IAM call and does not revalidate without a session', async () => {
+    fake.session = false;
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
+    expect(requestsTo(method)).toHaveLength(0);
+    expect(revalidatedPaths).toEqual([]);
   });
 });

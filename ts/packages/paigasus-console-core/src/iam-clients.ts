@@ -13,7 +13,7 @@
 import 'server-only';
 import type { DescService } from '@bufbuild/protobuf';
 import type { CallOptions, Client } from '@connectrpc/connect';
-import { AuditService, AuthnService, AuthorizationService, createIamClient, OutboxService, ServiceAccountService, TenancyService, UserService } from '@paigasus/sdk/iam';
+import { AuditService, AuthnService, AuthorizationService, createIamClient, OutboxService, ServiceAccountService, TenancyService, ToolPolicyService, UserService } from '@paigasus/sdk/iam';
 import { CORRELATION_HEADER } from './correlation-header';
 
 export type IamClients = {
@@ -27,6 +27,8 @@ export type IamClients = {
   outbox: Client<typeof OutboxService>;
   /** The Root-only user directory (SMA-928): the IAM zone's /iam/users page. */
   users: Client<typeof UserService>;
+  /** Tool grants for teams, projects and API keys (SMA-917): the Tools tab and the key Tools panel. */
+  toolPolicies: Client<typeof ToolPolicyService>;
 };
 
 /**
@@ -49,7 +51,7 @@ function withCorrelation<S extends DescService>(client: Client<S>, correlationId
   });
 }
 
-/** The seven clients for one bearer token, over one base URL. Pure: tests call it with a fake IAM. */
+/** The IAM clients for one bearer token, over one base URL. Pure: tests call it with a fake IAM. */
 export function createIamClients(opts: { baseUrl: string; token: string; correlationId?: string | null }): IamClients {
   const transport = { baseUrl: opts.baseUrl };
   const auth = { bearer: opts.token };
@@ -62,5 +64,6 @@ export function createIamClients(opts: { baseUrl: string; token: string; correla
     serviceAccounts: withCorrelation(createIamClient(ServiceAccountService, transport, auth), id),
     outbox: withCorrelation(createIamClient(OutboxService, transport, auth), id),
     users: withCorrelation(createIamClient(UserService, transport, auth), id),
+    toolPolicies: withCorrelation(createIamClient(ToolPolicyService, transport, auth), id),
   };
 }

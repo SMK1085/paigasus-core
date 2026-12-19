@@ -172,9 +172,12 @@ The save is rejected (a `WriteResult::Rejected`, as tool policy saves are today)
   (`tool-grant-subject-archived`). A key whose scope node is archived gets `PermissionDenied`.
   A subject whose parent is archived gets `PermissionDenied` too. The audited check at the parent
   runs first, and `forbid-archived-writes` denies there (§5.4). Archived is the effective status;
-- the `expected_revision` does not match (a conflict);
 - the number of names exceeds the configured `limits.max_tools`;
 - the generated set would exceed the size budget (§5.6, `tool-grant-set-too-large`).
+
+A revision mismatch is not a `WriteResult::Rejected`. IAM answers it as gRPC `ABORTED` with the
+reason `tool-policy-version-conflict` (`TenancyError::ToolPolicyVersionConflict`). The SDK maps
+`ABORTED` to the `conflict` presentation. A client must not look for it in the list of rejections.
 
 Names that were stored before and are now blocked above or no longer in the catalog do not cause
 a rejection. A save that only removes names is never rejected by the first two rules. A save at a
@@ -357,7 +360,7 @@ New RPCs on `ToolPolicyService`:
   holds the catalog names. The list reflects the parent grant chain and the catalog. A tenant
   policy can still deny a listed tool.
 - `PutToolGrant(subject, names, expected_revision)` → `WriteResult` with the rejection codes of
-  §5.3.
+  §5.3. A revision mismatch is gRPC `ABORTED` with the reason `tool-policy-version-conflict`.
 - `DeleteToolGrant(subject, expected_revision)` → the subject inherits again.
 
 A subject is a PRN for a team or project, or a key id. The builder settles the exact message

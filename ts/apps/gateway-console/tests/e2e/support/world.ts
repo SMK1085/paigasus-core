@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { ApiKeyStatus, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { ApiKeyStatus, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -39,11 +39,15 @@ export const SEEDED_SA_ID = '0190a1e5-0000-7000-8000-0000000000a1';
 export const SEEDED_SA_PRN = `prn:pgs:iam:::principal/${SEEDED_SA_ID}`;
 export const SEEDED_SA_NAME = 'seeded-bot';
 
+/** The key `seedApiKey` puts on the seeded account (SMA-917): active, scoped to the organization. */
+export const SEEDED_KEY_ID = '0190a1e5-0000-7000-8000-0000000000b1';
+export const SEEDED_KEY_PREFIX = 'pgs_seeded_k';
+
 /** Every token this world issues is this prefix and then 32 hex digits. */
 export const TOKEN_PREFIX = 'pgs_e2e_';
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
-export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys'] };
+export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies'] };
 export const DEFAULT_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream'] };
 
 export type WorldOptions = {
@@ -61,6 +65,12 @@ export type WorldOptions = {
   readonly failFirstGrant?: boolean;
   /** true: the world starts with SEEDED_SA_*, owned by the organization. */
   readonly seedServiceAccount?: boolean;
+  /**
+   * SMA-917: with seedServiceAccount, the seeded account also has one active key (SEEDED_KEY_*)
+   * scoped to ORG_PRN. Off by default: a key in every seed would add a ReadToolGrants question to
+   * R16, R20 and the service account rows. Only R31 sets it.
+   */
+  readonly seedApiKey?: boolean;
   /** true: the user is project_admin of PROJECT only — no membership, and no organization access (§ 7.2 row 5). */
   readonly projectAdmin?: boolean;
   /**
@@ -89,6 +99,55 @@ type Key = {
   readonly expiresAt: { readonly seconds: bigint; readonly nanos: number } | undefined;
 };
 type Grant = { readonly id: string; readonly principalPrn: string; readonly roleKey: string; readonly scopePrn: string };
+
+/** The tools the level above allows, in the catalog's order (SMA-917). */
+const PARENT_TOOLS = ['github.create_issue', 'github.list_issues', 'web.search'] as const;
+
+type Instant = { readonly seconds: bigint; readonly nanos: number };
+type ToolGrantRecord = { names: string[]; revision: bigint; setBy: string; setAtLevel: ToolGrantLevel; updatedAt: Instant };
+
+/**
+ * The tool grants of one world (SMA-917), keyed by the API key id. ONE counter for the whole
+ * world: a revision is never used again after a delete. Every read says the enforcement is OFF,
+ * so the "off" notice shows. A stale expectedRevision is a gRPC Aborted with the reason
+ * `tool-policy-version-conflict`, as IAM answers it.
+ */
+function toolGrantHandlers(): FakeIamHandlers {
+  let nextRevision = 0n;
+  const stored = new Map<string, ToolGrantRecord>();
+  const keyOf = (subject: { readonly subject: { readonly value?: string | undefined } } | undefined): string => subject?.subject.value ?? '';
+  const checkRevision = (key: string, expected: bigint): void => {
+    if (expected !== (stored.get(key)?.revision ?? 0n)) throw denial({ code: Code.Aborted, reason: 'tool-policy-version-conflict' });
+  };
+  return {
+    'toolPolicies.getToolGrant': (req) => {
+      const grant = stored.get(keyOf(req.subject));
+      return {
+        restricted: grant !== undefined,
+        names: (grant?.names ?? []).map((name) => ({ name, state: ToolGrantNameState.EFFECTIVE, blockedAt: ToolGrantLevel.UNSPECIFIED })),
+        revision: grant?.revision ?? 0n,
+        setBy: grant?.setBy ?? '',
+        setAtLevel: grant?.setAtLevel ?? ToolGrantLevel.UNSPECIFIED,
+        ...(grant === undefined ? {} : { updatedAt: grant.updatedAt }),
+        parentEffective: PARENT_TOOLS.map((name) => ({ name, newNotSelected: false })),
+        enforcement: ToolGrantEnforcement.OFF,
+      };
+    },
+    'toolPolicies.putToolGrant': (req) => {
+      const key = keyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      nextRevision += 1n;
+      stored.set(key, { names: [...req.names], revision: nextRevision, setBy: PRINCIPAL_PRN, setAtLevel: ToolGrantLevel.ORG, updatedAt: { seconds: 1_797_501_600n, nanos: 0 } });
+      return { result: { case: 'accepted', value: { revision: nextRevision } } };
+    },
+    'toolPolicies.deleteToolGrant': (req) => {
+      const key = keyOf(req.subject);
+      checkRevision(key, req.expectedRevision);
+      stored.delete(key);
+      return { result: { case: 'accepted', value: { revision: 0n } } };
+    },
+  };
+}
 
 const notFound = (): Error => denial({ code: Code.NotFound, reason: 'not-found' });
 
@@ -119,7 +178,10 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
   const withScopes = (options.memberships ?? true) && !projectAdmin && !orgCreator;
   const allow = options.allow === undefined ? null : new Set(options.allow);
   const accounts: Account[] = options.seedServiceAccount === true ? [{ prn: SEEDED_SA_PRN, ownerPrn: ORG_PRN, name: SEEDED_SA_NAME, status: 'active' }] : [];
-  const keys: Key[] = [];
+  const keys: Key[] =
+    options.seedServiceAccount === true && options.seedApiKey === true
+      ? [{ id: SEEDED_KEY_ID, serviceAccountPrn: SEEDED_SA_PRN, scopePrn: ORG_PRN, prefix: SEEDED_KEY_PREFIX, status: ApiKeyStatus.ACTIVE, expiresAt: undefined }]
+      : [];
   const grants: Grant[] = [];
   let grantFailuresLeft = options.failFirstGrant === true ? 1 : 0;
 
@@ -284,6 +346,7 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
         req,
       ).map(keyView),
     }),
+    ...toolGrantHandlers(),
     ...options.overrides,
   };
 }

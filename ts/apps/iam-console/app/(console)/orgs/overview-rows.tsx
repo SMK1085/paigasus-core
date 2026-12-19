@@ -30,6 +30,12 @@ const CHILDREN_ICON = (
   </Icon>
 );
 
+const TOOLS_ICON = (
+  <Icon>
+    <path d="M10 2.5a3 3 0 00-2.7 4.2L2.5 11.5l2 2 4.8-4.8A3 3 0 0013.5 6l-2 2-1.5-.5-.5-1.5z" />
+  </Icon>
+);
+
 export function OverviewRows({
   label,
   base,
@@ -48,6 +54,7 @@ export function OverviewRows({
       {childList === null || !data.children.shown ? null : (
         <SettingsListItem href={`${base}/${childList.title.toLowerCase()}`} title={childList.title} description={childList.description} icon={CHILDREN_ICON} meta={data.children.count ?? undefined} />
       )}
+      {data.tools ? <SettingsListItem href={`${base}/tools`} title="Tools" description="Which tools API keys can call" icon={TOOLS_ICON} /> : null}
     </SettingsList>
   );
 }

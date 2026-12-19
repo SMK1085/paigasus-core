@@ -8,6 +8,14 @@
 // serializable prop and imports its TYPES from './errors/types' instead (spec § 6.3).
 import './server-guard';
 
+import { fromWireReason } from '@paigasus/proto';
+import type { ErrorReason } from '@paigasus/proto';
+
+/** Resolve a wire reason string (`tool-grant-exceeds-parent`) to its `ErrorReason`, or `null` if unknown. */
+export function reasonFromWire(wire: string): ErrorReason | null {
+  return fromWireReason(wire) ?? null;
+}
+
 export { mapError } from './errors/map-error';
 export type { ErrorInput } from './errors/map-error';
 export { presentationOverride } from './errors/presentation';

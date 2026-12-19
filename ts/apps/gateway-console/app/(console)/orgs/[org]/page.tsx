@@ -24,7 +24,7 @@ import { statusColumnLabel } from '../../node-status';
 import { peopleModelAccessBlock } from '../../people-model-access/block';
 import { loadSettingsPrelude } from '../../settings-prelude';
 import { serviceAccountsBlock } from '../../service-accounts/block';
-import { parseAccountParam } from '../../service-accounts/service-account-id';
+import { parseAccountParam, parseKeyParam } from '../../service-accounts/service-account-id';
 import { loadOrganizationSettings } from './load';
 import { projectsBlock } from './projects-block';
 
@@ -38,8 +38,8 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   if (!isUuid(org)) notFound();
   const { clients, may, iam, gateway } = await loadSettingsPrelude();
   const data = await loadOrganizationSettings(
-    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, mayI: may, iam, now: Date.now },
-    { org, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']) },
+    { tenancy: clients.tenancy, serviceAccounts: clients.serviceAccounts, authz: clients.authz, toolPolicies: clients.toolPolicies, mayI: may, iam, now: Date.now },
+    { org, saOffset: parseOffset(query['saOffset']), keyOffset: parseOffset(query['keyOffset']), sa: parseAccountParam(query['sa']), tools: parseKeyParam(query['tools']) },
   );
   if (data.kind === 'not-found') notFound();
   if (data.kind === 'error') return <PageError error={data.error} />;
