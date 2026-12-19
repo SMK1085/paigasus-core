@@ -73,7 +73,7 @@ A human decides a deferred agent tool call on `/gateway/approvals/<token>`. The 
   - `The approval service is not available. Try again later.`
   - `Choose Approve or Deny.`
 - `proxy.ts` sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` for every path under `/approvals/`, the sign-in redirect included. Next sets its own `Cache-Control` on a dynamic page, so the proxy sets both headers.
-- No code under `app/(approval)` logs a path or the token. It uses `callAgents`, never `callIam`. A structure test holds this rule.
+- No code under `app/(approval)` logs a path or the token. It uses `callAgents`, never `callIam`. A structure test holds this rule. The ban also covers the four shared approval files: three in `@paigasus/ui` (`src/approval/`) and `approval-view.ts` in `@paigasus/console-core`.
 
 ## Commands
 
