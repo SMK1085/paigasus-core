@@ -252,7 +252,7 @@ async fn the_email_lookup_uses_the_expression_index()                // EXPLAIN 
 
 - [ ] **Step 4: Run** `cargo nextest run -p paigasus-iam --test invitations_pg`. Expected: FAIL to compile.
 - [ ] **Step 5: Write m0022**, raw SQL in the style of `m0020_mcp_server.rs`, with `SET LOCAL lock_timeout = '5s'` and a working `down`. Columns and indexes as in § 6. Names: `uq_invitation_org`, `uq_invitation_team`, `uq_invitation_project`, `ix_invitation_email_key`, `ix_user_email_lower`, `ck_invitation_one_node`, `fk_invitation_role` (`ON DELETE CASCADE`).
-- [ ] **Step 6: Implement `PgInvitationStore` and the fake.** Map `uq_invitation_` to `InvitationExists` in `conflict_kind`, and add the row to its test. The lock statement is `SELECT pg_advisory_xact_lock(hashtextextended('invitation:' || $1::text, 0))`. `purge_in` deletes through a `SELECT id … FOR UPDATE SKIP LOCKED`, so two creates cannot deadlock. Update each test that pins the migration count or `steps_down_to`.
+- [ ] **Step 6: Implement `PgInvitationStore` and the fake.** Map `uq_invitation_` to `InvitationExists` in `conflict_kind`, and add the row to its test. The lock statement is `SELECT pg_advisory_xact_lock(hashtextextended('invitation:' || $1::text, 0))`. `purge_in` deletes through a `SELECT id … FOR UPDATE SKIP LOCKED`, and its caller runs `delete_dead_in` first, so two creates cannot deadlock. Update each test that pins the migration count or `steps_down_to`.
 - [ ] **Step 7: Run** the two test commands again, and `cargo nextest run -p paigasus-iam --test tenancy_schema --test roundtrip --test migration_lock_pg`. Expected: PASS.
 - [ ] **Step 8: Commit** `feat(rs): add the invitation table and its store (SMA-930)`.
 
@@ -309,7 +309,7 @@ async fn a_cancel_that_removes_no_row_is_not_found()            // the row goes 
 async fn cancel_needs_detach_and_list_needs_list_memberships()
 ```
 
-- [ ] **Step 2: Run** `cargo nextest run -p paigasus-iam --lib invitations`. Expected: FAIL. Implement the service in the step order of § 7.1. In the transaction: `lock_email_in`, `user_has_email_in`, `lock_node_in` (archived → `Forbidden`, gone → `NotFound`), `purge_in`, `delete_dead_in`, `insert_in`, audit, commit. The refusal of an existing user drops this transaction first, and then writes its audit record in a new one. The audit `detail` is `{invitation_id, email, role_key}` for a create and a cancel, and `{email, role_key}` for a refusal. Expected: PASS.
+- [ ] **Step 2: Run** `cargo nextest run -p paigasus-iam --lib invitations`. Expected: FAIL. Implement the service in the step order of § 7.1. In the transaction: `lock_email_in`, `user_has_email_in`, `lock_node_in` (archived → `Forbidden`, gone → `NotFound`), `delete_dead_in`, `purge_in`, `insert_in`, audit, commit. Keep `delete_dead_in` before `purge_in`: in the other order two creates can deadlock. The refusal of an existing user drops this transaction first, and then writes its audit record in a new one. The audit `detail` is `{invitation_id, email, role_key}` for a create and a cancel, and `{email, role_key}` for a refusal. Expected: PASS.
 - [ ] **Step 3: Write the failing lookup tests** in `user_directory.rs` and `tests/user_directory_pg.rs`: an exact match wins over a match in different case; one match in different case is returned; two matches in different case give `NotFound`. Implement with `find_users_by_email_key(key, 2)`. Run them. Expected: PASS.
 - [ ] **Step 4: Write the failing transport tests.** In both `grpc_invitations.rs` and `http_invitations.rs`:
 
