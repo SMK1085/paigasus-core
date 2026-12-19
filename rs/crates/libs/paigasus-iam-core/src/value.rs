@@ -53,6 +53,13 @@ impl Email {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The match key: the email in ASCII lower case. Non-ASCII letters keep their case. In SQL
+    /// the same key is `lower(email COLLATE "C")` (SMA-930).
+    #[must_use]
+    pub fn match_key(&self) -> String {
+        self.0.to_ascii_lowercase()
+    }
 }
 
 /// The longest audit reason, in Unicode scalar values after trim (SMA-712 spec 5.5).
@@ -178,6 +185,12 @@ mod tests {
     #[test]
     fn email_accepts_a_simple_address() {
         assert_eq!(Email::parse("  a@b.com ").unwrap().as_str(), "a@b.com");
+    }
+
+    #[test]
+    fn match_key_lowers_ascii_only() {
+        assert_eq!(Email::parse("ÄNNA@X.io").unwrap().match_key(), "Änna@x.io");
+        assert_eq!(Email::parse("Anna@X.io").unwrap().as_str(), "Anna@X.io");
     }
 
     #[test]

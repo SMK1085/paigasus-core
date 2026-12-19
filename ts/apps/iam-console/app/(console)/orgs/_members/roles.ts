@@ -45,8 +45,8 @@ export function userStatusLabel(status: string): string | null {
 
 /** The metadata key that marks an error the console made itself (plan D6). */
 export const CONSOLE_RULE_KEY = 'consoleRule';
-export type ConsoleRule = 'last-admin' | 'role-not-given' | 'member-exists-role-not-given' | 'too-many-grants' | 'caller-unknown';
-const CONSOLE_RULES: readonly string[] = ['last-admin', 'role-not-given', 'member-exists-role-not-given', 'too-many-grants', 'caller-unknown'];
+export type ConsoleRule = 'last-admin' | 'role-not-given' | 'member-exists-role-not-given' | 'too-many-grants' | 'caller-unknown' | 'invite-gone' | 'invite-forbidden';
+const CONSOLE_RULES: readonly string[] = ['last-admin', 'role-not-given', 'member-exists-role-not-given', 'too-many-grants', 'caller-unknown', 'invite-gone', 'invite-forbidden'];
 
 export function consoleRuleOf(error: PaigasusError): ConsoleRule | null {
   const value = error.metadata[CONSOLE_RULE_KEY];
@@ -61,6 +61,8 @@ export function consoleRuleMessage(error: PaigasusError): string | undefined {
   if (rule === 'member-exists-role-not-given') return MEMBERS_COPY.alreadyMemberRoleNotGiven;
   if (rule === 'too-many-grants') return MEMBERS_COPY.tooManyGrants;
   if (rule === 'caller-unknown') return MEMBERS_COPY.callerUnknown;
+  if (rule === 'invite-gone') return error.message;
+  if (rule === 'invite-forbidden') return MEMBERS_COPY.inviteForbidden;
   return undefined;
 }
 
@@ -82,6 +84,7 @@ export const MEMBERS_COPY = {
   alreadyMemberRoleNotGiven: 'The principal is already a member, but the role was not given.',
   tooManyGrants: 'The principal holds too many roles to read. Nothing was changed.',
   callerUnknown: 'Your identity could not be confirmed. Nothing was changed. Try again.',
+  inviteForbidden: 'You cannot invite this person. An organization admin must invite a person from outside the organization.',
   lastAdmin: (level: NodeLevel): string => `This is the only admin of this ${level}. Make another member admin first.`,
   ownRow: (level: NodeLevel): string => `You will lose your access to this ${level}.`,
   removeConfirm: (name: string, nodeName: string, level: NodeLevel): string =>

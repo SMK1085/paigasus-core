@@ -83,6 +83,19 @@ impl fmt::Debug for Jkt {
     }
 }
 
+/// Whether the IdP vouches for the email of a token (SMA-930 § 8.1). Only `Verified` lets a first
+/// login accept an invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailVerification {
+    /// The token says `email_verified` is true, or the claim is absent and the issuer setting
+    /// `assume_email_verified` is on.
+    Verified,
+    /// The claim is present with any other value, `null` included.
+    NotVerified,
+    /// The claim is absent and the issuer setting is off.
+    Unknown,
+}
+
 /// The claims extracted from a verified access token, after signature/expiry/audience checks
 /// have already passed (spec §3.2). Optional profile fields are best-effort — the IdP may
 /// omit any of them.
@@ -93,6 +106,8 @@ pub struct ValidatedClaims {
     pub audiences: Vec<String>,
     pub expires_at: DateTime<Utc>,
     pub email: Option<String>,
+    /// Whether the IdP vouches for `email` (SMA-930 § 8.1). The validator computes it.
+    pub email_verification: EmailVerification,
     pub name: Option<String>,
     pub locale: Option<String>,
     pub zoneinfo: Option<String>,

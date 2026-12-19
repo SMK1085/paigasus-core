@@ -38,6 +38,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `oidc.acknowledgeClientIdAudience` | no | Set it to the value of `oidc.clientId` to remove the audience warning (§ 6). It does not change what IAM accepts |
 | `oidc.idTokenMarkerClaims` | no | Claim names that the IdP puts into its ID token and never into its access token. IAM refuses a token that carries one of them. Default `[]`: no such check. Zitadel: `["at_hash", "azp"]` (§ 6) |
 | `oidc.accessTokenRequiredClaims` | no | Claim names that the IdP puts into every access token and into no ID token. IAM refuses a token that does not carry one of them. Default `[]`: no such check. Zitadel: `["jti"]`. The check fails closed (§ 6) |
+| `oidc.assumeEmailVerified` | no | Default `false`. `true`: IAM treats an access token with no `email_verified` claim as verified, so a first login can accept an invitation (SMA-930). Set it only for a provider where a person cannot choose their own email. It must be `true` or `false`, not a string (§ 6) |
 | `oidc.scopes` | no | The scopes that every console requests. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
 | `oidc.authorizationAudience` | no | The `audience` parameter that every console sends in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6) |
 | `oidc.existingSecret` | yes | A Secret with keys `oidc-client-secret` and `session-redis-url` |
@@ -147,6 +148,7 @@ pods, not for the old pods to go. The kind job waits for both (`ci/kind/run.sh`,
 | `oidc.acknowledgeClientIdAudience` | nothing | it changes only the IAM Deployment's `metadata` annotation and the NOTES, not a pod template (`tests/env.sh` row W14) |
 | `oidc.idTokenMarkerClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row M6). IAM is not available during the restart, as for `oidc.audience` |
 | `oidc.accessTokenRequiredClaims` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template (`tests/env.sh` row R6). IAM is not available during the restart, as for `oidc.audience` |
+| `oidc.assumeEmailVerified` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM is not available during the restart, as for `oidc.audience` |
 | `oidc.scopes` or `oidc.authorizationAudience` | every console, not IAM | it changes the `console-env` ConfigMap and so `checksum/console-env` (`tests/env.sh` rows O5 and O6) |
 
 A change of `oidc.caBundle.version` restarts every pod that mounts the bundle: every console and
@@ -277,6 +279,60 @@ such claims.
   the key from a values file does not remove the old list. Do not use
   `--set oidc.accessTokenRequiredClaims={}`: Helm makes it a list with one empty name, and the
   chart refuses it.
+
+**An admin invites a person before the first login (SMA-930).** An admin can invite a person by
+email, at an organization, a team or a project. IAM stores the invitation. IAM sends no email,
+and IAM makes no account at the IdP. The person logs in for the first time. IAM then gives the
+membership and the role of each pending invitation for the email of that login. Two settings
+decide whether a login can accept an invitation.
+
+- **`accept_invitations`** is a setting of each issuer in the IAM configuration
+  (`authn.issuers[]`, `iam.toml.example`). The chart does not expose it. When it is not set, the
+  default is `true` if IAM has exactly one issuer in total, and `false` if IAM has several. The
+  chart configures one issuer, so an invitation works there with no setting. With several
+  issuers, set it to `true` only for the issuers that you trust to verify an email. An upgrade
+  never turns it on for one of several issuers.
+- **`assume_email_verified`** is `oidc.assumeEmailVerified` in the chart. The default is `false`.
+
+**How IAM reads `email_verified`.** IAM reads the claim from the access token. The result is one
+of three values:
+
+| Claim in the access token | `assume_email_verified` | Result |
+| -- | -- | -- |
+| `true`, or the string `"true"` | any | verified |
+| absent | `true` | verified |
+| absent | `false` | unknown |
+| any other value, `null` included | any | not verified |
+
+Only a verified email accepts an invitation. With an unknown or not verified email, the person
+gets a user with no access, as before. IAM keeps the invitation with a failure reason (see
+`docs/ops/RUNBOOK-observability.md`, "Invitations and the first login"). That invitation never
+works later. The admin adds the new user directly.
+
+**The rule for `assume_email_verified`.** Set it to `true` only for a provider where a person
+cannot choose their own email, and where the provider never sends the claim. If a person can
+choose the email, that person can take any invitation. IAM trusts the claim of the issuer, as it
+trusts every other claim of the issuer.
+
+**Which providers are measured.** Keycloak access tokens carry the `email_verified` claim
+(SMA-686). IAM has no measurement of an access token of Entra ID, Auth0 or Okta. Decode a real
+access token of your IdP before you decide. If the claim is absent, the invitation fails with the
+reason `email_verification_unknown` until you set `oidc.assumeEmailVerified`.
+
+**An issuer with JIT off.** The login of a new identity is refused, as before. The invitation
+stays pending until it expires, 14 days after the admin made it. An issuer with JIT off never
+accepts invitations, also when `accept_invitations` is `true`. This matters for an IAM where only
+some issuers have JIT on. The chart configures one issuer, and JIT is on for it.
+
+**Do these steps in this order.**
+1. Upgrade every IAM replica to the version with invitations. An old replica can serve a first
+   login and ignore the invitation. Invite people only after every replica has this version.
+2. Set `oidc.assumeEmailVerified` only if the IdP needs it. A change restarts IAM (§ 5).
+   The value `true` needs an IAM image that has SMA-930. The `0.6.0` image does not have it. It
+   ignores the unknown key and starts with no error, but it applies no invitation.
+
+The console shows the invite controls only when IAM reports the capability `iam.invitations`.
+IAM reports it when at least one issuer can accept invitations.
 
 **IAM refuses a sender-constrained token (SMA-690).** IAM refuses an access token that has one
 of these markers:

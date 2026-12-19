@@ -311,6 +311,15 @@ enum ErrorReason {
   // or a grant names more tools than tool_policies.max_tools. A rejection on a grant save; gRPC
   // FAILED_PRECONDITION, HTTP 409 on CreateProject and on a catalog write.
   ERROR_REASON_TOOL_GRANT_SET_TOO_LARGE = 75;
+  // "user-already-exists" — an invite names an email that a user already holds. gRPC
+  // ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_USER_ALREADY_EXISTS = 76;
+  // "invitation-already-exists" — a live invite for the same email and node exists. An expired or
+  // failed invite does not count. gRPC ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_INVITATION_ALREADY_EXISTS = 77;
+  // "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
+  // not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_INVITATIONS_UNAVAILABLE = 78;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

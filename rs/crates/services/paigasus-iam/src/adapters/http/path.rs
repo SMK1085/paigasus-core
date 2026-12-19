@@ -70,6 +70,8 @@ path_field!(/// `{id}` on an api-key route.
     ApiKeyId => "api_key_id");
 path_field!(/// `{id}` on a membership route.
     MembershipId => "membership_id");
+path_field!(/// `{id}` on an invitation route (SMA-930).
+    InvitationId => "invitation_id");
 path_field!(/// `{id}` on a role-grant route.
     RoleGrantId => "role_grant_id");
 path_field!(/// `{id}` on a dead-letter route.
@@ -471,6 +473,7 @@ mod tests {
         assert_eq!(ServiceAccountId::NAME, "service_account_id");
         assert_eq!(ApiKeyId::NAME, "api_key_id");
         assert_eq!(MembershipId::NAME, "membership_id");
+        assert_eq!(InvitationId::NAME, "invitation_id");
         assert_eq!(RoleGrantId::NAME, "role_grant_id");
         assert_eq!(DeadLetterId::NAME, "dead_letter_id");
         assert_eq!(PolicyId::NAME, "policy_id");

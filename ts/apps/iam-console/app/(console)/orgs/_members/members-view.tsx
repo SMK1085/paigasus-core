@@ -5,9 +5,10 @@
 import type { ReactElement } from 'react';
 import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
-import { addMemberAction, changeRoleAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
+import { addMemberAction, cancelInviteAction, changeRoleAction, inviteMemberAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
 import { AddMemberDialog } from './add-member-dialog';
+import { InvitedSection } from './invited-section';
 import { MemberRowActions } from './member-row-actions';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
 
@@ -90,6 +91,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
             withRole={view.add.withRole}
             canSearchAll={view.canSearchAll}
             action={addMemberAction}
+            invite={view.add.invite ? inviteMemberAction : null}
             search={searchUsersAction}
             lookup={lookupUserAction}
           />
@@ -102,6 +104,8 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
           </p>
         ))}
       </div>
+      {/* Always mounted when IAM has the capability: its cancel state must outlive the row that the refresh removes. */}
+      <InvitedSection invites={view.invites} cancel={cancelInviteAction} />
       {view.rows.length === 0 ? (
         <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
       ) : (

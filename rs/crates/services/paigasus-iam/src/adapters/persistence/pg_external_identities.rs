@@ -6,8 +6,10 @@
 
 use super::entities::{external_identity, principal, user};
 use super::map_err;
+use super::uow::{SeaOrmTransaction, recover_txn};
+use crate::application::first_login::FirstLoginWriter;
 use async_trait::async_trait;
-use paigasus_iam_core::{ExternalIdentity, ExternalIdentityRepository, Issuer, Principal, PrincipalId, RepositoryError, User};
+use paigasus_iam_core::{ExternalIdentity, ExternalIdentityRepository, Issuer, Principal, PrincipalId, RepositoryError, Transaction, User};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set, TransactionTrait};
 
@@ -64,6 +66,16 @@ impl ExternalIdentityRepository for PgExternalIdentityRepository {
         // All three inserts must commit-or-rollback together (D9): a lost race on
         // (issuer, subject) or a colliding email must not leave an orphaned principal/user.
         let txn = self.db.begin().await.map_err(map_err)?;
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        self.provision_in(&*tx, p, u, identity).await?;
+        tx.commit().await
+    }
+}
+
+#[async_trait]
+impl FirstLoginWriter for PgExternalIdentityRepository {
+    async fn provision_in(&self, tx: &dyn Transaction, p: &Principal, u: &User, identity: &ExternalIdentity) -> Result<(), RepositoryError> {
+        let txn = recover_txn(tx)?;
 
         let principal_am = principal::ActiveModel {
             id: Set(p.id.uuid()),
@@ -73,7 +85,7 @@ impl ExternalIdentityRepository for PgExternalIdentityRepository {
             created_at: Set(p.created_at),
             updated_at: Set(p.updated_at),
         };
-        principal_am.insert(&txn).await.map_err(map_err)?;
+        principal_am.insert(txn).await.map_err(map_err)?;
 
         let user_am = user::ActiveModel {
             principal_id: Set(u.principal_id.uuid()),
@@ -84,7 +96,7 @@ impl ExternalIdentityRepository for PgExternalIdentityRepository {
             created_at: Set(u.created_at),
             updated_at: Set(u.updated_at),
         };
-        user_am.insert(&txn).await.map_err(map_err)?;
+        user_am.insert(txn).await.map_err(map_err)?;
 
         let identity_am = external_identity::ActiveModel {
             id: Set(identity.id),
@@ -94,9 +106,8 @@ impl ExternalIdentityRepository for PgExternalIdentityRepository {
             created_at: Set(identity.created_at),
             updated_at: Set(identity.updated_at),
         };
-        identity_am.insert(&txn).await.map_err(map_err)?;
+        identity_am.insert(txn).await.map_err(map_err)?;
 
-        txn.commit().await.map_err(map_err)?;
         Ok(())
     }
 }

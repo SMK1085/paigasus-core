@@ -10,6 +10,7 @@ import { ROOT_PRN, callIam, cedarCapabilityOf, type IamClients, type IamResult, 
 import { readBounded } from '../../../../lib/bounded-read';
 import { PAGE_SIZE } from '../../../../lib/paging';
 import { toUserRow, type UserRow } from '../../../../lib/users';
+import { filterInvites, toInviteRow, type InviteRow } from './invites';
 import { adminCount, filterMembers, mergeMembers, roleChoices, rowAffordances, sortMembers, withUsers, type MemberRow, type MergeInput, type RoleFilter, type RowAffordances } from './model';
 import type { NodeLevel } from './roles';
 
@@ -68,9 +69,17 @@ export async function loadMemberRows(deps: MemberRowsDeps, nodePrn: string): Pro
 
 export type MembersPageDeps = MemberRowsDeps & {
   readonly users: Pick<IamClients['users'], 'batchGetUsers'>;
+  readonly invitations: Pick<IamClients['invitations'], 'listInvitations'>;
   readonly mayI: MayI;
   readonly callerPrn: string | null;
 };
+
+export type InvitesView = { readonly rows: readonly InviteRow[]; readonly unavailable: boolean; readonly truncated: boolean; readonly canCancel: boolean };
+
+/** The invite capability: IAM is available and reports `iam.invitations` (spec § 7.3). */
+function inviteCapabilityOf(iam: ServiceState): boolean {
+  return iam.state === 'available' && iam.capabilities.includes('iam.invitations');
+}
 
 export type MembersQuery = { readonly q: string; readonly role: RoleFilter; readonly offset: number };
 
@@ -83,7 +92,10 @@ export type MembersPageView = {
   readonly total: number;
   readonly roleChoices: readonly string[];
   readonly notices: { readonly truncated: boolean; readonly rolesUnavailable: boolean; readonly namesUnavailable: boolean };
-  readonly add: { readonly allowed: boolean; readonly withRole: boolean };
+  /** `invite`: IAM takes invites and the page can give a role (capability and `withRole`). SMA-930 task 8 reads it. */
+  readonly add: { readonly allowed: boolean; readonly withRole: boolean; readonly invite: boolean };
+  /** The "Invited" section. `null`: IAM has no invite capability, so no call ran. */
+  readonly invites: InvitesView | null;
   readonly canSearchAll: boolean;
   readonly level: NodeLevel;
   readonly query: MembersQuery;
@@ -99,8 +111,11 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 }
 
 export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, query: MembersQuery): Promise<IamResult<MembersPageView>> {
-  const [loaded, canAttach, canDetach, canGrant, canRevoke, canSearchAll] = await Promise.all([
+  const inviteCapability = inviteCapabilityOf(deps.iam);
+  const [loaded, invitesRead, canAttach, canDetach, canGrant, canRevoke, canSearchAll] = await Promise.all([
     loadMemberRows(deps, node.prn),
+    // A failed invite read must not break the member table: its result is kept apart from `loaded`.
+    inviteCapability ? readBounded((limit, offset) => callIam(async () => (await deps.invitations.listInvitations({ nodePrn: node.prn, limit, offset })).invitations)) : Promise.resolve(null),
     deps.mayI('AttachMembership', node.prn),
     deps.mayI('DetachMembership', node.prn),
     deps.mayI('GrantRole', node.prn),
@@ -133,10 +148,12 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
 
   // Step 5: filter, sort, slice. A role filter that the page cannot show or clear is ignored: with no
   // role data, or with a role key that is not one of the level's choices, the filter is "all".
-  const choices = roleChoices(named);
+  const inviteRows = invitesRead?.ok === true ? invitesRead.value.rows.map(toInviteRow) : [];
+  const choices = [...new Set([...roleChoices(named), ...inviteRows.map((row) => row.roleKey)])].sort();
   const role: RoleFilter = !rolesKnown || (query.role.kind === 'role' && !choices.includes(query.role.roleKey)) ? { kind: 'all' } : query.role;
   const filtered = sortMembers(filterMembers(named, query.q, role));
   const slice = filtered.slice(query.offset, query.offset + PAGE_SIZE);
+  const withRole = grantApi && rolesKnown && canGrant;
   const context = {
     level: node.level,
     rolesKnown,
@@ -158,7 +175,9 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
       total: merged.length,
       roleChoices: choices,
       notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
-      add: { allowed: canAttach, withRole: grantApi && rolesKnown && canGrant },
+      add: { allowed: canAttach, withRole, invite: inviteCapability && withRole },
+      invites:
+        invitesRead === null ? null : { rows: filterInvites(inviteRows, query.q, role), unavailable: !invitesRead.ok, truncated: invitesRead.ok && invitesRead.value.truncated, canCancel: canDetach },
       canSearchAll,
       level: node.level,
       query: { ...query, role },

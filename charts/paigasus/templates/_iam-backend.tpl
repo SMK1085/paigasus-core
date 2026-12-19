@@ -107,6 +107,7 @@ Issuer::parse trims.
 {{- include "paigasus.validateClaimNameList" (dict "root" . "key" "idTokenMarkerClaims" "path" "oidc.idTokenMarkerClaims" "example" "[\"at_hash\", \"azp\"]" "reserved" "every access token carries this claim, so IAM would refuse every token") -}}
 {{- include "paigasus.validateClaimNameList" (dict "root" . "key" "accessTokenRequiredClaims" "path" "oidc.accessTokenRequiredClaims" "example" "[\"jti\"]" "reserved" "every token that IAM accepts carries this claim, so the name has no effect") -}}
 {{- include "paigasus.validateClaimListOverlap" . -}}
+{{- include "paigasus.validateIamAssumeEmailVerified" . -}}
 {{- include "paigasus.validateIamDpop" . -}}
 {{- include "paigasus.validateIamToolPolicies" . -}}
 {{- end -}}
@@ -150,6 +151,31 @@ Takes the ROOT context.
 */}}
 {{- define "paigasus.iamAccessTokenRequiredClaims" -}}
 {{- include "paigasus.iamIssuerClaimList" (dict "root" . "key" "accessTokenRequiredClaims" "field" "access_token_required_claims") -}}
+{{- end -}}
+
+{{/*
+paigasus.iamAssumeEmailVerified: the suffix ,assume_email_verified=true for the one issuer entry of
+IAM_AUTHN__ISSUERS, or "" when oidc.assumeEmailVerified is false, absent or nil (SMA-930). Takes
+the ROOT context. An absent key comes from `helm upgrade --reuse-values` on a release made before
+the key; dig then gives false, and the render stays equal to the default. IAM reads the field as a
+boolean (IssuerConfig::assume_email_verified in rs/crates/services/paigasus-iam/src/config.rs).
+*/}}
+{{- define "paigasus.iamAssumeEmailVerified" -}}
+{{- if eq (toString (dig "assumeEmailVerified" false .Values.oidc)) "true" -}}
+,assume_email_verified=true
+{{- end -}}
+{{- end -}}
+
+{{/*
+paigasus.validateIamAssumeEmailVerified: oidc.assumeEmailVerified must be a boolean or nil (SMA-930).
+A string such as "true" is refused: --set-string or a quoted value gives a string, and the chart
+does not guess what the operator meant.
+*/}}
+{{- define "paigasus.validateIamAssumeEmailVerified" -}}
+{{- $v := dig "assumeEmailVerified" false .Values.oidc -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "bool" $v)) -}}
+{{- fail "oidc.assumeEmailVerified must be true or false" -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

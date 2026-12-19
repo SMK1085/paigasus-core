@@ -46,6 +46,10 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   [ErrorReason.CAPABILITY_DISABLED]: 'This feature is not enabled on this IAM.',
   [ErrorReason.PRINCIPAL_INACTIVE]: 'Your account is not active in IAM.',
   [ErrorReason.LAST_ADMIN]: 'This is the only admin here. Give the admin role to someone else first.',
+  // SMA-930 spec § 9.1: the three reasons of an invite.
+  [ErrorReason.USER_ALREADY_EXISTS]: 'A user now has this email. Search for the email again. If you do not find the user, ask a platform admin.',
+  [ErrorReason.INVITATION_ALREADY_EXISTS]: 'This email already has an invite here. To change the role, cancel the invite and invite again.',
+  [ErrorReason.INVITATIONS_UNAVAILABLE]: 'Invites are turned off in the IAM settings.',
 };
 
 /** The one sentence a form shows for an error. */

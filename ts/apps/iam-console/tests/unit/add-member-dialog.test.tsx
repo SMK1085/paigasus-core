@@ -9,7 +9,9 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import type { ActionState } from '@paigasus/console-core';
+import type { ActionState, IamResult } from '@paigasus/console-core';
+import { ErrorDomain, ErrorReason } from '@paigasus/sdk/errors/types';
+import type { PickerUser } from '../../app/(console)/orgs/commands';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { AddMemberDialog } from '../../app/(console)/orgs/_members/add-member-dialog';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
@@ -185,5 +187,83 @@ describe('AddMemberDialog', () => {
     await user.click(submit());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(action).toHaveBeenCalledTimes(1);
+  });
+});
+
+// SMA-930 spec § 9.1: the invite from the dialog. The lookup answers `not-found`, so the picker offers it.
+describe('AddMemberDialog invite', () => {
+  const missingUser: PaigasusError = {
+    presentation: 'not-found',
+    domain: ErrorDomain.IAM,
+    reason: ErrorReason.NOT_FOUND,
+    rawReason: 'not-found',
+    rawDomain: 'iam.paigasus.io',
+    message: 'IAM text',
+    correlationId: 'corr-miss',
+    requestId: null,
+    retryable: false,
+    metadata: {},
+    transport: { kind: 'http', status: 404 },
+  };
+  const lookup = (): Promise<IamResult<PickerUser>> => Promise.resolve({ ok: false, error: missingUser });
+  const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [] });
+
+  function mountInvite(add: ReturnType<typeof stubAction>, invite: ReturnType<typeof stubAction> | null, withRole = true) {
+    return render(
+      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+        <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole={withRole} canSearchAll={false} action={add} invite={invite} search={search} lookup={lookup} />
+      </ZoneProvider>,
+    );
+  }
+
+  async function miss(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Add a member' }));
+    await user.click(screen.getByLabelText('User'));
+    await user.type(screen.getByLabelText('User'), 'nobody@example.com');
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    await screen.findByRole('radio', { name: 'Invite nobody@example.com' });
+  }
+
+  it('posts_the_invite_with_the_chosen_role_and_closes', async () => {
+    const user = userEvent.setup();
+    const add = stubAction({ ok: true });
+    const invite = stubAction({ ok: true });
+    mountInvite(add, invite);
+    await miss(user);
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(add).not.toHaveBeenCalled();
+    expect(invite).toHaveBeenCalledTimes(1);
+    const form = invite.mock.calls[0]?.[1];
+    expect(form?.get('inviteEmail')).toBe('nobody@example.com');
+    expect(form?.get('nodePrn')).toBe(TEAM_PRN);
+    expect(form?.get('role')).toBe('admin');
+    expect(form?.has('principalPrn')).toBe(false);
+  });
+
+  it('shows_the_error_of_a_refused_invite_and_keeps_the_dialog_open', async () => {
+    const user = userEvent.setup();
+    const refused = { ...consoleError('invite-forbidden'), presentation: 'forbidden' as const };
+    mountInvite(stubAction({ ok: true }), stubAction({ ok: false, error: refused }));
+    await miss(user);
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+
+    const error = await screen.findByTestId('form-error');
+    expect(error.textContent).toContain('You cannot invite this person. An organization admin must invite a person from outside the organization.');
+    expect(screen.getByRole('dialog', { name: 'Add a member' })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite nobody@example.com' }).checked).toBe(true);
+  });
+
+  it('has_no_invite_without_the_role_menu', async () => {
+    const user = userEvent.setup();
+    mountInvite(stubAction({ ok: true }), stubAction({ ok: true }), false);
+    await user.click(screen.getByRole('button', { name: 'Add a member' }));
+    await user.click(screen.getByLabelText('User'));
+    await user.type(screen.getByLabelText('User'), 'nobody@example.com');
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText(/No user has this email, or this organization/)).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 });

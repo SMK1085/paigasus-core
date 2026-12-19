@@ -4,10 +4,16 @@
 // loaders and the e2e worlds can name a node status or an API key status only through this
 // guard-free entry. Each must be the registry enum ITSELF, as a runtime value, or a screen compares
 // against a copy that can drift.
-import { ApiKeyStatus as ProtoApiKeyStatus, NodeStatus as ProtoNodeStatus, PrincipalKind as ProtoPrincipalKind } from '@paigasus/proto/iam';
+import {
+  ApiKeyStatus as ProtoApiKeyStatus,
+  InvitationFailure as ProtoInvitationFailure,
+  InvitationState as ProtoInvitationState,
+  NodeStatus as ProtoNodeStatus,
+  PrincipalKind as ProtoPrincipalKind,
+} from '@paigasus/proto/iam';
 import { describe, expect, it } from 'vitest';
 
-import { ApiKeyStatus, NodeStatus, PrincipalKind } from '../src/iam/types.js';
+import { ApiKeyStatus, InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '../src/iam/types.js';
 
 describe('the guard-free ./iam/types entry', () => {
   it('re-exports NodeStatus as a runtime value', () => {
@@ -32,5 +38,15 @@ describe('the guard-free ./iam/types entry', () => {
     expect(PrincipalKind.USER).toBe(1);
     expect(PrincipalKind.SERVICE_ACCOUNT).toBe(2);
     expect(PrincipalKind).toBe(ProtoPrincipalKind);
+  });
+
+  it('re-exports InvitationState and InvitationFailure as the registry enum objects (SMA-930)', () => {
+    expect(InvitationState.PENDING).toBe(1);
+    expect(InvitationState.EXPIRED).toBe(2);
+    expect(InvitationState.FAILED).toBe(3);
+    expect(InvitationState).toBe(ProtoInvitationState);
+    expect(InvitationFailure.EMAIL_NOT_VERIFIED).toBe(1);
+    expect(InvitationFailure.USER_EXISTS).toBe(6);
+    expect(InvitationFailure).toBe(ProtoInvitationFailure);
   });
 });

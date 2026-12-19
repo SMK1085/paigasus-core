@@ -20,10 +20,11 @@
 // PRNs are literal strings: @paigasus/console-core's prn-tenancy.ts imports server-only, which
 // throws under Playwright. NodeStatus comes from @paigasus/sdk's guard-free ./iam/types entry, and
 // IamAction is a TYPE import, which the compiler erases (SMA-630).
+import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -101,6 +102,12 @@ export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
  * test that does not ask for this one meets an older IAM (AC 2).
  */
 export const DEAD_LETTERS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters'] };
+
+/**
+ * An IAM that takes invites (SMA-930). Like DEAD_LETTERS_DESCRIPTOR it is not the default: a test that does not
+ * ask for it meets an IAM with no `iam.invitations`, and the page shows no invite controls.
+ */
+export const INVITATIONS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.invitations'] };
 
 export type WorldOptions = {
   /** The actions IsAuthorized allows. Default: all of them. */
@@ -190,6 +197,57 @@ export const DEAD_LETTER_C: DeadLetterFixture = {
   parkedAt: { seconds: 1_787_000_000n, nanos: 0 },
   lastError: 'nats: timeout',
 };
+
+export type InvitationFixture = {
+  id: string;
+  email: string;
+  nodePrn: string;
+  roleKey: string;
+  invitedByPrn: string;
+  createdAt: { seconds: bigint; nanos: number };
+  expiresAt: { seconds: bigint; nanos: number };
+  state: InvitationState;
+  failure: InvitationFailure;
+};
+
+const INVITE_LIFETIME_SECONDS = 14n * 24n * 60n * 60n;
+
+/**
+ * The three invitation handlers over one map (SMA-930). Create stores a pending invite that expires 14 days
+ * from now, as IAM does, and a live invite for the same email (ASCII lower case) at the node answers
+ * AlreadyExists `invitation-already-exists`. List answers the invites of the node, oldest first. Cancel removes
+ * one, and an unknown id answers NotFound. Each worldHandlers() call starts with its own empty map.
+ */
+export function invitationHandlers(invites: Map<string, InvitationFixture>): FakeIamHandlers {
+  return {
+    'invitations.createInvitation': (req) => {
+      const email = req.email.trim();
+      const key = email.toLowerCase();
+      if ([...invites.values()].some((invite) => invite.nodePrn === req.nodePrn && invite.email.toLowerCase() === key)) {
+        throw denial({ code: Code.AlreadyExists, reason: 'invitation-already-exists' });
+      }
+      const now = BigInt(Math.floor(Date.now() / 1000));
+      const invitation: InvitationFixture = {
+        id: randomUUID(),
+        email,
+        nodePrn: req.nodePrn,
+        roleKey: req.roleKey,
+        invitedByPrn: PRINCIPAL_PRN,
+        createdAt: { seconds: now, nanos: 0 },
+        expiresAt: { seconds: now + INVITE_LIFETIME_SECONDS, nanos: 0 },
+        state: InvitationState.PENDING,
+        failure: InvitationFailure.UNSPECIFIED,
+      };
+      invites.set(invitation.id, invitation);
+      return { invitation };
+    },
+    'invitations.listInvitations': (req) => ({ invitations: [...invites.values()].filter((invite) => invite.nodePrn === req.nodePrn) }),
+    'invitations.cancelInvitation': (req) => {
+      if (!invites.delete(req.id)) throw notFound();
+      return {};
+    },
+  };
+}
 
 /** A protobuf Timestamp, as a fixture and a decoded request both carry it. */
 type Instant = { readonly seconds: bigint; readonly nanos: number };
@@ -377,6 +435,13 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     }),
     // SMA-629 and SMA-661: the four outbox handlers over this world's own two seeded entries.
     ...deadLetterHandlers(seededDeadLetters()),
+    // SMA-930: no user exists in this world, so the picker's search finds nobody and the exact-email lookup
+    // misses. The invitation handlers keep their invites per worldHandlers() call.
+    'users.searchUsers': () => ({ users: [] }),
+    'users.lookupUserForMembership': () => {
+      throw notFound();
+    },
+    ...invitationHandlers(new Map()),
     ...options.overrides,
   };
 }
