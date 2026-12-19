@@ -38,5 +38,5 @@
 - [ ] **Step 4: Run** the self-test with `python3` and `/usr/bin/python3`, then `ci/osv/run.sh`. Expected: `15 fixtures passed`, the exact empty-table line, rc 0.
 - [ ] **Step 5: Mutations, each restored after its run.** (a) Remove the early return: self-test rc 2 on `empty-table.yaml`. (b) The self-test uses `SHIPPED_FREE_WAIVERS`: rc 2. (c) The early return gives `[]`: rc 2 on `empty-table.yaml`. (d) Live table `{"GHSA-vfj7-8cjw-p6xm": "braces"}`: `ci/osv/run.sh` rc 2 with `table-stale`.
 - [ ] **Step 6: Run** the script with `--lockfile /nonexistent`, then with `--config /nonexistent`. Expected: rc 2 with `no-lockfile`, then `no-config`. Run Step 4 again.
-- [ ] **Step 7: Run** `moon run repo:osv repo:ruff-ci repo:affected-smoke repo:actionlint`, with the bash that each gate needs. Expected: pass.
+- [ ] **Step 7: Run** `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"`, then `moon run repo:osv repo:ruff-ci repo:affected-smoke repo:actionlint`, with the bash that each gate needs. Expected: pass.
 - [ ] **Step 8: Commit** `fix(ci): remove the osv waivers for two withdrawn advisories (SMA-734)`.
