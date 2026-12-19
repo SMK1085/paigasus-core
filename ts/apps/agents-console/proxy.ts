@@ -7,6 +7,8 @@
 //    and requireSession() in the (console) layout rejects it.
 // 2. A correlation id for each request. The proxy puts it into the REQUEST headers, so
 //    @paigasus/console-core can send it to IAM and log it, and forbidden.tsx can show it.
+// 3. `Cache-Control: no-store` on each response that it makes, except the two probes. A page depends on
+//    the session and can show the text of an agent, so no cache may keep it.
 //
 // Public paths are RELATIVE to the basePath: Next strips the basePath from req.nextUrl.pathname
 // before the proxy sees it.

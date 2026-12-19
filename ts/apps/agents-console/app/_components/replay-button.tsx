@@ -14,7 +14,8 @@
 // The button is disabled before hydration and while a submit runs. While a submit runs, Cancel, the
 // close button, Escape and a click outside do nothing. Focus moves into a dialog (Radix) and goes back to
 // the button when a dialog closes. The live region (role=status) is always mounted, so a screen reader
-// announces the text that arrives in it. A failure has role=alert.
+// announces the text that arrives in it. A failure shows in a region that is
+// always mounted (aria-live=assertive), so a screen reader announces the text that comes into it.
 import { useActionState, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
@@ -25,6 +26,20 @@ import { startPendingGuard } from './pending-guard';
 import { ReplayForm, replayStage } from './replay-model';
 import { ReplayProgress } from './replay-progress';
 import { useHydrated } from './use-hydrated';
+
+/**
+ * The action, with one rule added: a call that THROWS (the browser lost the answer, or the server failed)
+ * is an unknown result. The host may have replayed the event before the answer got lost, so the page must
+ * not show the error page of the console, whose "Try again" asks for a second replay. The text says that
+ * the result is not known, and gives the Reload link.
+ */
+async function replayOrUnknown(previous: ReplayState, form: FormData): Promise<ReplayState> {
+  try {
+    return await replayEventAction(previous, form);
+  } catch {
+    return { kind: 'failure', failure: 'unknown-result', correlationId: null };
+  }
+}
 
 export type ReplayButtonProps = {
   readonly inboxPrn: string;
@@ -98,7 +113,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
     </p>
   );
   const hydrated = useHydrated();
-  const [state, submit, pending] = useActionState(replayEventAction, null);
+  const [state, submit, pending] = useActionState(replayOrUnknown, null);
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [slow, setSlow] = useState(false);

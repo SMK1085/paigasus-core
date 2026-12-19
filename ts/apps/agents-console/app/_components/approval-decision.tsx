@@ -6,10 +6,23 @@
 // the two buttons. Both buttons are disabled until hydration. The page is a server component and cannot pass a function to a client component, so
 // this wrapper builds the failure tail itself.
 import type { ReactElement } from 'react';
-import { DecisionForm } from '@paigasus/ui';
+import { DecisionForm, type DecideState } from '@paigasus/ui';
 import { decidePendingApprovalAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { useHydrated } from './use-hydrated';
+
+/**
+ * The action, with one rule added: a call that THROWS (the browser lost the answer, or the server failed)
+ * is an unknown result. The host may have recorded the decision before the answer got lost, so the page
+ * must not show the error page of the console, whose "Try again" asks for a second decision.
+ */
+async function decideOrUnknown(previous: DecideState, form: FormData): Promise<DecideState> {
+  try {
+    return await decidePendingApprovalAction(previous, form);
+  } catch {
+    return { kind: 'failure', failure: 'unknown-result', correlationId: null };
+  }
+}
 
 export function ApprovalDecision({ inboxPrn, approvalId, returnTo }: { readonly inboxPrn: string; readonly approvalId: string; readonly returnTo: string }): ReactElement {
   const hydrated = useHydrated();
@@ -17,7 +30,7 @@ export function ApprovalDecision({ inboxPrn, approvalId, returnTo }: { readonly 
     <DecisionForm
       disabled={!hydrated}
       fields={{ inboxPrn, approvalId }}
-      action={decidePendingApprovalAction}
+      action={decideOrUnknown}
       failureTail={(state) => (
         <>
           {state.failure === 'relogin' ? <SignInAgain returnTo={returnTo} /> : null}
