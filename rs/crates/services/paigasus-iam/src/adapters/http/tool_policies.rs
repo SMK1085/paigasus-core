@@ -47,7 +47,7 @@ use super::path::{HeldVersionSegment, McpServerLabelSegment, OrganizationId, Str
 use super::query::EnvelopeQuery;
 use super::{AppState, ToolPolicySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::tool_policy_wire::{compiled_or_empty, empty_set, held_to_pb, run_to_pb, version_to_pb};
+use crate::adapters::tool_policy_wire::{compiled_or_empty, empty_set, held_to_pb, run_to_pb, served_compiled, version_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
 use crate::application::tool_policies::{CatalogAccepted, HeldTarget, ToolPolicyRejection, WriteResult};
@@ -343,7 +343,7 @@ async fn get_compiled(
 ) -> Result<Json<Value>, ApiError> {
     let svc = svc(&s)?;
     let fetched = svc.get_compiled(&actor_prn(&ctx), path.id, q.version).await?;
-    let set = compiled_or_empty(fetched.set.as_ref(), ToolPolicySetKey::Tenant(path.id))?;
+    let set = served_compiled(&fetched, path.id)?;
     Ok(Json(json!({
         "set": compiled_json(&set)?,
         "settings": settings_json(&fetched.settings),

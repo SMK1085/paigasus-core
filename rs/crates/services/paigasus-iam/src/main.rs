@@ -476,6 +476,9 @@ async fn boot_deferred(
         recompile_at_boot = Some(service);
     }
 
+    // SMA-917: the boot sweep below needs the regenerator, and `state` moves into the slot first.
+    let grant_regenerator = state.grant_regenerator();
+
     // Kept for the partition-maintenance task (SMA-467), spawned below.
     let db_for_maintenance = db.clone();
 
@@ -783,6 +786,21 @@ async fn boot_deferred(
             let _ = rx.changed().await;
             Ok(())
         }));
+    }
+    // SMA-917: the generator-revision sweep. It runs also when the tool policy feature is off,
+    // because the grant rules exist then too. An error does not stop IAM.
+    {
+        let regen = grant_regenerator;
+        let uow = paigasus_iam::adapters::persistence::SeaOrmUnitOfWork::new(db.clone());
+        let mut rx = rx.clone();
+        servers.spawn(async move {
+            match regen.sweep_generator_revision(&uow).await {
+                Ok(count) => tracing::info!(orgs = count, "tool grant generator sweep at boot: done"),
+                Err(error) => tracing::error!(error = ?error, "tool grant generator sweep at boot failed; IAM keeps serving"),
+            }
+            let _ = rx.changed().await;
+            Ok(())
+        });
     }
     Ok(boot_recompile)
 }

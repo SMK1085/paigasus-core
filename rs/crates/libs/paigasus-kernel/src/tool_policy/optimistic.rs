@@ -298,7 +298,9 @@ fn evaluate(set: &PolicySet, name: &str, facts: &Facts, findings: &Findings, pol
 /// each call of it.
 #[must_use]
 pub fn decide_tool(name: &str, facts: &Facts, findings: &Findings, policies: &ToolPolicies) -> ToolVerdict {
-    evaluate(policies.optimistic_set(), name, facts, findings, policies)
+    // The optimistic set of the (scope, key) slice gives the same answer as the full one (SMA-917).
+    let sets = policies.sets_for(&facts.request);
+    evaluate(sets.optimistic(), name, facts, findings, policies)
 }
 
 #[cfg(test)]

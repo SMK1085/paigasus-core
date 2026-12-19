@@ -346,6 +346,10 @@ pub const MAX_TOOL_POLICY_WINDOW_SECS: u64 = 86_400;
 /// `tool_policies.max_catalog_response_bytes` below it.
 pub const TONIC_DEFAULT_DECODE_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 
+/// The margin, 256 KiB, that `validate` keeps below the tonic decode limit on top of
+/// `tool_policies.max_result_bytes` and `tool_policies.max_grant_bytes`.
+pub const GRANT_RESPONSE_MARGIN_BYTES: usize = 262_144;
+
 /// The highest `tool_policies.max_mcp_servers`.
 pub const MAX_MCP_SERVERS_CEILING: usize = 1000;
 
@@ -366,6 +370,11 @@ pub struct ToolPoliciesConfig {
     pub max_source_bytes: usize,
     /// The largest compiler stdout that IAM reads. More output makes the run unavailable.
     pub max_result_bytes: usize,
+    /// The largest tool grant set of one organization, in bytes. A grant save over it is a
+    /// `tool-grant-set-too-large` rejection. It must be above 0, and `max_result_bytes` plus this
+    /// value plus `GRANT_RESPONSE_MARGIN_BYTES` must stay below the 4 MiB default decode limit of
+    /// tonic (env `IAM_TOOL_POLICIES__MAX_GRANT_BYTES`).
+    pub max_grant_bytes: usize,
     /// `RLIMIT_AS` of the child. Linux only: macOS refuses it, and IAM logs that at boot.
     pub rlimit_as_bytes: u64,
     /// `RLIMIT_CPU` of the child, in seconds of CPU time. The kernel ends the child with a
@@ -1148,6 +1157,7 @@ struct ToolPoliciesDefaults {
     compile_timeout_ms: u64,
     max_source_bytes: usize,
     max_result_bytes: usize,
+    max_grant_bytes: usize,
     rlimit_as_bytes: u64,
     rlimit_cpu_secs: u64,
     compiler_permits: usize,
@@ -1168,6 +1178,7 @@ impl Default for ToolPoliciesDefaults {
             compile_timeout_ms: 10_000,
             max_source_bytes: 262_144,
             max_result_bytes: 3_145_728,
+            max_grant_bytes: 524_288,
             rlimit_as_bytes: 1_073_741_824,
             rlimit_cpu_secs: 8,
             compiler_permits: 2,
@@ -1193,6 +1204,7 @@ impl Default for ToolPoliciesConfig {
             compile_timeout_ms: d.compile_timeout_ms,
             max_source_bytes: d.max_source_bytes,
             max_result_bytes: d.max_result_bytes,
+            max_grant_bytes: d.max_grant_bytes,
             rlimit_as_bytes: d.rlimit_as_bytes,
             rlimit_cpu_secs: d.rlimit_cpu_secs,
             compiler_permits: d.compiler_permits,
@@ -1817,6 +1829,12 @@ impl IamConfig {
             return Err(format!(
                 "tool_policies.max_catalog_response_bytes ({}) must be at least 1 and below {TONIC_DEFAULT_DECODE_LIMIT_BYTES} (the 4 MiB default decode limit of tonic): a larger catalog makes a ListTools response that a default client cannot decode",
                 tp.max_catalog_response_bytes
+            ));
+        }
+        if tp.max_grant_bytes == 0 || tp.max_result_bytes.saturating_add(tp.max_grant_bytes).saturating_add(GRANT_RESPONSE_MARGIN_BYTES) >= TONIC_DEFAULT_DECODE_LIMIT_BYTES {
+            return Err(format!(
+                "tool_policies.max_grant_bytes ({}) must be at least 1, and tool_policies.max_result_bytes ({}) plus it plus {GRANT_RESPONSE_MARGIN_BYTES} must be below {TONIC_DEFAULT_DECODE_LIMIT_BYTES} (the 4 MiB default decode limit of tonic)",
+                tp.max_grant_bytes, tp.max_result_bytes
             ));
         }
         if !(1..=MAX_MCP_SERVERS_CEILING).contains(&tp.max_mcp_servers) {
@@ -4658,6 +4676,35 @@ mod tests {
         let cfg = tool_policies_config("").expect("the config loads");
         assert_eq!(cfg.tool_policies, d);
         cfg.validate().expect("the defaults validate");
+    }
+
+    #[test]
+    fn max_grant_bytes_defaults_to_512_kib() {
+        assert_eq!(ToolPoliciesConfig::default().max_grant_bytes, 524_288);
+        let cfg = tool_policies_config("").expect("the config loads");
+        assert_eq!(cfg.tool_policies.max_grant_bytes, 524_288);
+        cfg.validate().expect("the defaults validate");
+    }
+
+    #[test]
+    fn max_grant_bytes_must_fit_the_decode_limit_with_max_result_bytes() {
+        let cfg = tool_policies_config("[tool_policies]\nmax_grant_bytes = 0\n").expect("the config loads");
+        let err = cfg.validate().expect_err("zero must be refused");
+        assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
+        let cfg = tool_policies_config("[tool_policies]\nmax_grant_bytes = 786433\n").expect("the config loads");
+        let err = cfg.validate().expect_err("the sum reaches the decode limit");
+        assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
+        let cfg = tool_policies_config("[tool_policies]\nmax_grant_bytes = 786431\n").expect("the config loads");
+        cfg.validate().expect("the sum stays below the decode limit");
+    }
+
+    #[test]
+    fn max_grant_bytes_at_usize_max_is_refused_without_overflow() {
+        // TOML integers are 64-bit signed, so set the field on the loaded struct instead.
+        let mut cfg = tool_policies_config("").expect("the config loads");
+        cfg.tool_policies.max_grant_bytes = usize::MAX;
+        let err = cfg.validate().expect_err("a huge grant budget must be refused");
+        assert!(err.contains("tool_policies.max_grant_bytes"), "unexpected error: {err}");
     }
 
     #[test]

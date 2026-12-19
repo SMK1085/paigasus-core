@@ -2,15 +2,21 @@
 //! Compile the floor and tenant policy sets (§ 6.1). The floor holds `forbid` policies only. Every
 //! policy needs an `@id`. A policy may not be a template. An action literal must be in the
 //! normal form of a tool name (the group ids `InvokeTool` and `Unregistered` are exempt).
+//! A shaped grant rule (SMA-917) gets that action normal-form check in `grant_shape`, not in the
+//! JSON walk of `check_actions`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
 use cedar_policy::{Effect, Entities, Entity, EntityId, EntityTypeName, EntityUid, Policy, PolicyId, PolicySet};
 
+use super::grant_shape::{GRANT_PREFIX, GrantField, grant_shape};
 use super::normalise::normalise;
 use super::optimistic::{DROP_READS, optimistic, screen_dependent};
+use super::prefilter::{GrantIndex, GrantPrefilter, Sets};
+use super::types::RequestInfo;
 
 pub(crate) const ACTION_TYPE: &str = "Pgs::Gateway::Action";
 pub(crate) const GROUP_INVOKE: &str = "InvokeTool";
@@ -117,10 +123,16 @@ pub struct ToolPolicies {
     optimistic: PolicySet,
     /// Whether a policy of `set` reads a screen-dependent part of the context (§ 6.8.0).
     reads_screen_dependent: bool,
+    /// The prefilter of the shaped grant rules (SMA-917). `None` when the set has no shaped rule.
+    grants: Option<GrantIndex>,
+    /// The counts of the `grant/` rules.
+    prefilter: GrantPrefilter,
 }
 
-/// Parse one set. Return each policy with its `@id`, after the checks that both sets share.
-fn parse_set(text: &str, origin: PolicyOrigin) -> Result<Vec<(String, Policy)>, CompileError> {
+/// Parse one set. Return each policy with its `@id` and its grant shape, after the checks that
+/// both sets share. A shaped rule (SMA-917) skips the JSON walk of `check_actions`: `grant_shape`
+/// has already checked its action literals.
+fn parse_set(text: &str, origin: PolicyOrigin) -> Result<Vec<(String, Policy, Option<GrantField>)>, CompileError> {
     let set = PolicySet::from_str(text).map_err(|e| CompileError::Parse(e.to_string()))?;
     if let Some(t) = set.templates().next() {
         return Err(CompileError::Template(t.annotation("id").map_or_else(|| t.id().to_string(), str::to_owned)));
@@ -132,8 +144,11 @@ fn parse_set(text: &str, origin: PolicyOrigin) -> Result<Vec<(String, Policy)>, 
         if !seen.insert(id.clone()) {
             return Err(CompileError::DuplicateId(id));
         }
-        check_actions(p)?;
-        out.push((id, p.clone()));
+        let shape = grant_shape(&id, p);
+        if shape.is_none() {
+            check_actions(p)?;
+        }
+        out.push((id, p.clone(), shape));
     }
     Ok(out)
 }
@@ -178,7 +193,8 @@ impl ToolPolicies {
     pub fn compile_floor(floor: &str) -> Result<FloorPolicies, CompileError> {
         let mut set = PolicySet::new();
         let mut ids = Vec::new();
-        for (id, p) in parse_set(floor, PolicyOrigin::Floor)? {
+        // The field is not used: the floor never has a prefiltered rule.
+        for (id, p, _) in parse_set(floor, PolicyOrigin::Floor)? {
             if p.effect() == Effect::Permit {
                 return Err(CompileError::FloorPermit(id));
             }
@@ -207,10 +223,19 @@ impl ToolPolicies {
                 )
             })
             .collect();
-        for (id, p) in parse_set(tenant, PolicyOrigin::Tenant)? {
+        // `base` is `set` without the shaped grant rules; `grant_rules` holds those (SMA-917).
+        let mut base = floor.set.clone();
+        let mut grant_rules = PolicySet::new();
+        let mut unshaped = 0;
+        for (id, p, shape) in parse_set(tenant, PolicyOrigin::Tenant)? {
+            if shape.is_none() && id.starts_with(GRANT_PREFIX) {
+                unshaped += 1;
+            }
             let keyed = rekey("tenant", &id, &p);
             origins.insert(keyed.id().clone(), PolicyRef { set: PolicyOrigin::Tenant, id });
-            set.add(keyed).map_err(|e| CompileError::Parse(e.to_string()))?;
+            set.add(keyed.clone()).map_err(|e| CompileError::Parse(e.to_string()))?;
+            let part = if shape.is_some() { &mut grant_rules } else { &mut base };
+            part.add(keyed).map_err(|e| CompileError::Parse(e.to_string()))?;
         }
 
         let mut by_norm: HashMap<String, &str> = HashMap::new();
@@ -234,9 +259,21 @@ impl ToolPolicies {
         let names: HashSet<String> = by_norm.into_keys().collect();
         ents.extend(names.iter().map(|n| Entity::new_no_attrs(action_uid(n), HashSet::from([invoke.clone()]))));
         let entities = Entities::from_entities(ents, None).map_err(|e| CompileError::Parse(e.to_string()))?;
-        let optimistic = optimistic(&set, DROP_READS, true);
+        // A shaped rule is a `forbid` that reads only `context.request`: `optimistic` would keep it
+        // unchanged, and it is never screen-dependent. So the JSON passes run over `base` only.
+        let base_optimistic = optimistic(&base, DROP_READS, true);
         // A policy without a JSON form counts as dependent: the safe side.
-        let reads_screen_dependent = set.policies().any(|p| p.to_json().map_or(true, |json| screen_dependent(&json)));
+        let reads_screen_dependent = base.policies().any(|p| p.to_json().map_or(true, |json| screen_dependent(&json)));
+        let shaped = grant_rules.policies().count();
+        let (optimistic, grants) = if shaped == 0 {
+            (base_optimistic, None)
+        } else {
+            let mut optimistic = base_optimistic.clone();
+            for p in grant_rules.policies() {
+                optimistic.add(p.clone()).map_err(|e| CompileError::Parse(e.to_string()))?;
+            }
+            (optimistic, Some(GrantIndex::new(base, base_optimistic, grant_rules)))
+        };
         Ok(ToolPolicies {
             floor,
             set,
@@ -245,6 +282,8 @@ impl ToolPolicies {
             origins,
             catalog: names,
             entities,
+            grants,
+            prefilter: GrantPrefilter::new(shaped, unshaped),
         })
     }
 
@@ -270,6 +309,57 @@ impl ToolPolicies {
     /// The optimistic set of § 6.1.6.
     pub(crate) fn optimistic_set(&self) -> &PolicySet {
         &self.optimistic
+    }
+
+    /// The prefilter counts of this compiled set.
+    #[must_use]
+    pub fn grant_prefilter(&self) -> GrantPrefilter {
+        self.prefilter
+    }
+
+    /// The sets for a request. `Full` when the set has no shaped rule, or when the slice cannot
+    /// be had (a poisoned cache lock): the full sets give the same answer, only slower.
+    pub(crate) fn sets_for(&self, request: &RequestInfo) -> Sets<'_> {
+        match self.grants.as_ref().and_then(|g| g.slice(&request.scope, &request.key)) {
+            Some(slice) => Sets::Slice(slice),
+            None => Sets::Full(self),
+        }
+    }
+
+    /// The same compiled set with no prefilter: every decision uses the full sets.
+    #[cfg(test)]
+    pub(crate) fn without_prefilter(&self) -> ToolPolicies {
+        ToolPolicies { grants: None, ..self.clone() }
+    }
+
+    /// The same compiled set with another cache bound.
+    #[cfg(test)]
+    pub(crate) fn with_cache_bound(mut self, bound: usize) -> ToolPolicies {
+        if let Some(g) = self.grants.as_mut() {
+            g.set_bound(bound);
+        }
+        self
+    }
+
+    /// The same compiled set with another slice cap.
+    #[cfg(test)]
+    pub(crate) fn with_slice_cap(mut self, cap: usize) -> ToolPolicies {
+        if let Some(g) = self.grants.as_mut() {
+            g.set_slice_cap(cap);
+        }
+        self
+    }
+
+    /// The number of cached slices.
+    #[cfg(test)]
+    pub(crate) fn cached_slices(&self) -> usize {
+        self.grants.as_ref().map_or(0, GrantIndex::cached)
+    }
+
+    /// The prefilter index, if any.
+    #[cfg(test)]
+    pub(crate) fn grant_index(&self) -> Option<&GrantIndex> {
+        self.grants.as_ref()
     }
 
     /// The set and `@id` of a merged policy id (`floor/<id>` or `tenant/<id>`).
@@ -301,14 +391,15 @@ impl ActionGroup {
 }
 
 /// The action of a call, with parent `InvokeTool` (a catalog name) or `Unregistered` (D22).
-pub(crate) fn action_entity(policies: &ToolPolicies, normalised: &str) -> (EntityUid, Entities, ActionGroup) {
+/// A catalog name borrows the compiled entities; an unregistered name gets a copy with its entity.
+pub(crate) fn action_entity<'p>(policies: &'p ToolPolicies, normalised: &str) -> (EntityUid, Cow<'p, Entities>, ActionGroup) {
     let uid = action_uid(normalised);
     if policies.catalog.contains(normalised) {
-        return (uid, policies.entities.clone(), ActionGroup::Catalog);
+        return (uid, Cow::Borrowed(&policies.entities), ActionGroup::Catalog);
     }
     let entity = Entity::new_no_attrs(uid.clone(), HashSet::from([action_uid(GROUP_UNREGISTERED)]));
     let entities = policies.entities.clone().add_entities([entity], None).expect("a new action entity adds to the action entities");
-    (uid, entities, ActionGroup::Unregistered)
+    (uid, Cow::Owned(entities), ActionGroup::Unregistered)
 }
 
 #[cfg(test)]
@@ -414,9 +505,12 @@ mod tests {
         let p = compile_with_catalog(&["Read_File"]).unwrap();
         let (uid, ents, _) = action_entity(&p, "read_file");
         assert_eq!(parents(&ents, &uid), [GROUP_INVOKE]);
+        // A catalog name borrows the compiled entities; an unregistered name adds one entity.
+        assert!(matches!(ents, Cow::Borrowed(_)));
         let (uid, ents, _) = action_entity(&p, "x");
         assert_eq!(uid.id().unescaped(), "x");
         assert_eq!(parents(&ents, &uid), [GROUP_UNREGISTERED]);
+        assert!(matches!(ents, Cow::Owned(_)));
         // The catalog entities stay unchanged for the next call.
         let (uid, ents, _) = action_entity(&p, "read_file");
         assert_eq!(parents(&ents, &uid), [GROUP_INVOKE]);
@@ -434,6 +528,45 @@ mod tests {
         assert_eq!((t.set, t.id.as_str()), (PolicyOrigin::Tenant, "x"));
         assert_eq!(p.set.policies().count(), 2);
         assert!(p.set.policy(&PolicyId::new("floor/x")).is_some() && p.set.policy(&PolicyId::new("tenant/x")).is_some());
+    }
+
+    #[test]
+    fn a_non_normal_literal_in_a_grant_rule_is_still_a_compile_error() {
+        let t = r#"@id("grant/team/x") forbid (principal, action, resource) when { context.request.scope == "s" } unless { action in [Pgs::Gateway::Action::"Read_File"] };"#;
+        assert_eq!(compile_tenant(t).unwrap_err(), CompileError::ActionNotNormal("Read_File".into()));
+    }
+
+    #[test]
+    fn shaped_rules_keep_the_optimistic_and_screen_results() {
+        let floor = r#"@id("fx") forbid(principal, action, resource) when { context.findings.contains("unseen_host") };"#;
+        let tenant = concat!(
+            "@id(\"all\") permit(principal, action, resource);\n",
+            "@id(\"grant/team/00000000-0000-0000-0000-000000000001\") forbid (principal, action, resource) when { [\"prn:team\", \"prn:p1\"].contains(context.request.scope) } unless { action in [Pgs::Gateway::Action::\"a\"] };\n",
+            "@id(\"grant/project/00000000-0000-0000-0000-000000000002\") forbid (principal, action, resource) when { context.request.scope == \"prn:p\" };\n",
+            "@id(\"grant/keys/0123456789abcdef\") forbid (principal, action, resource) when { [\"k1\"].contains(context.request.key) } unless { action in [Pgs::Gateway::Action::\"b\"] };\n",
+        );
+        let shapes: Vec<_> = parse_set(tenant, PolicyOrigin::Tenant).unwrap().into_iter().map(|(_, _, s)| s).collect();
+        assert_eq!(shapes, [None, Some(GrantField::Scope), Some(GrantField::Scope), Some(GrantField::Key)]);
+
+        let p = policies(floor, tenant, &["a", "b"]);
+        let ids = |s: &PolicySet| {
+            let mut v: Vec<String> = s.policies().map(|p| p.id().to_string()).collect();
+            v.sort();
+            v
+        };
+        let full = ids(&optimistic(p.set(), DROP_READS, true));
+        assert_eq!(ids(p.optimistic_set()), full);
+        assert!(full.contains(&"tenant/grant/keys/0123456789abcdef".to_owned()), "{full:?}");
+        assert!(!full.contains(&"floor/fx".to_owned()), "{full:?}");
+        let walk = p.set().policies().any(|q| q.to_json().map_or(true, |json| screen_dependent(&json)));
+        assert!(walk, "the floor forbid reads a screen-dependent kind");
+        assert_eq!(p.reads_screen_dependent(), walk);
+        // Without the floor, only the shaped rules and the permit remain: both answers are false.
+        let p = policies("", tenant, &["a", "b"]);
+        let walk = p.set().policies().any(|q| q.to_json().map_or(true, |json| screen_dependent(&json)));
+        assert!(!walk);
+        assert_eq!(p.reads_screen_dependent(), walk);
+        assert_eq!(ids(p.optimistic_set()), ids(&optimistic(p.set(), DROP_READS, true)));
     }
 
     #[test]
