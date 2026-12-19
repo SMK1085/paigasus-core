@@ -25,7 +25,7 @@
 - The console is functional React. A Server Action follows `tests/unit/actions-structure.test.ts`: `iamClientsForAction()`, zod, no `mayI`, `revalidatePath`.
 - Commits: `feat(contracts): …`, `feat(rs): …`, `feat(ts): …`, `docs(repo): …`. Each message ends with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No `--no-verify`.
 - Commands: first `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"`. Run everything in the worktree. Do not install host software. Do not use `git stash` or `git reset HEAD~1`.
-- Postgres tests need Docker. Without Docker they skip with a pass. Read the output and confirm that the tests ran.
+- Postgres tests need Docker. Without Docker they skip and report a pass. For a filtered run, set `PAIGASUS_REQUIRE_DOCKER=1`. For a full run, confirm that `docker_preflight` passes.
 
 ## Review Focus
 
