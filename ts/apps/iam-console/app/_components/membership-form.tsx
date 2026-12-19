@@ -40,7 +40,14 @@ export function AttachMembershipForm({
   readonly onAdded?: () => void;
 }): ReactElement {
   // The one action of the form. A form that holds `inviteEmail` is an invite, any other form is an attach.
-  const [state, formAction, pending] = useActionState<ActionState, FormData>((previous, data) => (invite !== null && data.has('inviteEmail') ? invite(previous, data) : action(previous, data)), null);
+  // What the last submit posted, and what the picker holds now. An error belongs to the submitted selection only.
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [selection, setSelection] = useState('');
+  const [state, formAction, pending] = useActionState<ActionState, FormData>((previous, data) => {
+    const posted = data.get('inviteEmail') ?? data.get('principalPrn');
+    setSubmitted(typeof posted === 'string' ? posted : '');
+    return invite !== null && data.has('inviteEmail') ? invite(previous, data) : action(previous, data);
+  }, null);
   const id = useId();
   // Controlled: React 19 resets a form before every action, so a refused action must not reset the role.
   const [role, setRole] = useState<LevelRole>('member');
@@ -60,7 +67,9 @@ export function AttachMembershipForm({
   useEffect(() => {
     if (roleRef.current !== null) roleRef.current.value = role;
   }, [state, role]);
-  const errorMessage = state?.ok === false ? consoleRuleMessage(state.error) : undefined;
+  // The same form can keep the error of an old submit while the admin picks another person: hide it then.
+  const shownError = state?.ok === false && submitted === selection ? state.error : null;
+  const errorMessage = shownError === null ? undefined : consoleRuleMessage(shownError);
   // False while the picker has no chosen user: the hidden field is empty, and `required` does not check it.
   const [ready, setReady] = useState(false);
   // The email that the form posts as an invite, or null. The invite needs the role menu: IAM's invite has a role.
@@ -79,6 +88,7 @@ export function AttachMembershipForm({
           onReadyChange={setReady}
           canInvite={canInvite}
           onInviteChange={setInviteEmail}
+          onSelectionChange={setSelection}
         />
       </Field>
       {roleChoice === null ? null : (
@@ -105,7 +115,7 @@ export function AttachMembershipForm({
         </p>
       ) : null}
       <div data-testid="attach-membership-error">
-        <FormError error={state?.ok === false ? state.error : null} message={errorMessage} />
+        <FormError error={shownError} message={errorMessage} />
       </div>
     </form>
   );

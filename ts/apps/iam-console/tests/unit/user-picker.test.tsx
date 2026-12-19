@@ -470,20 +470,23 @@ describe('UserPicker invite', () => {
     const { offered = true, withRole = true, result = { ok: true } } = options;
     const invite = vi.fn<Act>(() => Promise.resolve(result));
     const action = vi.fn<Act>(() => Promise.resolve({ ok: true }));
-    render(
+    const tree = (withInvite: boolean, withRoleMenu: boolean) => (
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
         <AttachMembershipForm
           nodePrn={TEAM_PRN}
           action={action}
-          invite={offered ? invite : null}
+          invite={withInvite ? invite : null}
           canSearchAll={false}
           search={search}
           lookup={lookup}
-          roleChoice={withRole ? { level: 'team' } : null}
+          roleChoice={withRoleMenu ? { level: 'team' } : null}
         />
-      </ZoneProvider>,
+      </ZoneProvider>
     );
-    return { invite, action };
+    const view = render(tree(offered, withRole));
+    // The same form with another `canInvite`: the refresh of a page that lost the role read.
+    const rerenderWith = (withInvite: boolean, withRoleMenu: boolean): void => view.rerender(tree(withInvite, withRoleMenu));
+    return { invite, action, rerenderWith };
   }
 
   const inviteField = (): HTMLInputElement | null => document.querySelector('input[type="hidden"][name="inviteEmail"]');
@@ -693,5 +696,66 @@ describe('UserPicker invite', () => {
     expect(invite).toHaveBeenCalledTimes(2);
     expect(invite.mock.calls[1]?.[1].get('inviteEmail')).toBe('nobody@example.com');
     expect(invite.mock.calls[1]?.[1].get('role')).toBe('admin');
+  });
+
+  it('drops_the_invite_and_disables_the_button_when_invites_become_unavailable', async () => {
+    const user = typer();
+    const { rerenderWith } = mountInvite(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(miss),
+    );
+    await missFor(user, 'nobody@example.com');
+    expect(inviteField()?.value).toBe('nobody@example.com');
+
+    rerenderWith(false, false);
+    await settle(10);
+
+    expect(inviteField()).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
+  });
+
+  it('keeps_the_invite_after_a_refusal_while_invites_stay_available', async () => {
+    const user = typer();
+    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
+    const { rerenderWith } = mountInvite(
+      vi.fn<Search>(() => ok([])),
+      vi.fn<Lookup>(miss),
+      { result: refused },
+    );
+    await missFor(user, 'nobody@example.com');
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    expect(await screen.findByTestId('form-error')).toBeTruthy();
+
+    rerenderWith(true, true);
+    await settle(10);
+
+    expect(inviteField()?.value).toBe('nobody@example.com');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Invite' }).disabled).toBe(false);
+  });
+
+  it('hides_the_error_of_a_refused_invite_when_another_person_is_chosen_and_keeps_it_otherwise', async () => {
+    const user = typer();
+    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
+    mountInvite(
+      vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [])),
+      vi.fn<Lookup>(miss),
+      { result: refused },
+    );
+    await missFor(user, 'nobody@example.com');
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    expect(await screen.findByTestId('form-error')).toBeTruthy();
+
+    // The same selection: the error stays, also after the form reset of React and a later render.
+    await settle(10);
+    expect(screen.getByTestId('form-error')).toBeTruthy();
+
+    // Another person: the old error goes away.
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, 'ann');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
+    await settle(10);
+    expect(screen.queryByTestId('form-error')).toBeNull();
   });
 });

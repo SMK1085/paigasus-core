@@ -46,6 +46,8 @@ function ConfirmDialog({
 }): ReactElement {
   // The dialog mounts with the result of an EARLIER cancel in `state`. Only a later result may close it.
   const handledRef = useRef<unknown>(state);
+  // An error of an earlier cancel (another invite) is not the error of this dialog.
+  const [openedWith] = useState<unknown>(state);
   const closeRef = useRef(onClose);
   useEffect(() => {
     closeRef.current = onClose;
@@ -66,14 +68,14 @@ function ConfirmDialog({
       <form action={formAction} aria-label={copy.title} className="flex flex-col gap-3">
         <input type="hidden" name="invitationId" value={row.id} />
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+          <button type="button" onClick={onClose} disabled={pending} className={SECONDARY_BUTTON_CLASS}>
             {copy.keep}
           </button>
           <button type="submit" disabled={pending} className={DESTRUCTIVE_BUTTON_CLASS}>
             {copy.button}
           </button>
         </div>
-        {state?.ok === false && !isGone(state) ? <FormError error={state.error} message={consoleRuleMessage(state.error)} /> : null}
+        {state?.ok === false && state !== openedWith && !isGone(state) ? <FormError error={state.error} message={consoleRuleMessage(state.error)} /> : null}
       </form>
     </DialogContent>
   );
@@ -82,6 +84,9 @@ function ConfirmDialog({
 export function InvitedSection({ invites, cancel }: { readonly invites: InvitesView | null; readonly cancel: FormAction }): ReactElement | null {
   const [state, formAction, pending] = useActionState(cancel, null);
   const [confirming, setConfirming] = useState<InviteRow | null>(null);
+  // The row of the dialog is gone from the refreshed list (a cancel, or another admin). Drop it, also when
+  // the section returns null below, so that the dialog cannot open again for a removed invite later.
+  if (confirming !== null && !(invites?.rows ?? []).some((row) => row.id === confirming.id)) setConfirming(null);
   if (invites === null) return null;
   const notices: string[] = [];
   if (invites.unavailable) notices.push(INVITES_COPY.unavailable);
@@ -142,7 +147,7 @@ export function InvitedSection({ invites, cancel }: { readonly invites: InvitesV
           </TableBody>
         </Table>
       )}
-      <Dialog open={confirming !== null} onOpenChange={(next) => (next ? undefined : setConfirming(null))}>
+      <Dialog open={confirming !== null} onOpenChange={(next) => (next || pending ? undefined : setConfirming(null))}>
         {/* Rendered only while open: Radix Root keeps its children mounted, and each open must start fresh. */}
         {confirming === null ? null : <ConfirmDialog row={confirming} state={state} formAction={formAction} pending={pending} onClose={() => setConfirming(null)} />}
       </Dialog>

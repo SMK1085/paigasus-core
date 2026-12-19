@@ -26,6 +26,8 @@ export type UserPickerProps = {
   readonly canInvite?: boolean;
   /** Called with the email that the form posts as an invite, or `null` when there is no invite. */
   readonly onInviteChange?: (email: string | null) => void;
+  /** Called with what the form would post now: the invite email, the chosen PRN, the typed PRN, or `''`. */
+  readonly onSelectionChange?: (key: string) => void;
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -44,7 +46,7 @@ type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
 
 const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
 
-export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, canInvite = false, onInviteChange }: UserPickerProps): ReactElement {
+export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, canInvite = false, onInviteChange, onSelectionChange }: UserPickerProps): ReactElement {
   const [mode, setMode] = useState<'search' | 'prn'>('search');
   const [chosen, setChosen] = useState<PickerUser | null>(null);
   const [text, setText] = useState('');
@@ -54,6 +56,8 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
   const [message, setMessage] = useState<string | null>(null);
   // The email of a lookup miss that the form can post as an invite. It is the trimmed text that the admin saw.
   const [invite, setInvite] = useState<string | null>(null);
+  // The PRN field is uncontrolled. This copy only feeds `onSelectionChange`.
+  const [prnText, setPrnText] = useState('');
   // Each typed draft takes the next number. An answer whose number is not the latest is dropped.
   const sequenceRef = useRef(0);
   // Each typed draft, each selection and each mode change takes the next number. A lookup answer whose
@@ -68,6 +72,8 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
     [],
   );
 
+  // Invites went away (a refresh lost the role read): drop the invite, so no hidden `inviteEmail` and no ready state stay.
+  if (!canInvite && invite !== null) setInvite(null);
   // The form posts a value only for a chosen user, an invite, or in PRN mode (the PRN field is `required`).
   const ready = mode === 'prn' || chosen !== null || invite !== null;
   useEffect(() => {
@@ -76,6 +82,10 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
   useEffect(() => {
     onInviteChange?.(invite);
   }, [invite, onInviteChange]);
+  const selectionKey = mode === 'prn' ? prnText : (invite ?? chosen?.prn ?? '');
+  useEffect(() => {
+    onSelectionChange?.(selectionKey);
+  }, [selectionKey, onSelectionChange]);
 
   // A choice ends the search: a pending debounce never fires, and a search in flight is dropped.
   function cancelPendingSearch(): void {
@@ -167,7 +177,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
   if (mode === 'prn') {
     return (
       <div className="flex flex-col gap-1">
-        <Input id={inputId} name="principalPrn" required autoComplete="off" />
+        <Input id={inputId} name="principalPrn" required autoComplete="off" onChange={(event) => setPrnText(event.target.value)} />
         <button
           type="button"
           className="self-start text-sm underline"

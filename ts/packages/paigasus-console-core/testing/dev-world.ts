@@ -216,6 +216,12 @@ export function devWorld(): FakeIamHandlers {
     },
     'invitations.createInvitation': (req) => {
       const email = req.email.trim();
+      // As in IAM, an expired or a failed row is replaced. Only a live row gives `invitation-already-exists`.
+      const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
+      for (const [id, invite] of invitations) {
+        if (invite.nodePrn === req.nodePrn && invite.email.toLowerCase() === email.toLowerCase() && (invite.failure !== InvitationFailure.UNSPECIFIED || invite.expiresAt.seconds <= nowSeconds))
+          invitations.delete(id);
+      }
       if ([...invitations.values()].some((invite) => invite.nodePrn === req.nodePrn && invite.email.toLowerCase() === email.toLowerCase())) {
         throw denial({ code: Code.AlreadyExists, reason: 'invitation-already-exists' });
       }

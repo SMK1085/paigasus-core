@@ -213,6 +213,66 @@ describe('InvitedSection', () => {
     expect(screen.getByRole('dialog').textContent).toContain('Remove the invite for old@example.com?');
   });
 
+  it('does_not_show_the_error_of_one_invite_in_the_dialog_of_another', async () => {
+    const user = userEvent.setup();
+    // A new result object for each call, as a real action gives.
+    const cancel = vi.fn<Cancel>(() => Promise.resolve({ ok: false, error: error({ presentation: 'forbidden', transport: { kind: 'http', status: 403 } }) }));
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const first = screen.getByRole('dialog');
+    await user.click(within(first).getByRole('button', { name: 'Cancel invite' }));
+    expect(await within(first).findByTestId('form-error')).toBeTruthy();
+    await user.click(within(first).getByRole('button', { name: 'Keep invite' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+    const second = screen.getByRole('dialog');
+    expect(second.textContent).toContain('Remove the invite for old@example.com?');
+    expect(within(second).queryByTestId('form-error')).toBeNull();
+    // An error of this dialog's own cancel still shows.
+    await user.click(within(second).getByRole('button', { name: 'Remove' }));
+    expect(await within(second).findByTestId('form-error')).toBeTruthy();
+  });
+
+  it('keeps_the_dialog_while_a_cancel_is_pending', async () => {
+    const user = userEvent.setup();
+    let finish: (result: ActionState) => void = () => {};
+    const cancel = vi.fn<Cancel>(() => new Promise<ActionState>((resolve) => (finish = resolve)));
+    render(tree(OPEN, cancel));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Keep invite' }).disabled).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(dialog.textContent).toContain('Cancel the invite for new@example.com?');
+
+    // End the cancel, so that no action stays pending after the test.
+    finish({ ok: true });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('does_not_open_the_dialog_of_a_removed_invite_when_a_new_row_comes', async () => {
+    const user = userEvent.setup();
+    const cancel = stub();
+    const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, cancel));
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // The refresh removes the last row while the dialog is open. The section renders nothing.
+    rerender(tree({ ...OPEN, rows: [] }, cancel));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // A new invite arrives later.
+    rerender(tree({ ...OPEN, rows: [FAILED] }, cancel));
+
+    expect(screen.getByRole('row', { name: /bob@example.com/ })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('shows_the_notices', () => {
     render(tree({ rows: [], unavailable: true, truncated: false, canCancel: true }, stub()));
     expect(screen.getByRole('status').textContent).toBe('Invites are not available.');

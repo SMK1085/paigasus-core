@@ -42,7 +42,12 @@ test('SMA-930: Root invites an email, and the person sees the organization after
   await page.getByRole('button', { name: 'Add a member' }).click();
   const add = page.getByRole('form', { name: 'Add member' });
   await add.getByLabel('User').fill(INVITED_EMAIL);
-  await page.getByRole('option', { name: `Find ${INVITED_EMAIL}` }).click();
+  // On a reused cluster the search finds the user, and the picker shows no `Find` option. Wait for either option.
+  const find = page.getByRole('option', { name: `Find ${INVITED_EMAIL}` });
+  const known = page.getByRole('option', { name: new RegExp(`<${INVITED_EMAIL}>`, 'i') });
+  await expect.poll(async () => (await find.count()) + (await known.count())).toBeGreaterThan(0);
+  if ((await find.count()) === 0) throw new Error(ALREADY_LOGGED_IN);
+  await find.click();
   const radio = add.getByRole('radio', { name: `Invite ${INVITED_EMAIL}` });
   // A miss shows the radio. A hit puts `Name <email>` in the box instead of the typed email.
   await expect.poll(async () => (await radio.count()) > 0 || /</.test(await add.getByLabel('User').inputValue())).toBe(true);
