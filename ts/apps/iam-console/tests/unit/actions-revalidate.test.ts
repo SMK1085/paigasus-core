@@ -435,10 +435,39 @@ describe.each(TOOL_ACTIONS)('%s', (_name, action, rpc, build) => {
     expect(revalidatedPaths).toEqual([]);
   });
 
-  it('does not revalidate after a form check failure', async () => {
+  // Every IAM answer except relogin refreshes the page, whatever its presentation. A gRPC error
+  // with no error detail has rawReason null, and it must refresh as well.
+  it.each<[string, Code]>([
+    ['PermissionDenied', Code.PermissionDenied],
+    ['Unavailable', Code.Unavailable],
+    ['InvalidArgument without a detail', Code.InvalidArgument],
+    ['FailedPrecondition without a detail', Code.FailedPrecondition],
+  ])('revalidates after a %s answer', async (_label, code) => {
+    rpc.mockRejectedValueOnce(new ConnectError('refused', code));
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after an unusable answer (no result case)', async () => {
+    rpc.mockResolvedValueOnce({ result: { case: undefined } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates after a rejection with an unknown reason', async () => {
+    rpc.mockResolvedValueOnce({ result: { case: 'rejected', value: { rejections: [{ reason: 'a-reason-from-the-future', message: 'x' }] } } });
+    const result = await action(null, build({}));
+    expect(result).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  // The intent: a form the action itself refuses makes no IAM call and refreshes nothing.
+  it('makes no IAM call and does not revalidate after a form check failure', async () => {
     const before = rpc.mock.calls.length;
     const result = await action(null, build({ expectedRevision: 'abc' }));
-    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input', rawReason: null } });
+    expect(result).toMatchObject({ ok: false });
     expect(rpc.mock.calls.length).toBe(before);
     expect(revalidatedPaths).toEqual([]);
   });

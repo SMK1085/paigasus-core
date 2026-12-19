@@ -418,9 +418,32 @@ describe('ToolGrantPanel', () => {
     expect(screen.queryByText(TOOLS_COPY.inherited)).toBeNull();
   });
 
-  // Keep this test ABOVE an_old_error_is_hidden...: placed right after it, the first save never
-  // showed its error (1 s timeout, 3 of 3 runs). That test leaves an action that never resolves.
-  // The cause is probably that pending action. It was not proven.
+  it('an_old_error_is_hidden_while_the_next_save_is_pending', async () => {
+    const user = userEvent.setup();
+    const s = stubs({ ok: false, error: CONFLICT_ERROR });
+    render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
+    let release: (state: ActionState) => void = () => undefined;
+    s.save.mockImplementation(
+      () =>
+        new Promise<ActionState>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: TOOLS_COPY.save }).hasAttribute('disabled')).toBe(true);
+    });
+    expect(screen.queryByTestId('form-error')).toBeNull();
+    // React keeps async transitions together, so an action that never ends blocks the later tests.
+    await act(async () => {
+      release({ ok: true });
+      await Promise.resolve();
+    });
+    await screen.findByText(TOOLS_COPY.saved);
+  });
+
   it('a_repeated_error_shows_again_after_an_edit', async () => {
     const user = userEvent.setup();
     const s = stubs({ ok: false, error: CONFLICT_ERROR });
@@ -435,20 +458,6 @@ describe('ToolGrantPanel', () => {
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
     await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
     expect(s.save).toHaveBeenCalledTimes(2);
-  });
-
-  it('an_old_error_is_hidden_while_the_next_save_is_pending', async () => {
-    const user = userEvent.setup();
-    const s = stubs({ ok: false, error: CONFLICT_ERROR });
-    render(panel(restrictedView(), s.actions));
-    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
-    await within(screen.getByTestId('tool-grant-result')).findByTestId('form-error');
-    s.save.mockImplementation(() => new Promise<ActionState>(() => undefined));
-    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: TOOLS_COPY.save }).hasAttribute('disabled')).toBe(true);
-    });
-    expect(screen.queryByTestId('form-error')).toBeNull();
   });
 
   it('the_server_render_disables_save_and_inherit_until_hydration', () => {

@@ -5,15 +5,16 @@
 // current data, so the panel needs no reload step.
 //
 // Refresh after a success and after every IAM answer except `relogin`. Do not refresh after the
-// form check of the action itself: that check makes no IAM call, so the page has nothing new. A
-// form check failure has presentation `invalid-input` and a null `rawReason`. An IAM rejection also
-// has presentation `invalid-input`, but its `rawReason` is set, so it refreshes.
+// console's own refusals: the form check of the action (`invalidFormInput`) and the missing session.
+// They make no IAM call, so the page has nothing new. Their error has `transport.kind === 'http'`,
+// and an answer that went through `callIam` never has it: `callIam` maps a ConnectError with
+// transport kind `grpc`. The `rawReason` cannot tell them apart, because an IAM InvalidArgument
+// without an error detail also has a null `rawReason`.
 //
 // A plain module, not part of actions.ts: a 'use server' file may export only async functions.
 import type { ActionResult } from '@paigasus/console-core';
 
 export function refreshesAfterToolGrant(result: ActionResult): boolean {
   if (result.ok) return true;
-  const { presentation, rawReason } = result.error;
-  return presentation !== 'relogin' && !(presentation === 'invalid-input' && rawReason === null);
+  return result.error.presentation !== 'relogin' && result.error.transport.kind !== 'http';
 }
