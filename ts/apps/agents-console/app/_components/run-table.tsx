@@ -10,8 +10,8 @@ import type { RunView } from '../../lib/operator-view';
 import { Time } from './event-table';
 import { PrivateField } from './private-field';
 
-export const RUN_OUTPUT_CUT_NOTE = 'The output is cut. The page of the event shows all of it.';
-export const RUN_ERROR_CUT_NOTE = 'The error is cut. The page of the event shows all of it.';
+export const RUN_OUTPUT_CUT_NOTE = 'The output is cut.';
+export const RUN_ERROR_CUT_NOTE = 'The error is cut.';
 
 /** The tokens of a run as text, or `''` when the host gives none. */
 export function tokensText(run: RunView): string {

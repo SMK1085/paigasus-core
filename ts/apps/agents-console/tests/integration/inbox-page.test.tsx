@@ -526,7 +526,7 @@ describe('the inbox page: a long run text in the list of runs', () => {
   it('cuts an output of 20 001 characters and says so', async () => {
     const html = await showRuns(`${'a'.repeat(LIMIT)}END`);
     expect(html).not.toContain('END');
-    expect(html).toContain('data-testid="run-output-cut">The output is cut. The page of the event shows all of it.<');
+    expect(html).toContain('data-testid="run-output-cut">The output is cut.<');
     expect(html.match(/a/g)?.length ?? 0).toBeGreaterThanOrEqual(LIMIT);
   });
 
@@ -539,13 +539,13 @@ describe('the inbox page: a long run text in the list of runs', () => {
     const html = await showRuns(text);
     expect(html).not.toContain('\u{1F600}');
     expect(html).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
-    expect(html).toContain('The output is cut. The page of the event shows all of it.');
+    expect(html).toContain('The output is cut.');
   });
 
   it('says "The error is cut." and not the output note when only the error is long', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run({ finalOutput: 'short', error: 'e'.repeat(LIMIT + 1) })] }) });
     const html = await renderPage({ tab: 'runs' });
-    expect(html).toContain('data-testid="run-error-cut">The error is cut. The page of the event shows all of it.<');
+    expect(html).toContain('data-testid="run-error-cut">The error is cut.<');
     expect(html).not.toContain('The output is cut.');
   });
 
