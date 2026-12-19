@@ -168,7 +168,7 @@ where
         let tx = self.uow.begin().await?;
         self.projects.create_in(&*tx, &project, &stamp).await?;
         // SMA-917: the hook takes the grants lock and regenerates the rules inside this transaction.
-        match self.grants_hook.on_project_created(&*tx, org, team, actor.prn()).await {
+        match self.grants_hook.on_project_created(&*tx, org, team, actor.prn(), corr).await {
             Ok(()) => {}
             Err(GrantHookError::SetTooLarge { bytes, limit }) => {
                 tracing::warn!(%org, %team, bytes, limit, "a new project would make the tool grant rules too large");
@@ -914,11 +914,12 @@ mod tests {
         let (org, team) = seed_org_and_team(&store, 9710, 9711, &test_stamp(Utc::now(), 1));
         let uow = FakeUnitOfWork::default();
         let hook = Arc::new(RecordingGrantsHook::new(uow.clone()));
+        let outbox = FakeOutbox::default();
         let svc = ProjectService::new(ProjectServiceDeps {
             projects: InMemoryProjects(store.clone()),
             teams: InMemoryTeams(store),
             uow: Arc::new(uow.clone()),
-            outbox: Arc::new(FakeOutbox::default()),
+            outbox: Arc::new(outbox.clone()),
             audit: Arc::new(FakeAuditLog::default()),
             gen_bumper: Arc::new(CountingGenBumper::default()),
             grants_hook: hook.clone(),
@@ -926,7 +927,11 @@ mod tests {
             clock: FixedClock::default(),
         });
         svc.create(team, "web", "Web", &actor(1)).await.unwrap();
-        assert_eq!(hook.calls.lock().unwrap().as_slice(), &[(org, team, 0)]);
+        // The hook gets the correlation id of the `ProjectCreated` event.
+        let events = outbox.0.lock().unwrap();
+        let created = events.iter().find(|e| e.event_type == EventType::ProjectCreated).expect("a ProjectCreated event");
+        let corr = created.correlation_id.expect("a correlation id");
+        assert_eq!(hook.calls.lock().unwrap().as_slice(), &[(org, team, 0, corr)]);
         assert_eq!(uow.commits(), 1);
     }
 

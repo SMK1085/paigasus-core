@@ -3469,12 +3469,12 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
     }
 }
 
-/// Records every `on_project_created` call as `(org, team, commits_at_call)`. `commits_at_call` is
+/// Records every `on_project_created` call as `(org, team, commits_at_call, corr)`. `commits_at_call` is
 /// the commit count of the shared `FakeUnitOfWork` at call time, so a test can prove that the hook
 /// runs before the commit (SMA-917).
 pub struct RecordingGrantsHook {
     uow: FakeUnitOfWork,
-    pub calls: Mutex<Vec<(Uuid, Uuid, usize)>>,
+    pub calls: Mutex<Vec<(Uuid, Uuid, usize, Uuid)>>,
 }
 
 impl RecordingGrantsHook {
@@ -3485,8 +3485,8 @@ impl RecordingGrantsHook {
 
 #[async_trait]
 impl paigasus_iam_core::tool_grant::ToolGrantsHook for RecordingGrantsHook {
-    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
-        self.calls.lock().unwrap().push((org, team, self.uow.commits()));
+    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn, corr: Uuid) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        self.calls.lock().unwrap().push((org, team, self.uow.commits(), corr));
         Ok(())
     }
 }
@@ -3496,7 +3496,7 @@ pub struct FailingGrantsHook(pub fn() -> paigasus_iam_core::tool_grant::GrantHoo
 
 #[async_trait]
 impl paigasus_iam_core::tool_grant::ToolGrantsHook for FailingGrantsHook {
-    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn, _corr: Uuid) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
         Err((self.0)())
     }
 }

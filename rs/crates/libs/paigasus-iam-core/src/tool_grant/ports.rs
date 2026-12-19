@@ -47,8 +47,9 @@ pub trait ToolGrantRepository: Send + Sync {
 
 #[async_trait]
 pub trait ToolGrantsHook: Send + Sync {
-    /// Called by CreateProject inside its transaction, after the project row is written.
-    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn) -> Result<(), GrantHookError>;
+    /// Called by CreateProject inside its transaction, after the project row is written. `corr` is
+    /// the correlation id of the `ProjectCreated` event. The event of the hook carries the same id.
+    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn, corr: Uuid) -> Result<(), GrantHookError>;
 }
 
 #[derive(Debug, thiserror::Error)]
