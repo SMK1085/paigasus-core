@@ -19,4 +19,9 @@ describe('the (console) layout', () => {
     expect(source).toMatch(/<OrgSwitcherShell\b[^>]*\borgs=\{switcherOrgs\(scopes\)\}/);
     expect(source).not.toMatch(/<AppShell\b/);
   });
+
+  it('passes the organization cookie of the request to OrgSwitcherShell (SMA-975)', () => {
+    const source = readFileSync(LAYOUT, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    expect(source).toMatch(/rememberedOrg=\{parseOrgCookie\(\(await cookies\(\)\)\.get\(ORG_COOKIE\)\?\.value\)\}/);
+  });
 });

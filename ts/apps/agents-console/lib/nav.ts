@@ -30,12 +30,12 @@ export function buildConsoleEntries(input: { iam: ServiceState; gateway: Service
   const entries: NavEntry[] = [];
   const iamBase = input.zones['iam'];
   if (iamBase !== undefined) {
-    entries.push({ zone: 'iam', href: `${iamBase}/orgs`, label: 'IAM', state: navStateOf(input.iam) });
+    entries.push({ zone: 'iam', href: `${iamBase}/orgs`, label: 'IAM', state: navStateOf(input.iam), orgsPath: `${iamBase}/orgs` });
   }
   const gatewayBase = input.zones['gateway'];
   if (gatewayBase !== undefined) {
-    entries.push({ zone: 'gateway', href: `${gatewayBase}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway) });
+    entries.push({ zone: 'gateway', href: `${gatewayBase}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway), orgsPath: `${gatewayBase}/orgs` });
   }
-  entries.push(overviewEntry('Agents', input.agents));
+  entries.push({ ...overviewEntry('Agents', input.agents), orgsPath: `${AGENTS_BASE_PATH}/orgs` });
   return entries;
 }

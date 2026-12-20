@@ -6,7 +6,7 @@
 // is the only place in this repository two real Next apps share one origin and one session store.
 import type { Page } from '@playwright/test';
 import { waitForHydration } from './support/login';
-import { ORG_ID } from './support/world';
+import { ORG_ID, ORG_NAME } from './support/world';
 import { expect, test } from './support/two-zone-harness';
 
 type RecordedRequest = { readonly pathname: string; readonly resourceType: string };
@@ -86,16 +86,27 @@ test('R9: the cross-zone link is a hard navigation and the same-zone one is not 
   // The window was never replaced, so the marker this test set is still there.
   expect(await readMarker(page)).toBe('first-load');
 
-  // CROSS ZONE: the console switcher's "IAM" item targets `/iam/orgs`, a different zone, so ZoneLink
-  // renders it as a plain <a> (a hard navigation — spec § 6.2, ADR-0017). Since SMA-783 another
+  // The overview has no organization in its URL. The header keeps the one from the page before it
+  // (SMA-975).
+  await expect(page.getByRole('banner').getByRole('button', { name: `Organization: ${ORG_NAME}` })).toBeVisible();
+
+  // CROSS ZONE: the console switcher's "IAM" item targets the page of that organization in the IAM
+  // zone (`/iam/orgs/<org>`, SMA-975), a different zone, so ZoneLink renders it as a plain <a> (a hard navigation — spec § 6.2, ADR-0017). Since SMA-783 another
   // console is reached through the switcher on the brand, not through the Primary nav.
   const crossZoneStart = log.length;
   await page.getByRole('banner').getByRole('button', { name: 'Switch console: Paigasus AI Gateway' }).click();
   await page.getByRole('menuitem', { name: 'IAM', exact: true }).click();
-  await page.waitForURL(`${harness.origin}/iam/orgs`);
+  await page.waitForURL(`${harness.origin}/iam/orgs/${ORG_ID}`);
   // Exactly one `document` request, for the target path: a real, full page load.
-  expect(documentsAfter(log, crossZoneStart).map((entry) => entry.pathname)).toEqual(['/iam/orgs']);
+  expect(documentsAfter(log, crossZoneStart).map((entry) => entry.pathname)).toEqual([`/iam/orgs/${ORG_ID}`]);
   // A hard navigation replaces the window, so the marker is gone — not because anything cleared
   // it, but because it is a different `window` than the one that had it set.
   expect(await readMarker(page)).toBeNull();
+
+  // A fresh document with no organization in its URL: only the cookie can name the organization, so
+  // this proves that a real browser accepted it, and that the other zone reads it on the server.
+  await page.goto(harness.url('/iam/orgs'));
+  await expect(page.getByRole('banner').getByRole('button', { name: `Organization: ${ORG_NAME}` })).toBeVisible();
+  const cookie = (await page.context().cookies()).find((entry) => entry.name === '__Host-pgs_org');
+  expect(cookie).toMatchObject({ value: ORG_ID, path: '/', secure: true, httpOnly: false, sameSite: 'Lax' });
 });

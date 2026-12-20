@@ -53,6 +53,11 @@ describe('buildNavEntries', () => {
 });
 
 describe('buildConsoleEntries (SMA-783)', () => {
+  it('gives each entry the path that takes an organization id, under its own base path (SMA-975)', () => {
+    const entries = buildConsoleEntries({ iam: available('iam'), gateway: available('gateway'), agents: available('agents'), zones: { iam: '/identity', gateway: '/gateway', agents: '/workers' } });
+    expect(entries.map((entry) => entry.orgsPath)).toEqual(['/identity/orgs', '/gateway/orgs', '/workers/orgs']);
+  });
+
   it("lists AI Gateway at /gateway/overview whatever zones['gateway'] says", () => {
     const entries = buildConsoleEntries({ iam: available('iam'), gateway: available('gateway'), agents: absent('agents'), zones: { gateway: '/somewhere-else' } });
     expect(byLabel(entries)['AI Gateway']?.href).toBe('/gateway/overview');
@@ -104,8 +109,8 @@ describe('buildConsoleEntries (SMA-783)', () => {
   it('gives the same entries, in the same order, as before when the zone map has no agents zone', () => {
     const without = buildConsoleEntries({ iam: available('iam'), gateway: available('gateway'), agents: available('agents'), zones: ZONES });
     expect(without).toEqual([
-      { zone: 'iam', href: '/iam/orgs', label: 'IAM', state: { state: 'available' } },
-      { zone: 'gateway', href: '/gateway/overview', label: 'AI Gateway', state: { state: 'available' } },
+      { zone: 'iam', href: '/iam/orgs', label: 'IAM', state: { state: 'available' }, orgsPath: '/iam/orgs' },
+      { zone: 'gateway', href: '/gateway/overview', label: 'AI Gateway', state: { state: 'available' }, orgsPath: '/gateway/orgs' },
     ]);
   });
 

@@ -2,16 +2,15 @@
 //
 // The authenticated shell with its organization switcher. CLIENT component, for one
 // reason: a layout does not receive the params of its child segments, so only a client component
-// can read the `[org]` segment, through useParams(). The selection lives in the URL.
-// Nothing here stores it.
+// can read the `[org]` segment, through useParams(). The URL owns the selection. On a page with no
+// `[org]` segment, useOrgSelection() uses the organization that the cookie remembers (SMA-975).
 //
-// The two helpers below are exported for the unit test only. They live in a 'use client' module,
-// so a SERVER component that imported them would get client references, not functions.
+// orgSwitcherItems is exported for the unit test only. It lives in a 'use client' module, so a
+// SERVER component that imported it would get a client reference, not a function.
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
-import { useParams } from 'next/navigation';
-import { AppShell, OrganizationIcon, useZone, type Brand, type NavEntry, type SwitcherItem } from '@paigasus/app-shell';
+import { AppShell, OrganizationIcon, useOrgSelection, useZone, type Brand, type NavEntry, type SwitcherItem } from '@paigasus/app-shell';
 
 /** One organization the switcher can list. Built on the server from myScopes(). */
 export type OrgSwitcherOrg = { readonly orgId: string; readonly label: string };
@@ -22,41 +21,35 @@ export function orgSwitcherItems(orgs: readonly OrgSwitcherOrg[], basePath: stri
 }
 
 /**
- * The `[org]` segment of the current URL in lower case, or null on a page outside one organization.
- * The page accepts an upper-case UUID, and the switcher's item ids are lower case (myScopes()).
- */
-export function currentOrgId(params: Readonly<Record<string, string | string[] | undefined>> | null): string | null {
-  const org = params?.['org'];
-  return typeof org === 'string' ? org.toLowerCase() : null;
-}
-
-/**
  * AppShell plus one "Organization" switcher. The same props as AppShell, with `orgs` in place of
  * `switchers`: AppShell renders a switcher only from its `switchers` prop, so the component that
- * knows the current `[org]` (a client, through useParams()) must be the one that renders AppShell.
+ * knows the selected organization (a client, through useOrgSelection()) must be the one that renders AppShell.
  */
 export function OrgSwitcherShell({
   brand,
   nav,
   consoles,
   orgs,
+  rememberedOrg,
   children,
 }: {
   brand: Brand;
   nav: readonly NavEntry[];
   consoles: readonly NavEntry[];
   orgs: readonly OrgSwitcherOrg[];
+  /** parseOrgCookie() of the request, read by the layout. */
+  rememberedOrg: string | null;
   children: ReactNode;
 }): ReactElement {
-  const params = useParams();
   const { basePath } = useZone();
   const items = orgSwitcherItems(orgs, basePath);
+  const selection = useOrgSelection({ orgIds: orgs.map((org) => org.orgId), remembered: rememberedOrg, consoles });
   return (
     <AppShell
       brand={brand}
       nav={nav}
-      consoles={consoles}
-      switchers={items.length === 0 ? [] : [{ label: 'Organization', initials: true, icon: <OrganizationIcon />, items, currentId: currentOrgId(params) }]}
+      consoles={selection.consoles}
+      switchers={items.length === 0 ? [] : [{ label: 'Organization', initials: true, icon: <OrganizationIcon />, items, currentId: selection.currentId }]}
     >
       {children}
     </AppShell>
