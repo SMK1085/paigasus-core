@@ -990,9 +990,9 @@ renders and what it refuses.
 
 | Image | Needed version | With an older version |
 | -- | -- | -- |
-| `paigasus-agent-host` | later than `0.5.0`, and a release that reports `agents.operations` for the inbox pages | With `0.5.0` the agent pages show "Agents are not available", because `0.5.0` reports no capability. With a host that reports only `agents.registry`, the inbox pages are not available |
-| `paigasus-iam-console` | later than `0.7.2` | The console throws at its first request, because it does not know the service `agents` |
-| `paigasus-gateway-console` | later than `0.4.1` | The same as for `paigasus-iam-console` |
+| `paigasus-agent-host` | `0.6.0` or later for the agent pages. Later than `0.6.0`, with the capability `agents.operations`, for the inbox pages | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. With `0.6.0` the inbox pages are not available |
+| `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
+| `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
 
 **The agent host needs an IAM gRPC address with TLS.** `grpc_addr` needs the `[iam]` section, and
 the IAM backend of this chart has a plain-text gRPC listener. See `docs/ops/RUNBOOK-agent-host.md`

@@ -8,27 +8,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-19
 
 ### Added
 
 - `GET /v1/service-info` reports `agents.registry` when `grpc_addr` is set (SMA-799). The agents
-  console needs this capability.
+  console needs this capability. `grpc_addr` needs `[iam]`, with TLS for an address that is not
+  loopback.
 - Deferred tool call approvals (SMA-795): the `[approvals]` section, the gRPC `ApprovalService`,
   the reply routes and the approval metrics.
-- `approvals.approver_clients` (required), step 2a of the reply, and the counter
-  `agent_host_approval_refusals_total` (SMA-954). See "The approver clients" in the README.
+- `approvals.approver_clients` (required when `[approvals]` is set), step 2a of the reply, and the
+  counter `agent_host_approval_refusals_total` (SMA-954). See "The approver clients" in the README.
 - The credential vault (SMA-919). The gRPC service `CredentialService` makes, reads, lists,
   updates, re-seals and deletes credentials. It needs `[iam]` and the new `[egress]` section. The
   migration `m0012_create_credential` adds the tables `credential` and `credential_token` and the
-  column `agent.egress_domains`. An older binary does not start on a database that has m0012. See
-  "Credentials" and "Rollback" in the README.
+  column `agent.egress_domains`. The sidecar has no released image yet. An older binary does not
+  start on a database that has m0012. See "Credentials" and "Rollback" in the README.
 - The agent API field `egress_domains`, on REST and gRPC.
 - The control reply of the egress sidecar has a new shape (SMA-921). A reply is `ok` with one of
   `sealed`, `registered` or `unregistered`, or `error` with a `code`. The agent host maps `ok.sealed`
   to a sealed blob. It maps another `ok` answer to `Unavailable`. It maps the new codes `capacity`,
   `refused` and `store_unavailable` to a refusal with the code text, like the existing codes.
-- The IAM actions `ManageCredentials` and `ReadCredentials`. The starter policy revision is 13.
+- The IAM actions `ManageCredentials` and `ReadCredentials`.
+- The Bash tool in an OS sandbox (SMA-925, #655, #657). The new section `[sandbox]` turns it on.
+  It needs `[egress]`, and so `[iam]`. The sandbox is an unprivileged user namespace with a
+  read-only root file system, a Landlock rule set and a seccomp filter. Only Linux builds it. The
+  sandbox has no network of its own. Its only way out is a relay to the run proxy of the egress
+  sidecar. Without `[sandbox]`, the host has no Bash tool, and an agent that lists `Bash` gets
+  409 `sandbox-not-configured` on REST and `FAILED_PRECONDITION` on gRPC. At boot, the host
+  locks and wipes `sandbox.workspace_dir` and runs a probe. A taken lock stops the boot. A failed
+  probe does not: every run then gets a refused Bash tool, and the alert
+  `AgentHostSandboxUnavailable` can fire. See section 7 of `docs/ops/RUNBOOK-agent-host.md`.
+- The migration `m0013_create_pending_tool_call` (SMA-795). It adds the table
+  `pending_tool_call`, the columns `timer.deferral_id` and `inbox_event.parked_on`, and the run
+  status `deferred`. It runs at every boot. An older binary does not start on a database that has
+  m0013. See "m0013: pending tool calls" in the README for the rollback steps.
+- `[approvals]` needs `[iam]` and `outbox.enabled = true`. With `worker.enabled = true`, it also
+  needs `timers.enabled = true` (SMA-795). Without `[approvals]`, a deferred tool call stays a
+  deny.
 
 ### Changed
 
@@ -38,6 +55,20 @@ manifest sets `publish = false`.
   `PERMISSION_DENIED` for a method that is not on the read allowlist. The event route
   `POST /v1/inboxes/{inbox}/events` still accepts such a request.
 - A reply from a token of another client is 403 `approval-forbidden`. IAM must be upgraded first.
+- The boot refuses `egress.allow_domains` when `egress.allowed_ports` has no 443 (SMA-921, #624).
+  The sidecar uses an egress domain on port 443 only, and it refuses to start in this case.
+- A call to a tool name that the agent does not have no longer reaches the permission policy.
+  The policy makes no decision record for it, and the model gets `unknown tool: <name>`. Before,
+  the policy denied the call with the code `TOOL_NOT_AVAILABLE`. This comes from
+  `paigasus-helikon-core` 0.9.4 (SMA-903, #649).
+
+### Fixed
+
+- One timer now bounds each IAM call (#616). Two timers of the same length could give
+  `Cancelled` instead of `DeadlineExceeded`, so the error code was not stable. An IAM call that
+  runs too long gives 503 `iam-unavailable`.
+- The Langfuse user id and session id are now on every span of a run or a compaction that starts
+  after the host knows the user. A run that ends before the model call also has them (#616).
 
 ## [0.5.0] - 2026-12-11
 
