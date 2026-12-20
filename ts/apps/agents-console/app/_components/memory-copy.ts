@@ -36,11 +36,11 @@ export const MEMORY_COPY = {
   keepMine: 'Keep my text',
   useNewer: 'Use the newer text',
   compareTitle: 'The newer text',
-  compareNone: 'The file does not exist any more.',
+  compareNone: 'The file does not exist.',
   compareHintBoth: 'Your text is in the editor. "Keep my text" keeps it and takes the newer version as the base. "Use the newer text" replaces your text. Neither one saves.',
   compareHintKeepOnly: 'Your text is in the editor. "Keep my text" makes it a new file. Nothing is saved yet.',
   compareHintUseOnly: 'This file cannot be edited here. "Use the newer text" shows the newer text. Nothing is saved.',
-  compareHintNone: 'This file cannot be edited here, and it does not exist any more. Close the editor.',
+  compareHintNone: 'This file cannot be edited here, and it does not exist. Close the editor.',
   newerViewOnly: 'This text cannot be edited here. "Use the newer text" shows it as view only.',
   signIn: 'Sign in again',
   delete: 'Delete',
@@ -103,13 +103,12 @@ export function problemText(problem: Problem): string {
       if (problem.op === 'open') return 'You may not read this file.';
       return del ? 'You may not change this file. The file was not deleted.' : `You may not change this file. Your text is not saved. ${STILL_HERE}`;
     case 'invalid':
-      if (problem.op === 'open' || problem.op === 'compare') return 'The path is not valid.';
+      if (problem.op === 'open') return 'The path is not valid.';
       return (problem.detail === null ? undefined : RULE_TEXT[problem.detail]) ?? `The host does not accept this path or this text. Your text is not saved. ${STILL_HERE}`;
     case 'limit':
       return (problem.detail === null ? undefined : LIMIT_TEXT[problem.detail]) ?? `A limit of the host stopped the save. Your text is not saved. ${STILL_HERE}`;
     case 'unavailable':
       if (problem.op === 'open') return 'The file could not be opened. Try again later.';
-      if (problem.op === 'compare') return 'The file could not be read. Your text is still here. Try again later.';
       return del ? 'The agent host is not available. The file was not deleted.' : `The agent host is not available. Your text is not saved. ${STILL_HERE}`;
   }
 }

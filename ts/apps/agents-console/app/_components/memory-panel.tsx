@@ -30,7 +30,7 @@ import { MEMORY_COPY } from './memory-copy';
 import { MemoryRegions } from './memory-conflict';
 import { MemoryEditor } from './memory-editor';
 import { MemoryFiles } from './memory-files';
-import { canLoad, CLOSED_EDITOR, deleteRequest, isDirty, loadTarget, memoryReducer, saveRequest } from './memory-model';
+import { canLoad, chooseFocus, CLOSED_EDITOR, isEditable, deleteRequest, isDirty, loadTarget, memoryReducer, saveRequest } from './memory-model';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { useHydrated } from './use-hydrated';
 
@@ -119,7 +119,10 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
       void listCall(inboxPrn).then((result) => {
         if (!live) return;
         // The list is the newest list of the files. The visible list takes it too.
-        if (result.kind === 'ok') setList(result.list);
+        if (result.kind === 'ok') {
+          setList(result.list);
+          setListFailed(false);
+        }
         dispatch({ type: 'answered', openNumber, answer: { kind: 'list', result } });
       });
     } else {
@@ -155,22 +158,29 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
     };
   }, [protect]);
 
-  // Focus: into the editor once per open, and back to the list when it closes.
+  // Focus: into the editor once per open, and back to the list when it closes. `chooseFocus` decides.
   useEffect(() => {
-    if (openNumber === 0 || focusedRef.current === openNumber) return;
-    if (state.kind === 'closed') {
-      focusedRef.current = openNumber;
-      // After a delete the button is gone: the focus goes to the list. "New file" does not exist for a
-      // locked panel: the focus goes to the first file button, or to the panel.
-      const root = rootRef.current;
-      const deleted = state.notice === 'deleted' ? root?.querySelector<HTMLElement>('#memory-list') : null;
-      (deleted ?? newButtonRef.current ?? root?.querySelector<HTMLElement>('[data-testid="memory-open"]') ?? root)?.focus();
-    } else if (phase === 'idle') {
-      focusedRef.current = openNumber;
-      const target = rootRef.current?.querySelector<HTMLElement>('#memory-path, #memory-text') ?? rootRef.current?.querySelector<HTMLElement>('#memory-editor-title');
-      target?.focus();
-    }
-  }, [openNumber, phase, state.kind, state.notice]);
+    const root = rootRef.current;
+    const active = document.activeElement;
+    const inField = root !== null && active !== null && root.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT');
+    const choice = chooseFocus({ openNumber, focusedNumber: focusedRef.current, kind: state.kind, phase, path: state.path, notice: state.notice, editable: isEditable(state), inField });
+    if (choice === 'none') return;
+    focusedRef.current = openNumber;
+    if (choice === 'skip' || root === null) return;
+    const byId = (id: string): HTMLElement | null => root.querySelector<HTMLElement>(id);
+    const target: HTMLElement | null =
+      choice === 'list'
+        ? (byId('#memory-list') ?? newButtonRef.current ?? root)
+        : choice === 'new-button'
+          ? (newButtonRef.current ?? byId('[data-testid="memory-open"]') ?? root)
+          : choice === 'path'
+            ? (byId('#memory-path') ?? byId('#memory-text'))
+            : choice === 'text'
+              ? (byId('#memory-text') ?? byId('#memory-editor-title'))
+              : byId('#memory-editor-title');
+    target?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openNumber, phase, state.kind, state.notice, state.path]);
 
   // Focus after a comparison: the button that the user pressed goes away, so the focus must not be lost.
   // The rule for the move is below: a text field that has the focus keeps it.

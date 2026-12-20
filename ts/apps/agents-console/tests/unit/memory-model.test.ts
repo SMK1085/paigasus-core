@@ -12,6 +12,7 @@ import {
   editorLimit,
   isDirty,
   loadTarget,
+  chooseFocus,
   memoryReducer,
   pathLocked,
   waitsForWrite,
@@ -726,5 +727,87 @@ describe('lost access during a comparison', () => {
   });
   it('delete during a comparison is not offered', () => {
     expect(deleteRequest(compared(load(conflicted()), file('x', 'v2')), PRN)).toBeNull();
+  });
+});
+
+// ---- Task 9 second review: text typed during a delete ----
+
+describe('delete: the draft that the user confirmed lives until the flow ends', () => {
+  const confirmed = (): EditorState => memoryReducer(loaded('old'), { type: 'delete-sent', openNumber: 1, writeNumber: 5 });
+  const listWithout = (state: EditorState): EditorState =>
+    memoryReducer(load(state), {
+      type: 'answered',
+      openNumber: state.openNumber,
+      answer: { kind: 'list', result: { kind: 'ok', list: { files: [], canEdit: true, runActive: false, maxFileBytes: LIMIT } } },
+    });
+  const lost = (state: EditorState, writeNumber = 5): EditorState => memoryReducer(state, DEL(state.openNumber, { kind: 'unknown-result', correlationId: null }, writeNumber));
+
+  it('text typed AFTER the throw is kept when the list has no path', () => {
+    const state = listWithout(typed(lost(confirmed()), 'typed after'));
+    expect(state).toMatchObject({ kind: 'new', path: '/notes/a.md', draft: 'typed after', notice: 'deleted-text-kept' });
+  });
+
+  it('text typed BEFORE the throw is kept too', () => {
+    const state = listWithout(lost(typed(confirmed(), 'typed before')));
+    expect(state).toMatchObject({ kind: 'new', draft: 'typed before', notice: 'deleted-text-kept' });
+  });
+
+  it('with no typed text the editor closes', () => {
+    expect(listWithout(lost(confirmed()))).toMatchObject({ kind: 'closed', notice: 'deleted' });
+  });
+
+  it('the 20 s notice, then a late unknown-result: typed text is kept, before or after the notice', () => {
+    const slow = (state: EditorState): EditorState => memoryReducer(state, { type: 'slow', openNumber: 1, writeNumber: 5 });
+    const before = listWithout(lost(slow(typed(confirmed(), 'before notice'))));
+    expect(before).toMatchObject({ kind: 'new', draft: 'before notice' });
+    const after = listWithout(lost(typed(slow(confirmed()), 'after notice')));
+    expect(after).toMatchObject({ kind: 'new', draft: 'after notice' });
+    expect(listWithout(lost(slow(confirmed())))).toMatchObject({ kind: 'closed' });
+  });
+
+  it('a refused delete, or a path still in the list, ends the flow', () => {
+    const refused = memoryReducer(confirmed(), DEL(1, { kind: 'forbidden' }, 5));
+    expect(refused.problem?.kind).toBe('forbidden');
+    // A later `deleted` of nothing is dropped, and a later list does not close the editor on old text.
+    const typedLater = typed(refused, 'x');
+    expect(typedLater.kind).toBe('file');
+  });
+
+  it('the notice stays while the user types, until the text is saved or discarded', () => {
+    const kept = listWithout(typed(lost(confirmed()), 'text'));
+    expect(typed(kept, 'text, more').notice).toBe('deleted-text-kept');
+    expect(memoryReducer(typed(kept, 'x'), { type: 'path-typed', path: '/other.md' }).notice).toBe('deleted-text-kept');
+    const saved = answerWrite(sendDraft(typed(kept, 'x'), 9), { kind: 'saved', file: file('x', 'v1', '/notes/a.md') }, 9);
+    expect(saved.notice).toBe('saved');
+    expect(memoryReducer(kept, { type: 'closed' }).notice).toBeNull();
+  });
+});
+
+describe('the focus target is a pure choice', () => {
+  const base = { openNumber: 3, focusedNumber: 2, kind: 'new', phase: 'idle', path: '/notes/a.md', notice: 'deleted-text-kept', editable: true, inField: false } as const;
+
+  it('never takes the focus from a text field, and marks the open as handled', () => {
+    expect(chooseFocus({ ...base, inField: true })).toBe('skip');
+  });
+
+  it('focuses the text, never the path, for a kept draft whose focus is gone', () => {
+    expect(chooseFocus(base)).toBe('text');
+  });
+
+  it('focuses the path of a fresh new file, the text of an open file, the title of a view-only file', () => {
+    expect(chooseFocus({ ...base, path: '', notice: null })).toBe('path');
+    expect(chooseFocus({ ...base, kind: 'file', notice: null })).toBe('text');
+    expect(chooseFocus({ ...base, kind: 'file', notice: null, editable: false })).toBe('title');
+  });
+
+  it('closed: the list after a delete, else the New file button', () => {
+    expect(chooseFocus({ ...base, kind: 'closed', notice: 'deleted', inField: false })).toBe('list');
+    expect(chooseFocus({ ...base, kind: 'closed', notice: null })).toBe('new-button');
+  });
+
+  it('does nothing for an open that is handled or while a read or a write runs', () => {
+    expect(chooseFocus({ ...base, focusedNumber: 3 })).toBe('none');
+    expect(chooseFocus({ ...base, openNumber: 0, focusedNumber: 0 })).toBe('none');
+    expect(chooseFocus({ ...base, kind: 'file', phase: 'loading' })).toBe('none');
   });
 });

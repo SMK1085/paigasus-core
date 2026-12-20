@@ -82,6 +82,11 @@ export type EditorState = {
   readonly openNumber: number;
   /** The write that has no answer yet. Null when no write is open. */
   readonly inflight: Inflight | null;
+  /**
+   * The draft at the moment the user confirmed a delete. It lives until the delete flow ends, also through
+   * an unknown result, so text typed after the confirmation is never lost when the file turns out deleted.
+   */
+  readonly deleteSent: string | null;
   readonly notice: EditorNotice;
   /** The failure of the last write or open. The draft stays in every failure. */
   readonly problem: Problem | null;
@@ -107,6 +112,7 @@ export const CLOSED_EDITOR: EditorState = {
   phase: 'idle',
   openNumber: 0,
   inflight: null,
+  deleteSent: null,
   notice: null,
   problem: null,
   readProblem: null,
@@ -202,7 +208,7 @@ function viewOf(file: MemoryFileView): Pick<EditorState, 'base' | 'version' | 'r
   return { base: file.content, version: file.version, runActive: file.runActive, viewOnly: viewOnlyReason(file.content) };
 }
 
-const NO_FLOW = { phase: 'idle', inflight: null, notice: null, problem: null, readProblem: null, reading: false, compare: null, stale: false } as const;
+const NO_FLOW = { phase: 'idle', inflight: null, deleteSent: null, notice: null, problem: null, readProblem: null, reading: false, compare: null, stale: false } as const;
 
 function opened(state: EditorState, file: MemoryFileView): EditorState {
   return { ...state, ...NO_FLOW, kind: 'file', path: file.path, draft: file.content, ...viewOf(file) };
@@ -256,7 +262,9 @@ function deleteAnswered(state: EditorState, answer: DeleteAnswer): EditorState {
   const inflight = state.inflight;
   if (inflight === null || inflight.op !== 'delete' || inflight.writeNumber !== answer.writeNumber) return state;
   if (answer.result.kind === 'deleted') return afterDelete(state, inflight.sent);
-  return { ...state, ...NO_FLOW, problem: problemOf(answer.result, 'delete') };
+  const problem = problemOf(answer.result, 'delete');
+  // A lost answer keeps the confirmed draft: the list may still show that the file is gone.
+  return { ...state, ...NO_FLOW, problem, deleteSent: problem.kind === 'unknown-result' ? inflight.sent : null };
 }
 
 /** The file that the user asked for after a conflict or a lost answer. */
@@ -286,7 +294,7 @@ function listAnswered(state: EditorState, result: MemoryListResult): EditorState
   const settled: EditorState = { ...state, reading: false, readProblem: null };
   if (result.kind !== 'ok') return { ...settled, readProblem: problemOf(result, 'compare') };
   if (result.list.files.some((entry) => entry.path === state.path)) return { ...settled, ...NO_FLOW, notice: 'delete-not-done' };
-  return afterDelete(state, state.inflight?.sent ?? null);
+  return afterDelete(state, state.deleteSent ?? state.inflight?.sent ?? null);
 }
 
 function chose(state: EditorState, take: 'draft' | 'newer'): EditorState {
@@ -318,12 +326,24 @@ export function memoryReducer(state: EditorState, event: EditorEvent): EditorSta
     }
     case 'typed': {
       if (state.phase === 'loading' || !isEditable(state)) return state;
-      return { ...state, draft: event.text, notice: state.phase === 'saving' || state.stale ? state.notice : null, problem: editClears(state.problem) ? null : state.problem };
+      return {
+        ...state,
+        draft: event.text,
+        notice: state.phase === 'saving' || state.stale || state.notice === 'deleted-text-kept' ? state.notice : null,
+        problem: editClears(state.problem) ? null : state.problem,
+      };
     }
     case 'path-typed': {
       if (state.kind !== 'new' || pathLocked(state)) return state;
       // A new path ends a create conflict and its comparison: the next save creates the new path.
-      return { ...state, path: event.path, notice: null, problem: editClears(state.problem) || state.problem?.kind === 'conflict' ? null : state.problem, readProblem: null, compare: null };
+      return {
+        ...state,
+        path: event.path,
+        notice: state.notice === 'deleted-text-kept' ? state.notice : null,
+        problem: editClears(state.problem) || state.problem?.kind === 'conflict' ? null : state.problem,
+        readProblem: null,
+        compare: null,
+      };
     }
     case 'sent': {
       if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind === 'closed' || state.reading) return state;
@@ -331,7 +351,7 @@ export function memoryReducer(state: EditorState, event: EditorEvent): EditorSta
     }
     case 'delete-sent': {
       if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind !== 'file' || state.reading) return state;
-      return { ...state, phase: 'deleting', inflight: { op: 'delete', writeNumber: event.writeNumber, sent: state.draft }, notice: null, problem: null, readProblem: null };
+      return { ...state, phase: 'deleting', inflight: { op: 'delete', writeNumber: event.writeNumber, sent: state.draft }, deleteSent: state.draft, notice: null, problem: null, readProblem: null };
     }
     case 'slow': {
       const inflight = state.inflight;
@@ -405,4 +425,34 @@ export function deleteRequest(state: EditorState, inboxPrn: string): { readonly 
   if (state.kind !== 'file' || state.version === null || state.phase !== 'idle' || state.stale) return null;
   if (state.reading || state.compare !== null || holdsWrites(state)) return null;
   return { inboxPrn, path: state.path, version: state.version };
+}
+
+export type FocusInput = {
+  readonly openNumber: number;
+  /** The open number that already had its focus decision. */
+  readonly focusedNumber: number;
+  readonly kind: EditorKind;
+  readonly phase: EditorPhase;
+  readonly path: string;
+  readonly notice: EditorNotice;
+  readonly editable: boolean;
+  /** The focus is in a text field of the panel now: the user types. */
+  readonly inField: boolean;
+};
+
+export type FocusTarget = 'none' | 'skip' | 'list' | 'new-button' | 'path' | 'text' | 'title';
+
+/**
+ * Where the focus goes after an open number changed. `none`: nothing to decide yet. `skip`: the decision is
+ * made, and the focus stays where it is, because the user types in a field. A path field gets the focus only
+ * for a new file that has no path yet, so a kept draft never sends the next keys into the path, and an
+ * administrator never sees them there.
+ */
+export function chooseFocus(input: FocusInput): FocusTarget {
+  if (input.openNumber === 0 || input.focusedNumber === input.openNumber) return 'none';
+  if (input.kind !== 'closed' && input.phase !== 'idle') return 'none';
+  if (input.inField) return 'skip';
+  if (input.kind === 'closed') return input.notice === 'deleted' ? 'list' : 'new-button';
+  if (input.kind === 'new') return input.path === '' ? 'path' : 'text';
+  return input.editable ? 'text' : 'title';
 }

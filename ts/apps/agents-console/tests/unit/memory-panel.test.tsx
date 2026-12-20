@@ -583,3 +583,11 @@ describe('review fix 9: the wait text', () => {
     expect(regions(memoryReducer(slow, { type: 'load-started', openNumber: 1 }))).toContain('The page waits for the first request to end.');
   });
 });
+
+describe('second review texts', () => {
+  it('says "The file does not exist." for a missing file, also after a create', () => {
+    const html = editor(comparing(null));
+    expect(html).toContain('The file does not exist.');
+    expect(html).not.toContain('does not exist any more');
+  });
+});
