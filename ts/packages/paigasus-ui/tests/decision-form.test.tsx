@@ -189,3 +189,25 @@ describe('DecisionForm', () => {
     expect(await screen.findByText(APPROVAL_COPY.closedNoRecord)).toBeDefined();
   });
 });
+
+describe('DecisionForm focus', () => {
+  it('moves the focus to the outcome when a decision replaces the form', async () => {
+    const user = userEvent.setup();
+    renderForm(() => Promise.resolve<DecideState>({ kind: 'recorded', approval: { ...VIEW, decision: 'approve' } }));
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    const outcome = await screen.findByTestId('approval-outcome');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(outcome);
+    });
+  });
+
+  it('moves the focus to the failure text', async () => {
+    const user = userEvent.setup();
+    renderForm(() => Promise.resolve<DecideState>({ kind: 'failure', failure: 'unavailable', correlationId: null }));
+    await user.click(screen.getByRole('button', { name: 'Deny' }));
+    const failure = await screen.findByTestId('approval-failure');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(failure);
+    });
+  });
+});

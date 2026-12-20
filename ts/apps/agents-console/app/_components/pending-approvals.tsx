@@ -67,7 +67,8 @@ export function PendingApprovals({
             <p data-testid="approval-hidden">{HIDDEN_TEXT[item.hidden ?? 'unknown']}</p>
           ) : (
             <>
-              <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />
+              {/* A request that a form can decide shows no state: the page would keep "open" after the decision. */}
+              <ApprovalDetails approval={item.approval} headingLevel={headingLevel} showState={!item.decidable} />
               {item.decidable ? (
                 <ApprovalDecision
                   decideAction={decidePendingApprovalAction}

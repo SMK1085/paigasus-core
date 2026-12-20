@@ -3,7 +3,8 @@
 
 // The Approve and Deny buttons (SMA-795, SMA-799). It imports only ./state (types and text). Any
 // result replaces the form, so a second decision cannot be sent from this page. Both buttons are
-// disabled while a submit runs.
+// disabled while a submit runs. When the result replaces the form, the focus moves to the result: the
+// focused button is gone, and the move makes a screen reader read the result.
 //
 // The caller passes the hidden inputs as `fields`, and the extra part of a failure as
 // `failureTail`. A server component cannot pass a function to a client component, so a caller
@@ -30,6 +31,11 @@ export type DecisionFormProps = {
   readonly describedBy?: string;
 };
 
+/** A ref callback: the result takes the focus when it mounts. */
+const focusOnMount = (element: HTMLElement | null): void => {
+  element?.focus();
+};
+
 export function DecisionForm({ fields, action, failureTail, disabled = false, describedBy }: DecisionFormProps): ReactElement {
   const [state, submit, pending] = useActionState(action, null);
   const names = Object.keys(fields);
@@ -52,20 +58,20 @@ export function DecisionForm({ fields, action, failureTail, disabled = false, de
   }
   if (state.kind === 'recorded') {
     return (
-      <p role="status" data-testid="approval-outcome">
+      <p ref={focusOnMount} tabIndex={-1} role="status" data-testid="approval-outcome">
         {state.approval.decision === 'approve' ? APPROVAL_COPY.recordedApprove : APPROVAL_COPY.recordedDeny}
       </p>
     );
   }
   if (state.kind === 'closed') {
     return (
-      <p role="status" data-testid="approval-outcome">
+      <p ref={focusOnMount} tabIndex={-1} role="status" data-testid="approval-outcome">
         {state.approval === null ? APPROVAL_COPY.closedNoRecord : storedDecisionText(state.approval)}
       </p>
     );
   }
   return (
-    <section role="alert" data-testid="approval-failure" data-failure={state.failure}>
+    <section ref={focusOnMount} tabIndex={-1} role="alert" data-testid="approval-failure" data-failure={state.failure}>
       <p>{failureCopy(state.failure)}</p>
       {failureTail === undefined ? null : failureTail(state)}
     </section>

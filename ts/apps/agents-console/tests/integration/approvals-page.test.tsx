@@ -79,6 +79,8 @@ describe('the approvals page', () => {
     expect(html).toContain('name="inboxPrn"');
     expect(html).toContain('name="approvalId"');
     expect(html).not.toContain('type="hidden" name="decision"');
+    // The decision replaces the form, and the page keeps the details. A State row of "open" would be wrong then.
+    expect(html).not.toContain('data-testid="approval-state"');
   });
 
   it('asks the host for the organization, with the page size', async () => {
