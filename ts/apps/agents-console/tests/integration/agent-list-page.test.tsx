@@ -339,7 +339,7 @@ describe('the organization page with a host that has operations', () => {
 
   it('calls forbidden() when ListAgents is forbidden and the host has no agents.operations', async () => {
     resetDiscoveryForTest();
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     env.agents.setHandlers({});
     await expect(renderPage()).rejects.toThrow('called forbidden()');
     expect(env.agents.operatorCalls).toEqual([]);
@@ -390,7 +390,7 @@ describe('the organization page with a host that has operations', () => {
   });
 });
 
-describe('the organization page with a host that has only agents.registry (the released host 0.5.0)', () => {
+describe('the organization page with a host that has only agents.registry (the released host 0.6.0)', () => {
   it('shows the agents, with no attention section and no call to OperatorService', async () => {
     resetHost(env, ['agents.registry']);
     env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1)] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });

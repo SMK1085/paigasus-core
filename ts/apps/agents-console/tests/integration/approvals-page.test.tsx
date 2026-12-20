@@ -162,7 +162,7 @@ describe('the approvals page', () => {
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     const html = await renderPage();
     expect(html).toContain('Approvals are not configured on this host');
     expect(html).not.toContain('Agents are not available');
