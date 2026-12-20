@@ -126,7 +126,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         <h2 id="tab-title" className="text-lg font-semibold">
           {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : 'Approvals'}
         </h2>
-        {problem}
+        {content.tab === 'memory' ? null : problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
           <>
             {content.section.value.length === 0 ? (
@@ -160,10 +160,12 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}
-        {content.tab === 'memory' && content.section.kind === 'ok' ? (
-          // One component for every access: the panel decides what an owner, an admin and an archived agent see,
-          // so a render with a new access never unmounts a draft.
-          <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.value} archived={header.agentArchived} returnTo={first} />
+        {content.tab === 'memory' ? (
+          // The panel stays mounted for every section state, so a render with a section error never unmounts an
+          // open draft. The panel shows the error in place of the list. Without an open editor the page looks as
+          // before: the section error. One component for every access: the panel decides what an owner, an admin
+          // and an archived agent see.
+          <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.kind === 'ok' ? content.section.value : null} error={problem} archived={header.agentArchived} returnTo={first} />
         ) : null}
       </section>
     </div>

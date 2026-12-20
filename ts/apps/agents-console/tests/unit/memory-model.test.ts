@@ -241,4 +241,27 @@ describe('the reducer: the answer of a write', () => {
     const fixed = memoryReducer(failed, { type: 'path-typed', path: '/good.md' });
     expect(saveRequest(fixed, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/good.md', content: 'text', expected: { kind: 'absent' } });
   });
+
+  it('keeps the notice of a stale create when the user changes the path', () => {
+    const fresh = memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' });
+    const edited = typed(fresh, 'my text');
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'my text' });
+    const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9', '/n.md')));
+    expect(stale).toMatchObject({ notice: 'changed-again', stale: true });
+    const moved = memoryReducer(stale, { type: 'path-typed', path: '/m.md' });
+    expect(moved).toMatchObject({ notice: 'changed-again', stale: true, path: '/m.md', draft: 'my text' });
+    expect(saveRequest(moved, PRN, LIMIT)).toBeNull();
+  });
+
+  it('counts a stale draft as unsaved text, also when it equals the old base', () => {
+    const saving = (() => {
+      const edited = typed(loaded('old'), 'mine');
+      return memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'mine' });
+    })();
+    const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9')));
+    const back = typed(stale, 'old');
+    expect(back.draft).toBe(back.base);
+    expect(isDirty(back)).toBe(true);
+    expect(isDirty(loaded('old'))).toBe(false);
+  });
 });

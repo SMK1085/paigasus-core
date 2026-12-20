@@ -57,13 +57,18 @@ const ASSERTIVE: Partial<Record<NonNullable<EditorNotice>, string>> = {
 
 export type MemoryPanelProps = {
   readonly inboxPrn: string;
-  readonly initial: MemoryListView;
+  /** The list of this render, or null when the list failed. The panel then keeps the last list and an open editor. */
+  readonly initial: MemoryListView | null;
+  /** The section error of this render, shown in place of the list. Null when the list is there. */
+  readonly error: ReactElement | null;
   readonly archived: boolean;
   /** This page. Task 9 uses it for the sign-in link. */
   readonly returnTo: string;
 };
 
-export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): ReactElement {
+const NO_LIST: MemoryListView = { files: [], canEdit: false, runActive: false, maxFileBytes: 0 };
+
+export function MemoryPanel({ inboxPrn, initial, error, archived }: MemoryPanelProps): ReactElement {
   const hydrated = useHydrated();
   const [list, setList] = useState(initial);
   // The page renders again with a new list, run state and limit: take them. The editor and its draft
@@ -72,9 +77,11 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
   const [listFailed, setListFailed] = useState(false);
   if (seen !== initial) {
     setSeen(initial);
-    setList(initial);
+    // A failed list keeps the last list, so an open draft keeps its limit and its access.
+    if (initial !== null) setList(initial);
     setListFailed(false);
   }
+  const view = list ?? NO_LIST;
   const [state, dispatch] = useReducer(memoryReducer, CLOSED_EDITOR);
   const writingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -112,7 +119,8 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
     if (openNumber === 0 || focusedRef.current === openNumber) return;
     if (state.kind === 'closed') {
       focusedRef.current = openNumber;
-      newButtonRef.current?.focus();
+      // "New file" does not exist for a locked panel: the focus goes to the first file button, or to the panel.
+      (newButtonRef.current ?? rootRef.current?.querySelector<HTMLElement>('[data-testid="memory-open"]') ?? rootRef.current)?.focus();
     } else if (phase === 'idle') {
       focusedRef.current = openNumber;
       const target = rootRef.current?.querySelector<HTMLElement>('#memory-path, #memory-text') ?? rootRef.current?.querySelector<HTMLElement>('#memory-editor-title');
@@ -120,7 +128,7 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
     }
   }, [openNumber, phase, state.kind]);
 
-  const request = saveRequest(state, inboxPrn, list.maxFileBytes);
+  const request = saveRequest(state, inboxPrn, view.maxFileBytes);
   const mayLeave = (): boolean => !isDirty(state) || window.confirm(MEMORY_COPY.confirmDiscard);
 
   const refresh = async (): Promise<void> => {
@@ -153,9 +161,9 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
   const busy = phase === 'saving';
   // The archive and the access can change when the page renders again. An open draft then stays visible as
   // plain text with no Save, so the user can copy it.
-  const lock = archived ? 'archived' : list.canEdit ? null : 'owner-only';
+  const lock = archived ? 'archived' : view.canEdit ? null : 'owner-only';
   return (
-    <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-panel">
+    <div ref={rootRef} tabIndex={-1} className="flex flex-col gap-4 outline-none" data-testid="memory-panel">
       {lock === null ? (
         <div>
           <button
@@ -182,8 +190,8 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
           state={state}
           hydrated={hydrated}
           canSave={request !== null}
-          maxFileBytes={list.maxFileBytes}
-          runActive={list.runActive || state.runActive}
+          maxFileBytes={view.maxFileBytes}
+          runActive={view.runActive || state.runActive}
           lock={lock}
           onType={(text) => {
             dispatch({ type: 'typed', text });
@@ -205,20 +213,24 @@ export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): 
       <div aria-live="assertive" className="text-sm" data-testid="memory-failure-region">
         {state.notice === null ? null : (ASSERTIVE[state.notice] ?? null)}
       </div>
-      <MemoryFiles
-        list={list}
-        {...(list.canEdit
-          ? {
-              open: {
-                enabled: hydrated && !busy,
-                current: state.kind === 'file' ? state.path : null,
-                onOpen: (next: string) => {
-                  if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'file', path: next } });
+      {error !== null ? (
+        error
+      ) : (
+        <MemoryFiles
+          list={view}
+          {...(view.canEdit
+            ? {
+                open: {
+                  enabled: hydrated && !busy,
+                  current: state.kind === 'file' ? state.path : null,
+                  onOpen: (next: string) => {
+                    if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'file', path: next } });
+                  },
                 },
-              },
-            }
-          : {})}
-      />
+              }
+            : {})}
+        />
+      )}
     </div>
   );
 }

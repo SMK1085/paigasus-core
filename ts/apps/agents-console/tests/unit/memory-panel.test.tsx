@@ -3,6 +3,7 @@
 // The memory panel and the memory editor (SMA-799 PR 3, Task 8), as static markup. This app has no
 // jsdom, so a click, a focus and a timer have browser tests (Task 10). Here: what each state renders.
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { MemoryListView } from '../../lib/operator-view';
 
@@ -19,8 +20,16 @@ type EditorState = import('../../app/_components/memory-model').EditorState;
 
 const LIST: MemoryListView = { files: [{ path: '/notes/<b>x</b>.md', sizeBytes: 5 }], canEdit: true, runActive: false, maxFileBytes: 65_536 };
 
-const panel = (over: { archived?: boolean; list?: MemoryListView } = {}): string =>
-  renderToStaticMarkup(<MemoryPanel inboxPrn="prn:pgs:agents::o:inbox/i" initial={over.list ?? LIST} archived={over.archived ?? false} returnTo="/agents/orgs/o/inboxes/i?tab=memory" />);
+const panel = (over: { archived?: boolean; list?: MemoryListView | null; error?: ReactElement } = {}): string =>
+  renderToStaticMarkup(
+    <MemoryPanel
+      inboxPrn="prn:pgs:agents::o:inbox/i"
+      initial={over.list === undefined ? LIST : over.list}
+      error={over.error ?? null}
+      archived={over.archived ?? false}
+      returnTo="/agents/orgs/o/inboxes/i?tab=memory"
+    />,
+  );
 
 /** A state after an open and a read answer. */
 function fileState(content: string, version = 'v1'): EditorState {
@@ -79,6 +88,17 @@ describe('the panel', () => {
     expect(html).not.toContain('data-testid="memory-new"');
     expect(html).not.toContain('data-testid="memory-save"');
     expect(html).toContain('data-testid="memory-files"');
+  });
+
+  it('shows the section error in place of the list, with no New file and no file text', () => {
+    const html = panel({ list: null, error: <p data-testid="section-error">The list failed.</p> });
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).not.toContain('data-testid="memory-files"');
+    expect(html).not.toContain('data-testid="memory-new"');
+  });
+
+  it('shows no section error when the list is there', () => {
+    expect(panel()).not.toContain('data-testid="section-error"');
   });
 
   it('gives a caller who cannot edit no New file and no file button', () => {

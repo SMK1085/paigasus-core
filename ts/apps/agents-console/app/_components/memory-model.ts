@@ -110,7 +110,8 @@ export function isEditable(state: EditorState): boolean {
 /** The user has text that is not saved. */
 export function isDirty(state: EditorState): boolean {
   if (state.kind === 'new') return state.path !== '' || state.draft !== '';
-  if (state.kind === 'file') return isEditable(state) && state.draft !== state.base;
+  // A stale draft is never saved text, also when the user changed it back to the old base.
+  if (state.kind === 'file') return isEditable(state) && (state.stale || state.draft !== state.base);
   return false;
 }
 
@@ -159,7 +160,7 @@ export function memoryReducer(state: EditorState, event: EditorEvent): EditorSta
     }
     case 'path-typed': {
       if (state.phase !== 'idle' || state.kind !== 'new') return state;
-      return { ...state, path: event.path, notice: null };
+      return { ...state, path: event.path, notice: state.stale ? state.notice : null };
     }
     case 'sent': {
       if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind === 'closed') return state;
