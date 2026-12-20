@@ -42,7 +42,7 @@ fn unsigned(value: i64, column: &str) -> Result<u64, RepositoryError> {
 const OPEN_APPROVAL: &str = "p.state = 'open' AND p.decision IS NULL AND p.expires_at > now()";
 
 /// A page of inboxes with the exact counts. `$1` org, `$2` principal or NULL, `$3` agent or NULL,
-/// `$4` the last inbox id of the page before or NULL, `$5` needs attention, `$6` limit.
+/// `$4` the last inbox id of the page before or NULL, `$5` needs attention, `$6` limit. An archived agent never needs attention: no worker reads its events.
 fn inbox_list_sql() -> String {
     format!(
         "SELECT i.id, i.agent_id, i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived, c.dead, c.open_approvals \
@@ -51,7 +51,7 @@ fn inbox_list_sql() -> String {
             (SELECT count(*) FROM inbox_event e WHERE e.inbox_id = i.id AND e.status = 'dead') AS dead, \
             (SELECT count(*) FROM pending_tool_call p WHERE p.inbox_id = i.id AND {OPEN_APPROVAL}) AS open_approvals) c \
          WHERE i.org_id = $1 AND ($2::uuid IS NULL OR i.principal_id = $2) AND ($3::uuid IS NULL OR i.agent_id = $3) \
-           AND ($4::uuid IS NULL OR i.id > $4) AND (NOT $5::boolean OR c.dead > 0 OR c.open_approvals > 0) \
+           AND ($4::uuid IS NULL OR i.id > $4) AND (NOT $5::boolean OR (a.archived_at IS NULL AND (c.dead > 0 OR c.open_approvals > 0))) \
          ORDER BY i.id LIMIT $6"
     )
 }
