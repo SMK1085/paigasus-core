@@ -14,7 +14,9 @@
 import type { ReactElement } from 'react';
 import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { MEMORY_COPY, sizeLine } from './memory-copy';
-import { byteLength, editorLimit, isEditable, viewOnlyReason, type EditorState, type ViewOnlyReason } from './memory-model';
+import { byteLength, editorLimit, isDirty, isEditable, type EditorState, type ViewOnlyReason } from './memory-model';
+import { MemoryConflict } from './memory-conflict';
+import { MemoryDelete } from './memory-delete';
 import { MEMORY_OWNER_ONLY } from './memory-files';
 import { ISOLATE, Untrusted } from './untrusted';
 
@@ -32,6 +34,16 @@ export type MemoryEditorProps = {
   readonly onPathType: (path: string) => void;
   readonly onSave: () => void;
   readonly onClose: () => void;
+  /** `canLoad(state)`: the model allows the read of the newer file. */
+  readonly canLoad: boolean;
+  /** The page of the memory tab, for the sign-in link. It holds no path of a file. */
+  readonly returnTo: string | null;
+  readonly onLoad: () => void;
+  readonly onKeep: () => void;
+  readonly onUse: () => void;
+  /** `deleteRequest(...) !== null`: the model decides, the button only shows it. */
+  readonly canDelete: boolean;
+  readonly onDelete: () => void;
 };
 
 /** The text as plain text in a <pre>. `reason` explains why the editor does not edit a file that it could show. */
@@ -57,6 +69,7 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
   const limit = editorLimit(props.maxFileBytes);
   const used = byteLength(state.draft);
   const busy = state.phase !== 'idle';
+  const deleting = state.phase === 'deleting';
   const isNew = state.kind === 'new';
   const editable = isEditable(state);
   const locked = props.lock !== null;
@@ -140,8 +153,9 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
           </p>
         </>
       ) : isNew || loaded ? (
-        <PlainText text={editable ? state.draft : state.base} reason={editable ? null : viewOnlyReason(state.base)} />
+        <PlainText text={editable ? state.draft : state.base} reason={editable ? null : state.viewOnly} />
       ) : null}
+      <MemoryConflict state={state} hydrated={props.hydrated} canLoad={props.canLoad} returnTo={props.returnTo} onLoad={props.onLoad} onKeep={props.onKeep} onUse={props.onUse} />
       <div className="flex gap-2">
         {!editable || locked ? null : (
           // aria-disabled, not disabled, after hydration: a focused button keeps the focus while a save runs.
@@ -157,7 +171,10 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
             {state.phase === 'saving' ? MEMORY_COPY.saving : MEMORY_COPY.save}
           </button>
         )}
-        <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated || state.phase === 'saving'} onClick={props.onClose} data-testid="memory-close">
+        {locked || state.kind !== 'file' || state.version === null ? null : (
+          <MemoryDelete path={state.path} runActive={props.runActive} dirty={isDirty(state)} hydrated={props.hydrated} enabled={props.canDelete} deleting={deleting} onConfirm={props.onDelete} />
+        )}
+        <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated || state.phase === 'saving' || deleting} onClick={props.onClose} data-testid="memory-close">
           {MEMORY_COPY.close}
         </button>
       </div>

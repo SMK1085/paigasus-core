@@ -3,7 +3,8 @@
 // The memory panel and the memory editor (SMA-799 PR 3, Task 8), as static markup. This app has no
 // jsdom, so a click, a focus and a timer have browser tests (Task 10). Here: what each state renders.
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { ZoneProvider } from '@paigasus/app-shell';
 import { describe, expect, it, vi } from 'vitest';
 import type { MemoryListView } from '../../lib/operator-view';
 
@@ -11,10 +12,23 @@ vi.mock('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions', () => ({
   listMemoryFilesAction: vi.fn(),
   getMemoryFileAction: vi.fn(),
   putMemoryFileAction: vi.fn(),
+  deleteMemoryFileAction: vi.fn(),
+}));
+// next/link needs the App Router's context, which a static render does not have.
+vi.mock('next/link', () => ({
+  default: ({ href, children, ...rest }: { href: string; children?: ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
 }));
 
 const { MemoryPanel } = await import('../../app/_components/memory-panel');
 const { MemoryEditor } = await import('../../app/_components/memory-editor');
+const { MemoryRegions } = await import('../../app/_components/memory-conflict');
+const { MemoryDeleteText } = await import('../../app/_components/memory-delete');
+const { problemText } = await import('../../app/_components/memory-copy');
+const { canLoad, deleteRequest } = await import('../../app/_components/memory-model');
 const { CLOSED_EDITOR, memoryReducer } = await import('../../app/_components/memory-model');
 type EditorState = import('../../app/_components/memory-model').EditorState;
 
@@ -42,7 +56,10 @@ function fileState(content: string, version = 'v1'): EditorState {
 }
 const newState = (): EditorState => memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'new' } });
 
-const editor = (state: EditorState, over: { hydrated?: boolean; canSave?: boolean; runActive?: boolean; maxFileBytes?: number; lock?: 'archived' | 'owner-only' | null } = {}): string =>
+const editor = (
+  state: EditorState,
+  over: { canLoad?: boolean; canDelete?: boolean; hydrated?: boolean; canSave?: boolean; runActive?: boolean; maxFileBytes?: number; lock?: 'archived' | 'owner-only' | null } = {},
+): string =>
   renderToStaticMarkup(
     <MemoryEditor
       state={state}
@@ -55,6 +72,13 @@ const editor = (state: EditorState, over: { hydrated?: boolean; canSave?: boolea
       onPathType={() => undefined}
       onSave={() => undefined}
       onClose={() => undefined}
+      canLoad={over.canLoad ?? false}
+      returnTo="/agents/orgs/o/inboxes/i?tab=memory"
+      onLoad={() => undefined}
+      onKeep={() => undefined}
+      onUse={() => undefined}
+      canDelete={over.canDelete ?? true}
+      onDelete={() => undefined}
     />,
   );
 
@@ -204,7 +228,7 @@ describe('the editor: states that the review found', () => {
   it('does not make the textarea read only while a save runs, so no keystroke is dropped', () => {
     const base = fileState('a');
     const edited = memoryReducer(base, { type: 'typed', text: 'ab' });
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'ab' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'ab' });
     const html = editor(saving);
     expect(saving.phase).toBe('saving');
     expect(html).toContain('<textarea');
@@ -240,5 +264,219 @@ describe('the editor: states that the review found', () => {
     expect(editor(fileState('a'))).toContain('data-testid="memory-leave-note"');
     expect(editor(fileState('a\r\nb'))).not.toContain('data-testid="memory-leave-note"');
     expect(editor(failedRead())).not.toContain('data-testid="memory-leave-note"');
+  });
+});
+
+// ---- Task 9 ----
+
+const zone = (element: ReactElement): string =>
+  renderToStaticMarkup(
+    <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
+      {element}
+    </ZoneProvider>,
+  );
+const regions = (state: EditorState): string => zone(<MemoryRegions state={state} listFailed={false} />);
+type WriteResult = Extract<Extract<import('../../app/_components/memory-model').EditorEvent, { type: 'answered' }>['answer'], { kind: 'write' }>['result'];
+
+/** An edited file, after one save that got `result`. */
+function afterSave(result: WriteResult): EditorState {
+  const edited = memoryReducer(fileState('old'), { type: 'typed', text: 'my text' });
+  const sent = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'my text' });
+  return memoryReducer(sent, { type: 'answered', openNumber: sent.openNumber, answer: { kind: 'write', writeNumber: 1, result } });
+}
+const comparing = (newer: string | null): EditorState => {
+  const lost = memoryReducer(afterSave({ kind: 'conflict' }), { type: 'load-started', openNumber: 1 });
+  return memoryReducer(lost, {
+    type: 'answered',
+    openNumber: 1,
+    answer: { kind: 'compare', result: newer === null ? { kind: 'not-found' } : { kind: 'ok', file: { path: '/notes/a.md', content: newer, version: 'v2', runActive: false, maxFileBytes: 65_536 } } },
+  });
+};
+
+describe('the text of each failure', () => {
+  const ALL: [string, WriteResult, string][] = [
+    ['conflict', { kind: 'conflict' }, 'The file changed after you opened it. Your text is not saved.'],
+    ['unknown', { kind: 'unknown-result', correlationId: null }, 'The result is not known. Load the file to see its state.'],
+    ['session', { kind: 'relogin' }, 'Your session ended. Your text is still here. Sign in again in a new tab, then save.'],
+    ['archived', { kind: 'archived' }, 'This agent is archived. Your text is not saved. Your text is still here.'],
+    ['forbidden', { kind: 'forbidden' }, 'You may not change this file. Your text is not saved. Your text is still here.'],
+    ['not-found', { kind: 'not-found' }, 'The file or the inbox was not found. Your text is not saved. Your text is still here.'],
+    ['unavailable', { kind: 'unavailable', correlationId: null }, 'The agent host is not available. Your text is not saved. Your text is still here.'],
+    ['path-invalid', { kind: 'invalid', rule: 'path-invalid' }, 'The path is not valid. Your text is not saved. Change the path.'],
+    ['path-is-directory', { kind: 'invalid', rule: 'path-is-directory' }, 'Other files are under this path, so it cannot be a file. Your text is not saved. Choose another path.'],
+    ['path-under-file', { kind: 'invalid', rule: 'path-under-file' }, 'A part of this path is a file, so no file can be under it. Your text is not saved. Choose another path.'],
+    ['content-nul', { kind: 'invalid', rule: 'content-nul' }, 'The text has a NUL character. The host does not accept it. Your text is not saved. Remove the character.'],
+    ['rule null', { kind: 'invalid', rule: null }, 'The host does not accept this path or this text. Your text is not saved. Your text is still here.'],
+    ['file-bytes', { kind: 'limit', limit: 'file-bytes' }, 'The text is larger than the limit of the host for one file. Your text is not saved. Remove text.'],
+    ['store-bytes', { kind: 'limit', limit: 'store-bytes' }, 'The memory of this agent has no space for these bytes. Your text is not saved. Make the text smaller, or delete a file.'],
+    ['store-files', { kind: 'limit', limit: 'store-files' }, 'The memory of this agent holds the largest number of files. Your text is not saved. Delete a file, or save to a file that exists.'],
+    ['limit null', { kind: 'limit', limit: null }, 'A limit of the host stopped the save. Your text is not saved. Your text is still here.'],
+  ];
+
+  it.each(ALL)('%s has its own fixed text in the assertive region', (_name, result, text) => {
+    const html = regions(afterSave(result));
+    expect(html).toMatch(/aria-live="assertive"[^>]*>.*<p [^>]*data-testid="memory-problem"/);
+    expect(html).toContain(text);
+  });
+
+  it('gives each failure, rule and limit a different text', () => {
+    expect(new Set(ALL.map(([, , text]) => text)).size).toBe(ALL.length);
+  });
+
+  it('holds no text of the host, no path and no content', () => {
+    for (const [, result] of ALL) {
+      const html = regions(afterSave(result));
+      expect(html).not.toContain('my text');
+      expect(html).not.toContain('/notes/a.md');
+    }
+  });
+
+  it('keeps the live regions mounted when there is no failure', () => {
+    const html = regions(fileState('a'));
+    expect(html).toMatch(/role="status"[^>]*aria-live="polite"[^>]*data-testid="memory-status"><\/div>/);
+    expect(html).toMatch(/aria-live="assertive"[^>]*data-testid="memory-failure-region"><\/div>/);
+  });
+
+  it('gives the delete conflict and the delete failures their own text', () => {
+    const del = (kind: 'conflict' | 'unknown-result' | 'forbidden' | 'archived' | 'not-found' | 'relogin'): string =>
+      problemText({ kind: kind === 'relogin' ? 'session-ended' : kind, op: 'delete', detail: null, correlationId: null });
+    expect(del('conflict')).toBe('The file changed or does not exist any more. The file was not deleted by this action.');
+    expect(del('unknown-result')).toBe('The result is not known. Load the file to see its state.');
+    for (const kind of ['forbidden', 'archived', 'not-found', 'relogin'] as const) expect(del(kind)).toContain('not deleted');
+  });
+});
+
+describe('a lost answer', () => {
+  it('never says that nothing happened', () => {
+    const lost = regions(afterSave({ kind: 'unknown-result', correlationId: null }));
+    expect(lost).not.toMatch(/not saved|nothing|did not|was not/i);
+    expect(lost).not.toMatch(/\bsaved\b/i);
+    const slow = memoryReducer(memoryReducer(memoryReducer(fileState('old'), { type: 'typed', text: 'x' }), { type: 'sent', openNumber: 1, writeNumber: 4, content: 'x' }), {
+      type: 'slow',
+      openNumber: 1,
+      writeNumber: 4,
+    });
+    expect(regions(slow)).toContain('The result is not known. Load the file to see its state.');
+    expect(regions(slow)).not.toMatch(/not saved|nothing/i);
+  });
+
+  it('never says "saved" while the comparison shows a different text', () => {
+    const state = comparing('THEIR TEXT');
+    expect(regions(state)).not.toContain('Your text is saved.');
+    expect(regions(state)).toContain('Your text is not saved.');
+  });
+
+  it('says "Your text is saved." when the stored text equals the draft', () => {
+    const lost = memoryReducer(afterSave({ kind: 'unknown-result', correlationId: null }), { type: 'load-started', openNumber: 1 });
+    const same = memoryReducer(lost, {
+      type: 'answered',
+      openNumber: 1,
+      answer: { kind: 'compare', result: { kind: 'ok', file: { path: '/notes/a.md', content: 'my text', version: 'v2', runActive: false, maxFileBytes: 65_536 } } },
+    });
+    expect(regions(same)).toContain('Your text is saved.');
+  });
+});
+
+describe('the conflict view', () => {
+  it('shows "Load the newer text" after a conflict, and "Load the file" after a lost answer', () => {
+    const conflict = afterSave({ kind: 'conflict' });
+    expect(canLoad(conflict)).toBe(true);
+    const html = editor(conflict, { canLoad: true });
+    expect(html).toMatch(/<button[^>]*data-testid="memory-load"[^>]*>Load the newer text</);
+    const lost = editor(afterSave({ kind: 'unknown-result', correlationId: null }), { canLoad: true });
+    expect(lost).toMatch(/<button[^>]*data-testid="memory-load"[^>]*>Load the file</);
+    expect(editor(fileState('a'))).not.toContain('data-testid="memory-load"');
+  });
+
+  it('shows the newer text as plain text next to the draft, with both choices', () => {
+    const html = editor(comparing('<script>x</script> THEIR'));
+    expect(html).toContain('data-testid="memory-compare"');
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt; THEIR');
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('<textarea');
+    expect(html).toContain('my text');
+    expect(html).toMatch(/data-testid="memory-keep"[^>]*>Keep my text</);
+    expect(html).toMatch(/data-testid="memory-use"[^>]*>Use the newer text</);
+    // The comparison replaces the load button.
+    expect(html).not.toContain('data-testid="memory-load"');
+    // The Save button gives no request.
+    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
+  });
+
+  it('says that a deleted file does not exist, and offers only "Keep my text"', () => {
+    const html = editor(comparing(null));
+    expect(html).toContain('data-testid="memory-compare-none"');
+    expect(html).toContain('data-testid="memory-keep"');
+    expect(html).not.toContain('data-testid="memory-use"');
+  });
+
+  it('says that a newer text is view only', () => {
+    expect(editor(comparing('a\r\nb'))).toContain('data-testid="memory-compare-view-only"');
+    expect(editor(comparing('plain'))).not.toContain('data-testid="memory-compare-view-only"');
+  });
+
+  it('the sign-in link opens a new tab and holds no path or content', () => {
+    const state = afterSave({ kind: 'relogin' });
+    const html = zone(
+      <MemoryEditor
+        state={state}
+        hydrated
+        canSave
+        maxFileBytes={65_536}
+        runActive={false}
+        lock={null}
+        canLoad={false}
+        returnTo="/agents/orgs/o/inboxes/i?tab=memory"
+        canDelete
+        onType={() => undefined}
+        onPathType={() => undefined}
+        onSave={() => undefined}
+        onClose={() => undefined}
+        onLoad={() => undefined}
+        onKeep={() => undefined}
+        onUse={() => undefined}
+        onDelete={() => undefined}
+      />,
+    );
+    const link = /<a [^>]*>Sign in again<\/a>/.exec(html)?.[0] ?? '';
+    expect(link).toContain('target="_blank"');
+    expect(link).toContain('rel="noopener"');
+    expect(link).toContain('href="/agents/auth/login?returnTo=%2Fagents%2Forgs%2Fo%2Finboxes%2Fi%3Ftab%3Dmemory"');
+    expect(link).not.toContain('notes');
+    expect(link).not.toContain('my%20text');
+    expect(html.match(/href="/g)).toHaveLength(1);
+  });
+});
+
+describe('delete', () => {
+  it('shows a Delete button for an open file, and none for a new file or a locked editor', () => {
+    expect(editor(fileState('a'))).toContain('data-testid="memory-delete"');
+    expect(editor(newState())).not.toContain('data-testid="memory-delete"');
+    expect(editor(fileState('a'), { lock: 'archived' })).not.toContain('data-testid="memory-delete"');
+    expect(editor(fileState('a'), { lock: 'owner-only' })).not.toContain('data-testid="memory-delete"');
+    // A view-only file can be deleted.
+    expect(editor(fileState('a\r\nb'))).toContain('data-testid="memory-delete"');
+  });
+
+  it('disables Delete before hydration, and marks it aria-disabled while the model gives no request', () => {
+    expect(editor(fileState('a'), { hydrated: false })).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-delete"/);
+    // After hydration the button uses aria-disabled, so a focused button keeps the focus.
+    expect(editor(fileState('a'), { canDelete: false })).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-delete"/);
+    expect(editor(fileState('a'), { canDelete: true })).not.toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-delete"/);
+    expect(deleteRequest(fileState('a'), 'prn:pgs:agents::o:inbox/i')).not.toBeNull();
+  });
+
+  it('names the file in the dialog as plain text', () => {
+    const html = renderToStaticMarkup(<MemoryDeleteText path="/notes/<b>x</b>.md" runActive={false} dirty={false} />);
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt;.md');
+    expect(html).not.toContain('<b>x</b>');
+    expect(html).not.toContain('data-testid="memory-delete-run-warning"');
+    expect(html).not.toContain('data-testid="memory-delete-dirty"');
+  });
+
+  it('warns about the active run, and about text that is not saved', () => {
+    const html = renderToStaticMarkup(<MemoryDeleteText path="/a.md" runActive dirty />);
+    expect(html).toContain('A run of this agent is active. A delete can make it start again, and it can repeat its tool calls.');
+    expect(html).toContain('Your text that is not saved is lost.');
   });
 });

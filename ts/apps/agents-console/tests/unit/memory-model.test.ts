@@ -3,8 +3,23 @@
 // The model of the memory editor (SMA-799 PR 3, Task 8): the size rules, the reducer and the only source
 // of a write. This app has no jsdom, so the decisions are tested here, not in a component.
 import { describe, expect, it } from 'vitest';
-import { byteLength, CLOSED_EDITOR, EDITOR_MAX_BYTES, editorLimit, isDirty, memoryReducer, saveRequest, viewOnlyReason, type EditorEvent, type EditorState } from '../../app/_components/memory-model';
+import {
+  byteLength,
+  canLoad,
+  CLOSED_EDITOR,
+  deleteRequest,
+  EDITOR_MAX_BYTES,
+  editorLimit,
+  isDirty,
+  loadTarget,
+  memoryReducer,
+  saveRequest,
+  viewOnlyReason,
+  type EditorEvent,
+  type EditorState,
+} from '../../app/_components/memory-model';
 import type { MemoryFileView } from '../../lib/operator-view';
+import type { MemoryDeleteResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/memory-state';
 
 const PRN = 'prn:pgs:agents::o:inbox/i';
 const LIMIT = 65_536;
@@ -16,7 +31,7 @@ function run(...events: EditorEvent[]): EditorState {
 }
 const open = (path: string): EditorEvent => ({ type: 'opened', target: { kind: 'file', path } });
 const read = (openNumber: number, view: MemoryFileView): EditorEvent => ({ type: 'answered', openNumber, answer: { kind: 'read', result: { kind: 'ok', file: view } } });
-const wrote = (openNumber: number, view: MemoryFileView | null): EditorEvent => ({ type: 'answered', openNumber, answer: { kind: 'write', result: { kind: 'saved', file: view } } });
+const wrote = (openNumber: number, view: MemoryFileView | null): EditorEvent => ({ type: 'answered', openNumber, answer: { kind: 'write', writeNumber: 1, result: { kind: 'saved', file: view } } });
 
 /** A file that is open, with its text loaded. */
 function loaded(content: string, version = 'v1'): EditorState {
@@ -80,7 +95,7 @@ describe('the reducer: open, type, save', () => {
   it('keeps the draft and shows a notice when a read fails', () => {
     const loading = run(open('/notes/a.md'));
     const state = memoryReducer(loading, { type: 'answered', openNumber: 1, answer: { kind: 'read', result: { kind: 'unavailable', correlationId: null } } });
-    expect(state).toMatchObject({ phase: 'idle', notice: 'open-failed' });
+    expect(state).toMatchObject({ phase: 'idle', problem: { kind: 'unavailable', op: 'open' } });
   });
 
   it('changes the draft only when the user types', () => {
@@ -124,7 +139,7 @@ describe('the reducer: open, type, save', () => {
     expect(typed(cr, 'changed').draft).toBe('a\r\nb');
     expect(saveRequest(run(open('/notes/a.md')), PRN, LIMIT)).toBeNull();
     const edited = typed(loaded('a'), 'b');
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'b' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'b' });
     expect(saveRequest(saving, PRN, LIMIT)).toBeNull();
     expect(saveRequest(CLOSED_EDITOR, PRN, LIMIT)).toBeNull();
   });
@@ -137,13 +152,13 @@ describe('the reducer: open, type, save', () => {
 
   it('ignores a second send while a write runs', () => {
     const edited = typed(loaded('a'), 'b');
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'b' });
-    expect(memoryReducer(saving, { type: 'sent', openNumber: edited.openNumber, content: 'b' })).toEqual(saving);
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'b' });
+    expect(memoryReducer(saving, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'b' })).toEqual(saving);
   });
 
   it('does not open another file or close while a write runs', () => {
     const edited = typed(loaded('a'), 'b');
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'b' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'b' });
     expect(memoryReducer(saving, open('/other'))).toEqual(saving);
     expect(memoryReducer(saving, { type: 'closed' })).toEqual(saving);
   });
@@ -159,7 +174,7 @@ describe('the reducer: open, type, save', () => {
 describe('the reducer: the answer of a write', () => {
   const sending = (draft: string, version = 'v1'): EditorState => {
     const edited = typed(loaded('old', version), draft);
-    return memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: draft });
+    return memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: draft });
   };
 
   it('takes the returned file as the new pair when its text equals the text that was sent', () => {
@@ -180,7 +195,7 @@ describe('the reducer: the answer of a write', () => {
   it('turns a created file into an open file', () => {
     const fresh = memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' });
     const edited = typed(fresh, 'hi');
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'hi' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'hi' });
     const state = memoryReducer(saving, wrote(saving.openNumber, file('hi', 'v1', '/n.md')));
     expect(state).toMatchObject({ kind: 'file', path: '/n.md', version: 'v1', base: 'hi', draft: 'hi' });
   });
@@ -212,8 +227,8 @@ describe('the reducer: the answer of a write', () => {
   it('keeps the draft, the base and the version in a failure, and sends nothing by itself', () => {
     const saving = sending('my text', 'v4');
     for (const result of [{ kind: 'conflict' }, { kind: 'forbidden' }, { kind: 'unknown-result', correlationId: null }] as const) {
-      const state = memoryReducer(saving, { type: 'answered', openNumber: saving.openNumber, answer: { kind: 'write', result } });
-      expect(state).toMatchObject({ draft: 'my text', base: 'old', version: 'v4', phase: 'idle', notice: 'not-saved' });
+      const state = memoryReducer(saving, { type: 'answered', openNumber: saving.openNumber, answer: { kind: 'write', writeNumber: 1, result } });
+      expect(state).toMatchObject({ draft: 'my text', base: 'old', version: 'v4', phase: 'idle', problem: { kind: result.kind } });
     }
   });
 
@@ -235,9 +250,9 @@ describe('the reducer: the answer of a write', () => {
     const edited = typed(fresh, 'text');
     const request = saveRequest(edited, PRN, LIMIT);
     expect(request).toMatchObject({ path: '/bad', expected: { kind: 'absent' } });
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'text' });
-    const failed = memoryReducer(saving, { type: 'answered', openNumber: saving.openNumber, answer: { kind: 'write', result: { kind: 'invalid', rule: 'path-invalid' } } });
-    expect(failed).toMatchObject({ kind: 'new', path: '/bad', draft: 'text', phase: 'idle', notice: 'not-saved' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'text' });
+    const failed = memoryReducer(saving, { type: 'answered', openNumber: saving.openNumber, answer: { kind: 'write', writeNumber: 1, result: { kind: 'invalid', rule: 'path-invalid' } } });
+    expect(failed).toMatchObject({ kind: 'new', path: '/bad', draft: 'text', phase: 'idle', problem: { kind: 'invalid', detail: 'path-invalid' } });
     const fixed = memoryReducer(failed, { type: 'path-typed', path: '/good.md' });
     expect(saveRequest(fixed, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/good.md', content: 'text', expected: { kind: 'absent' } });
   });
@@ -245,7 +260,7 @@ describe('the reducer: the answer of a write', () => {
   it('keeps the notice of a stale create when the user changes the path', () => {
     const fresh = memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' });
     const edited = typed(fresh, 'my text');
-    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'my text' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'my text' });
     const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9', '/n.md')));
     expect(stale).toMatchObject({ notice: 'changed-again', stale: true });
     const moved = memoryReducer(stale, { type: 'path-typed', path: '/m.md' });
@@ -256,12 +271,343 @@ describe('the reducer: the answer of a write', () => {
   it('counts a stale draft as unsaved text, also when it equals the old base', () => {
     const saving = (() => {
       const edited = typed(loaded('old'), 'mine');
-      return memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'mine' });
+      return memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, writeNumber: 1, content: 'mine' });
     })();
     const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9')));
     const back = typed(stale, 'old');
     expect(back.draft).toBe(back.base);
     expect(isDirty(back)).toBe(true);
     expect(isDirty(loaded('old'))).toBe(false);
+  });
+});
+
+// ---- Task 9: conflict, delete and lost answers ----
+
+const DEL = (openNumber: number, result: MemoryDeleteResult, writeNumber = 1): EditorEvent => ({ type: 'answered', openNumber, answer: { kind: 'delete', writeNumber, result } });
+type PutResult = Extract<Extract<EditorEvent, { type: 'answered' }>['answer'], { kind: 'write' }>['result'];
+const answerWrite = (state: EditorState, result: PutResult, writeNumber = 1): EditorState =>
+  memoryReducer(state, { type: 'answered', openNumber: state.openNumber, answer: { kind: 'write', writeNumber, result } });
+const compared = (state: EditorState, view: MemoryFileView | null): EditorState =>
+  memoryReducer(state, { type: 'answered', openNumber: state.openNumber, answer: { kind: 'compare', result: view === null ? { kind: 'not-found' } : { kind: 'ok', file: view } } });
+const load = (state: EditorState): EditorState => memoryReducer(state, { type: 'load-started', openNumber: state.openNumber });
+const sendDraft = (state: EditorState, writeNumber = 1): EditorState => memoryReducer(state, { type: 'sent', openNumber: state.openNumber, writeNumber, content: state.draft });
+
+/** An open file with an edit, after a save that gave a conflict. */
+function conflicted(draft = 'my text', version = 'v1'): EditorState {
+  return answerWrite(sendDraft(typed(loaded('old', version), draft)), { kind: 'conflict' });
+}
+
+describe('a conflict', () => {
+  it('a conflict keeps the draft and sends no second write', () => {
+    const state = conflicted();
+    expect(state).toMatchObject({ draft: 'my text', base: 'old', version: 'v1', phase: 'idle', problem: { kind: 'conflict', op: 'save' } });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+    // Typing more does not open the way to a write either.
+    expect(saveRequest(typed(state, 'my text, more'), PRN, LIMIT)).toBeNull();
+    // Loading the newer file does not write. The comparison also gives no request.
+    const comparing = compared(load(state), file('THEIR TEXT', 'v2'));
+    expect(comparing.compare).toEqual({ newer: file('THEIR TEXT', 'v2') });
+    expect(saveRequest(comparing, PRN, LIMIT)).toBeNull();
+    expect(deleteRequest(comparing, PRN)).toBeNull();
+  });
+
+  it('load, keep my text, then a save carries the newer version; the draft is unchanged', () => {
+    const state = memoryReducer(compared(load(conflicted()), file('THEIR TEXT', 'v2')), { type: 'kept' });
+    expect(state).toMatchObject({ draft: 'my text', base: 'THEIR TEXT', version: 'v2', problem: null, compare: null, kind: 'file' });
+    expect(saveRequest(state, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/notes/a.md', content: 'my text', expected: { kind: 'version', version: 'v2' } });
+  });
+
+  it('use the newer text replaces the draft and writes nothing', () => {
+    const state = memoryReducer(compared(load(conflicted()), file('THEIR TEXT', 'v2')), { type: 'used' });
+    expect(state).toMatchObject({ draft: 'THEIR TEXT', base: 'THEIR TEXT', version: 'v2', problem: null, compare: null });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+  });
+
+  it('a newer text that is view only opens as view only', () => {
+    const state = memoryReducer(compared(load(conflicted()), file('a\r\nb', 'v2')), { type: 'used' });
+    expect(state).toMatchObject({ draft: 'a\r\nb', viewOnly: 'carriage-return' });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+  });
+
+  it('keep my text over a view-only newer text still lets the user save the draft', () => {
+    const state = memoryReducer(compared(load(conflicted()), file('a\r\nb', 'v2')), { type: 'kept' });
+    expect(saveRequest(state, PRN, LIMIT)).toMatchObject({ content: 'my text', expected: { kind: 'version', version: 'v2' } });
+  });
+
+  it('a deleted file: keep my text makes the draft a new file with `absent`', () => {
+    const comparing = compared(load(conflicted()), null);
+    expect(comparing.compare).toEqual({ newer: null });
+    // "Use the newer text" has nothing to use.
+    expect(memoryReducer(comparing, { type: 'used' })).toEqual(comparing);
+    const state = memoryReducer(comparing, { type: 'kept' });
+    expect(state).toMatchObject({ kind: 'new', path: '/notes/a.md', draft: 'my text', version: null });
+    expect(saveRequest(state, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/notes/a.md', content: 'my text', expected: { kind: 'absent' } });
+  });
+
+  it('a create conflict: the newer text is the file that has the path', () => {
+    const fresh = typed(memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), 'mine');
+    const conflict = answerWrite(sendDraft(fresh), { kind: 'conflict' });
+    expect(saveRequest(conflict, PRN, LIMIT)).toBeNull();
+    const comparing = compared(load(conflict), file('THEIRS', 'v5', '/n.md'));
+    const used = memoryReducer(comparing, { type: 'used' });
+    expect(used).toMatchObject({ kind: 'file', path: '/n.md', draft: 'THEIRS', version: 'v5' });
+    const kept = memoryReducer(comparing, { type: 'kept' });
+    expect(saveRequest(kept, PRN, LIMIT)).toMatchObject({ path: '/n.md', content: 'mine', expected: { kind: 'version', version: 'v5' } });
+  });
+
+  it('the sequence: save, conflict, type more, load, keep my text, save, conflict again', () => {
+    let state = conflicted();
+    state = typed(state, 'my text, more');
+    state = memoryReducer(compared(load(state), file('THEIRS', 'v2')), { type: 'kept' });
+    expect(state.draft).toBe('my text, more');
+    const request = saveRequest(state, PRN, LIMIT);
+    expect(request?.expected).toEqual({ kind: 'version', version: 'v2' });
+    state = answerWrite(sendDraft(state, 2), { kind: 'conflict' }, 2);
+    expect(state).toMatchObject({ draft: 'my text, more', problem: { kind: 'conflict' }, compare: null });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+  });
+
+  it('a failed read keeps the conflict and its hold, and the user may ask again', () => {
+    const state = memoryReducer(load(conflicted()), { type: 'answered', openNumber: 1, answer: { kind: 'compare', result: { kind: 'unavailable', correlationId: null } } });
+    expect(state).toMatchObject({ reading: false, problem: { kind: 'conflict' }, readProblem: { kind: 'unavailable', op: 'compare' } });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+    expect(canLoad(state)).toBe(true);
+    // A session end during the read does not free the write that the conflict holds.
+    const ended = memoryReducer(load(state), { type: 'answered', openNumber: 1, answer: { kind: 'compare', result: { kind: 'relogin' } } });
+    expect(ended.readProblem).toMatchObject({ kind: 'session-ended' });
+    expect(saveRequest(ended, PRN, LIMIT)).toBeNull();
+  });
+
+  it('the newer text equals the draft: the page may say that it is saved', () => {
+    const state = compared(load(conflicted('same text')), file('same text', 'v2'));
+    expect(state).toMatchObject({ notice: 'saved-equal', problem: null, compare: null, base: 'same text', version: 'v2', draft: 'same text' });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+  });
+
+  it('opening B during a comparison drops the answer of A', () => {
+    const reading = load(conflicted());
+    const b = memoryReducer(reading, open('/notes/b.md'));
+    expect(b).toMatchObject({ phase: 'loading', path: '/notes/b.md', reading: false, compare: null, problem: null });
+    expect(memoryReducer(b, { type: 'answered', openNumber: reading.openNumber, answer: { kind: 'compare', result: { kind: 'ok', file: file('A NEWER', 'v9') } } })).toEqual(b);
+  });
+
+  it('a compare answer needs a read that the user asked for', () => {
+    const state = conflicted();
+    expect(compared(state, file('x', 'v2'))).toEqual(state);
+  });
+
+  it('the changed-again state has the same button and the same two choices', () => {
+    const saving = sendDraft(typed(loaded('old'), 'mine'));
+    const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9')));
+    expect(stale).toMatchObject({ notice: 'changed-again', stale: true });
+    expect(canLoad(stale)).toBe(true);
+    const comparing = compared(load(stale), file('THEIR TEXT', 'v9'));
+    const kept = memoryReducer(comparing, { type: 'kept' });
+    expect(kept).toMatchObject({ stale: false, notice: null, draft: 'mine', version: 'v9' });
+    expect(saveRequest(kept, PRN, LIMIT)).toMatchObject({ content: 'mine', expected: { kind: 'version', version: 'v9' } });
+  });
+});
+
+describe('a lost answer', () => {
+  const unknown = (): EditorState => answerWrite(sendDraft(typed(loaded('old', 'v1'), 'my text')), { kind: 'unknown-result', correlationId: null });
+
+  it('an unknown result keeps the draft and the version, holds the next write and offers the read', () => {
+    const state = unknown();
+    expect(state).toMatchObject({ draft: 'my text', version: 'v1', problem: { kind: 'unknown-result', op: 'save' } });
+    expect(saveRequest(state, PRN, LIMIT)).toBeNull();
+    expect(canLoad(state)).toBe(true);
+    expect(loadTarget(state)).toBe('file');
+  });
+
+  it('save, unknown result, load, equal text: saved; the pair is the new base', () => {
+    const state = compared(load(unknown()), file('my text', 'v2'));
+    expect(state).toMatchObject({ notice: 'saved-equal', problem: null, base: 'my text', version: 'v2' });
+  });
+
+  it('a stored text that differs gives the comparison, never "saved"', () => {
+    const state = compared(load(unknown()), file('OTHER', 'v2'));
+    expect(state.notice).toBeNull();
+    expect(state.compare).toEqual({ newer: file('OTHER', 'v2') });
+    expect(state.problem).toMatchObject({ kind: 'unknown-result' });
+  });
+
+  it('the file still has the loaded version: the write did not happen, and the page says so', () => {
+    const state = compared(load(unknown()), file('old', 'v1'));
+    expect(state).toMatchObject({ notice: 'unchanged', problem: null, compare: null, draft: 'my text' });
+    expect(saveRequest(state, PRN, LIMIT)).toMatchObject({ expected: { kind: 'version', version: 'v1' } });
+  });
+
+  it('an unknown create with no file: the comparison has no file, and keep my text keeps the create', () => {
+    const fresh = typed(memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), 'mine');
+    const lost = answerWrite(sendDraft(fresh), { kind: 'unknown-result', correlationId: null });
+    const comparing = compared(load(lost), null);
+    const kept = memoryReducer(comparing, { type: 'kept' });
+    expect(saveRequest(kept, PRN, LIMIT)).toMatchObject({ path: '/n.md', expected: { kind: 'absent' } });
+  });
+
+  it('a late answer after the 20 second notice still counts', () => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'my text'), 7);
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    expect(slow).toMatchObject({ phase: 'idle', problem: { kind: 'unknown-result', op: 'save' } });
+    expect(saveRequest(slow, PRN, LIMIT)).toBeNull();
+    const late = answerWrite(slow, { kind: 'saved', file: file('my text', 'v2') }, 7);
+    expect(late).toMatchObject({ problem: null, notice: 'saved', base: 'my text', version: 'v2' });
+  });
+
+  it('a late conflict after the notice gives the conflict', () => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'my text'), 7);
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    expect(answerWrite(slow, { kind: 'conflict' }, 7).problem).toMatchObject({ kind: 'conflict' });
+  });
+
+  it('a late answer never damages a newer state', () => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'my text'), 7);
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    // The user loads the file and keeps the text. The older answer is not needed any more.
+    const kept = memoryReducer(compared(load(slow), file('NEWER', 'v3')), { type: 'kept' });
+    expect(answerWrite(kept, { kind: 'saved', file: file('my text', 'v2') }, 7)).toEqual(kept);
+    // A second write has its own number. The first answer does not touch it.
+    const second = sendDraft(kept, 8);
+    expect(answerWrite(second, { kind: 'conflict' }, 7)).toEqual(second);
+    // An answer of another open is dropped.
+    expect(memoryReducer(slow, { type: 'answered', openNumber: slow.openNumber + 4, answer: { kind: 'write', writeNumber: 7, result: { kind: 'saved', file: null } } })).toEqual(slow);
+  });
+
+  it('a late answer is dropped once the comparison shows newer information', () => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'my text'), 7);
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    for (const newer of [file('NEWER', 'v3'), null]) {
+      const comparing = compared(load(slow), newer);
+      expect(comparing.compare).not.toBeNull();
+      expect(answerWrite(comparing, { kind: 'saved', file: file('my text', 'v2') }, 7)).toEqual(comparing);
+    }
+  });
+
+  it('a slow event of an old write does nothing', () => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'my text'), 7);
+    expect(memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 6 })).toEqual(saving);
+    const done = answerWrite(saving, { kind: 'saved', file: file('my text', 'v2') }, 7);
+    expect(memoryReducer(done, { type: 'slow', openNumber: done.openNumber, writeNumber: 7 })).toEqual(done);
+  });
+});
+
+describe('a session end and the other failures', () => {
+  it('the session end keeps the draft, the base and the version, and the next save is allowed', () => {
+    const state = answerWrite(sendDraft(typed(loaded('old', 'v1'), 'my text')), { kind: 'relogin' });
+    expect(state).toMatchObject({ draft: 'my text', base: 'old', version: 'v1', problem: { kind: 'session-ended', op: 'save' } });
+    expect(saveRequest(state, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/notes/a.md', content: 'my text', expected: { kind: 'version', version: 'v1' } });
+    // After the sign-in in the other tab, the second save works and clears the failure.
+    const second = answerWrite(sendDraft(state, 2), { kind: 'saved', file: file('my text', 'v2') }, 2);
+    expect(second).toMatchObject({ problem: null, notice: 'saved', version: 'v2' });
+  });
+
+  it('the draft stays in each failure, with its rule or limit', () => {
+    const cases: [PutResult, object][] = [
+      [
+        { kind: 'invalid', rule: 'content-nul' },
+        { kind: 'invalid', detail: 'content-nul' },
+      ],
+      [
+        { kind: 'invalid', rule: 'path-is-directory' },
+        { kind: 'invalid', detail: 'path-is-directory' },
+      ],
+      [
+        { kind: 'limit', limit: 'store-files' },
+        { kind: 'limit', detail: 'store-files' },
+      ],
+      [
+        { kind: 'limit', limit: 'file-bytes' },
+        { kind: 'limit', detail: 'file-bytes' },
+      ],
+      [{ kind: 'archived' }, { kind: 'archived' }],
+      [{ kind: 'forbidden' }, { kind: 'forbidden' }],
+      [{ kind: 'not-found' }, { kind: 'not-found' }],
+      [
+        { kind: 'unavailable', correlationId: 'c1' },
+        { kind: 'unavailable', correlationId: 'c1' },
+      ],
+    ];
+    for (const [result, problem] of cases) {
+      const state = answerWrite(sendDraft(typed(loaded('old', 'v1'), 'my text')), result);
+      expect(state).toMatchObject({ draft: 'my text', version: 'v1', problem });
+      expect(saveRequest(typed(state, 'my text!'), PRN, LIMIT)?.content).toBe('my text!');
+    }
+  });
+
+  it('typing clears a rule or limit failure, and keeps a conflict', () => {
+    const invalid = answerWrite(sendDraft(typed(loaded('old'), 'x')), { kind: 'invalid', rule: 'content-nul' });
+    expect(typed(invalid, 'y').problem).toBeNull();
+    expect(typed(conflicted(), 'y').problem).toMatchObject({ kind: 'conflict' });
+  });
+});
+
+describe('delete', () => {
+  const deleting = (version = 'v1', writeNumber = 1): EditorState => memoryReducer(loaded('old', version), { type: 'delete-sent', openNumber: 1, writeNumber });
+
+  it('sends the loaded version, and never for a new file, a stale file or while a flow waits', () => {
+    expect(deleteRequest(loaded('old', 'v4'), PRN)).toEqual({ inboxPrn: PRN, path: '/notes/a.md', version: 'v4' });
+    expect(deleteRequest(run({ type: 'opened', target: { kind: 'new' } }), PRN)).toBeNull();
+    expect(deleteRequest(CLOSED_EDITOR, PRN)).toBeNull();
+    expect(deleteRequest(conflicted(), PRN)).toBeNull();
+    expect(deleteRequest(deleting(), PRN)).toBeNull();
+    // A view-only file can be deleted.
+    expect(deleteRequest(loaded('a\r\nb'), PRN)).not.toBeNull();
+  });
+
+  it('a delete closes the editor and says so', () => {
+    const state = memoryReducer(deleting(), DEL(1, { kind: 'deleted' }));
+    expect(state).toMatchObject({ kind: 'closed', notice: 'deleted' });
+    expect(state.openNumber).toBeGreaterThan(1);
+  });
+
+  it('delete, conflict: the file was not deleted, the draft stays, and the read is offered', () => {
+    const edited = typed(loaded('old'), 'my edit');
+    const state = memoryReducer(memoryReducer(edited, { type: 'delete-sent', openNumber: 1, writeNumber: 1 }), DEL(1, { kind: 'conflict' }));
+    expect(state).toMatchObject({ kind: 'file', draft: 'my edit', problem: { kind: 'conflict', op: 'delete' } });
+    expect(deleteRequest(state, PRN)).toBeNull();
+    expect(canLoad(state)).toBe(true);
+    expect(loadTarget(state)).toBe('file');
+    // The file is gone: a further delete is not offered. The user can keep the text as a new file.
+    const comparing = compared(load(state), null);
+    expect(memoryReducer(comparing, { type: 'kept' })).toMatchObject({ kind: 'new', draft: 'my edit' });
+  });
+
+  it('delete, unknown result: the read is the list', () => {
+    const state = memoryReducer(deleting(), DEL(1, { kind: 'unknown-result', correlationId: null }));
+    expect(state).toMatchObject({ problem: { kind: 'unknown-result', op: 'delete' } });
+    expect(loadTarget(state)).toBe('list');
+    expect(deleteRequest(state, PRN)).toBeNull();
+    const listed = (files: string[]) =>
+      memoryReducer(load(state), {
+        type: 'answered',
+        openNumber: state.openNumber,
+        answer: { kind: 'list', result: { kind: 'ok', list: { files: files.map((path) => ({ path, sizeBytes: 1 })), canEdit: true, runActive: false, maxFileBytes: LIMIT } } },
+      });
+    // The path is not in the list: the delete worked.
+    expect(listed(['/other.md'])).toMatchObject({ kind: 'closed', notice: 'deleted' });
+    // The path is in the list: the delete did not happen. The page says so and the user can try again.
+    const still = listed(['/notes/a.md']);
+    expect(still).toMatchObject({ kind: 'file', notice: 'delete-not-done', problem: null });
+    expect(deleteRequest(still, PRN)).not.toBeNull();
+  });
+
+  it('a failed list read keeps the unknown result', () => {
+    const state = memoryReducer(deleting(), DEL(1, { kind: 'unknown-result', correlationId: null }));
+    const failed = memoryReducer(load(state), { type: 'answered', openNumber: 1, answer: { kind: 'list', result: { kind: 'unavailable', correlationId: null } } });
+    expect(failed).toMatchObject({ problem: { kind: 'unknown-result' }, readProblem: { kind: 'unavailable' } });
+    expect(canLoad(failed)).toBe(true);
+  });
+
+  it('the editor cannot close or open another file while a delete runs, and a late answer of another write is dropped', () => {
+    const state = deleting('v1', 3);
+    expect(memoryReducer(state, { type: 'closed' })).toEqual(state);
+    expect(memoryReducer(state, open('/x'))).toEqual(state);
+    expect(memoryReducer(state, DEL(1, { kind: 'deleted' }, 2))).toEqual(state);
+  });
+
+  it('a slow delete says that the result is not known, and the late answer still counts', () => {
+    const slow = memoryReducer(deleting('v1', 3), { type: 'slow', openNumber: 1, writeNumber: 3 });
+    expect(slow.problem).toMatchObject({ kind: 'unknown-result', op: 'delete' });
+    expect(memoryReducer(slow, DEL(1, { kind: 'deleted' }, 3))).toMatchObject({ kind: 'closed', notice: 'deleted' });
   });
 });

@@ -32,7 +32,7 @@ export type MemoryFilesOpen = {
  */
 export function MemoryFiles({ list, open }: { readonly list: MemoryListView; readonly open?: MemoryFilesOpen }): ReactElement {
   return (
-    <div className="flex flex-col gap-4" data-testid="memory-section">
+    <div id="memory-list" tabIndex={-1} className="flex flex-col gap-4 outline-none" data-testid="memory-section">
       {list.canEdit ? null : (
         <p className="text-sm" data-testid="memory-owner-only">
           {MEMORY_OWNER_ONLY}

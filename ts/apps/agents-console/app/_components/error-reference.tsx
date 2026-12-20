@@ -18,11 +18,14 @@ export function CorrelationReference({ id }: { id: string | null }): ReactElemen
  * A LINK, never an automatic redirect. When a service answers "unauthenticated" after the session
  * refreshed the token, the configuration is wrong or the token is revoked, and a redirect would loop.
  * The login route rejects a returnTo under the /auth/ paths of this zone.
+ *
+ * `newTab` opens the link in a new tab, for a page that holds a draft of the user: the tab of the draft
+ * stays as it is. `rel="noopener"` gives the new tab no handle to this one.
  */
-export function SignInAgain({ returnTo }: { returnTo: string | null }): ReactElement {
+export function SignInAgain({ returnTo, newTab = false }: { returnTo: string | null; newTab?: boolean }): ReactElement {
   const href = returnTo === null ? '/agents/auth/login' : `/agents/auth/login?returnTo=${encodeURIComponent(returnTo)}`;
   return (
-    <ZoneLink href={href} className="mt-2 text-sm underline">
+    <ZoneLink href={href} className="mt-2 text-sm underline" {...(newTab ? { target: '_blank', rel: 'noopener' } : {})}>
       Sign in again
     </ZoneLink>
   );
