@@ -11,7 +11,7 @@
 // lib/operator-view.ts. For an admin the host sends none of them, and the views carry none.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
@@ -71,10 +71,9 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const crumbs = [{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath(orgId) }, { label: 'Inbox' }];
   if (data.kind === 'unavailable' || data.kind === 'no-operations') {
     return (
-      <div className="flex flex-col gap-4 p-8" data-testid="inbox-page">
-        <Breadcrumbs items={crumbs} />
+      <ConsolePage crumbs={crumbs} className="gap-4" data-testid="inbox-page">
         {data.kind === 'unavailable' ? <AgentsUnavailable /> : <OperationsNotConfigured />}
-      </div>
+      </ConsolePage>
     );
   }
 
@@ -84,8 +83,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const principal = labels.get(header.principalPrn) ?? header.principalPrn;
   const problem = await sectionProblem(content.section, first);
   return (
-    <div className="flex flex-col gap-6 p-8" data-testid="inbox-page">
-      <Breadcrumbs items={[...crumbs.slice(0, 2), { label: header.agentName }]} />
+    <ConsolePage crumbs={[...crumbs.slice(0, 2), { label: header.agentName }]} className="gap-6" data-testid="inbox-page">
       <h1 className="break-words text-2xl font-semibold" data-testid="inbox-title">
         <Untrusted>{header.agentName}</Untrusted>
         {header.agentArchived ? (
@@ -160,6 +158,6 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
           </>
         ) : null}
       </section>
-    </div>
+    </ConsolePage>
   );
 }

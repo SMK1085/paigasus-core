@@ -3,7 +3,7 @@
 // /iam/users (SMA-928): the Root-only user directory. The nav entry is the affordance and mayI()
 // hides it; a typed URL is a user action, and IAM answers it. Hrefs are full paths, as for /iam/audit.
 import type { ReactElement } from 'react';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PageError } from '../../_components/page-error';
 import { iamClients } from '../../../lib/console';
@@ -28,8 +28,7 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
   const { users, nextCursor } = data.value;
 
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <Breadcrumbs items={[{ label: 'Users' }]} />
+    <ConsolePage crumbs={[{ label: 'Users' }]} className="gap-6">
       <h1 className="text-2xl font-semibold">Users</h1>
       <form method="get" action={PATH} role="search" className="flex gap-2">
         <input name="q" type="search" defaultValue={text.text} maxLength={MAX_SEARCH_TEXT} aria-label="Search users" placeholder="Name or email" className="w-80 rounded border px-2 py-1 text-sm" />
@@ -69,6 +68,6 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
         previousLabel="First page"
         nextHref={nextCursor === null ? null : listHref(PATH, { q: text.text, cursor: nextCursor })}
       />
-    </div>
+    </ConsolePage>
   );
 }

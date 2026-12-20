@@ -9,7 +9,7 @@
 // configured. A page token that the host refuses shows the first page link.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
@@ -36,8 +36,7 @@ export default async function ApprovalsPage({ params, searchParams }: Props): Pr
   if (data.kind === 'error') return await PageError({ error: data.error });
   const name = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
   return (
-    <div className="flex flex-col gap-4 p-8" data-testid="approvals-page">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name, href: orgPath(orgId) }, { label: 'Approvals' }]} />
+    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name, href: orgPath(orgId) }, { label: 'Approvals' }]} className="gap-4" data-testid="approvals-page">
       <h1 className="text-2xl font-semibold">Approvals</h1>
       {data.kind === 'unavailable' ? <AgentsUnavailable /> : null}
       {data.kind === 'not-configured' ? <EmptyState title={APPROVALS_NOT_CONFIGURED} /> : null}
@@ -59,6 +58,6 @@ export default async function ApprovalsPage({ params, searchParams }: Props): Pr
           <Pager label="Approvals pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, data.nextPageToken)} prefetch={false} />
         </>
       ) : null}
-    </div>
+    </ConsolePage>
   );
 }

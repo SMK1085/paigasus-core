@@ -11,7 +11,9 @@
 // Do not add a loading.tsx in this group. Its Suspense boundary lets Next send status 200 before a
 // page calls forbidden(), and the 403 status is lost.
 import type { ReactElement, ReactNode } from 'react';
+import { cookies } from 'next/headers';
 import { connection } from 'next/server';
+import { ORG_COOKIE, parseOrgCookie } from '@paigasus/app-shell';
 import { toSessionView } from '@paigasus/auth/server';
 import { switcherOrgs } from '@paigasus/console-core';
 import { getPublicConfig } from '../../lib/config';
@@ -40,6 +42,7 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
         nav={buildNavEntries({ agents })}
         consoles={buildConsoleEntries({ iam, gateway, agents, zones })}
         orgs={switcherOrgs(scopes)}
+        rememberedOrg={parseOrgCookie((await cookies()).get(ORG_COOKIE)?.value)}
       >
         {children}
       </OrgSwitcherShell>

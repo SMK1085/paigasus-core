@@ -3,7 +3,7 @@
 // /iam/orgs/[org]/teams/[team]/projects (SMA-931 spec § 7.1): the project list and "Create project".
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { CreateForm } from '../../../../../../_components/create-form';
 import { PageError } from '../../../../../../_components/page-error';
@@ -66,8 +66,7 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
   const { projects, canCreateProject } = await loadProjectList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset));
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Projects' }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Projects' }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <section aria-labelledby="projects-heading" className="flex flex-col gap-3">
         <h2 id="projects-heading" className="text-lg font-semibold">
@@ -76,6 +75,6 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
         {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError error={projects.error} />}
         {canCreateProject ? <CreateForm testId="create-project" title="Create project" submitLabel="Create" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : null}
       </section>
-    </div>
+    </ConsolePage>
   );
 }

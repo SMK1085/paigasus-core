@@ -60,7 +60,7 @@ describe('ZoneOverview', () => {
     expect(html).not.toContain('data-testid="gateway-capabilities"');
   });
 
-  it('always renders "All organizations"', () => {
-    expect(render(absent())).toContain('All organizations');
+  it('says that the status is not only for the organization in the header (SMA-975)', () => {
+    expect(render(absent())).toContain('This status applies to all organizations.');
   });
 });

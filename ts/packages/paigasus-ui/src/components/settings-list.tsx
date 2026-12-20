@@ -25,7 +25,7 @@ export interface SettingsListItemProps {
 
 export function SettingsList({ label, children }: SettingsListProps): ReactElement {
   return (
-    <ul aria-label={label} className="border-border divide-border divide-y border rounded-pgs">
+    <ul aria-label={label} className="border-border bg-card divide-border divide-y border rounded-pgs">
       {children}
     </ul>
   );

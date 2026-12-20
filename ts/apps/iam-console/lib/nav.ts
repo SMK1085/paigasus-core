@@ -49,16 +49,16 @@ export function buildNavEntries(input: { iam: ServiceState; auditAllowed: boolea
  * not in the map (its rule 1), and navStateOf answers `absent` for a service that is not configured.
  */
 export function buildConsoleEntries(input: { iam: ServiceState; gateway: ServiceState; agents: ServiceState; zones: ZoneMap }): NavEntry[] {
-  const entries: NavEntry[] = [{ zone: 'iam', href: `${IAM_BASE_PATH}/orgs`, label: 'IAM', state: navStateOf(input.iam) }];
+  const entries: NavEntry[] = [{ zone: 'iam', href: `${IAM_BASE_PATH}/orgs`, label: 'IAM', state: navStateOf(input.iam), orgsPath: `${IAM_BASE_PATH}/orgs` }];
   const gatewayBase = input.zones['gateway'];
   if (gatewayBase !== undefined) {
-    entries.push({ zone: 'gateway', href: `${gatewayBase}/`, label: 'AI Gateway', state: navStateOf(input.gateway) });
+    entries.push({ zone: 'gateway', href: `${gatewayBase}/`, label: 'AI Gateway', state: navStateOf(input.gateway), orgsPath: `${gatewayBase}/orgs` });
   }
   // A deployment with no agents zone has no `agents` key in the zone map, so it gets no entry and
   // keeps the entries it had before.
   const agentsBase = input.zones['agents'];
   if (agentsBase !== undefined) {
-    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents) });
+    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents), orgsPath: `${agentsBase}/orgs` });
   }
   return entries;
 }

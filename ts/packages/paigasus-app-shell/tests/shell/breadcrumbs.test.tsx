@@ -77,6 +77,15 @@ describe('Breadcrumbs (spec § 8.4)', () => {
     for (const separator of separators) expect(separator).toHaveTextContent('/');
   });
 
+  it('is as small as a sidebar group heading, but not muted (SMA-975)', () => {
+    const { container } = render(inZone(<Breadcrumbs items={TRAIL} />));
+    const list = container.querySelector('ol');
+    expect(list).toHaveClass('text-xs');
+    expect(list).not.toHaveClass('text-sm');
+    expect(list).not.toHaveClass('text-muted-foreground');
+    expect(screen.getByText('Ada')).not.toHaveClass('text-muted-foreground');
+  });
+
   it('each item can shrink and wrap a long name with no space (a real browser proves it in the agents console e2e)', () => {
     render(inZone(<Breadcrumbs items={TRAIL} />));
     for (const item of screen.getAllByRole('listitem')) {

@@ -18,7 +18,7 @@
 // PageError is called as a function, so forbidden() and notFound() throw before the page renders.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { Link, EmptyState, Pager } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
@@ -84,8 +84,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
 
   const name = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
   return (
-    <div className="flex flex-col gap-6 p-8" data-testid="agent-list">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name }]} />
+    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name }]} className="gap-6" data-testid="agent-list">
       <h1 className="text-2xl font-semibold">{name}</h1>
       {caps.approvals ? (
         <p className="text-sm">
@@ -161,6 +160,6 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
           {agents.kind === 'error' ? await SectionError({ error: agents.error }) : null}
         </section>
       )}
-    </div>
+    </ConsolePage>
   );
 }

@@ -29,6 +29,11 @@ describe('SettingsList', () => {
     expect(screen.getByRole('list', { name: 'Organization settings' })).toBeInTheDocument();
   });
 
+  it('has the card surface', () => {
+    render(<Sample />);
+    expect(screen.getByRole('list', { name: 'Organization settings' })).toHaveClass('bg-card');
+  });
+
   it('each item is one link named by its title and description', () => {
     render(<Sample />);
     expect(screen.getByRole('link', { name: /Members.*Manage members and roles/ })).toHaveAttribute('href', '/iam/orgs/x/members');

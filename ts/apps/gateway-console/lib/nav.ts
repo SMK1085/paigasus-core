@@ -34,14 +34,14 @@ export function buildConsoleEntries(input: { iam: ServiceState; gateway: Service
   const entries: NavEntry[] = [];
   const iamBase = input.zones['iam'];
   if (iamBase !== undefined) {
-    entries.push({ zone: 'iam', href: `${iamBase}/orgs`, label: 'IAM', state: navStateOf(input.iam) });
+    entries.push({ zone: 'iam', href: `${iamBase}/orgs`, label: 'IAM', state: navStateOf(input.iam), orgsPath: `${iamBase}/orgs` });
   }
-  entries.push({ zone: 'gateway', href: `${GATEWAY_BASE_PATH}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway) });
+  entries.push({ zone: 'gateway', href: `${GATEWAY_BASE_PATH}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway), orgsPath: `${GATEWAY_BASE_PATH}/orgs` });
   // A deployment with no agents zone has no `agents` key in the zone map, so it gets no entry and
   // keeps the entries it had before.
   const agentsBase = input.zones['agents'];
   if (agentsBase !== undefined) {
-    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents) });
+    entries.push({ zone: 'agents', href: `${agentsBase}/overview`, label: 'Agents', state: navStateOf(input.agents), orgsPath: `${agentsBase}/orgs` });
   }
   return entries;
 }

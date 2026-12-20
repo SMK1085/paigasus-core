@@ -3,7 +3,7 @@
 // /iam/orgs/[org]/teams (SMA-931 spec § 7.1): the team list and "Create team".
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { CreateForm } from '../../../../_components/create-form';
 import { PageError } from '../../../../_components/page-error';
@@ -65,8 +65,7 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
   const { teams, canCreateTeam } = await loadTeamList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset));
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <section aria-labelledby="teams-heading" className="flex flex-col gap-3">
         <h2 id="teams-heading" className="text-lg font-semibold">
@@ -75,6 +74,6 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
         {teams.ok ? <TeamTable orgId={node.orgId} list={teams.value} /> : <SectionError error={teams.error} />}
         {canCreateTeam ? <CreateForm testId="create-team" title="Create team" submitLabel="Create" action={createTeamAction} hidden={{ orgPrn: node.prn }} /> : null}
       </section>
-    </div>
+    </ConsolePage>
   );
 }

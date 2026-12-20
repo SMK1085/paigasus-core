@@ -12,7 +12,7 @@ import { cn } from '../lib/cn';
 export type CardProps = HTMLAttributes<HTMLDivElement>;
 
 export function Card({ className, ...rest }: CardProps): ReactElement {
-  return <div data-slot="card" className={cn('border-border bg-background text-foreground rounded-pgs flex flex-col gap-4 border p-4', className)} {...rest} />;
+  return <div data-slot="card" className={cn('border-border bg-card text-card-foreground rounded-pgs flex flex-col gap-4 border p-4', className)} {...rest} />;
 }
 
 export function CardHeader({ className, ...rest }: CardProps): ReactElement {

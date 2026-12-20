@@ -11,7 +11,7 @@
 // zone map has an IAM zone (§ 4.4).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../_components/gateway-state-line';
@@ -47,8 +47,7 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   const path = `${GATEWAY_BASE_PATH}/orgs/${data.orgId}`;
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: data.orgId });
   return (
-    <div className="flex flex-col gap-8 p-6" data-testid="org-settings">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organization.name }]} />
+    <ConsolePage crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organization.name }]} data-testid="org-settings">
       <SettingsHeader name={data.organization.name} status={statusColumnLabel(data.organization.lifecycle)} slug={data.organization.slug} manage={manage} />
       <GatewayStateLine view={gatewayView(gateway)} />
       <p>
@@ -63,6 +62,6 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'organization', ownerPrn: data.orgPrn, path })}
       {await peopleModelAccessBlock({ view: data.people })}
       {await projectsBlock({ orgId: data.orgId, projects: data.projects })}
-    </div>
+    </ConsolePage>
   );
 }

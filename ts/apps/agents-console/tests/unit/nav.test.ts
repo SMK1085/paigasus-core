@@ -37,6 +37,11 @@ describe('buildNavEntries', () => {
 });
 
 describe('buildConsoleEntries', () => {
+  it('gives each entry the path that takes an organization id, under its own base path (SMA-975)', () => {
+    const entries = buildConsoleEntries({ ...SERVICES, zones: { iam: '/identity', gateway: '/models', agents: '/agents' } });
+    expect(entries.map((entry) => entry.orgsPath)).toEqual(['/identity/orgs', '/models/orgs', '/agents/orgs']);
+  });
+
   it('lists IAM, AI Gateway and Agents in that order when the map has all three zones', () => {
     const entries = buildConsoleEntries({ ...SERVICES, zones: ZONES });
     expect(entries.map((entry) => [entry.label, entry.zone, entry.href])).toEqual([

@@ -8,7 +8,8 @@
 //
 // It has no organization scope (SMA-636 controller F10): the organization and project settings
 // pages replaced the SMA-512 scope route, so this component's only production caller is
-// /gateway/overview, which is never scoped to one organization. It always shows "All organizations".
+// /gateway/overview, which is never scoped to one organization. The header can
+// show a remembered organization here (SMA-975), so the text says that the status is for all of them.
 import type { ReactElement } from 'react';
 import { EmptyState } from '@paigasus/ui';
 import { STREAM_CAPABILITY, type GatewayView } from './gateway-state';
@@ -26,7 +27,7 @@ export function ZoneOverview({ view }: { readonly view: GatewayView }): ReactEle
       <div>
         <h1 className="text-2xl font-semibold">AI Gateway</h1>
         <p className="text-muted-foreground text-sm" data-testid="gateway-scope">
-          All organizations
+          This status applies to all organizations.
         </p>
       </div>
 

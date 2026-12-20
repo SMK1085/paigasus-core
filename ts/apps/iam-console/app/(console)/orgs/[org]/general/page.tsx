@@ -3,7 +3,7 @@
 // /iam/orgs/[org]/general (SMA-931 spec § 7.1): rename, archive and restore.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../_components/page-error';
 import { iamClients, mayI } from '../../../../../lib/console';
 import { ManageSection } from '../../../manage-section';
@@ -23,8 +23,7 @@ export default async function OrganizationGeneralPage({ params }: Props): Promis
   const can = await loadOrganizationGeneral({ mayI: may }, node);
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'General' }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'General' }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <h2 className="text-lg font-semibold">General</h2>
       <ManageSection
@@ -36,6 +35,6 @@ export default async function OrganizationGeneralPage({ params }: Props): Promis
         can={{ rename: can.canRename, archive: can.canArchive, restore: can.canRestore }}
         actions={{ rename: renameOrganizationAction, archive: archiveOrganizationAction, restore: restoreOrganizationAction }}
       />
-    </div>
+    </ConsolePage>
   );
 }

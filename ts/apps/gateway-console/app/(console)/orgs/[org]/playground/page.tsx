@@ -5,7 +5,7 @@
 // not-found or 403 view. The gateway's discovery state decides the composer (D7).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../../_components/gateway-state';
 import { PageError } from '../../../../_components/page-error';
@@ -25,12 +25,13 @@ export default async function PlaygroundPage({ params }: Props): Promise<ReactEl
   if (head.kind === 'not-found') notFound();
   if (head.kind === 'error') return <PageError error={head.error} />;
   return (
-    <div className="flex flex-col gap-6 p-6" data-testid="playground-page">
-      <Breadcrumbs
-        items={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]}
-      />
+    <ConsolePage
+      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]}
+      className="gap-6"
+      data-testid="playground-page"
+    >
       <h1 className="text-xl font-semibold">Playground</h1>
       <Playground orgId={head.orgId} notice={composerNotice(gatewayView(gateway))} />
-    </div>
+    </ConsolePage>
   );
 }

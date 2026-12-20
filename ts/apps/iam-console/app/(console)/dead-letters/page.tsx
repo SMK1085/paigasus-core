@@ -19,7 +19,7 @@
 // degraded IAM gets the degraded view whatever the query.
 import type { ReactElement, ReactNode } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { MAX_BULK_REPLAY_ROWS, ROOT_PRN } from '@paigasus/console-core';
 import { EmptyState, ErrorState, Field, Input, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
@@ -48,13 +48,12 @@ type Filter = { readonly eventType: string; readonly parkedFrom: ParsedParkedBou
 /** The breadcrumbs, the heading and the frame around one view. A plain function, not a component. */
 function shell(frameKey: string, body: ReactNode): ReactElement {
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <Breadcrumbs items={[{ label: 'Dead letters' }]} />
+    <ConsolePage crumbs={[{ label: 'Dead letters' }]} className="gap-6">
       <h1 className="text-2xl font-semibold">Dead letters</h1>
       <DeadLettersFrame key={frameKey} actions={{ replay: replayDeadLetterAction, discard: discardDeadLetterAction, bulkReplay: bulkReplayDeadLettersAction }}>
         {body}
       </DeadLettersFrame>
-    </div>
+    </ConsolePage>
   );
 }
 

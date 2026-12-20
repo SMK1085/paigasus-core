@@ -27,12 +27,12 @@
 // Two vacuity guards, both needed: the grouping must have seen at least one id (`byCorrelation.size`
 // greater than zero), and no call may have arrived with a null correlation id (a null id cannot be
 // grouped, so it would silently fall outside the invariant this row exists to check).
-import { ORG_ID } from './support/world';
+import { ORG_ID, ORG_NAME } from './support/world';
 import { expect, test } from './support/two-zone-harness';
 
 test('R11: no single request makes more than one WhoAmI call (§ 5.3)', async ({ page, harness }) => {
   // A cold login at the gateway zone's scope route, then a cross-zone hard navigation to the IAM
-  // zone's own list page: at least two independent requests, rendered by two different apps,
+  // zone's page of the same organization (SMA-975): at least two independent requests, rendered by two different apps,
   // each with its own `createConsoleRuntime()` call — real traffic for the grouping below, not a
   // single request repeated.
   await page.goto(harness.url(`/gateway/orgs/${ORG_ID}`));
@@ -41,8 +41,8 @@ test('R11: no single request makes more than one WhoAmI call (§ 5.3)', async ({
 
   await page.getByRole('banner').getByRole('button', { name: 'Switch console: Paigasus AI Gateway' }).click();
   await page.getByRole('menuitem', { name: 'IAM', exact: true }).click();
-  await page.waitForURL(`${harness.origin}/iam/orgs`);
-  await expect(page.getByRole('region', { name: 'Your organizations' })).toBeVisible();
+  await page.waitForURL(`${harness.origin}/iam/orgs/${ORG_ID}`);
+  await expect(page.getByRole('main').getByRole('heading', { level: 1, name: ORG_NAME })).toBeVisible();
 
   const calls = harness.iam.callsTo('authn.whoAmI');
   const byCorrelation = new Map<string, number>();
