@@ -1366,9 +1366,10 @@ To make a file, select "New file", type a path and a text, and save. To delete a
 - A tab switch loses a text that is not saved. The page shows a note under the editor.
 - A host with `memory.backend = "s3"` does not report `agents.memory`, so the inbox page has no
   Memory tab. No run uses S3 memory: the boot refuses `s3` with `worker.enabled = true`
-  (`WorkerNeedsPostgresMemory`), and a host with `worker.enabled = false` starts no run. The owner, or the admin of a
-  service-account inbox, can change such a file only with a direct call of the memory RPCs on
-  `grpc_addr`. The call needs an OIDC user. The memory RPCs refuse an API key.
+  (`WorkerNeedsPostgresMemory`), and a host with `worker.enabled = false` starts no run. Only the
+  owner can change such a file, with a direct call of the memory RPCs on `grpc_addr`. The call needs
+  an OIDC user. The memory RPCs refuse an API key. An admin of a service-account inbox cannot do it,
+  because a host with `worker.enabled = false` treats every principal as a person.
 - A path is visible to an admin of the organization. Do not put private data in a path.
 - The memory of an archived agent is read only. A write gives `agent-archived`.
 
