@@ -769,9 +769,12 @@ rollback past a migration always needs a manual step.
 
 Migration `m0014_add_replay` adds four columns to `inbox_event`: `dead_reason`, `replay_count`,
 `replayed_at` and `replayed_by`. It adds the CHECK `inbox_event_dead_reason_status` and five
-indexes. An older binary reads and writes the table with no change, because the new columns are
-nullable or have a default, and the older writers of `dead` leave `dead_reason` NULL. An old pod
-that RESTARTS after m0014 does not start, for the same reason as with m0013.
+indexes. An older binary reads and writes the table with no change in the schema, because the new
+columns are nullable or have a default, and the older writers of `dead` leave `dead_reason` NULL.
+This is true for the schema only. The migration holds an `ACCESS EXCLUSIVE` lock on `inbox_event`
+and locks the tables in another order than an old worker. So stop the old pods before the new pod
+applies m0014, and use the `Recreate` strategy (the chart does). An old pod that RESTARTS after
+m0014 does not start, for the same reason as with m0013.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 

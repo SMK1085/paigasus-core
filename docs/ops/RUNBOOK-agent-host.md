@@ -1041,9 +1041,10 @@ builds also lock `run` and `run_event` against writes. Do the upgrade at a time 
 
 Stop the old agent host pods before the new pod applies m0014. Use the `Recreate` strategy. The
 chart does this. An old worker that still runs locks `run` before `inbox_event`. The migration
-locks them in the opposite order. Postgres can then abort the migration with a deadlock. Or the
-commit of the old worker hits its `lock_timeout` of 5 seconds, and the event can run again with its
-tool calls. We derived this deadlock from the lock orders. We did not reproduce it.
+locks them in the opposite order. Postgres can then abort the migration with a deadlock.
+Another result is possible. The commit of the old worker can hit its `lock_timeout` of 5 seconds.
+The event can then run again with its tool calls. We derived this deadlock from the lock orders.
+We did not reproduce it.
 
 An old agent host pod that still runs keeps working with the new schema, because the new columns
 are nullable or have a default. This is true for the schema only. It does not make a rolling

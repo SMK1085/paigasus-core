@@ -120,11 +120,11 @@ message DecidePendingApprovalResponse { Approval approval = 1; }
 
 `GetOperatedInbox` is not in the table of spec §5.1. The inbox page needs the name, the access level and the counts of one inbox, so this plan adds it.
 
-- `CAPABILITY_AGENTS_OPERATIONS = 10` (`agents.operations`), `CAPABILITY_AGENTS_APPROVALS = 11` (`agents.approvals`).
+- `CAPABILITY_AGENTS_OPERATIONS = 11` (`agents.operations`), `CAPABILITY_AGENTS_APPROVALS = 12` (`agents.approvals`). The number 10 is `iam.invitations`.
 - `ERROR_REASON_EVENT_NOT_DEAD = 931` (`event-not-dead`), `ERROR_REASON_REPLAY_ENDS_APPROVAL = 932` (`replay-ends-approval`). Both are not retryable. Before you use 931 and 932, check that `main` did not take them.
 - SDK: `createOperatorServiceClient(options, auth): OperatorServiceClient`, and the re-export of the new enums and message types.
 
-- [ ] **Step 1: Change the tests first.** `capability.rs`: `ALL` has 11 entries, the two literals, unknown value 12. `error.rs`: count 138. The TypeScript twins, `vocabulary.test.ts`, and `presentation.test.ts` (138; both new reasons have the presentation of `agent-archived`).
+- [ ] **Step 1: Change the tests first.** `capability.rs`: `ALL` has 12 nonzero entries, the two literals, unknown value 13 (12 is `agents.approvals`). `error.rs`: count 138. The TypeScript twins, `vocabulary.test.ts`, and `presentation.test.ts` (138; both new reasons have the presentation of `agent-archived`).
 - [ ] **Step 2: Run them**, expected FAIL: `(cd rs && cargo nextest run --locked -p paigasus-proto)` and `moon run paigasus-proto-ts:test paigasus-discovery-ts:test paigasus-sdk-ts:test`.
 - [ ] **Step 3: Edit the protos**, with a comment on each message and RPC that states who may call it and which fields are private. Generate, then edit the hand-written files.
 - [ ] **Step 4: Run Step 2 again** and `moon run contracts:fmt contracts:lint :breaking paigasus-agent-host-rs:lint ts:fmt` and the TypeScript typechecks. Expected: PASS.
@@ -249,11 +249,11 @@ pub async fn replay(&self, caller: &Caller, inbox: &InboxId, event: Uuid, confir
 
 The transaction (READ COMMITTED), in this order. Threads come before events, as in the claim:
 1. Read the event by id and inbox with no lock. None gives `NotFound`.
-2. `resolve` the end of the thread chain. Lock that thread row `FOR NO KEY UPDATE`, also when it is not deferred. Run `resolve` again. When the end changed, roll back and start again, at most three times, then a store error.
-3. Lock the agent row of the inbox `FOR SHARE`, and refuse an archived agent. `FOR KEY SHARE` is not enough: it does not wait for the update of `archived_at`. First read how `archive` in `agent_registry.rs` orders its locks, and take this lock at the place that gives the same order. A test runs a replay against an archive.
+2. Lock the agent row of the inbox `FOR SHARE`, and refuse an archived agent. `FOR KEY SHARE` is not enough: it does not wait for the update of `archived_at`. The order is the order of the commit and the archive: the agent, then the thread, then the event. A test runs a replay against an archive.
+3. `resolve` the end of the thread chain. Lock that thread row `FOR NO KEY UPDATE`, also when it is not deferred. Run `resolve` again. When the end changed, roll back and start again, at most three times, then a store error.
 4. Lock the event row `FOR UPDATE`. `status <> 'dead'` gives `NotDead`.
 5. Build `EventFacts` with the shared code and call `classify_event`. `Superseding` with one or more rows of the thread in `state = 'open' AND expires_at > statement_timestamp()` gives `EndsApproval`, unless `may_end_approval`. A decided row does not count: `plan_resolution` supersedes only open rows.
-6. Update the row: `status = 'pending'`, `attempts = 0`, `not_before = now()`, `claimed_run_id`, `parked_on`, `last_error` and `dead_reason` NULL, `replay_count + 1`, `replayed_at = now()`, `replayed_by`. Keep `thread_id`.
+6. Update the row: `status = 'pending'`, `attempts = 0`, `not_before = statement_timestamp()`, `claimed_run_id`, `parked_on`, `last_error` and `dead_reason` NULL, `replay_count + 1`, `replayed_at = statement_timestamp()`, `replayed_by`. Keep `thread_id`.
 7. `waiting_on_approval` is `parks_at_claim(&facts)`. The claim does the parking, not the replay.
 
 - [ ] **Step 1: Write the failing Postgres tests**, one for each line:
