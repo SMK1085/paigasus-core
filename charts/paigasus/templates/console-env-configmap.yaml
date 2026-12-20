@@ -14,7 +14,7 @@ data:
   # setting crash-loops the pod is not a knob.
   PAIGASUS_SESSION_STORE: "redis"
 {{- with include "paigasus.consoleScopes" . }}
-  # oidc.scopes is set (SMA-692). Every console requests these scopes, and send them again on
+  # oidc.scopes is set (SMA-692). Every console requests these scopes, and sends them again on
   # each refresh.
   PAIGASUS_OIDC_SCOPES: {{ . | quote }}
 {{- end }}

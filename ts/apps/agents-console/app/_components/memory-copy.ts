@@ -28,7 +28,7 @@ export const MEMORY_COPY = {
   waitsForWrite: 'The page waits for the first request to end.',
   changedAgain: 'Your text was saved. Then the file changed again. Load the newer text to see it.',
   savedEqual: 'Your text is saved.',
-  unchanged: 'When the page read the file, it did not have the text that you sent. The text in the editor is as you left it.',
+  unchanged: 'When the page read the file, the file did not contain the text that you sent. The text in the editor did not change.',
   deleted: 'The file is deleted.',
   deleteNotDone: 'The file was not deleted. It is still there.',
   loadNewer: 'Load the newer text',

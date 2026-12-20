@@ -14,9 +14,9 @@
 //     only the returned rows (at most one) have a link. An admin whose own inbox is the only one gets one
 //     OWNER row and a link on that row, which is the only row of the table too.
 // It asks only when the host has `agents.operations` and the page has an inbox. A failed call gives no link.
-// It calls GetAgent, and then it checks that the agent belongs to the organization of the URL. Only
-// after that check does it call ListInboxes. The answer must also name the agent of the URL.
-// Only after the checks does it call ListInboxes, so a wrong organization costs one call and shows no text.
+// It calls GetAgent. Then it checks that the agent belongs to the organization of the URL and that the
+// answer names the agent of the URL. Only after these checks does it call ListInboxes, so a wrong
+// organization costs one call and shows no text.
 // The host answers an unknown agent id with PermissionDenied, so that case is an `error`, not `not-found`.
 import 'server-only';
 import { organizationPrn, parseAgentPrn } from '@paigasus/console-core';

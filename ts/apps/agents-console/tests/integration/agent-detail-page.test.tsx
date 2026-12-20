@@ -209,8 +209,11 @@ describe('the agent detail page', () => {
       return true;
     });
     env.agents.setHandlers({ getAgent: () => ({ agent: agent({ orgPrn: organizationPrn(OTHER_ORG), name: 'secret-agent-name', instructions: 'secret instructions' }) }) });
-    await expect(renderPage()).rejects.toThrow('called notFound()');
-    vi.restoreAllMocks();
+    try {
+      await expect(renderPage()).rejects.toThrow('called notFound()');
+    } finally {
+      vi.restoreAllMocks();
+    }
     const log = written.join('');
     expect(log).not.toContain('secret-agent-name');
     expect(log).not.toContain('secret instructions');
