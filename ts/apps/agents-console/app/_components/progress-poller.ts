@@ -6,8 +6,11 @@
 //     when the answer is in, so two requests never overlap.
 //   - At most `maxAsks` asks. A tick of a hidden document is no ask: the poller waits for the document
 //     to be visible again. After the last answer that is not final, `onLimit` runs.
-//   - A final answer, a thrown ask and stop() end it. After stop() no callback runs, also for an answer
-//     that is still on its way.
+//   - A final answer and stop() end it. After stop() no callback runs, also for an answer that is still
+//     on its way.
+//   - A thrown ask (a network error) is tried again after a growing wait: the interval, then twice the
+//     interval, then four times. It counts as an ask. After `maxRetries` tries in a row, `onFailure`
+//     runs and the poller ends. Any answer resets the count.
 
 export type PollerEnv = {
   readonly setTimeout: (callback: () => void, ms: number) => unknown;
@@ -19,24 +22,28 @@ export type PollerEnv = {
 
 export const POLL_INTERVAL_MS = 3_000;
 export const POLL_MAX_ASKS = 40;
+export const POLL_MAX_RETRIES = 3;
 
 export type PollerOptions<T> = {
   readonly ask: () => Promise<T>;
   /** True for an answer after which the poller stops: done, dead and failure. */
   readonly isFinal: (result: T) => boolean;
   readonly onResult: (result: T) => void;
-  /** The ask threw (a network error): a failure, not a loop. */
+  /** The ask threw (a network error) more often in a row than `maxRetries` allows. */
   readonly onFailure: () => void;
   readonly onLimit: () => void;
   readonly env: PollerEnv;
   readonly intervalMs?: number;
   readonly maxAsks?: number;
+  readonly maxRetries?: number;
 };
 
 export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () => void } {
   const { ask, isFinal, onResult, onFailure, onLimit, env } = options;
   const intervalMs = options.intervalMs ?? POLL_INTERVAL_MS;
   const maxAsks = options.maxAsks ?? POLL_MAX_ASKS;
+  const maxRetries = options.maxRetries ?? POLL_MAX_RETRIES;
+  let retries = 0;
   let stopped = false;
   let asks = 0;
   let inFlight = false;
@@ -51,9 +58,9 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
     removeVisible = null;
   };
 
-  const schedule = (): void => {
+  const schedule = (delayMs: number = intervalMs): void => {
     if (stopped || inFlight || timer !== null) return;
-    timer = env.setTimeout(tick, intervalMs);
+    timer = env.setTimeout(tick, delayMs);
   };
 
   function tick(): void {
@@ -74,6 +81,7 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
       (result) => {
         inFlight = false;
         if (stopped) return;
+        retries = 0;
         onResult(result);
         if (isFinal(result)) {
           stop();
@@ -87,8 +95,16 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
       () => {
         inFlight = false;
         if (stopped) return;
-        stop();
-        onFailure();
+        if (retries >= maxRetries) {
+          stop();
+          onFailure();
+        } else if (asks >= maxAsks) {
+          stop();
+          onLimit();
+        } else {
+          schedule(intervalMs * 2 ** retries);
+          retries += 1;
+        }
       },
     );
   }

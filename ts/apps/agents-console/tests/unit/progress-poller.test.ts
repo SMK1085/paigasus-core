@@ -120,12 +120,31 @@ describe('startPoller', () => {
     expect(h.results).toEqual([FAILURE]);
   });
 
-  it('treats a thrown ask as a failure and stops', async () => {
+  it('tries a thrown ask again with a growing wait, and fails after the third retry', async () => {
     const h = start(() => Promise.reject(new Error('network')));
-    await vi.advanceTimersByTimeAsync(3_000 * 20);
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(h.asks).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(h.asks).toBe(1);
+    await vi.advanceTimersByTimeAsync(1); // retry 1 after 3 s
+    expect(h.asks).toBe(2);
+    await vi.advanceTimersByTimeAsync(6_000); // retry 2 after 6 s
+    expect(h.asks).toBe(3);
+    expect(h.failures).toBe(0);
+    await vi.advanceTimersByTimeAsync(12_000); // retry 3 after 12 s
+    expect(h.asks).toBe(4);
     expect(h.failures).toBe(1);
+    await vi.advanceTimersByTimeAsync(3_000 * 20);
+    expect(h.asks).toBe(4);
     expect(h.results).toEqual([]);
+  });
+
+  it('goes on after a thrown ask when the next ask answers, and resets the retry count', async () => {
+    const h = start((call) => (call === 1 || call === 3 || call === 5 || call === 7 ? Promise.reject(new Error('network')) : Promise.resolve(PENDING)));
+    await vi.advanceTimersByTimeAsync(3_000 * 30);
+    expect(h.failures).toBe(0);
+    expect(h.results.length).toBeGreaterThan(0);
+    h.stop();
   });
 
   it('makes no second request while one is open', async () => {
