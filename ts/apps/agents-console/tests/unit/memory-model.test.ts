@@ -308,10 +308,7 @@ describe('an unresolved save keeps the file dirty', () => {
     expect(isDirty(loaded('old'))).toBe(false);
     const saved = answerWrite(sendDraft(typed(loaded('old', 'v1'), 'B'), 7), { kind: 'saved', file: file('B', 'v2') }, 7);
     expect(isDirty(saved)).toBe(false);
-    const lostDelete = memoryReducer(
-      memoryReducer(loaded('old'), { type: 'delete-sent', openNumber: 1, writeNumber: 3 }),
-      DEL(1, { kind: 'unknown-result', correlationId: null }, 3),
-    );
+    const lostDelete = memoryReducer(memoryReducer(loaded('old'), { type: 'delete-sent', openNumber: 1, writeNumber: 3 }), DEL(1, { kind: 'unknown-result', correlationId: null }, 3));
     expect(isDirty(lostDelete)).toBe(false);
   });
 });
