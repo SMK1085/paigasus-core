@@ -7,6 +7,7 @@
 import type { ReactElement } from 'react';
 import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import type { MemoryListView } from '../../lib/operator-view';
+import { editorLimit } from './memory-model';
 import { Untrusted } from './untrusted';
 
 export const MEMORY_EMPTY = 'This agent has no memory files.';
@@ -44,7 +45,7 @@ export function MemoryFiles({ list, open }: { readonly list: MemoryListView; rea
         </p>
       ) : null}
       <p className="text-sm" data-testid="memory-limit">
-        A file has at most {bytesText(list.maxFileBytes)}.
+        A file has at most {bytesText(editorLimit(list.maxFileBytes))}.
       </p>
       {list.files.length === 0 ? (
         <EmptyState title={MEMORY_EMPTY} />
