@@ -6,7 +6,7 @@
 // compares two builds and then fails (docs/ops/RUNBOOK-containers.md section 6).
 //
 // The rule: a server component imports the action and passes it to the client component as a prop.
-// The id then goes into the RSC answer of each request, not into a static chunk. A type-only import of
+// The id then goes into the RSC answer of each request, not into a static chunk. A clause-level `import type` of
 // an actions module is safe: TypeScript removes it.
 //
 // Test 1 reads the sources. Test 2 reads the build that the Moon `test` task makes first.
@@ -53,14 +53,9 @@ export function readModule(file: string, text: string): Module {
   for (const statement of source.statements) {
     if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
       const clause = statement.importClause;
-      const typeOnly =
-        clause !== undefined &&
-        (clause.isTypeOnly ||
-          (clause.name === undefined &&
-            clause.namedBindings !== undefined &&
-            ts.isNamedImports(clause.namedBindings) &&
-            clause.namedBindings.elements.length > 0 &&
-            clause.namedBindings.elements.every((element) => element.isTypeOnly)));
+      // Only a clause-level `import type` is erased. Under verbatimModuleSyntax `import { type A }` stays
+      // as `import {}`, so the module still loads in the client graph.
+      const typeOnly = clause !== undefined && clause.isTypeOnly;
       if (!typeOnly) valueImports.push(statement.moduleSpecifier.text);
     } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined && ts.isStringLiteral(statement.moduleSpecifier) && !statement.isTypeOnly) {
       valueImports.push(statement.moduleSpecifier.text);
@@ -164,9 +159,9 @@ describe('client modules and Server Actions (SMA-976)', () => {
       expect(clientActionImports(modules, resolveFake)).toEqual([]);
     });
 
-    it('reads a type-only import as safe and a mixed import as a value import', () => {
+    it('reads only a clause-level type import as safe', () => {
       expect(readModule('a.ts', "'use client';\nimport type { A } from './actions';").valueImports).toEqual([]);
-      expect(readModule('a.ts', "import { type A } from './actions';").valueImports).toEqual([]);
+      expect(readModule('a.ts', "import { type A } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "import { type A, b } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "'use client';\nimport { b } from './actions';").client).toBe(true);
     });
