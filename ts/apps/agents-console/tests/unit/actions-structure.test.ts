@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The rules for a Server Action. This zone has NO action today, so EXPECTED is empty. The negative cases
-// at the bottom prove that the checker can fail.
+// The rules for a Server Action. The three actions of the inbox (SMA-799) are in EXPECTED. The negative
+// cases at the bottom prove that the checker can fail.
 //
-//   - Every exported action gets its client through iamClientsForAction(), so a session read runs for
-//     EVERY action. The (console) layout does not guard an action: an action is a POST to the URL of
+//   - Every exported action gets its client through agentClientsForAction() (or iamClientsForAction()), so
+//     a session read runs for EVERY action. The (console) layout does not guard an action: an action is a POST to the URL of
 //     the page, and Next does not render the layout for it.
-//   - No action uses an accessor that redirects to login (iamClients, agentClient). The redirect of an
-//     action has no basePath, so the browser leaves the /agents zone.
+//   - No action uses an accessor that redirects to login (iamClients, agentClient, operatorClient,
+//     approvalClient). The redirect of an action has no basePath, so the browser leaves the /agents zone.
 //   - No action names mayI: a hidden button is cosmetic, and the service decides.
 //
 // EXPECTED is a strict-equality list. A new action is a review point: add it here. An action that needs
@@ -20,7 +20,9 @@ import { describe, expect, it } from 'vitest';
 
 const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
-const EXPECTED: Readonly<Record<string, readonly string[]>> = {};
+const EXPECTED: Readonly<Record<string, readonly string[]>> = {
+  '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': ['decidePendingApprovalAction', 'eventProgressAction', 'replayEventAction'],
+};
 
 // A Server Action never navigates (SMA-630). redirect() and permanentRedirect() from
 // an action carry no basePath and leave the zone. forbidden(), unauthorized() and notFound()
@@ -29,7 +31,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {};
 // action uses.
 const NAVIGATION_HELPERS = ['redirect', 'permanentRedirect', 'forbidden', 'unauthorized', 'notFound'] as const;
 
-const ACTION_CLIENTS: readonly string[] = ['iamClientsForAction'];
+const ACTION_CLIENTS: readonly string[] = ['iamClientsForAction', 'agentClientsForAction'];
 
 function findActionFiles(dir: string, prefix = ''): string[] {
   const found: string[] = [];
@@ -113,12 +115,12 @@ function checkActionsSource(file: string, text: string): { names: string[]; viol
   const values = exportedValues(source);
   for (const value of values) {
     if (value.body === undefined) violations.push(`${file}: export ${value.name} is not a function whose body this test can read`);
-    else if (!callsActionClients(value.body)) violations.push(`${file}: export ${value.name} does not call iamClientsForAction()`);
+    else if (!callsActionClients(value.body)) violations.push(`${file}: export ${value.name} does not call an action client accessor`);
   }
   // createIamClients? covers both @paigasus/console-core's iam-clients.ts' createIamClients and the SDK's createIamClient.
-  if (/\b(?:iamClientsForToken|createIamClients?|createAgentServiceClient)\b/.test(text)) violations.push(`${file}: builds a client without a session`);
+  if (/\b(?:iamClientsForToken|createIamClients?|createAgentServiceClient|createOperatorServiceClient|createAgentsClient)\b/.test(text)) violations.push(`${file}: builds a client without a session`);
   // The PAGE accessors. Each one redirects, and the redirect of an action leaves the zone.
-  for (const accessor of ['iamClients', 'agentClient']) {
+  for (const accessor of ['iamClients', 'agentClient', 'operatorClient', 'approvalClient']) {
     if (namesIdentifier(source, accessor)) violations.push(`${file}: uses the redirecting ${accessor}()`);
   }
   if (namesIdentifier(source, 'mayI')) violations.push(`${file}: consults mayI()`);
@@ -146,10 +148,10 @@ describe('every Server Action gets its client through iamClientsForAction()', ()
   describe('the checker fails on each broken shape (negative controls)', () => {
     const header = "'use server';\nimport { iamClientsForAction } from '../lib/console';\n";
     it.each([
-      ['a function without the call', `${header}export async function a() { return 1; }`, 'does not call iamClientsForAction()'],
-      ['an arrow without the call', `${header}export const a = async () => 1;`, 'does not call iamClientsForAction()'],
+      ['a function without the call', `${header}export async function a() { return 1; }`, 'does not call an action client accessor'],
+      ['an arrow without the call', `${header}export const a = async () => 1;`, 'does not call an action client accessor'],
       // The only call sits inside a nested, uninvoked function scope. The walk must not descend into it.
-      ['a call hidden in an uninvoked nested function', `${header}export async function a() { function unused() { iamClientsForAction(); } return 1; }`, 'does not call iamClientsForAction()'],
+      ['a call hidden in an uninvoked nested function', `${header}export async function a() { function unused() { iamClientsForAction(); } return 1; }`, 'does not call an action client accessor'],
       ['a re-export', `${header}export { a } from './other';`, 'is not a function whose body this test can read'],
       ['a default export of a value', `${header}export default iamClientsForAction;`, 'is not a function whose body this test can read'],
       ['a missing directive', 'export async function a() { await iamClientsForAction(); }', "the first statement is not 'use server'"],
@@ -169,6 +171,26 @@ describe('every Server Action gets its client through iamClientsForAction()', ()
         'the redirecting page accessor of the agent host',
         `${header}import { agentClient } from '../lib/agents';\nexport async function a() { await iamClientsForAction(); await agentClient(); }`,
         'redirecting agentClient()',
+      ],
+      [
+        'the redirecting page accessor of the operator service',
+        `${header}import { operatorClient } from '../lib/agents';\nexport async function a() { await iamClientsForAction(); await operatorClient(); }`,
+        'redirecting operatorClient()',
+      ],
+      [
+        'the redirecting page accessor of the approval service',
+        `${header}import { approvalClient } from '../lib/agents';\nexport async function a() { await iamClientsForAction(); await approvalClient(); }`,
+        'redirecting approvalClient()',
+      ],
+      [
+        'a session-less client of the operator service',
+        `${header}export async function a() { await iamClientsForAction(); createOperatorServiceClient({ baseUrl: 'x' }, { bearer: 't' }); }`,
+        'without a session',
+      ],
+      [
+        'a session-less client of the approval service',
+        `${header}export async function a() { await iamClientsForAction(); createAgentsClient({ baseUrl: 'x' }, { bearer: 't' }); }`,
+        'without a session',
       ],
       [
         'the redirecting page accessor of IAM',
@@ -207,6 +229,11 @@ describe('every Server Action gets its client through iamClientsForAction()', ()
       ],
     ])('%s', (_label, source, message) => {
       expect(checkActionsSource('probe.ts', source).violations.join('\n')).toContain(message);
+    });
+
+    it('accepts an action that gets its clients from agentClientsForAction()', () => {
+      const agents = "'use server';\nimport { agentClientsForAction } from '../lib/agents';\n";
+      expect(checkActionsSource('probe.ts', `${agents}export async function a() { const c = await agentClientsForAction(); return c.kind; }`).violations).toEqual([]);
     });
 
     it('accepts a correct action, and a comment that names mayI()', () => {

@@ -540,4 +540,12 @@ enum ErrorReason {
   // "sandbox-not-configured" — the agent lists Bash, and the host has no [sandbox] section. HTTP
   // 409, gRPC FAILED_PRECONDITION.
   ERROR_REASON_SANDBOX_NOT_CONFIGURED = 930;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "event-not-dead" — the event is not dead, so it cannot be replayed. HTTP 409, gRPC
+  // FAILED_PRECONDITION. Not retryable.
+  ERROR_REASON_EVENT_NOT_DEAD = 931;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "replay-ends-approval" — the replay ends an approval that waits in the thread, and the caller
+  // did not confirm it. HTTP 409, gRPC FAILED_PRECONDITION. Not retryable.
+  ERROR_REASON_REPLAY_ENDS_APPROVAL = 932;
 }

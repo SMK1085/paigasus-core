@@ -251,6 +251,12 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_sandbox_available` | gauge | none | 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. The host exports it only when `[sandbox]` is set. So 0 means: configured and not working. |
 
+### 2.12 Replay of a dead event
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_event_replays_total` | counter | `result` (`replayed`, `not_dead`, `archived`, `ends_approval`, `not_found`, `error`) | Replays of a dead inbox event that reached the store (SMA-799). A call counts one result. A refusal before the store (a bad caller, an unknown inbox) counts nothing. Each `result` starts at 0. |
+
 ---
 
 ## 3. Run the local stack
@@ -495,7 +501,8 @@ WHERE d.state = 'dead' ORDER BY m.created_at DESC LIMIT 20;
 2. For an inbox event, send a replacement event after the fix, with a new CloudEvent `id`. The
    inbox keeps one event for each `(inbox_id, source, ce_id)`. If you send the same `id` again,
    the ingress returns HTTP 202 with the existing event, the event stays `dead`, and no run
-   starts. This runbook does not describe a redrive route for inbox events.
+   starts. To run the same event again, replay it (see "Replay a dead event" in section 6,
+   "The agents console").
    A timer event (`agents.timer.fired`) cannot be sent this way. The HTTP ingress refuses every
    type that starts with `agents.`, and the scheduler does not fire a dead timer event again. A
    schedule fires again at its next cron time. For a missed follow-up, send the agent a normal
@@ -1016,13 +1023,41 @@ chart refuses a render where the two ports differ. If you use your own NetworkPo
 gateway-console to reach the agent-host port `grpc`. The agents console uses the same port for
 `AgentService` (section 6, "The agents console").
 
+#### Upgrade order for migration m0014 (SMA-799)
+
+Migration `m0014_add_replay` adds columns and indexes to `inbox_event`, `run` and `run_event`.
+The egress sidecar waits for the last migration. So after an upgrade, the sidecar of the new
+release does not start until a new agent host pod has applied m0014. Do the upgrade in this order:
+
+1. Deploy the new agent host first. Its boot applies m0014.
+2. Deploy the new egress sidecar after that, or together with the host.
+3. Do not deploy the new sidecar next to an old host. It waits with no time limit.
+
+The migration runs in one transaction. It adds columns, fills `dead_reason`, adds a CHECK and builds
+five indexes. `ALTER TABLE inbox_event` takes an `ACCESS EXCLUSIVE` lock, and the transaction holds
+the lock until the end of the backfill and the index builds. So the migration stops the reads AND
+the writes of `inbox_event`: the claims, the ingress dedup and the pages of the console. The index
+builds also lock `run` and `run_event` against writes. Do the upgrade at a time of low load.
+
+Stop the old agent host pods before the new pod applies m0014. Use the `Recreate` strategy. The
+chart does this. An old worker that still runs locks `run` before `inbox_event`. The migration
+locks them in the opposite order. Postgres can then abort the migration with a deadlock.
+Another result is possible. The commit of the old worker can hit its `lock_timeout` of 5 seconds.
+The event can then run again with its tool calls. We derived this deadlock from the lock orders.
+We did not reproduce it.
+
+An old agent host pod that still runs keeps working with the new schema, because the new columns
+are nullable or have a default. This is true for the schema only. It does not make a rolling
+upgrade safe. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
+agent host, section "Rollback", `#### m0014`. Run the m0014 block before the m0013 block.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs migration m0013. The egress
-   sidecar of the same release waits for `m0013_create_pending_tool_call`. Deploy the sidecar and
-   the host together. A new sidecar next to an old host waits with no time limit.
+2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0014.
+   The egress sidecar of the same release waits for the last migration, `m0014_add_replay`. Deploy
+   the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
    sets `PAIGASUS_AGENTS_GRPC_URL` of gateway-console. Without the chart, set `grpc_addr` on
@@ -1168,32 +1203,132 @@ listener for that backend is a follow-up (the parent spec, section 9).
 
 ### The agents console
 
-The agents console (`zones.agents`, SMA-799) reads agents and inboxes from this host. The steps to
-turn it on are in `docs/ops/RUNBOOK-chart.md` section 12. The console uses two addresses of the
-agent-host Service:
+The agents console (`zones.agents`, SMA-799) reads agents, inboxes, events, runs and approvals from
+this host. The steps to turn it on are in `docs/ops/RUNBOOK-chart.md` section 12. The console uses
+two addresses of the agent-host Service:
 
 - HTTP, port 8086: `GET /v1/service-info`. Every console calls it to find the state of the host.
-- gRPC, port `agentHost.grpcPort`: `AgentService`.
+- gRPC, port `agentHost.grpcPort`: `AgentService`, `OperatorService` and `ApprovalService`.
 
-The host reports the capability `agents.registry` on `/v1/service-info` when `grpc_addr` is set. The
-agent pages make no gRPC call without this capability. They show "Agents are not available".
-Version `0.5.0` and older versions never report it.
+The host reports these capabilities on `/v1/service-info`:
 
-To check the capability, forward the port and send an access token that IAM accepts:
+| Capability | Number | The host reports it when |
+|---|---|---|
+| `agents.registry` | 9 | `grpc_addr` is set. `AgentService` is mounted. |
+| `agents.operations` | 11 | `grpc_addr` is set. It shows that the host serves `OperatorService`. |
+| `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
+
+Each console page makes no gRPC call without the capability of its section. Without
+`agents.registry`, the agent pages show "Agents are not available". Version `0.5.0` and older
+versions report none of the three. A host that reports only `agents.registry` shows the agent
+pages and no inbox page.
+
+To check the capabilities, forward the port and send an access token that IAM accepts:
 
 ```bash
 kubectl port-forward svc/<agent host Service name> 8086:8086
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
-The answer must hold `"capabilities":["agents.registry"]`. Read another answer as follows:
+The answer of a host with `grpc_addr` and with `[approvals]` holds
+`"capabilities":["agents.registry","agents.operations","agents.approvals"]`. Read another answer as
+follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
+- No `agents.approvals`: `[approvals]` is not set. The console shows "Approvals are not
+  configured on this host".
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
-The capability shows only that `grpc_addr` is set. It does not show that the Service sends the gRPC
-port to the pod, or that a user may read agents. IAM decides that for each call.
+A capability shows only that the host has the listener and the config. It does not show that the
+Service sends the gRPC port to the pod, or that a user may read an inbox. IAM decides that for each
+call.
+
+#### Upgrade order for the operator API
+
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014", gives the order for
+the migration and the sidecar. Follow it.
+
+1. Deploy the new agent host. Its boot applies m0014. The new capabilities appear on
+   `/v1/service-info`.
+2. Deploy the new egress sidecar after the host, or together with it.
+3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
+   table `agent_host_migrations` must hold the row `m0014_add_replay`. No pod may wait for it.
+4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
+   console hides the inbox pages for it.
+
+#### Replay a dead event
+
+An owner or an admin of the organization replays a dead event in the console. The host sets the
+event to `pending` with `attempts = 0`. The normal claim then takes it. So the event screen runs
+again, and every tool call gets the normal permission decision. A replay does not skip a check.
+
+To replay a dead event, do these steps:
+
+1. Open the agents console. Open the inbox, then the tab "Events". Choose the filter "Dead".
+   Only the owner of the inbox and an admin of the organization can replay.
+2. Open the event. The page shows the dead reason: `max_attempts`, `screened` or "unknown". An
+   admin sees the reason word only. The owner also sees the last error text.
+3. If the page says that the agent is archived, do not replay. The host gives `agent-archived`,
+   and the event stays dead. A replay needs an agent that is not archived.
+4. Select "Replay". Read the text. Select "Replay" again. If a second dialog asks to end an open
+   approval request, only the owner can confirm it.
+5. Check the result. The event changes from `pending` to `done`. The counter
+   `agent_host_event_replays_total{result="replayed"}` rises by 1. If the event is `dead` again,
+   read the dead reason and the logs of the host before you replay again.
+
+- **A replay repeats work.** The host cannot know which effects of an earlier attempt happened. A
+  tool call that already ran can run again. The screen checks a screened event again.
+- **Two replays at the same time:** one succeeds. The other gets `event-not-dead`.
+- **An archived agent** gives `agent-archived`. The event stays dead.
+- **The lock order** is: the agent row `FOR SHARE`, then the thread, then the event. This is the
+  order of the commit and of the archive. The claim has another order (the lease, the deferred
+  threads, then the events), and it takes no agent lock. Keep the replay order in any manual SQL
+  that changes these rows.
+- **A thread that waits for an approval.** A replay of an event that names this thread ends the
+  open approval of the owner. An admin gets `replay-ends-approval`. The owner must confirm the end.
+  An event that the claim parks is accepted, and the answer says `waiting_on_approval`.
+- **The record.** `replay_count` shows the number of replays. `replayed_at` and `replayed_by` show
+  the last replay only. The host writes one `info` line for each replay, with the caller PRN, the inbox and the event. The line has no
+  event content.
+
+Replays by result: `sum by (result) (increase(agent_host_event_replays_total[1h]))`. A rise of
+`not_dead` means that two operators replay the same event. A rise of `error` means a store fault:
+read the logs of the host.
+
+The operator API is gRPC only. It has no HTTP route.
+
+| Reason | gRPC status | Meaning and action |
+|---|---|---|
+| `event-not-dead` (931) | `FAILED_PRECONDITION` | The event is not `dead`. Reload the page. Replay again only if the event is `dead`. |
+| `replay-ends-approval` (932) | `FAILED_PRECONDITION` | The replay ends an approval, and the owner did not confirm it. The owner must confirm in the dialog. An admin must not replay this event. |
+
+Do not send the same request again without a change. Read the state first.
+
+**Limits that the project accepted:**
+
+- An admin replay of an event that is bound to a deferred thread can close the thread. This
+  happens when the runs of the event fail five more times, for example in an outage of the model
+  gateway. The close abandons the open approval of that thread. This cause existed before SMA-799.
+  The time to the close is about 15 minutes with the default settings. The five failed claims take
+  450 seconds (retry delays of 30, 60, 120 and 240 seconds). The event becomes dead, and the thread
+  closes, at the next claim after a further 480 seconds. The jitter of the delays is 0.8 to 1.2.
+  The time depends on `retry.base_delay_secs`, `retry.max_delay_secs` and `claim.max_attempts`.
+- `waiting_on_approval` means that the next claim parks the event. It can be false for an event
+  that an earlier claim bound to a deferred thread.
+- `confirm_end_approval` names no approval id. If another approval opens between the two dialogs
+  of the owner, it ends too.
+- The server cannot prove that the owner read the prompt on the by-id path of a decision.
+
+#### Inboxes of a service account
+
+No person owns an inbox whose principal is a service account. For such an inbox, an admin sees the
+fields of the owner: event bodies, run output and errors. An admin never sees the approval tool,
+prompt or arguments, and never decides an approval (`approval-forbidden`). The host learns the kind
+of the principal from IAM through the principal check of the worker pool. A host with
+`worker.enabled = false` has no principal check. The host then treats every principal as a person,
+and an admin of a service-account inbox sees the admin view only. The host writes one `info` line
+for this at boot. If the lookup fails for one call, the principal also counts as a person.
 
 ### The Prometheus objects
 

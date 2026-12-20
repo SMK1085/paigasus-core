@@ -990,7 +990,7 @@ renders and what it refuses.
 
 | Image | Needed version | With an older version |
 | -- | -- | -- |
-| `paigasus-agent-host` | `0.6.0` or later | The agent pages show "Agents are not available". The host does not report the capability `agents.registry` |
+| `paigasus-agent-host` | `0.6.0` or later for the agent pages. Later than `0.6.0`, with the capability `agents.operations`, for the inbox pages | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. With `0.6.0` the inbox pages are not available |
 | `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
 | `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
 

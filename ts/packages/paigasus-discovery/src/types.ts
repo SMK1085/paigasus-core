@@ -75,4 +75,6 @@ export type CapabilityKey =
   | 'iam.tool.policies'
   | 'gateway.decision.trace'
   | 'agents.registry'
-  | 'iam.invitations';
+  | 'iam.invitations'
+  | 'agents.operations'
+  | 'agents.approvals';

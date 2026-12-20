@@ -11,7 +11,7 @@ import { startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './
 vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), connection: () => Promise.resolve() }));
 
 const { default: ApprovalPage } = await import('../../app/(approval)/approvals/[token]/page');
-const { COPY } = await import('../../app/(approval)/approvals/[token]/state');
+const { APPROVAL_COPY: COPY } = await import('@paigasus/ui');
 
 const T = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
 

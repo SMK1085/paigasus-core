@@ -612,3 +612,235 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
         "the gRPC listener must be closed after the drain"
     );
 }
+
+/// SMA-799: with `[iam]` and a gRPC listener but no `[approvals]`, the binary mounts the
+/// `OperatorService` and reports `agents.registry` and `agents.operations`. It does not report
+/// `agents.approvals`. A mount that `main` forgets answers `UNIMPLEMENTED`, so this test reds.
+#[tokio::test]
+async fn a_boot_without_approvals_serves_the_operator_service_and_reports_two_capabilities() {
+    use paigasus_proto::paigasus::agents::v1::ListOperatedInboxesRequest;
+    use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
+    use support::fake_iam::{FakeIam, serve_grpc};
+
+    let Some((_node, url)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    const TOKEN: &str = "boot-operator-token";
+    let org = uuid::Uuid::from_u128(5);
+    let fake = FakeIam::new("boot-operator-key", uuid::Uuid::from_u128(4));
+    fake.add_oidc_user(TOKEN, uuid::Uuid::from_u128(6), &[org]);
+    let (iam, _server) = serve_grpc(fake).await;
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_with(
+        &url,
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    let mut client = OperatorServiceClient::connect(format!("http://127.0.0.1:{grpc_port}")).await.expect("connect to grpc_addr");
+    let mut request = tonic::Request::new(ListOperatedInboxesRequest {
+        org_prn: format!("prn:pgs:iam:::organization/{org}"),
+        ..Default::default()
+    });
+    request.metadata_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let answer = client
+        .list_operated_inboxes(request)
+        .await
+        .unwrap_or_else(|e| panic!("ListOperatedInboxes must get a verdict, not {e:?}; log:\n{}", child.tail()));
+    assert!(answer.into_inner().inboxes.is_empty());
+
+    let info = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/v1/service-info"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .expect("service-info")
+        .text()
+        .await
+        .expect("service-info body");
+    let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
+    assert_eq!(json["capabilities"], serde_json::json!(["agents.registry", "agents.operations"]), "log:\n{}", child.tail());
+}
+
+/// The TOML of `[approvals]` for the boot tests, with its key file written into `dir`.
+fn approvals_toml(dir: &std::path::Path) -> String {
+    let key = dir.join("approvals.key");
+    std::fs::write(&key, "k".repeat(32)).expect("write the approval key");
+    format!(
+        "\n[approvals]\ntoken_key_file = \"{}\"\nlink_base_url = \"https://console.example.test/approvals\"\napprover_clients = [{{ issuer = \"{}\", client_id = \"{}\" }}]\n",
+        key.display(),
+        support::fake_iam::FAKE_ISSUER,
+        support::fake_iam::APPROVER_CLIENT
+    )
+}
+
+async fn service_info_capabilities(port: u16, token: &str) -> serde_json::Value {
+    let body = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/v1/service-info"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("service-info")
+        .text()
+        .await
+        .expect("service-info body");
+    serde_json::from_str::<serde_json::Value>(&body).expect("service-info JSON")["capabilities"].clone()
+}
+
+/// SMA-799: with `[iam]`, `[approvals]` and a gRPC listener, the binary reports all three
+/// capabilities and mounts `ApprovalService`. A host that mounts it for the wrong value, or that
+/// reports it wrongly, answers `UNIMPLEMENTED` or reports two capabilities, so this test reds.
+#[tokio::test]
+async fn a_boot_with_approvals_reports_three_capabilities_and_serves_the_queue() {
+    use paigasus_proto::paigasus::agents::v1::ListPendingApprovalsRequest;
+    use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
+    use support::fake_iam::{FakeIam, serve_grpc};
+
+    let Some((_node, url)) = support::start_raw_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    const TOKEN: &str = "boot-approvals-token";
+    let org = uuid::Uuid::from_u128(5);
+    let fake = FakeIam::new("boot-approvals-key", uuid::Uuid::from_u128(4));
+    fake.add_oidc_user(TOKEN, uuid::Uuid::from_u128(6), &[org]);
+    let (iam, _server) = serve_grpc(fake).await;
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    std::fs::write(dir.join("agent-host.toml"), approvals_toml(&dir)).expect("write agent-host.toml");
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_in(
+        &url,
+        Some(&dir),
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    assert_eq!(
+        service_info_capabilities(port, TOKEN).await,
+        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals"]),
+        "log:\n{}",
+        child.tail()
+    );
+    let mut client = ApprovalServiceClient::connect(format!("http://127.0.0.1:{grpc_port}")).await.expect("connect to grpc_addr");
+    let mut request = tonic::Request::new(ListPendingApprovalsRequest {
+        org_prn: format!("prn:pgs:iam:::organization/{org}"),
+        ..Default::default()
+    });
+    request.metadata_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let answer = client
+        .list_pending_approvals(request)
+        .await
+        .unwrap_or_else(|e| panic!("ListPendingApprovals must get a verdict, not {e:?}; log:\n{}", child.tail()));
+    assert!(answer.into_inner().approvals.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SMA-799: the worker's principal check goes to BOTH access rules, the operator API and the
+/// approval queue. The inbox principal is a service account, and the caller is an admin of the
+/// org. Each rule must answer `ADMIN_SERVICE_ACCOUNT`. A rule that got no check answers `ADMIN`.
+#[cfg(feature = "test-model")]
+#[tokio::test]
+async fn a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules() {
+    use paigasus_agent_host::adapters::test_model::SCRIPT_ENV;
+    use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
+    use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
+    use paigasus_proto::paigasus::agents::v1::{GetOperatedInboxRequest, InboxAccess, ListPendingApprovalsRequest, PendingApprovalHidden};
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (org, inbox, agent, principal) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
+    let (thread, run, call) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for sql in [
+        format!("INSERT INTO thread (id, inbox_id) VALUES ('{thread}', '{inbox}')"),
+        format!("INSERT INTO run (id, inbox_id, thread_id, lease_token, status) VALUES ('{run}', '{inbox}', '{thread}', 1, 'deferred')"),
+        format!(
+            "INSERT INTO pending_tool_call (id, inbox_id, thread_id, run_id, deferral_id, call_id, tool, handoff_path, prompt, display_args, display_truncated, args_hash, token_nonce, state, expires_at) \
+             VALUES ('{call}', '{inbox}', '{thread}', '{run}', 'def', 'call', 'tool', ARRAY[]::text[], 'p', 'a', false, decode(repeat('00', 32), 'hex'), decode(repeat('00', 16), 'hex'), 'open', date_trunc('second', now() + interval '1 hour'))"
+        ),
+    ] {
+        db.execute_unprepared(&sql).await.expect("seed the approval");
+    }
+
+    let Some(stack) = support::permissions::PermissionsStack::start("a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, &approvals_toml(&dir));
+    let script = dir.join("script.json");
+    std::fs::write(&script, "[]").expect("write the script");
+    const TOKEN: &str = "boot-both-rules-token";
+    let fake = support::fake_iam::FakeIam::new("boot-both-rules-key", uuid::Uuid::new_v4());
+    fake.add_oidc_user(TOKEN, uuid::Uuid::new_v4(), &[org]);
+    // The principal of the inbox is a service account, in the org and active.
+    fake.set_principal_kind(paigasus_proto::paigasus::iam::v1::PrincipalKind::ServiceAccount);
+    let (iam, _iam_server) = support::fake_iam::serve_grpc(fake.clone()).await;
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_in(
+        &url,
+        Some(&dir),
+        &[
+            (SCRIPT_ENV, script.display().to_string()),
+            worker_on(),
+            ("AGENT_HOST_TIMERS__ENABLED", "true".to_owned()),
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    let bearer = |m: &mut tonic::metadata::MetadataMap| m.insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let inbox_prn = paigasus_agent_host_core::ids::InboxId::new(org, inbox).as_prn().canonical();
+    let mut operator = OperatorServiceClient::connect(format!("http://127.0.0.1:{grpc_port}")).await.expect("connect");
+    let mut request = tonic::Request::new(GetOperatedInboxRequest { inbox_prn: inbox_prn.clone() });
+    bearer(request.metadata_mut());
+    let got = operator
+        .get_operated_inbox(request)
+        .await
+        .unwrap_or_else(|e| panic!("GetOperatedInbox: {e:?}; log:\n{}", child.tail()))
+        .into_inner();
+    assert_eq!(
+        got.inbox.expect("an inbox").access(),
+        InboxAccess::AdminServiceAccount,
+        "the operator rule has no principal check; log:\n{}",
+        child.tail()
+    );
+
+    let mut queue = ApprovalServiceClient::connect(format!("http://127.0.0.1:{grpc_port}")).await.expect("connect");
+    let mut request = tonic::Request::new(ListPendingApprovalsRequest {
+        org_prn: format!("prn:pgs:iam:::organization/{org}"),
+        inbox_prn: Some(inbox_prn),
+        ..Default::default()
+    });
+    bearer(request.metadata_mut());
+    let page = queue
+        .list_pending_approvals(request)
+        .await
+        .unwrap_or_else(|e| panic!("ListPendingApprovals: {e:?}; log:\n{}", child.tail()))
+        .into_inner();
+    assert_eq!(page.approvals.len(), 1);
+    assert_eq!(
+        page.approvals[0].access(),
+        InboxAccess::AdminServiceAccount,
+        "the approval rule has no principal check; log:\n{}",
+        child.tail()
+    );
+    assert_eq!(page.approvals[0].hidden(), PendingApprovalHidden::NotOwner);
+    let _ = std::fs::remove_dir_all(&dir);
+}

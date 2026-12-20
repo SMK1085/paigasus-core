@@ -8,13 +8,24 @@
 import 'server-only';
 import { ConnectError } from '@connectrpc/connect';
 import { logger, requestCorrelationId } from '@paigasus/console-core';
-import { createAgentServiceClient, type AgentServiceClient } from '@paigasus/sdk/agents';
+import { createAgentServiceClient, createAgentsClient, createOperatorServiceClient, type AgentServiceClient, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
 import { mapError, type PaigasusError } from '@paigasus/sdk/errors';
 import { getRuntimeConfig } from './config';
-import { currentSession } from './console';
+import { currentSession, optionalSession } from './console';
 
-/** The RPCs of AgentService that this app calls. The name goes into the log line. */
-export type AgentsMethod = 'ListAgents' | 'GetAgent' | 'ListInboxes';
+/** The RPCs of AgentService, OperatorService and ApprovalService that this app calls. The name goes into the log line. */
+export type AgentsMethod =
+  | 'ListAgents'
+  | 'GetAgent'
+  | 'ListInboxes'
+  | 'ListOperatedInboxes'
+  | 'GetOperatedInbox'
+  | 'ListInboxEvents'
+  | 'GetInboxEvent'
+  | 'ListRuns'
+  | 'ReplayInboxEvent'
+  | 'ListPendingApprovals'
+  | 'DecidePendingApproval';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
@@ -25,6 +36,33 @@ export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { reado
 export async function agentClient(): Promise<AgentServiceClient> {
   const session = await currentSession();
   return createAgentServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+}
+
+/** The client of OperatorService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
+export async function operatorClient(): Promise<OperatorServiceClient> {
+  const session = await currentSession();
+  return createOperatorServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+}
+
+/** The client of ApprovalService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
+export async function approvalClient(): Promise<ApprovalClient> {
+  const session = await currentSession();
+  return createAgentsClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+}
+
+export type AgentsClientsForAction = { readonly kind: 'ready'; readonly operator: OperatorServiceClient; readonly approval: ApprovalClient } | { readonly kind: 'relogin' };
+
+/**
+ * The clients for a Server Action. It NEVER redirects: the redirect of an action has no base path and
+ * leaves the zone. No session is a `relogin` result, and then no client exists. The clients carry the
+ * access token of this request, so the host decides on access for this caller.
+ */
+export async function agentClientsForAction(): Promise<AgentsClientsForAction> {
+  const session = await optionalSession();
+  if (session === null) return { kind: 'relogin' };
+  const options = { baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL };
+  const auth = { bearer: session.accessToken };
+  return { kind: 'ready', operator: createOperatorServiceClient(options, auth), approval: createAgentsClient(options, auth) };
 }
 
 /**

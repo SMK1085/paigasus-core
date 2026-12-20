@@ -417,7 +417,10 @@ async fn the_store_rolls_back_when_the_event_finds_the_agent_archived() {
     let Some(s) = setup().await else { return };
     // The agent is archived after the checks of the desk: only the event insert can see it.
     s.exec(&format!("UPDATE agent SET archived_at = now() WHERE id = '{AGENT}'")).await;
-    let result = PgApprovalStore::new(s.db.clone()).decide(s.row.id, Decision::Approve, &principal_prn(OWNER)).await.expect("decide");
+    let result = PgApprovalStore::new(s.db.clone())
+        .decide(&s.row.inbox, s.row.id, Decision::Approve, &principal_prn(OWNER))
+        .await
+        .expect("decide");
     assert!(matches!(result, DecideResult::Archived), "{result:?}");
     assert_eq!(s.state().await, "open/-", "the update rolled back");
     assert_eq!(s.events().await, 0);

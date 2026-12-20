@@ -29,6 +29,7 @@ import {
   type FakeIdp,
 } from '@paigasus/console-core/testing';
 import { STANDALONE_APP_DIR } from './paths';
+import { createOps, type Ops } from './ops-world';
 import { AGENTS_DESCRIPTOR, agentsHandlers, IAM_DESCRIPTOR, iamHandlers, type WorldOptions } from './world';
 
 // A longer limit in CI ONLY: the load of other tasks makes the start of the server slow there. The
@@ -51,8 +52,11 @@ export type Harness = {
   url(path: string): string;
   /** Everything that the server wrote to stdout and stderr since it started. */
   serverOutput(): string;
-  /** Script the fakes for the current test. The auto fixture below resets them before each test. */
-  useWorld(options?: WorldOptions): void;
+  /**
+   * Script the fakes for the current test. The auto fixture below resets them before each test. Returns
+   * the operator world: its log, its holds and the state of the event.
+   */
+  useWorld(options?: WorldOptions): Ops;
 };
 
 function freePort(): Promise<number> {
@@ -196,6 +200,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
 
       const state = await waitForHealth(`http://127.0.0.1:${String(port)}/agents/healthz`, child, () => output);
       if (state === 'ready') {
+        let current = createOps();
         const harness: Harness = {
           origin: terminator.origin,
           iam,
@@ -205,8 +210,18 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           url: (fullPath) => `${terminator.origin}${fullPath}`,
           serverOutput: () => output,
           useWorld: (options = {}) => {
+            // A call that an earlier test held must not stay in the host.
+            current.releaseAll();
+            // The call lists of the fake belong to the worker, so each test starts with empty ones.
+            agents.operatorCalls.length = 0;
+            agents.registryCalls.length = 0;
+            agents.calls.length = 0;
+            current = createOps(options.ops);
             iam.setHandlers(iamHandlers());
-            agents.setHandlers(agentsHandlers(options));
+            agents.setHandlers(agentsHandlers(options, current));
+            // A test that changed the descriptor gets the default one again.
+            agentsHttp.setServiceInfo(AGENTS_DESCRIPTOR);
+            return current;
           },
         };
         // The server, then the terminator in front of it, then the fakes.
@@ -250,6 +265,8 @@ export const test = base.extend<{ world: undefined }, { harness: Harness }>({
     async ({ harness }, use) => {
       harness.useWorld();
       await use(undefined);
+      // The next world releases each call that this test left held, so the server action ends.
+      harness.useWorld();
     },
     { auto: true },
   ],

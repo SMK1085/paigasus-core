@@ -19,7 +19,7 @@ use crate::adapters::persistence::lease_store::commit_or_poison;
 const OPERATION: LeaseLostOperation = LeaseLostOperation::ScreenOut;
 
 /// `$1` = event, `$2` = run, `$3` = the screen error. Only a pending event of this run.
-const SCREEN_EVENT_SQL: &str = "UPDATE inbox_event SET status = 'dead', last_error = $3 \
+const SCREEN_EVENT_SQL: &str = "UPDATE inbox_event SET status = 'dead', dead_reason = 'screened', last_error = $3 \
      WHERE id = $1 AND claimed_run_id = $2 AND status = 'pending' RETURNING attempts";
 
 /// `$1` = run, `$2` = token. No row means that the lease is lost.

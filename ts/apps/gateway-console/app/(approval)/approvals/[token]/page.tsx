@@ -11,15 +11,14 @@ import type { ReactElement } from 'react';
 import type { Metadata } from 'next';
 import { connection } from 'next/server';
 import { requireSession } from '@paigasus/auth/server';
+import { APPROVAL_COPY, ApprovalDetails, failureCopy, storedDecisionText, type FailureKind } from '@paigasus/ui';
 import { CorrelationReference, SignInAgain } from '../../../_components/error-reference';
 import { agentsGrpcUrl, approvalClientForToken, approvalPath, isApprovalTokenShape } from '../../../../lib/agents';
 import { authRuntime } from '../../../../lib/auth';
 import { optionalSession } from '../../../../lib/console';
 import { decideApprovalAction } from './actions';
-import { ApprovalDetails } from './approval-details';
-import { DecisionForm } from './decision-form';
+import { GatewayDecisionForm } from './decision-form';
 import { loadApproval } from './load';
-import { COPY, failureCopy, storedDecisionText, type FailureKind } from './state';
 
 export const metadata: Metadata = { title: 'Approval request', referrer: 'no-referrer', robots: { index: false, follow: false } };
 
@@ -44,8 +43,8 @@ function Failure({ failure, correlationId, token }: { failure: FailureKind; corr
 export default async function ApprovalPage({ params }: { params: Promise<{ token: string }> }): Promise<ReactElement> {
   await connection();
   const { token } = await params;
-  if (agentsGrpcUrl() === null) return <Notice testId="approval-failure">{COPY.notConfigured}</Notice>;
-  if (!isApprovalTokenShape(token)) return <Notice testId="approval-failure">{COPY.invalidLink}</Notice>;
+  if (agentsGrpcUrl() === null) return <Notice testId="approval-failure">{APPROVAL_COPY.notConfigured}</Notice>;
+  if (!isApprovalTokenShape(token)) return <Notice testId="approval-failure">{APPROVAL_COPY.invalidLink}</Notice>;
   const session = (await optionalSession()) ?? (await requireSession(await authRuntime(), { returnTo: approvalPath(token) }));
   const state = await loadApproval({ client: approvalClientForToken(session.accessToken), now: Date.now }, token);
   if (state.kind === 'failure') return <Failure failure={state.failure} correlationId={state.correlationId} token={token} />;
@@ -53,10 +52,10 @@ export default async function ApprovalPage({ params }: { params: Promise<{ token
   return (
     <>
       <ApprovalDetails approval={approval} />
-      {phase === 'open' ? <DecisionForm token={token} returnTo={approvalPath(token)} action={decideApprovalAction} /> : null}
+      {phase === 'open' ? <GatewayDecisionForm token={token} returnTo={approvalPath(token)} action={decideApprovalAction} /> : null}
       {phase === 'decided' ? <Notice testId="approval-outcome">{storedDecisionText(approval)}</Notice> : null}
-      {phase === 'expired' ? <Notice testId="approval-outcome">{COPY.expired}</Notice> : null}
-      {phase === 'closed' ? <Notice testId="approval-outcome">{COPY.closed}</Notice> : null}
+      {phase === 'expired' ? <Notice testId="approval-outcome">{APPROVAL_COPY.expired}</Notice> : null}
+      {phase === 'closed' ? <Notice testId="approval-outcome">{APPROVAL_COPY.closed}</Notice> : null}
     </>
   );
 }

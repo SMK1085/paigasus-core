@@ -3,19 +3,32 @@ import './server-guard';
 
 import { createClient } from '@connectrpc/connect';
 import type { Client } from '@connectrpc/connect';
-import { AgentService, ApprovalService } from '@paigasus/proto/agents';
+import { AgentService, ApprovalService, OperatorService } from '@paigasus/proto/agents';
 
 import { bindAuth } from './iam';
 import { getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
-export { AgentService, ApprovalDecisionKind, ApprovalService, ApprovalState, Compaction, PromptCache } from '@paigasus/proto/agents';
-export type { Agent, Approval, ContextPolicy, Inbox } from '@paigasus/proto/agents';
+export {
+  AgentService,
+  ApprovalDecisionKind,
+  ApprovalService,
+  ApprovalState,
+  Compaction,
+  EventDeadReason,
+  InboxAccess,
+  InboxEventStatus,
+  OperatorService,
+  PendingApprovalHidden,
+  PromptCache,
+} from '@paigasus/proto/agents';
+export type { Agent, Approval, ContextPolicy, Inbox, InboxEventContent, InboxEventSummary, OperatedInbox, OperatorRun, PendingApproval } from '@paigasus/proto/agents';
 export { disposeTransports } from './transport';
 export type { Auth, TransportOptions } from './transport';
 
 export type ApprovalClient = Client<typeof ApprovalService>;
 export type AgentServiceClient = Client<typeof AgentService>;
+export type OperatorServiceClient = Client<typeof OperatorService>;
 
 /**
  * Build a request-scoped client for the agent host `ApprovalService` (SMA-795).
@@ -36,4 +49,14 @@ export function createAgentsClient(options: TransportOptions, auth: Auth): Appro
  */
 export function createAgentServiceClient(options: TransportOptions, auth: Auth): AgentServiceClient {
   return bindAuth(createClient(AgentService, getTransport(options)), auth);
+}
+
+/**
+ * Build a request-scoped client for the agent host `OperatorService` (SMA-799).
+ *
+ * The rules of `createAgentsClient` hold. `auth` is required. The transport is cached and shared.
+ * The client holds a bearer, so its lifetime is one request.
+ */
+export function createOperatorServiceClient(options: TransportOptions, auth: Auth): OperatorServiceClient {
+  return bindAuth(createClient(OperatorService, getTransport(options)), auth);
 }

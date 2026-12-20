@@ -9,12 +9,11 @@ import { Code } from '@connectrpc/connect';
 import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
-export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
-export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
-export const ORG_PRN = `prn:pgs:iam:::organization/${ORG_ID}`;
+import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
+import { createOps, INBOX_A_AGENT_INDEX, INBOX_A_PRN, INBOX_B_AGENT_INDEX, INBOX_B_PRN, type Ops, type OpsOptions } from './ops-world';
+
+export { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN };
 export const ORG_NAME = 'Acme Research';
-/** The service principal of the one inbox. */
-export const INBOX_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a9';
 
 /** The page size of the app (lib/page-token.ts). One agent more than that makes a second page. */
 const PAGE_SIZE = 50;
@@ -22,14 +21,13 @@ export const AGENT_COUNT = PAGE_SIZE + 1;
 /** The cursor of the second page. The characters need URL encoding, so a lost encoding gives a bad cursor. */
 export const PAGE_2_TOKEN = 'p2+/=&cursor';
 
-export const agentId = (index: number): string => `0190a1f0-0000-7000-8000-${String(index).padStart(12, '0')}`;
-export const agentPrn = (id: string): string => `prn:pgs:agents::${ORG_ID}:agent/${id}`;
 export const agentName = (index: number): string => `agent-${String(index).padStart(2, '0')}`;
 /** A name and a model id with no space, about 120 characters: a table cell cannot wrap them at a space. */
 export const LONG_NAME = `long-${'n'.repeat(115)}`;
 export const LONG_MODEL = `long-${'m'.repeat(115)}`;
 /** The agent that has the long name and the long model id when `WorldOptions.longText` is set. */
-export const LONG_TEXT_AGENT_INDEX = 1;
+// The long-text agent is the agent of inbox A, so its page also shows an inbox row.
+export const LONG_TEXT_AGENT_INDEX = INBOX_A_AGENT_INDEX;
 /** An agent id that the host does not know. */
 export const UNKNOWN_AGENT_ID = '0190a1f0-0000-7000-8000-00000000ffff';
 
@@ -37,7 +35,7 @@ const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
 export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] };
-export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry'] };
+export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] };
 
 export type WorldOptions = {
   /** The instructions of every agent. */
@@ -46,6 +44,8 @@ export type WorldOptions = {
   readonly longText?: boolean;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
+  /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
+  readonly ops?: OpsOptions;
 };
 
 export function iamHandlers(): FakeIamHandlers {
@@ -65,7 +65,7 @@ export function iamHandlers(): FakeIamHandlers {
   };
 }
 
-export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
+export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(options.ops)): FakeAgentsHandlers {
   const agents = Array.from({ length: AGENT_COUNT }, (_, index) => ({
     agentPrn: agentPrn(agentId(index + 1)),
     orgPrn: ORG_PRN,
@@ -92,10 +92,21 @@ export function agentsHandlers(options: WorldOptions = {}): FakeAgentsHandlers {
       if (agent === undefined) throw forbidden();
       return { agent };
     },
-    listInboxes: (req) => ({
-      inboxes: [{ inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`, agentPrn: req.agentPrn, principalPrn: INBOX_PRINCIPAL_PRN, createTime: CREATED }],
-      nextPageToken: '',
-    }),
+    // The same map as the stateful world (ops-world.ts): inbox A belongs to agent 2, inbox B to agent 3,
+    // and no other agent has an inbox.
+    listInboxes: (req) => {
+      const principalPrn = options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN;
+      const mine = [
+        { prn: INBOX_A_PRN, agent: agentPrn(agentId(INBOX_A_AGENT_INDEX)) },
+        { prn: INBOX_B_PRN, agent: agentPrn(agentId(INBOX_B_AGENT_INDEX)) },
+      ].filter((inbox) => inbox.agent === req.agentPrn);
+      return {
+        inboxes: mine.map((inbox) => ({ inboxPrn: inbox.prn, agentPrn: inbox.agent, principalPrn, createTime: CREATED })),
+        nextPageToken: '',
+      };
+    },
+    // The operator RPCs of the stateful world. The handlers of a test come last and win.
+    ...ops.handlers,
     ...options.agents,
   };
 }

@@ -369,7 +369,10 @@ async fn exhausted_events_move_to_dead() {
     let recorder = DebuggingRecorder::new();
     let _guard = metrics::set_default_local_recorder(&recorder);
     assert_eq!(store.claim_events(&mut handle, &cfg()).await, Ok(None));
-    let sql = format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{}' AND status = 'dead' AND last_error = '{DEAD_REASON}'", u(10));
+    let sql = format!(
+        "SELECT count(*) AS n FROM inbox_event WHERE id = '{}' AND status = 'dead' AND last_error = '{DEAD_REASON}' AND dead_reason = 'max_attempts'",
+        u(10)
+    );
     assert_eq!(count(&db, &sql).await, 1);
     assert_eq!(counter(&recorder, names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL, Some(("reason", "max_attempts"))), 1);
 }
@@ -380,7 +383,10 @@ async fn a_dead_move_keeps_an_earlier_error() {
     insert_pending_event(&db, u(INBOX), u(10), 10).await;
     exec(&db, &format!("UPDATE inbox_event SET attempts = 5, last_error = 'model unavailable' WHERE id = '{}'", u(10))).await;
     assert_eq!(store.claim_events(&mut handle, &cfg()).await, Ok(None));
-    let sql = format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{}' AND status = 'dead' AND last_error = 'model unavailable'", u(10));
+    let sql = format!(
+        "SELECT count(*) AS n FROM inbox_event WHERE id = '{}' AND status = 'dead' AND last_error = 'model unavailable' AND dead_reason = 'max_attempts'",
+        u(10)
+    );
     assert_eq!(count(&db, &sql).await, 1);
 }
 

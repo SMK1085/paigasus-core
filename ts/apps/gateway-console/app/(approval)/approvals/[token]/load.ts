@@ -5,14 +5,15 @@
 import 'server-only';
 import type { ApprovalClient } from '@paigasus/sdk/agents';
 import { callAgents } from '../../../../lib/agents';
-import { phaseOf, type ApprovalPageState } from './state';
-import { failureOf, toApprovalView } from './view';
+import { approvalFailureOf, toApprovalView } from '@paigasus/console-core';
+import { phaseOf } from '@paigasus/ui';
+import type { ApprovalPageState } from './page-state';
 
 export async function loadApproval(deps: { readonly client: ApprovalClient | null; readonly now: () => number }, token: string): Promise<ApprovalPageState> {
   if (deps.client === null) return { kind: 'failure', failure: 'not-configured', correlationId: null };
   const { client } = deps;
   const result = await callAgents('GetApproval', () => client.getApproval({ token }));
-  if (!result.ok) return { kind: 'failure', failure: failureOf(result.error), correlationId: result.error.correlationId };
+  if (!result.ok) return { kind: 'failure', failure: approvalFailureOf(result.error), correlationId: result.error.correlationId };
   const { approval } = result.value;
   if (approval === undefined) return { kind: 'failure', failure: 'unavailable', correlationId: null };
   const view = toApprovalView(approval);

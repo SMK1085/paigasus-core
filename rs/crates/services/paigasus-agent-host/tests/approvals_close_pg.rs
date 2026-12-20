@@ -317,7 +317,7 @@ async fn a_reply_after_the_close_is_closed() {
     close_thread_with_cleanup(&txn, INBOX, s.thread, &[]).await.expect("cleanup");
 
     let replier = PgApprovalStore::new(support::connect_pinned(&s.url).await);
-    let reply = tokio::spawn(async move { replier.decide(d1, Decision::Approve, &principal_prn(OWNER)).await });
+    let reply = tokio::spawn(async move { replier.decide(&InboxId::new(ORG, INBOX), d1, Decision::Approve, &principal_prn(OWNER)).await });
     wait_until_blocked_by(&s.db, backend_pid(&txn).await, Duration::from_secs(10)).await;
     txn.commit().await.expect("commit the close");
 

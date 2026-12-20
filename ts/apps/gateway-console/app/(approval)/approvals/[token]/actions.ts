@@ -8,7 +8,7 @@
 import { formFields } from '@paigasus/console-core';
 import { approvalClientForAction, isApprovalTokenShape } from '../../../../lib/agents';
 import { decideApproval, decideForm } from './commands';
-import type { DecideState } from './state';
+import type { DecideState } from '@paigasus/ui';
 
 export async function decideApprovalAction(_previous: DecideState, form: FormData): Promise<DecideState> {
   const access = await approvalClientForAction();
