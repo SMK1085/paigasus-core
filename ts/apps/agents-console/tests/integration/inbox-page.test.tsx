@@ -825,14 +825,17 @@ describe('the inbox page: the memory tab', () => {
       lines.push(String(chunk));
       return true;
     });
-    env.agents.setHandlers({
-      getOperatedInbox: () => ({ inbox: operatedInbox() }),
-      listMemoryFiles: () => {
-        throw agentsError(Code.Unavailable, 'iam-unavailable', 'leak /notes/todo.md SECRET-MEMORY-CONTENT-4711');
-      },
-    });
-    await renderPage({ tab: 'memory' });
-    spy.mockRestore();
+    try {
+      env.agents.setHandlers({
+        getOperatedInbox: () => ({ inbox: operatedInbox() }),
+        listMemoryFiles: () => {
+          throw agentsError(Code.Unavailable, 'iam-unavailable', 'leak /notes/todo.md SECRET-MEMORY-CONTENT-4711');
+        },
+      });
+      await renderPage({ tab: 'memory' });
+    } finally {
+      spy.mockRestore();
+    }
     const log = lines.join('');
     expect(log).toContain('agents.call_failed');
     expect(log).toContain('ListMemoryFiles');

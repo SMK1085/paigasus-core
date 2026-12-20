@@ -257,13 +257,15 @@ describe('devAgentsWorld: memory', () => {
     expect(code(() => admin.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: first } as never))).toEqual({ code: Code.PermissionDenied, reason: 'forbidden' });
   });
 
-  it('follows the order of the host on a put: access, archive, expectation, path, limit', () => {
+  it('follows the order of the host on a put: access, archive, expectation, path, conflict, limit', () => {
     const put = (options: Parameters<typeof devAgentsWorld>[0], req: Record<string, unknown>) =>
       code(() => devAgentsWorld(options).putMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/x.md', content: 'c', expected: { case: 'mustNotExist', value: true }, ...req } as never));
     // Access before archive.
     expect(put({ admin: true, archived: true }, {})).toEqual({ code: Code.PermissionDenied, reason: 'forbidden' });
     // Archive before path.
     expect(put({ archived: true }, { path: 'bad' })).toEqual({ code: Code.FailedPrecondition, reason: 'agent-archived' });
+    // Expectation before path.
+    expect(put({}, { path: 'bad', expected: {} })).toEqual({ code: Code.InvalidArgument, reason: 'invalid-agent-field' });
     // Path before conflict.
     expect(put({}, { path: 'bad' })).toEqual({ code: Code.InvalidArgument, reason: 'invalid-memory-file' });
     // A create of an existing file is a conflict.

@@ -252,6 +252,11 @@ export function toPendingView(orgId: string, pending: PendingApproval): PendingA
   };
 }
 
+/** A uint64 of the host as a number. A value above 2^53 - 1 becomes `Number.MAX_SAFE_INTEGER`, never a wrong number. */
+function safeNumber(value: bigint): number {
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
+}
+
 export type MemoryListView = {
   readonly files: readonly { readonly path: string; readonly sizeBytes: number }[];
   /** The caller may read and change a file: the access allows private fields. Decided from the ACCESS, never from the files. */
@@ -266,10 +271,10 @@ export type MemoryListView = {
  */
 export function toMemoryListView(message: ListMemoryFilesResponse): MemoryListView {
   return {
-    files: message.files.map((file) => ({ path: file.path, sizeBytes: Number(file.sizeBytes) })),
+    files: message.files.map((file) => ({ path: file.path, sizeBytes: safeNumber(file.sizeBytes) })),
     canEdit: accessOf(message.access).privateState === 'visible',
     runActive: message.runActive,
-    maxFileBytes: Number(message.maxFileBytes),
+    maxFileBytes: safeNumber(message.maxFileBytes),
   };
 }
 
@@ -284,5 +289,5 @@ export type MemoryFileView = {
 /** The view of one file, or null unless the access permits private fields. A leaky host gets no content and no version through. */
 export function toMemoryFileView(message: GetMemoryFileResponse): MemoryFileView | null {
   if (accessOf(message.access).privateState !== 'visible') return null;
-  return { path: message.path, content: message.content, version: message.version, runActive: message.runActive, maxFileBytes: Number(message.maxFileBytes) };
+  return { path: message.path, content: message.content, version: message.version, runActive: message.runActive, maxFileBytes: safeNumber(message.maxFileBytes) };
 }

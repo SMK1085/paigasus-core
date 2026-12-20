@@ -166,8 +166,17 @@ describe('toMemoryListView', () => {
     expect(toMemoryListView(listOf(access)).canEdit).toBe(canEdit);
   });
   it('carries no field of the host that the page does not show', () => {
-    const view = toMemoryListView(listOf(InboxAccess.ADMIN, { content: 'X', version: 'Y' }));
-    expect(JSON.stringify(view)).not.toMatch(/"content"|"version"|X|Y/);
+    const view = toMemoryListView(listOf(InboxAccess.ADMIN, { content: 'LEAKED-CONTENT', version: 'LEAKED-VERSION' }));
+    expect(view).toEqual({ files: [{ path: '/notes/a.md', sizeBytes: 12 }], canEdit: false, runActive: true, maxFileBytes: 65_536 });
+  });
+  it('clamps a size or a limit above the safe integers, and keeps the largest safe value', () => {
+    const big = BigInt(Number.MAX_SAFE_INTEGER) + 1n;
+    expect(toMemoryListView(listOf(InboxAccess.OWNER, { files: [{ path: '/a', sizeBytes: big }], maxFileBytes: 2n ** 64n - 1n }))).toMatchObject({
+      files: [{ path: '/a', sizeBytes: Number.MAX_SAFE_INTEGER }],
+      maxFileBytes: Number.MAX_SAFE_INTEGER,
+    });
+    expect(toMemoryListView(listOf(InboxAccess.OWNER, { files: [{ path: '/a', sizeBytes: BigInt(Number.MAX_SAFE_INTEGER) }] })).files[0]?.sizeBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(toMemoryFileView(fileOf(InboxAccess.OWNER, { maxFileBytes: big }))?.maxFileBytes).toBe(Number.MAX_SAFE_INTEGER);
   });
 });
 

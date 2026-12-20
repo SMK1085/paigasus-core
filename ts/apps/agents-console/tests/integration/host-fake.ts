@@ -9,7 +9,7 @@
 // A test passes plain rows (the init shape of the proto messages) and gets handlers for `setHandlers`.
 import { createHash } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
-import { agentsError, InboxAccess, type FakeAgentsHandlers } from '@paigasus/console-core/testing';
+import { agentsError, createFakeMemory, InboxAccess, type FakeAgentsHandlers, type FakeMemory } from '@paigasus/console-core/testing';
 
 type Row = Record<string, unknown>;
 
@@ -62,16 +62,13 @@ export type HostData = {
   readonly memory?: readonly { readonly inboxPrn: string; readonly path: string; readonly content: string }[];
   /** A run of the inbox is active now. Default false. */
   readonly runActive?: boolean;
-  /** The file size limit that the host reports and enforces, in UTF-8 bytes. Default 65 536. */
+  /** The limits that the host reports and enforces (fake-memory.ts). The defaults are those of the host. */
   readonly maxFileBytes?: number;
+  readonly maxStoreBytes?: number;
+  readonly maxStoreFiles?: number;
 };
 
 const SEES_PRIVATE: readonly number[] = [InboxAccess.OWNER, InboxAccess.ADMIN_SERVICE_ACCOUNT];
-/** The path rule of `MemoryPath::parse` of the host, in short: `/a/b.md`, at most 8 segments, no dot segment. */
-const VALID_PATH = /^(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,8}$/;
-const invalidFile = (rule: string): never => {
-  throw agentsError(Code.InvalidArgument, 'invalid-memory-file', 'the memory file is not valid', { rule });
-};
 
 const attentionNeeded = (inbox: Row): boolean => Number(inbox['deadEvents'] ?? 0) > 0 || Number(inbox['openApprovals'] ?? 0) > 0;
 
@@ -82,69 +79,45 @@ export function operatorHost(data: HostData): FakeAgentsHandlers {
   const runs = data.runs ?? [];
   const pending = data.pending ?? [];
   const inboxOf = (prn: string): Row => inboxes.find((inbox) => inbox['inboxPrn'] === prn) ?? forbidden();
-  // The memory of the fake: `<inbox>\n<path>` to the file. A version is `v<n>` and changes on every write.
-  const files = new Map<string, { content: string; version: string }>();
-  let counter = 0;
-  const keyOf = (inboxPrn: string, path: string): string => `${inboxPrn}\n${path}`;
-  for (const file of data.memory ?? []) files.set(keyOf(file.inboxPrn, file.path), { content: file.content, version: `v${String(++counter)}` });
-  const filesOf = (inboxPrn: string): [string, { content: string; version: string }][] =>
-    [...files.entries()].filter(([key]) => key.startsWith(`${inboxPrn}\n`)).map(([key, file]): [string, typeof file] => [key.slice(inboxPrn.length + 1), file]);
-  const maxFileBytes = BigInt(data.maxFileBytes ?? 65_536);
-  /** The write checks of the host, in its order: access, archive, expectation, path and content, limit. */
-  const writeAccess = (inboxPrn: string): void => {
+  // The memory of each inbox, with the rules of the host (fake-memory.ts). A write of a test does not change `data`.
+  const memories = new Map<string, FakeMemory>();
+  const limits = { maxFileBytes: data.maxFileBytes, maxStoreBytes: data.maxStoreBytes, maxStoreFiles: data.maxStoreFiles };
+  const memoryOf = (inboxPrn: string): FakeMemory => {
+    let memory = memories.get(inboxPrn);
+    if (memory === undefined) {
+      const initial = (data.memory ?? []).filter((file) => file.inboxPrn === inboxPrn).map((file) => [file.path, file.content] as const);
+      memory = createFakeMemory(initial, Object.fromEntries(Object.entries(limits).filter(([, value]) => value !== undefined)));
+      memories.set(inboxPrn, memory);
+    }
+    return memory;
+  };
+  const runActive = data.runActive ?? false;
+  /** The order of the host for a write: access, then the archive. The checks of the file are in fake-memory.ts. */
+  const writeAccess = (inboxPrn: string): FakeMemory => {
     const inbox = inboxOf(inboxPrn);
     if (!SEES_PRIVATE.includes(Number(inbox['access']))) forbidden();
     if (inbox['agentArchived'] === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
-  };
-  const checkPath = (inboxPrn: string, path: string, creating: boolean): void => {
-    if (!VALID_PATH.test(path) || path.split('/').some((segment) => segment === '.' || segment === '..')) invalidFile('path-invalid');
-    if (!creating) return;
-    // The directory rule applies to a create only (`checked_put`).
-    if (filesOf(inboxPrn).some(([other]) => other.startsWith(`${path}/`))) invalidFile('path-is-directory');
-    const parts = path.split('/');
-    for (let i = 2; i < parts.length; i += 1) if (files.has(keyOf(inboxPrn, parts.slice(0, i).join('/')))) invalidFile('path-under-file');
+    return memoryOf(inboxPrn);
   };
   return {
     listMemoryFiles: (req) => {
       const inbox = inboxOf(req.inboxPrn);
-      const sorted = filesOf(req.inboxPrn).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const memory = memoryOf(req.inboxPrn);
       // The list never holds a content or a version, also for the owner.
-      return {
-        files: sorted.map(([path, file]) => ({ path, sizeBytes: BigInt(Buffer.byteLength(file.content)) })),
-        access: inbox['access'] as number,
-        runActive: data.runActive ?? false,
-        maxFileBytes,
-      };
+      return { files: memory.list(), access: inbox['access'] as number, runActive, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
     },
     getMemoryFile: (req) => {
       const inbox = inboxOf(req.inboxPrn);
       if (!SEES_PRIVATE.includes(Number(inbox['access']))) forbidden();
-      const file = files.get(keyOf(req.inboxPrn, req.path));
-      if (file === undefined) throw agentsError(Code.NotFound, 'not-found');
-      return { path: req.path, content: file.content, version: file.version, access: inbox['access'] as number, runActive: data.runActive ?? false, maxFileBytes };
+      const memory = memoryOf(req.inboxPrn);
+      return { ...memory.get(req.path), access: inbox['access'] as number, runActive, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
     },
     putMemoryFile: (req) => {
-      writeAccess(req.inboxPrn);
-      const expected = req.expected;
-      if (expected.case === undefined || (expected.case === 'mustNotExist' && !expected.value) || (expected.case === 'version' && expected.value === '')) {
-        throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field is not valid', { field: 'expected' });
-      }
-      const key = keyOf(req.inboxPrn, req.path);
-      checkPath(req.inboxPrn, req.path, expected.case === 'mustNotExist');
-      if (req.content.includes('\0')) invalidFile('content-nul');
-      if (BigInt(Buffer.byteLength(req.content)) > maxFileBytes) throw agentsError(Code.FailedPrecondition, 'memory-limit-reached', 'a limit is reached', { limit: 'file-bytes' });
-      const current = files.get(key);
-      if (expected.case === 'mustNotExist' ? current !== undefined : current?.version !== expected.value) throw agentsError(Code.Aborted, 'memory-conflict');
-      files.set(key, { content: req.content, version: `v${String(++counter)}` });
+      writeAccess(req.inboxPrn).put(req.path, req.content, req.expected);
       return {};
     },
     deleteMemoryFile: (req) => {
-      writeAccess(req.inboxPrn);
-      if (req.version === '') throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field is not valid', { field: 'version' });
-      checkPath(req.inboxPrn, req.path, false);
-      const key = keyOf(req.inboxPrn, req.path);
-      if (files.get(key)?.version !== req.version) throw agentsError(Code.Aborted, 'memory-conflict');
-      files.delete(key);
+      writeAccess(req.inboxPrn).delete(req.path, req.version);
       return {};
     },
     listOperatedInboxes: (req) => {
