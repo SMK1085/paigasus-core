@@ -29,7 +29,7 @@ export function canonicalInbox(value: unknown): { readonly prn: string; readonly
   return { prn: buildInboxPrn(ref.orgId, ref.inboxId), orgId: ref.orgId };
 }
 
-const inboxField = z.unknown().transform((value, ctx) => {
+export const inboxField = z.unknown().transform((value, ctx) => {
   const inbox = canonicalInbox(value);
   if (inbox === null) {
     ctx.addIssue({ code: 'custom', message: 'inbox' });

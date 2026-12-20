@@ -7,8 +7,9 @@
 // CONTENT. The content goes to the host byte for byte: no trim, no normalization. Only a string that is
 // not well-formed UTF-16 is refused here (`invalid`, rule null), because it cannot be encoded.
 //
-// PRIVACY. A result is fixed data. No path, content, version or host message is in a result or in a log
-// line: callAgents logs the method and the reason only. An answer for an admin that holds a content is a
+// PRIVACY. A failure result holds no path, no content, no version and no host message. A log line holds
+// none of them either: callAgents logs the method and the reason only. A `saved` or `ok` result holds the
+// file that the caller may read. An answer for an admin that holds a content is a
 // leaky host: toMemoryFileView gives null for it and the action gives `forbidden`.
 import 'server-only';
 import { z } from 'zod';
@@ -16,7 +17,7 @@ import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { OperatorServiceClient } from '@paigasus/sdk/agents';
 import { callAgents } from '../../../../../../lib/agents';
 import { toMemoryFileView, toMemoryListView } from '../../../../../../lib/operator-view';
-import { canonicalInbox, resultUnknown } from './commands';
+import { canonicalInbox, inboxField, resultUnknown } from './commands';
 import type { MemoryDeleteResult, MemoryFailure, MemoryFileResult, MemoryLimitName, MemoryListResult, MemoryPutResult, MemoryRule } from './memory-state';
 
 type Deps = { readonly operator: OperatorServiceClient };
@@ -24,11 +25,12 @@ type Deps = { readonly operator: OperatorServiceClient };
 const RULES: readonly MemoryRule[] = ['path-invalid', 'path-is-directory', 'path-under-file', 'content-nul'];
 const LIMITS: readonly MemoryLimitName[] = ['file-bytes', 'store-bytes', 'store-files'];
 
-/** A path longer than this cannot be a path of the host (256 bytes), so it makes no call. */
+/** A path longer than this cannot be a path of the host (256 bytes), so it makes no call and gives `path-invalid`. */
 const MAX_PATH_CHARS = 1024;
 
 const FORBIDDEN: MemoryFailure = { kind: 'forbidden' };
 const INVALID_SHAPE: MemoryFailure = { kind: 'invalid', rule: null };
+const PATH_INVALID: MemoryFailure = { kind: 'invalid', rule: 'path-invalid' };
 
 /** The host failure as fixed data. `rule` and `limit` pass only from the closed set. */
 function failureOf(error: PaigasusError, write: boolean): MemoryFailure {
@@ -59,15 +61,6 @@ function failureOf(error: PaigasusError, write: boolean): MemoryFailure {
   return { kind: write && resultUnknown(error) ? 'unknown-result' : 'unavailable', correlationId: error.correlationId };
 }
 
-const inboxField = z.unknown().transform((value, ctx) => {
-  const inbox = canonicalInbox(value);
-  if (inbox === null) {
-    ctx.addIssue({ code: 'custom', message: 'inbox' });
-    return z.NEVER;
-  }
-  return inbox;
-});
-
 const pathField = z.string();
 const versionField = z.string().min(1);
 const expectedField = z.discriminatedUnion('kind', [z.object({ kind: z.literal('absent') }), z.object({ kind: z.literal('version'), version: versionField })]);
@@ -83,8 +76,14 @@ const deleteInput = z.object({ inboxPrn: inboxField, path: pathField, version: v
  */
 const wellFormed = (value: string): boolean => !/\p{Surrogate}/u.test(value);
 
-/** A string that cannot be encoded as UTF-8, or that is too long for a path, makes no call. */
-const pathRefused = (path: string): boolean => !wellFormed(path) || path.length > MAX_PATH_CHARS;
+/**
+ * A path that is too long gives `path-invalid`, as the host does. A string that cannot be encoded as
+ * UTF-8 gives `invalid` with rule null. Both make no call. `null`: the path may go to the host.
+ */
+function pathRefusal(path: string): MemoryFailure | null {
+  if (!wellFormed(path)) return INVALID_SHAPE;
+  return path.length > MAX_PATH_CHARS ? PATH_INVALID : null;
+}
 
 export async function listMemoryFiles(deps: Deps, inboxPrn: unknown): Promise<MemoryListResult> {
   const inbox = canonicalInbox(inboxPrn);
@@ -97,12 +96,15 @@ export async function listMemoryFiles(deps: Deps, inboxPrn: unknown): Promise<Me
 export async function getMemoryFile(deps: Deps, inboxPrn: unknown, path: unknown): Promise<MemoryFileResult> {
   const parsed = readInput.safeParse({ inboxPrn, path });
   if (!parsed.success) return FORBIDDEN;
-  if (pathRefused(parsed.data.path)) return INVALID_SHAPE;
+  const refusal = pathRefusal(parsed.data.path);
+  if (refusal !== null) return refusal;
   const result = await callAgents('GetMemoryFile', () => deps.operator.getMemoryFile({ inboxPrn: parsed.data.inboxPrn.prn, path: parsed.data.path }));
   if (!result.ok) return failureOf(result.error, false);
   const file = toMemoryFileView(result.value);
   // An answer with a content for a caller who may not read it: show nothing.
   if (file === null) return FORBIDDEN;
+  // A file of another path is not the answer to this request.
+  if (file.path !== parsed.data.path) return { kind: 'unavailable', correlationId: null };
   return { kind: 'ok', file };
 }
 
@@ -110,7 +112,9 @@ export async function putMemoryFile(deps: Deps, input: unknown): Promise<MemoryP
   const parsed = putInput.safeParse(input);
   if (!parsed.success) return FORBIDDEN;
   const { path, content, expected } = parsed.data;
-  if (pathRefused(path) || !wellFormed(content)) return INVALID_SHAPE;
+  const refusal = pathRefusal(path);
+  if (refusal !== null) return refusal;
+  if (!wellFormed(content) || (expected.kind === 'version' && !wellFormed(expected.version))) return INVALID_SHAPE;
   const inboxPrn = parsed.data.inboxPrn.prn;
   const put = await callAgents('PutMemoryFile', () =>
     deps.operator.putMemoryFile({
@@ -121,9 +125,12 @@ export async function putMemoryFile(deps: Deps, input: unknown): Promise<MemoryP
     }),
   );
   if (!put.ok) return failureOf(put.error, true);
-  // The write is stored. The read gets the new version. A failed read is not a failed write.
-  const read = await callAgents('GetMemoryFile', () => deps.operator.getMemoryFile({ inboxPrn, path }));
-  if (!read.ok) return { kind: 'saved', file: null };
+  // The write is stored. The read after it gets a version. A failed read, also one that throws, is not a
+  // failed write: the result is `saved` with no file. The read can hold the text and the version of
+  // ANOTHER writer, who wrote after this put. Then the text and the version both belong to that writer.
+  // They are a pair, and the caller must use them together.
+  const read = await callAgents('GetMemoryFile', () => deps.operator.getMemoryFile({ inboxPrn, path })).catch(() => null);
+  if (read === null || !read.ok) return { kind: 'saved', file: null };
   const file = toMemoryFileView(read.value);
   return { kind: 'saved', file: file !== null && file.path === path ? file : null };
 }
@@ -131,7 +138,9 @@ export async function putMemoryFile(deps: Deps, input: unknown): Promise<MemoryP
 export async function deleteMemoryFile(deps: Deps, input: unknown): Promise<MemoryDeleteResult> {
   const parsed = deleteInput.safeParse(input);
   if (!parsed.success) return FORBIDDEN;
-  if (pathRefused(parsed.data.path)) return INVALID_SHAPE;
+  const refusal = pathRefusal(parsed.data.path);
+  if (refusal !== null) return refusal;
+  if (!wellFormed(parsed.data.version)) return INVALID_SHAPE;
   const { path, version } = parsed.data;
   const result = await callAgents('DeleteMemoryFile', () => deps.operator.deleteMemoryFile({ inboxPrn: parsed.data.inboxPrn.prn, path, version }));
   if (!result.ok) return failureOf(result.error, true);

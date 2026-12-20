@@ -16,5 +16,9 @@ export default createNextConfig({
   outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   // forbidden() and (console)/forbidden.tsx give the 403 view a real HTTP 403. The flag is
   // EXPERIMENTAL in Next 16. Without it forbidden() throws, and the page answers 500.
-  extend: { experimental: { authInterrupts: true } },
+  //
+  // logging.serverFunctions is true by default in Next 16.5. Then `next dev` prints the arguments of each
+  // Server Action to stdout. The memory actions have a path and a file content as arguments, so it would
+  // print them. It is off here.
+  extend: { experimental: { authInterrupts: true }, logging: { serverFunctions: false } },
 });

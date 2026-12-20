@@ -34,6 +34,10 @@ export type MemoryFailure =
 
 export type MemoryListResult = { readonly kind: 'ok'; readonly list: MemoryListView } | MemoryFailure;
 export type MemoryFileResult = { readonly kind: 'ok'; readonly file: MemoryFileView } | MemoryFailure;
-/** `file` is null when the write succeeded and the read after it failed. */
+/**
+ * `file` is null when the write succeeded and the read after it failed. Else `file` is what the read after
+ * the write returned. It can hold the text and the version of ANOTHER writer, who wrote after this put.
+ * The text and the version belong together: use both, or none.
+ */
 export type MemoryPutResult = { readonly kind: 'saved'; readonly file: MemoryFileView | null } | MemoryFailure;
 export type MemoryDeleteResult = { readonly kind: 'deleted' } | MemoryFailure;

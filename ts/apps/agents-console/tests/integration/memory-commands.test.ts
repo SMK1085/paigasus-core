@@ -49,6 +49,20 @@ const lost = (code: Code) => (): never => {
 const write = { inboxPrn: INBOX_PRN, path: '/a.md', content: 'new', expected: { kind: 'version', version: 'v1' } } as const;
 const del = { inboxPrn: INBOX_PRN, path: '/a.md', version: 'v1' };
 
+const rows = [
+  ['memory-conflict', Code.Aborted, undefined, { kind: 'conflict' }],
+  ['not-found', Code.NotFound, undefined, { kind: 'not-found' }],
+  ['agent-archived', Code.FailedPrecondition, undefined, { kind: 'archived' }],
+  ['invalid-memory-file', Code.InvalidArgument, { rule: 'content-nul' }, { kind: 'invalid', rule: 'content-nul' }],
+  ['invalid-memory-file', Code.InvalidArgument, { rule: 'path-under-file' }, { kind: 'invalid', rule: 'path-under-file' }],
+  ['invalid-memory-file', Code.InvalidArgument, { rule: 'a-new-rule' }, { kind: 'invalid', rule: null }],
+  ['invalid-memory-file', Code.InvalidArgument, undefined, { kind: 'invalid', rule: null }],
+  ['memory-limit-reached', Code.FailedPrecondition, { limit: 'store-files' }, { kind: 'limit', limit: 'store-files' }],
+  ['memory-limit-reached', Code.FailedPrecondition, { limit: '/notes/secret.md' }, { kind: 'limit', limit: null }],
+  ['forbidden', Code.PermissionDenied, undefined, { kind: 'forbidden' }],
+  ['invalid-token', Code.Unauthenticated, undefined, { kind: 'relogin' }],
+] as const;
+
 describe('the read actions', () => {
   it('lists the files with the view of the host', async () => {
     serve();
@@ -78,20 +92,6 @@ describe('the read actions', () => {
 });
 
 describe('the failure table', () => {
-  const rows = [
-    ['memory-conflict', Code.Aborted, undefined, { kind: 'conflict' }],
-    ['not-found', Code.NotFound, undefined, { kind: 'not-found' }],
-    ['agent-archived', Code.FailedPrecondition, undefined, { kind: 'archived' }],
-    ['invalid-memory-file', Code.InvalidArgument, { rule: 'content-nul' }, { kind: 'invalid', rule: 'content-nul' }],
-    ['invalid-memory-file', Code.InvalidArgument, { rule: 'path-under-file' }, { kind: 'invalid', rule: 'path-under-file' }],
-    ['invalid-memory-file', Code.InvalidArgument, { rule: 'a-new-rule' }, { kind: 'invalid', rule: null }],
-    ['invalid-memory-file', Code.InvalidArgument, undefined, { kind: 'invalid', rule: null }],
-    ['memory-limit-reached', Code.FailedPrecondition, { limit: 'store-files' }, { kind: 'limit', limit: 'store-files' }],
-    ['memory-limit-reached', Code.FailedPrecondition, { limit: '/notes/secret.md' }, { kind: 'limit', limit: null }],
-    ['forbidden', Code.PermissionDenied, undefined, { kind: 'forbidden' }],
-    ['invalid-token', Code.Unauthenticated, undefined, { kind: 'relogin' }],
-  ] as const;
-
   it.each(rows)('maps %s %s to a write failure', async (reason, code, metadata, expected) => {
     serve(undefined, { putMemoryFile: fail(reason, code, metadata), deleteMemoryFile: fail(reason, code, metadata) });
     expect(await putMemoryFileAction(write)).toEqual(expected);
@@ -235,24 +235,20 @@ describe('no session', () => {
 });
 
 describe('the log', () => {
-  it('logs no path and no content, for each failure', async () => {
+  it('logs no path, no content and no version, on stdout and stderr, for every failure row', async () => {
     const lines: string[] = [];
-    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+    const capture = (chunk: unknown): boolean => {
       lines.push(String(chunk));
       return true;
-    });
+    };
+    vi.spyOn(process.stdout, 'write').mockImplementation(capture);
+    vi.spyOn(process.stderr, 'write').mockImplementation(capture);
     const content = 'SECRET-MEMORY-CONTENT-4711';
-    for (const [reason, code] of [
-      ['memory-conflict', Code.Aborted],
-      ['invalid-memory-file', Code.InvalidArgument],
-      ['memory-limit-reached', Code.FailedPrecondition],
-      ['store-unavailable', Code.Unavailable],
-      ['forbidden', Code.PermissionDenied],
-    ] as const) {
-      const failing = fail(reason, code);
+    for (const [reason, code, metadata] of [...rows, ['store-unavailable', Code.Unavailable, undefined], ['internal', Code.Internal, undefined]] as const) {
+      const failing = fail(reason, code, metadata);
       serve(undefined, { putMemoryFile: failing, deleteMemoryFile: failing, getMemoryFile: failing, listMemoryFiles: failing });
-      await putMemoryFileAction({ ...write, path: '/notes/secret.md', content });
-      await deleteMemoryFileAction({ ...del, path: '/notes/secret.md' });
+      await putMemoryFileAction({ ...write, path: '/notes/secret.md', content, expected: { kind: 'version', version: 'VERSION-4711' } });
+      await deleteMemoryFileAction({ ...del, path: '/notes/secret.md', version: 'VERSION-4711' });
       await getMemoryFileAction(INBOX_PRN, '/notes/secret.md');
       await listMemoryFilesAction(INBOX_PRN);
     }
@@ -261,6 +257,51 @@ describe('the log', () => {
     const log = lines.join('');
     expect(log).toContain('agents.call_failed');
     expect(log).toContain('PutMemoryFile');
-    expect(log).not.toMatch(/secret\.md|SECRET-MEMORY|\/notes|HOST-MESSAGE/);
+    expect(log).not.toMatch(/secret\.md|SECRET-MEMORY|\/notes|HOST-MESSAGE|VERSION-4711/);
+  });
+});
+
+describe('the limits and guards', () => {
+  it('gives path-invalid, with no call, for a path over 1024 characters, and rule null for a lone surrogate', async () => {
+    serve();
+    const long = `/${'a'.repeat(1024)}`;
+    expect(await putMemoryFileAction({ ...write, path: long })).toEqual({ kind: 'invalid', rule: 'path-invalid' });
+    expect(await getMemoryFileAction(INBOX_PRN, long)).toEqual({ kind: 'invalid', rule: 'path-invalid' });
+    expect(await deleteMemoryFileAction({ ...del, path: long })).toEqual({ kind: 'invalid', rule: 'path-invalid' });
+    expect(operatorMethods(env)).toEqual([]);
+    // 1024 characters pass to the host, which refuses them itself.
+    expect(await getMemoryFileAction(INBOX_PRN, `/${'a'.repeat(1023)}`)).toEqual({ kind: 'invalid', rule: 'path-invalid' });
+    expect(operatorMethods(env)).toEqual(['GetMemoryFile']);
+  });
+
+  it('makes no call for a version that is not well-formed', async () => {
+    serve();
+    expect(await putMemoryFileAction({ ...write, expected: { kind: 'version', version: 'v\uD800' } })).toEqual({ kind: 'invalid', rule: null });
+    expect(await deleteMemoryFileAction({ ...del, version: 'v\uDC00' })).toEqual({ kind: 'invalid', rule: null });
+    expect(operatorMethods(env)).toEqual([]);
+  });
+
+  it('gives the text and the version of another writer, as a pair, when the read after the put holds them', async () => {
+    serve(undefined, { getMemoryFile: () => ({ path: '/a.md', content: 'text of another writer', version: 'v77', access: InboxAccess.OWNER, runActive: false, maxFileBytes: 65536n }) });
+    expect(await putMemoryFileAction(write)).toMatchObject({ kind: 'saved', file: { content: 'text of another writer', version: 'v77' } });
+  });
+
+  it('gives saved with no file when the read after the put holds another path', async () => {
+    serve(undefined, { getMemoryFile: () => ({ path: '/other.md', content: 'x', version: 'v5', access: InboxAccess.OWNER, runActive: false, maxFileBytes: 65536n }) });
+    expect(await putMemoryFileAction(write)).toEqual({ kind: 'saved', file: null });
+  });
+
+  it('gives unavailable, not a file, when a get holds another path', async () => {
+    serve(undefined, { getMemoryFile: () => ({ path: '/other.md', content: 'x', version: 'v5', access: InboxAccess.OWNER, runActive: false, maxFileBytes: 65536n }) });
+    expect(await getMemoryFileAction(INBOX_PRN, '/a.md')).toEqual({ kind: 'unavailable', correlationId: null });
+  });
+
+  it('gives saved with no file when the read after the put throws a plain error', async () => {
+    const { putMemoryFile } = await import('../../app/(console)/orgs/[org]/inboxes/[inbox]/memory-commands');
+    const operator = {
+      putMemoryFile: () => Promise.resolve({}),
+      getMemoryFile: () => Promise.reject(new TypeError('not a connect error')),
+    };
+    expect(await putMemoryFile({ operator: operator as never }, write)).toEqual({ kind: 'saved', file: null });
   });
 });
