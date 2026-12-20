@@ -16,7 +16,7 @@ import { agentsCapabilities } from '../../../../../../lib/capabilities';
 import { loadOperatedInbox } from '../../../../../../lib/operated-inbox';
 import { PAGE_SIZE } from '../../../../../../lib/page-token';
 import { RUN_TEXT_LIST_MAX } from '../../../../../../lib/text';
-import { principalLabels } from '../../../../../../lib/principals';
+import { LABEL_TIMEOUT_MS, principalLabels } from '../../../../../../lib/principals';
 import { accessOf, toEventSummary, toPendingView, toRunView, type AccessView, type EventSummaryView, type PendingApprovalView, type RunView } from '../../../../../../lib/operator-view';
 import type { EventFilter, InboxTab } from '../../../../../_components/inbox-tabs';
 
@@ -71,13 +71,11 @@ export type InboxPage =
  * an IAM outage, a timeout) gives `false`: the name shows as plain text, and the page does not fail.
  */
 async function canOpenAgent(agentPrnValue: string): Promise<boolean> {
-  try {
-    const client = await agentClient();
-    const result = await callAgents('GetAgent', () => client.getAgent({ agentPrn: agentPrnValue }));
-    return result.ok;
-  } catch {
-    return false;
-  }
+  const client = await agentClient();
+  // The deadline is short, as the one of the labels: a host that does not answer must not hold the page.
+  // callAgents turns a ConnectError (also the deadline) into data and throws every other error again.
+  const result = await callAgents('GetAgent', () => client.getAgent({ agentPrn: agentPrnValue }, { timeoutMs: LABEL_TIMEOUT_MS }));
+  return result.ok;
 }
 
 async function section<R, V>(call: Promise<{ ok: true; value: R } | { ok: false; error: PaigasusError }>, view: (value: R) => { value: V; nextPageToken: string }): Promise<Section<V>> {
@@ -103,6 +101,8 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   // The link to the agent page: asked only when the host has the registry. It runs while the tab loads.
   const agentId = parseAgentPrn(inbox.agentPrn)?.agentId.toLowerCase() ?? null;
   const agentLink = caps.registry && agentId !== null ? canOpenAgent(inbox.agentPrn) : Promise.resolve(false);
+  // A throw in the tab must not leave this promise unhandled. The `await` below still sees its own error.
+  agentLink.catch(() => undefined);
 
   let content: TabContent;
   if (input.tab === 'events') {

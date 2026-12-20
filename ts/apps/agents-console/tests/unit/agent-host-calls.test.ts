@@ -48,13 +48,18 @@ function sourceFiles(dir: string): string[] {
 function bareHostCalls(file: string, text: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
   const found: string[] = [];
+  // The call must run INSIDE the deferred callback of callAgents: a function that is an argument of
+  // callAgents, with the call below it. `callAgents('X', client.getX({}))` runs the RPC before callAgents.
   const insideCallAgents = (node: ts.Node): boolean => {
+    let deferred = false;
     for (let parent = node.parent; parent !== undefined; parent = parent.parent) {
+      if (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) deferred = true;
       if (
+        deferred &&
         ts.isCallExpression(parent) &&
         ts.isIdentifier(parent.expression) &&
         parent.expression.text === 'callAgents' &&
-        parent.arguments.some((argument) => argument.pos <= node.pos && node.end <= argument.end)
+        parent.arguments.some((argument) => (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)) && argument.pos <= node.pos && node.end <= argument.end)
       )
         return true;
     }
@@ -116,6 +121,12 @@ describe('calls to the agent host', () => {
     });
     it('flags a call that only sits beside callAgents', () => {
       expect(bareHostCalls('x.ts', `const p = client.getInboxEvent({});\nawait callAgents('GetInboxEvent', () => p);`)).toHaveLength(1);
+    });
+    it('flags a call that runs eagerly as an argument of callAgents', () => {
+      expect(bareHostCalls('x.ts', `await callAgents('GetInboxEvent', client.getInboxEvent({}));`)).toHaveLength(1);
+    });
+    it('flags a call in an arrow that callAgents does not receive', () => {
+      expect(bareHostCalls('x.ts', `const f = () => client.listRuns({});\nawait callAgents('ListRuns', f);`)).toHaveLength(1);
     });
     it('flags a call inside callIam', () => {
       expect(callIamWithHostMethod('x.ts', `await callIam(() => client.listRuns({}));`)).toHaveLength(1);

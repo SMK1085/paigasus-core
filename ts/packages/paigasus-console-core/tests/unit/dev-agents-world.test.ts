@@ -186,6 +186,31 @@ describe('devAgentsWorld', () => {
       expect(handlers.getInboxEvent?.({ inboxPrn, eventId } as never)).toMatchObject({ event: { status: 3, replayCount: 1 } });
     });
 
+    it('gives each completed replay its own run: a distinct id, start and end, and the earlier runs stay as they were', () => {
+      const handlers = devAgentsWorld({ secondDeath: true });
+      type Run = { runId: string; startedAt: { seconds: bigint }; finishedAt: { seconds: bigint } };
+      const runs = (): Run[] => (handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { runs: Run[] }).runs;
+      const finish = (): void => {
+        handlers.replayInboxEvent?.({ inboxPrn, eventId } as never);
+        for (let i = 0; i < 3; i += 1) handlers.getInboxEvent?.({ inboxPrn, eventId } as never);
+      };
+      finish();
+      const afterOne = runs();
+      finish();
+      const afterTwo = runs();
+      expect(afterOne).toHaveLength(2);
+      expect(afterTwo).toHaveLength(3);
+      // The earlier runs are unchanged, and the new run is first and different from every earlier one.
+      expect(afterTwo.slice(1)).toEqual(afterOne);
+      const [fresh, ...older] = afterTwo as [Run, ...Run[]];
+      for (const old of older) {
+        expect(fresh.runId).not.toBe(old.runId);
+        expect(fresh.startedAt.seconds).not.toBe(old.startedAt.seconds);
+        expect(fresh.finishedAt.seconds).not.toBe(old.finishedAt.seconds);
+      }
+      expect(new Set(afterTwo.map((run) => run.runId)).size).toBe(3);
+    });
+
     it('can make the dev user an administrator: no private field, no decision, the confirmation is refused', () => {
       const handlers = devAgentsWorld({ admin: true, replayEndsApproval: true });
       const detail = handlers.getInboxEvent?.({ inboxPrn, eventId } as never) as { access: number; content?: unknown; runs: { finalOutput?: string; error?: string }[] };

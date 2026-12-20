@@ -483,16 +483,19 @@ const DEV_APPROVAL = {
   },
 };
 // The runs of a replay, newer than DEV_RUN. The old run stays in the list, below the new one.
-const SECOND_RUN_DEFERRED = {
-  ...DEV_RUN,
-  runId: '0190a1f4-0000-7000-8000-00000000e002',
-  status: 'deferred',
-  errorClass: '',
-  startedAt: { seconds: 1_700_090_000n, nanos: 0 },
-  finishedAt: { seconds: 1_700_090_060n, nanos: 0 },
-  error: undefined,
-};
-const SECOND_RUN_FAILED = { ...DEV_RUN, runId: '0190a1f4-0000-7000-8000-00000000e003', startedAt: { seconds: 1_700_090_000n, nanos: 0 }, finishedAt: { seconds: 1_700_090_060n, nanos: 0 } };
+/**
+ * The run that a replay ends with. Each completed replay has its own run: a distinct id, start and end, so the
+ * run list keeps every earlier run unchanged. The first replay keeps the ids of the first version of this world.
+ */
+function replayRun(replay: number, died: boolean): Record<string, unknown> {
+  const hex = (n: number): string => n.toString(16).padStart(12, '0');
+  const first = died ? 0xe003 : 0xe002;
+  const startedAt = 1_700_090_000n + BigInt(replay - 1) * 120n;
+  const common = { startedAt: { seconds: startedAt, nanos: 0 }, finishedAt: { seconds: startedAt + 60n, nanos: 0 } };
+  // The first replay uses e002 or e003. Later replays use ids from e100 on, one more for each replay.
+  const runId = `0190a1f4-0000-7000-8000-${hex(replay === 1 ? first : 0xe100 + replay)}`;
+  return died ? { ...DEV_RUN, runId, ...common } : { ...DEV_RUN, runId, status: 'deferred', errorClass: '', error: undefined, ...common };
+}
 const DEV_OPERATED_INBOX = {
   inboxPrn: INBOX_PRN,
   agentPrn: AGENT_PRN(AGENT_IDS.withInbox),
@@ -611,7 +614,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       if (state.status === InboxEventStatus.PENDING && (state.reads += 1) >= 3) {
         const died = options.secondDeath === true;
         state.status = died ? InboxEventStatus.DEAD : InboxEventStatus.DONE;
-        state.runs = [died ? SECOND_RUN_FAILED : SECOND_RUN_DEFERRED, ...state.runs];
+        state.runs = [replayRun(state.replays, died), ...state.runs];
       }
       return {
         event: eventNow(),

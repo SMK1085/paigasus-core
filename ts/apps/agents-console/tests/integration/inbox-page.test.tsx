@@ -278,6 +278,22 @@ describe('the inbox page: the events tab', () => {
     expect(forbiddenMock).not.toHaveBeenCalled();
   });
 
+  it('does not hold the page when the host does not answer GetAgent: the call has a deadline', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [], nextPageToken: '' }),
+      getAgent: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 6000));
+        return { agent: { agentPrn: agentPrn(ORG, AGENT), orgPrn: organizationPrn(ORG), name: 'support' } };
+      },
+    });
+    const started = Date.now();
+    const html = await renderPage();
+    expect(Date.now() - started).toBeLessThan(4500);
+    expect(html).toContain('data-testid="inbox-agent"><bdi>support</bdi><');
+    expect(html).toContain('data-testid="inbox-header"');
+  }, 15_000);
+
   it('shows plain text, with no GetAgent call, when the host has no registry', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [], nextPageToken: '' }) });
     resetDiscoveryForTest();

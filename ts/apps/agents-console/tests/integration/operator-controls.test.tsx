@@ -215,16 +215,16 @@ describe('the description of a button that repeats (K7)', () => {
     const html = inZone(await inboxElement());
     const buttons = [...html.matchAll(/<button [^>]*data-testid="replay-button"[^>]*>/g)].map((match) => match[0]);
     expect(buttons).toHaveLength(2);
-    const all = new Set<string>();
-    for (const tag of buttons) {
+    const rowIds = [eventSummary().eventId, '0190a1e1-0000-7000-8000-0000000000e2'];
+    expect(rowIds[0]).not.toBe(rowIds[1]);
+    // The first button is in the first row and the second in the second row. Each one names the type and the
+    // time of its OWN event, never those of the other row.
+    buttons.forEach((tag, index) => {
+      const own = rowIds[index] as string;
       const ids = idsOf(tag.match(/aria-describedby="([^"]*)"/)?.[1] ?? '');
-      expect(ids).toHaveLength(2);
-      for (const id of ids) {
-        expect(hasId(html, id)).toBe(true);
-        all.add(id);
-      }
-    }
-    expect(all.size).toBe(4);
+      expect(ids).toEqual([`event-type-${own}`, `event-received-${own}`]);
+      for (const id of ids) expect(hasId(html, id)).toBe(true);
+    });
   });
 
   it('points Approve and Deny at the row of their own request', async () => {

@@ -5,6 +5,7 @@
 // Next can replace it on a dynamic page, so this test reads it on the REAL responses of a real browser.
 // The probes keep the header of their own route, and a static file keeps its immutable cache.
 import type { Response } from '@playwright/test';
+import { waitForHydration } from './support/hydration';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
 import { EVENT_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
@@ -86,6 +87,8 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
 
   // An RSC navigation: a click on a link of the zone. Its Flight response has the header.
   await page.goto(harness.url(ORG_PATH));
+  // A click before hydration is a document request, with no `rsc` header.
+  await waitForHydration(page);
   const flightStart = responses.length;
   await page.getByRole('link', { name: 'Pending approvals' }).click();
   await expect(page.getByTestId('approvals-page')).toBeVisible();

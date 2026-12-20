@@ -88,7 +88,11 @@ test('never two asks at a time: a held answer holds the next ask back, and no as
 
   // The answer comes in. The clock still runs in real time, but the wait of 1 second is shorter than the interval of 3 seconds,
   // so no timer is due by itself. A queued ask would not wait for a timer: it would reach the host at once.
+  // The signal that the action is over: the answer of the held Server Action reaches the browser.
+  const answered = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
   gate.release();
+  await answered;
+  // This fixed wait proves that NOTHING happens: no ask follows the answer before the next interval.
   await page.waitForTimeout(1_000);
   expect(readsAfterReplay(ops), 'an ask was queued behind the held one').toHaveLength(1);
   expect(ops.maxConcurrentReads).toBe(1);
@@ -109,6 +113,7 @@ test('the poller stops when the run is done', async ({ page, harness }) => {
   const count = readsAfterReplay(ops).length;
   expect(count).toBe(2);
   for (let i = 0; i < 5; i += 1) await page.clock.fastForward(30_000);
+  // This fixed wait proves that NOTHING happens: a stopped poller sends no ask, so there is no signal to wait for.
   await page.waitForTimeout(500);
   expect(readsAfterReplay(ops)).toHaveLength(count);
 });
@@ -123,6 +128,7 @@ test('the poller stops when the user leaves the page', async ({ page, harness })
   // A client navigation: the progress component unmounts, and the poller must stop with it.
   await page.getByRole('link', { name: 'Back to the inbox' }).click();
   await expect(page.getByTestId('inbox-page')).toBeVisible();
+  // These fixed waits prove that NOTHING happens: an unmounted poller sends no ask, so there is no signal to wait for.
   await page.waitForTimeout(500);
   const count = readsAfterReplay(ops).length;
   for (let i = 0; i < 5; i += 1) await page.clock.fastForward(30_000);
@@ -138,6 +144,7 @@ test('a hidden tab does not ask, and the poller asks again when the tab is visib
 
   await setVisibility(page, true);
   for (let i = 0; i < 5; i += 1) await page.clock.fastForward(30_000);
+  // This fixed wait proves that NOTHING happens: a hidden tab sends no ask, so there is no signal to wait for.
   await page.waitForTimeout(500);
   expect(readsAfterReplay(ops)).toHaveLength(0);
 
@@ -158,6 +165,7 @@ test('after 40 asks the page says that it does not ask any more, and the host ge
   await expect(page.getByTestId('replay-progress')).toContainText('The page does not ask for the progress any more. Reload to see the state.');
   await expect(page.getByTestId('replay-progress').getByRole('link', { name: 'Reload' })).toBeVisible();
   for (let i = 0; i < 5; i += 1) await page.clock.fastForward(30_000);
+  // This fixed wait proves that NOTHING happens: after the limit the poller sends no 41st ask.
   await page.waitForTimeout(500);
   expect(readsAfterReplay(ops)).toHaveLength(40);
 });

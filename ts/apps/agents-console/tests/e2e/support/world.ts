@@ -10,7 +10,7 @@ import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } fr
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
-import { createOps, type Ops, type OpsOptions } from './ops-world';
+import { createOps, INBOX_A_AGENT_INDEX, INBOX_A_PRN, INBOX_B_AGENT_INDEX, INBOX_B_PRN, type Ops, type OpsOptions } from './ops-world';
 
 export { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN };
 export const ORG_NAME = 'Acme Research';
@@ -26,7 +26,8 @@ export const agentName = (index: number): string => `agent-${String(index).padSt
 export const LONG_NAME = `long-${'n'.repeat(115)}`;
 export const LONG_MODEL = `long-${'m'.repeat(115)}`;
 /** The agent that has the long name and the long model id when `WorldOptions.longText` is set. */
-export const LONG_TEXT_AGENT_INDEX = 1;
+// The long-text agent is the agent of inbox A, so its page also shows an inbox row.
+export const LONG_TEXT_AGENT_INDEX = INBOX_A_AGENT_INDEX;
 /** An agent id that the host does not know. */
 export const UNKNOWN_AGENT_ID = '0190a1f0-0000-7000-8000-00000000ffff';
 
@@ -91,17 +92,19 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
       if (agent === undefined) throw forbidden();
       return { agent };
     },
-    listInboxes: (req) => ({
-      inboxes: [
-        {
-          inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`,
-          agentPrn: req.agentPrn,
-          principalPrn: options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN,
-          createTime: CREATED,
-        },
-      ],
-      nextPageToken: '',
-    }),
+    // The same map as the stateful world (ops-world.ts): inbox A belongs to agent 2, inbox B to agent 3,
+    // and no other agent has an inbox.
+    listInboxes: (req) => {
+      const principalPrn = options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN;
+      const mine = [
+        { prn: INBOX_A_PRN, agent: agentPrn(agentId(INBOX_A_AGENT_INDEX)) },
+        { prn: INBOX_B_PRN, agent: agentPrn(agentId(INBOX_B_AGENT_INDEX)) },
+      ].filter((inbox) => inbox.agent === req.agentPrn);
+      return {
+        inboxes: mine.map((inbox) => ({ inboxPrn: inbox.prn, agentPrn: inbox.agent, principalPrn, createTime: CREATED })),
+        nextPageToken: '',
+      };
+    },
     // The operator RPCs of the stateful world. The handlers of a test come last and win.
     ...ops.handlers,
     ...options.agents,
