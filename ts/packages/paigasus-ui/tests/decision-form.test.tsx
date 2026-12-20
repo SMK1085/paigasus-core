@@ -210,4 +210,25 @@ describe('DecisionForm focus', () => {
       expect(document.activeElement).toBe(failure);
     });
   });
+
+  it('keeps the focus on another control when the user moved there while the request ran', async () => {
+    const user = userEvent.setup();
+    let release: (state: DecideState) => void = () => undefined;
+    const slow = (): Promise<DecideState> =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    render(
+      <>
+        <DecisionForm fields={{ token: T }} action={slow} />
+        <button type="button">other</button>
+      </>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    screen.getByRole('button', { name: 'other' }).focus();
+    release({ kind: 'recorded', approval: { ...VIEW, decision: 'approve' } });
+    const outcome = await screen.findByTestId('approval-outcome');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'other' }));
+    expect(document.activeElement).not.toBe(outcome);
+  });
 });

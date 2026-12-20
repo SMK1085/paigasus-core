@@ -31,9 +31,15 @@ export type DecisionFormProps = {
   readonly describedBy?: string;
 };
 
-/** A ref callback: the result takes the focus when it mounts. */
+/**
+ * A ref callback: the result takes the focus when it mounts, but only when the focus is lost (the button
+ * that the user pressed is gone, so the focus is on the body). A user who moved to another control while
+ * the request ran keeps the focus there. This matters on a page with many forms.
+ */
 const focusOnMount = (element: HTMLElement | null): void => {
-  element?.focus();
+  if (element === null) return;
+  const active = document.activeElement;
+  if (active === null || active === document.body) element.focus();
 };
 
 export function DecisionForm({ fields, action, failureTail, disabled = false, describedBy }: DecisionFormProps): ReactElement {
