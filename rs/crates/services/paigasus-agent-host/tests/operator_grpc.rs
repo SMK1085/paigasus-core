@@ -23,13 +23,15 @@ use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_servic
 use paigasus_agent_host::adapters::grpc::{ApprovalGrpcSlot, OperatorGrpcSlot};
 use paigasus_agent_host::adapters::http::service_info::Served;
 use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
+use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
 use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::auth::MANAGE_AGENTS_ACTION;
-use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin};
-use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin, OperatorMemory};
+use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryScope, checked_put};
 use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
-use paigasus_agent_host_core::ports::{PrincipalCheck, PrincipalCheckError};
+use paigasus_agent_host_core::ports::{MemoryStore, PrincipalCheck, PrincipalCheckError};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
 use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
@@ -92,6 +94,23 @@ const I2: Seed = Seed {
 fn secret(kind: &str, seed: &Seed) -> String {
     format!("SECRET-{kind}-{}", seed.tag)
 }
+
+/// The content of the memory file of an inbox, and its path. The path holds a marker that no log
+/// line and no answer to an admin of a person's inbox may hold.
+fn memory_content(seed_tag: &str) -> String {
+    format!("SECRET-MEMORY-{seed_tag}")
+}
+
+fn memory_path(seed_tag: &str) -> String {
+    format!("/notes/path-marker-{seed_tag}.md")
+}
+
+/// The content that a successful put writes. It holds no secret marker.
+const PUT_CONTENT: &str = "PUT-CONTENT-NEW";
+
+/// The first version that the memory sequence gives. It has seven digits, so a scan for a version in
+/// the bytes of an answer cannot match a count or a size by chance.
+const VERSION_FLOOR: i64 = 4_242_000;
 
 const EVENT_SECRETS: [&str; 5] = ["SUBJECT", "DATA", "LASTERR", "OUT", "RUNERR"];
 const APPROVAL_SECRETS: [&str; 3] = ["TOOL", "PROMPT", "ARGS"];
@@ -197,10 +216,13 @@ async fn text(db: &DatabaseConnection, sql: &str) -> String {
     row.try_get::<String>("", "v").expect("column v")
 }
 
-/// What a cell wrote: the status of both events, the state of both approvals, and the replay facts
-/// (count, time set, caller set) of both events.
-async fn effects(db: &DatabaseConnection) -> String {
-    text(
+/// What a cell wrote: the status of both events, the state of both approvals, the replay facts
+/// (count, time set, caller set) of both events, and after the first `~` the scope, the agent, the
+/// path, the content and the version change of every memory file, and after the second `~` the
+/// totals of every memory scope. `versions` are the versions that the last seed made: a file with
+/// another version shows `new`.
+async fn effects(db: &DatabaseConnection, versions: &[String; 2]) -> String {
+    let rows = text(
         db,
         "SELECT (SELECT string_agg(status, ',' ORDER BY id) FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) \
          || '+' || (SELECT count(*) FROM inbox_event WHERE id NOT IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002'))::text \
@@ -208,12 +230,61 @@ async fn effects(db: &DatabaseConnection) -> String {
          || '|' || (SELECT string_agg(replay_count::text || (replayed_at IS NOT NULL)::text || (replayed_by IS NOT NULL)::text, ',' ORDER BY id) \
                     FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) AS v",
     )
-    .await
+    .await;
+    let files = text(
+        db,
+        &format!(
+            "SELECT coalesce(string_agg(principal_id::text || '/' || agent_id::text || path || '=' || content || '@' || \
+                    (CASE WHEN version IN ('{}', '{}') THEN 'same' ELSE 'new' END), ',' ORDER BY path), '') AS v FROM memory_file",
+            versions[0], versions[1]
+        ),
+    )
+    .await;
+    let scopes = text(
+        db,
+        "SELECT coalesce(string_agg(principal_id::text || ':' || files::text || '/' || bytes::text, ',' ORDER BY agent_id), '') AS v FROM memory_scope",
+    )
+    .await;
+    format!("{rows}~{files}~{scopes}")
+}
+
+impl Fixture {
+    async fn effects(&self) -> String {
+        effects(&self.db, &self.versions).await
+    }
 }
 
 /// The statuses of the two seed events, the count of other events, the states of the approvals, and the
 /// replay facts of the two events ("0falsefalse": no replay).
-const UNTOUCHED: &str = "dead,dead+0|open,open|0falsefalse,0falsefalse";
+const ROWS_UNTOUCHED: &str = "dead,dead+0|open,open|0falsefalse,0falsefalse";
+
+/// The memory files and scopes as `effects` prints them. `change` is one inbox tag with its new
+/// content (a put: new version, new size), or `None` for a deleted file.
+fn memory_state(change: Option<(&str, Option<&str>)>) -> String {
+    let mut files = Vec::new();
+    let mut scopes = Vec::new();
+    for (principal, agent, tag) in [(OWNER, I1.agent, "I1"), (SERVICE_ACCOUNT, I2.agent, "I2")] {
+        let (content, version, present) = match change {
+            Some((changed, new)) if changed == tag => match new {
+                Some(new) => (new.to_owned(), "new", true),
+                None => (String::new(), "same", false),
+            },
+            _ => (memory_content(tag), "same", true),
+        };
+        if present {
+            files.push(format!("{principal}/{agent}{}={content}@{version}", memory_path(tag)));
+        }
+        scopes.push((agent, format!("{principal}:{}/{}", usize::from(present), content.len())));
+    }
+    // `effects` orders the scopes by agent id.
+    scopes.sort();
+    format!("{}~{}", files.join(","), scopes.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(","))
+}
+
+/// The whole `effects` text of a cell that wrote nothing.
+fn untouched() -> String {
+    format!("{ROWS_UNTOUCHED}~{}", memory_state(None))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
@@ -276,9 +347,13 @@ enum Rpc {
     ListApprovalsOrg,
     ListApprovalsInbox,
     Decide,
+    ListMemory,
+    GetMemory,
+    PutMemory,
+    DeleteMemory,
 }
 
-const RPCS: [Rpc; 10] = [
+const RPCS: [Rpc; 14] = [
     Rpc::ListInboxes,
     Rpc::GetInbox,
     Rpc::ListEvents,
@@ -289,7 +364,13 @@ const RPCS: [Rpc; 10] = [
     Rpc::ListApprovalsOrg,
     Rpc::ListApprovalsInbox,
     Rpc::Decide,
+    Rpc::ListMemory,
+    Rpc::GetMemory,
+    Rpc::PutMemory,
+    Rpc::DeleteMemory,
 ];
+
+const MEMORY_RPCS: [Rpc; 4] = [Rpc::ListMemory, Rpc::GetMemory, Rpc::PutMemory, Rpc::DeleteMemory];
 
 /// What the request names.
 #[derive(Clone, Debug)]
@@ -298,6 +379,7 @@ struct Target {
     event: String,
     approval: String,
     agent: String,
+    path: String,
     label: &'static str,
 }
 
@@ -307,6 +389,7 @@ fn target(seed: &Seed) -> Target {
         event: seed.event.to_string(),
         approval: seed.approval.to_string(),
         agent: agent_prn(seed.agent),
+        path: memory_path(seed.tag),
         label: seed.tag,
     }
 }
@@ -317,6 +400,7 @@ fn unknown_inbox() -> Target {
         event: I1.event.to_string(),
         approval: I1.approval.to_string(),
         agent: agent_prn(u(0xc999)),
+        path: memory_path(I1.tag),
         label: "unknown inbox",
     }
 }
@@ -369,12 +453,47 @@ struct Fixture {
     db: DatabaseConnection,
     op: OperatorServiceClient<Channel>,
     ap: ApprovalServiceClient<Channel>,
+    memory: Arc<PgMemoryStore>,
+    /// The versions of the two seeded memory files (`I1`, `I2`), as the last `restore` made them.
+    versions: [String; 2],
+    /// Every version that a seed made, for the scans.
+    all_versions: Vec<String>,
+}
+
+/// The caps of the host in this test. The file limit is not the default, so a constant in the
+/// mapping of `max_file_bytes` fails the test.
+fn host_caps() -> MemoryCaps {
+    MemoryCaps {
+        max_file_bytes: 4096,
+        ..MemoryCaps::default()
+    }
+}
+
+/// Write the memory file of one inbox and return its version.
+async fn seed_memory(store: &PgMemoryStore, seed: &Seed, principal: Uuid) -> String {
+    let scope = MemoryScope::new(AgentId::new(ORG, seed.agent), PrincipalId::from_uuid(principal));
+    let caps = MemoryCaps::default();
+    let set = checked_put(store, &scope, &caps, &memory_path(seed.tag), memory_content(seed.tag), Expected::Absent)
+        .await
+        .expect("checked put");
+    store.apply(&set, &caps).await.expect("apply the seed file");
+    store
+        .get(&scope, &paigasus_agent_host_core::memory::MemoryPath::parse(&memory_path(seed.tag)).unwrap())
+        .await
+        .expect("get")
+        .expect("the seed file")
+        .version
+        .as_str()
+        .to_owned()
 }
 
 async fn fixture() -> Option<Fixture> {
     let (node, _url, db) = migrated_postgres().await?;
     seed(&db, &I1, OWNER).await;
     seed(&db, &I2, SERVICE_ACCOUNT).await;
+    exec(&db, "SELECT setval('memory_file_version_seq', $1)", [VERSION_FLOOR.into()]).await;
+    let memory = Arc::new(PgMemoryStore::new(db.clone()));
+    let versions = [seed_memory(&memory, &I1, OWNER).await, seed_memory(&memory, &I2, SERVICE_ACCOUNT).await];
 
     let fake = FakeIam::new(OWNER_KEY, OWNER);
     fake.add_oidc_user(OWNER_TOKEN, OWNER, &[ORG]);
@@ -410,6 +529,10 @@ async fn fixture() -> Option<Fixture> {
         .install(Arc::new(OperatorAdmin::new(
             Arc::new(PgOperatorStore::new(db.clone())),
             AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
+            OperatorMemory {
+                store: memory.clone(),
+                caps: host_caps(),
+            },
         )))
         .unwrap();
     let approval_slot = ApprovalGrpcSlot::default();
@@ -426,7 +549,15 @@ async fn fixture() -> Option<Fixture> {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let operator = mount_operator_service(Served { grpc: true, approvals: true }, &operator_slot).expect("mounted");
+    let operator = mount_operator_service(
+        Served {
+            grpc: true,
+            approvals: true,
+            memory: true,
+        },
+        &operator_slot,
+    )
+    .expect("mounted");
     let approvals = mount_approval_service(true, &approval_slot).expect("mounted");
     tokio::spawn(async move {
         tonic::transport::Server::builder()
@@ -445,6 +576,9 @@ async fn fixture() -> Option<Fixture> {
         db,
         op: OperatorServiceClient::connect(url.clone()).await.unwrap(),
         ap: ApprovalServiceClient::connect(url).await.unwrap(),
+        memory,
+        all_versions: versions.to_vec(),
+        versions,
     })
 }
 
@@ -464,6 +598,23 @@ fn refusal(status: &tonic::Status) -> (Code, String) {
 }
 
 impl Fixture {
+    /// Put the writable rows back and write the memory files again. A write changes the version,
+    /// so the versions of the cell come from here.
+    async fn restore(&mut self) {
+        reset(&self.db).await;
+        self.db.execute_unprepared("DELETE FROM memory_file; DELETE FROM memory_scope").await.expect("clear the memory");
+        self.versions = [seed_memory(&self.memory, &I1, OWNER).await, seed_memory(&self.memory, &I2, SERVICE_ACCOUNT).await];
+        self.all_versions.extend(self.versions.iter().cloned());
+    }
+
+    /// The version that a request for this target sends: the one of the seeded file.
+    fn version_of(&self, t: &Target) -> String {
+        match t.label {
+            "I2" => self.versions[1].clone(),
+            _ => self.versions[0].clone(),
+        }
+    }
+
     /// One cell. It returns what the answer holds and its bytes (the answer encoded, or the status).
     async fn call(&mut self, rpc: Rpc, who: Who, t: &Target) -> (Seen, Vec<u8>) {
         match rpc {
@@ -594,6 +745,67 @@ impl Fixture {
                     Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
                 }
             }
+            Rpc::ListMemory => match self.op.list_memory_files(req(pb::ListMemoryFilesRequest { inbox_prn: t.inbox.clone() }, who)).await {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec![format!("{}:{}", access_label(r.access()), r.files.len())]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::GetMemory => match self
+                .op
+                .get_memory_file(req(
+                    pb::GetMemoryFileRequest {
+                        inbox_prn: t.inbox.clone(),
+                        path: t.path.clone(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    (Ok(vec![access_label(r.access()).to_owned()]), r.encode_to_vec())
+                }
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::PutMemory => {
+                let version = self.version_of(t);
+                match self
+                    .op
+                    .put_memory_file(req(
+                        pb::PutMemoryFileRequest {
+                            inbox_prn: t.inbox.clone(),
+                            path: t.path.clone(),
+                            content: PUT_CONTENT.to_owned(),
+                            expected: Some(pb::put_memory_file_request::Expected::Version(version)),
+                        },
+                        who,
+                    ))
+                    .await
+                {
+                    Ok(r) => (Ok(vec!["put".to_owned()]), r.into_inner().encode_to_vec()),
+                    Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+                }
+            }
+            Rpc::DeleteMemory => {
+                let version = self.version_of(t);
+                match self
+                    .op
+                    .delete_memory_file(req(
+                        pb::DeleteMemoryFileRequest {
+                            inbox_prn: t.inbox.clone(),
+                            path: t.path.clone(),
+                            version,
+                        },
+                        who,
+                    ))
+                    .await
+                {
+                    Ok(r) => (Ok(vec!["deleted".to_owned()]), r.into_inner().encode_to_vec()),
+                    Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+                }
+            }
             Rpc::Decide => match self
                 .ap
                 .decide_pending_approval(req(
@@ -695,6 +907,13 @@ fn expected(rpc: Rpc, who: Who, t: &Target) -> Exp {
                     Ok(vec![Box::leak(format!("{access}:{content}").into_boxed_str())])
                 }
                 Rpc::Replay => Ok(vec!["replayed"]),
+                // Every caller with access may list. Only an access that sees private data may
+                // read or write: the admin of a person's inbox gets the answer of a stranger.
+                Rpc::ListMemory => Ok(vec![Box::leak(format!("{access}:1").into_boxed_str())]),
+                Rpc::GetMemory | Rpc::PutMemory | Rpc::DeleteMemory if access == "Admin" => Err(FORBIDDEN),
+                Rpc::GetMemory => Ok(vec![access]),
+                Rpc::PutMemory => Ok(vec!["put"]),
+                Rpc::DeleteMemory => Ok(vec!["deleted"]),
                 Rpc::ListApprovalsInbox => Ok(vec![match access {
                     "Owner" if who == Who::WrongClient => "Owner/hidden:ApproverClientRequired",
                     "Owner" => "Owner/approval",
@@ -731,6 +950,8 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
     let mut admin_bytes: Vec<u8> = Vec::new();
     let mut wrong_client_bytes: Vec<u8> = Vec::new();
     let mut admin_logs = String::new();
+    // The answers of the admin of the person's inbox to the four memory calls.
+    let mut admin_person_memory_bytes: Vec<u8> = Vec::new();
     let mut cells = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
@@ -743,7 +964,8 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 if matches!(t.label, "unknown event" | "event of another inbox") && !by_id {
                     continue;
                 }
-                reset(&f.db).await;
+                f.restore().await;
+                let versions = f.versions.clone();
                 let want = expected(rpc, who, t);
                 let log_from = logs.text().len();
                 let (seen, bytes) = f.call(rpc, who, t).await;
@@ -758,16 +980,67 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                     failures.push(format!("{}: expected {want_seen:?}, got {got:?}", describe(rpc, who, t)));
                 }
                 // A refused cell writes nothing. A replay or a decision writes exactly its row.
-                let wrote = effects(&f.db).await;
+                let wrote = f.effects().await;
                 let ok = got.is_ok();
-                let want_effect = match (rpc, ok, t.label) {
+                let rows = match (rpc, ok, t.label) {
                     (Rpc::Replay, true, "I1") => "pending,dead+0|open,open|1truetrue,0falsefalse",
                     (Rpc::Replay, true, "I2") => "dead,pending+0|open,open|0falsefalse,1truetrue",
                     (Rpc::Decide, true, "I1") => "dead,dead+1|decided,open|0falsefalse,0falsefalse",
-                    _ => UNTOUCHED,
+                    _ => ROWS_UNTOUCHED,
                 };
+                // A put writes into the scope of the inbox principal, also for the admin of a
+                // service account. A refused write changes no memory row.
+                let memory = match (rpc, ok, t.label) {
+                    (Rpc::PutMemory, true, tag) => memory_state(Some((tag, Some(PUT_CONTENT)))),
+                    (Rpc::DeleteMemory, true, tag) => memory_state(Some((tag, None))),
+                    _ => memory_state(None),
+                };
+                let want_effect = format!("{rows}~{memory}");
                 if wrote != want_effect {
                     failures.push(format!("{}: the rows are {wrote}, expected {want_effect}", describe(rpc, who, t)));
+                }
+                // No log line of any caller holds a memory content or a memory path.
+                for needle in ["SECRET-MEMORY", "path-marker"] {
+                    if cell_logs.contains(needle) {
+                        failures.push(format!("{}: a log line holds {needle}", describe(rpc, who, t)));
+                    }
+                }
+                // The answer of a refused cell (status message and details) holds no secret and no path.
+                if !ok {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if !text.contains("code:") {
+                        failures.push(format!("{}: the refusal bytes are not a status", describe(rpc, who, t)));
+                    }
+                    for needle in ["SECRET-", "path-marker"] {
+                        if text.contains(needle) {
+                            failures.push(format!("{}: the refusal holds {needle}", describe(rpc, who, t)));
+                        }
+                    }
+                }
+                if MEMORY_RPCS.contains(&rpc) && ok {
+                    // The controls of the scans below: the answer of a read holds what it must.
+                    let text = String::from_utf8_lossy(&bytes);
+                    match rpc {
+                        Rpc::ListMemory => {
+                            if !text.contains(&memory_path(t.label)) {
+                                failures.push(format!("{}: the list does not hold the path", describe(rpc, who, t)));
+                            }
+                            // No version in a list, also for the owner.
+                            if f.all_versions.iter().any(|v| text.contains(v.as_str())) {
+                                failures.push(format!("{}: the list holds a version", describe(rpc, who, t)));
+                            }
+                        }
+                        Rpc::GetMemory => {
+                            let version = if t.label == "I2" { &versions[1] } else { &versions[0] };
+                            if !text.contains(&memory_content(t.label)) || !text.contains(version.as_str()) {
+                                failures.push(format!("{}: the read does not hold the content and the version", describe(rpc, who, t)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if who == Who::Admin && t.label == "I1" && MEMORY_RPCS.contains(&rpc) {
+                    admin_person_memory_bytes.extend_from_slice(&bytes);
                 }
                 // No log line of a cell holds private text, with one exception: the line of a
                 // successful decision names the tool (SMA-795 requires it). The exception is
@@ -825,6 +1098,22 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
         let s = secret(kind, &I2);
         assert!(!admin_text.contains(&s), "{s} reached the admin of a service account");
     }
+    // The admin of a person's inbox gets the path and the size from the list, and no content and no
+    // version from any memory call. The list is the control: the scan sees the path.
+    let admin_person_memory = String::from_utf8_lossy(&admin_person_memory_bytes).into_owned();
+    assert!(admin_person_memory.contains(&memory_path("I1")), "the scan must see the path in the list of the admin");
+    assert!(!admin_person_memory.contains("SECRET-MEMORY"), "a memory content reached the admin of a person's inbox");
+    for version in &f.all_versions {
+        assert!(!admin_person_memory.contains(version.as_str()), "a version reached the admin of a person's inbox");
+    }
+    // The owner reads the content of I1, and the admin of the service account reads that of I2.
+    assert!(owner_text.contains(&memory_content("I1")), "the owner must read the memory content");
+    assert!(admin_text.contains(&memory_content("I2")), "the admin of the service account must read the memory content");
+    assert!(!admin_text.contains(&memory_content("I1")), "the memory content of a person reached the admin");
+    assert!(
+        admin_logs.contains("a memory file was written") && admin_logs.contains("a memory file was deleted"),
+        "the admin writes of the service account must write their log lines"
+    );
     // Positive control for the capture: the admin replay wrote its log line, with the inbox PRN.
     // The per-cell scan above found no secret in it, so a silent capture cannot hide a leak.
     assert!(admin_logs.contains("an inbox event was replayed"), "the admin replay must write its log line");
@@ -854,11 +1143,16 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
         (Rpc::ListApprovalsOrg, Who::Admin, &t1, Err(unavailable)),
         (Rpc::ListApprovalsInbox, Who::Admin, &t1, Err(unavailable)),
         (Rpc::Replay, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::ListMemory, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::GetMemory, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::PutMemory, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::DeleteMemory, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::GetMemory, Who::Member, &t1, Err(unavailable)),
         // The decision has no self-query: the owner decides, the admin is refused.
         (Rpc::Decide, Who::Admin, &t1, Err(APPROVAL_FORBIDDEN)),
         (Rpc::Decide, Who::Owner, &t1, Ok(vec!["decided"])),
     ] {
-        reset(&f.db).await;
+        f.restore().await;
         let (seen, _) = f.call(rpc, who, t).await;
         let want_seen: Seen = want.map(|v| v.into_iter().map(str::to_owned).collect()).map_err(|(c, r)| (c, r.to_owned()));
         assert_eq!(seen, want_seen, "authz outage: {}", describe(rpc, who, t));
@@ -869,12 +1163,13 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
     f.fake.fail_introspection();
     for rpc in RPCS {
         for who in [Who::Owner, Who::Admin, Who::Member, Who::ApiKey, Who::WrongClient, Who::OwnerOutside] {
-            reset(&f.db).await;
+            f.restore().await;
             let (seen, _) = f.call(rpc, who, &t1).await;
             assert_eq!(seen, Err((unavailable.0, unavailable.1.to_owned())), "introspection outage: {}", describe(rpc, who, &t1));
+            // Check here: the next restore() would delete a wrong write of this cell.
+            assert_eq!(f.effects().await, untouched(), "introspection outage wrote a row: {}", describe(rpc, who, &t1));
         }
     }
-    assert_eq!(effects(&f.db).await, UNTOUCHED);
 }
 
 /// A request with a bad field that is not an inbox or an event id.
@@ -982,11 +1277,12 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         event: "not-a-uuid".to_owned(),
         approval: "not-a-uuid".to_owned(),
         agent: "not-a-prn".to_owned(),
+        path: "not-a-path".to_owned(),
         label: "bad ids",
     };
     let leaks = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
-        text.contains("not-a-prn") || text.contains("not-a-uuid")
+        text.contains("not-a-prn") || text.contains("not-a-uuid") || text.contains("not-a-path")
     };
     for rpc in [
         Rpc::GetInbox,
@@ -997,6 +1293,10 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         Rpc::ListRunsAgent,
         Rpc::ListApprovalsInbox,
         Rpc::Decide,
+        Rpc::ListMemory,
+        Rpc::GetMemory,
+        Rpc::PutMemory,
+        Rpc::DeleteMemory,
     ] {
         let refused = if rpc == Rpc::Decide { APPROVAL_FORBIDDEN } else { FORBIDDEN };
         for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused), (Who::MarkedAnonymous, refused), (Who::ApiKey, refused)] {
@@ -1010,6 +1310,38 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         assert_eq!(code, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &bad));
         assert!(!leaks(&bytes), "the answer repeats a value of the caller: {}", String::from_utf8_lossy(&bytes));
     }
+    // A bad PATH with a valid inbox. The access decision comes first: an admin of a person's inbox
+    // gets `forbidden` and learns nothing about the path. The owner learns that it is not valid.
+    let bad_path = Target {
+        path: "not-a-path".to_owned(),
+        label: "bad path",
+        ..target(&I1)
+    };
+    for rpc in [Rpc::GetMemory, Rpc::PutMemory, Rpc::DeleteMemory] {
+        for who in [Who::Admin, Who::Member, Who::Foreign, Who::ApiKey, Who::Marked, Who::NoCredential] {
+            let (seen, bytes) = f.call(rpc, who, &bad_path).await;
+            let want = if who == Who::NoCredential { UNAUTHENTICATED } else { FORBIDDEN };
+            assert_eq!(seen, Err((want.0, want.1.to_owned())), "{}", describe(rpc, who, &bad_path));
+            assert!(!leaks(&bytes), "the answer repeats a value of the caller");
+        }
+        let (seen, bytes) = f.call(rpc, Who::Owner, &bad_path).await;
+        assert_eq!(seen.expect_err("a bad path is refused").0, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &bad_path));
+        assert!(!leaks(&bytes), "the answer repeats a value of the caller");
+    }
+    // The admin of a service account is checked the same way, and then the path.
+    let (seen, bytes) = f
+        .call(
+            Rpc::GetMemory,
+            Who::Admin,
+            &Target {
+                path: "not-a-path".to_owned(),
+                label: "I2",
+                ..target(&I2)
+            },
+        )
+        .await;
+    assert_eq!(seen.expect_err("a bad path is refused").0, Code::InvalidArgument);
+    assert!(!leaks(&bytes));
     // The other bad fields: the PRN of an org, the PRN of an agent, and a status number.
     for bad in [Bad::InboxesOrg, Bad::InboxesAgent, Bad::ApprovalsOrg, Bad::EventsStatus] {
         for (who, want) in [
@@ -1026,4 +1358,158 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         assert_eq!(seen.expect_err("a bad field is refused").0, Code::InvalidArgument, "{bad:?}");
         assert!(!leaks(&bytes), "the answer repeats a value of the caller");
     }
+}
+
+/// The three forms of `expected` in a put. `must_not_exist = false` and an absent `expected` are
+/// not an expectation, so they are refused after the access check. `must_not_exist = true` is
+/// `Absent`: it fails for a file that exists, and it creates a new one.
+#[tokio::test]
+async fn the_expectation_of_a_put_maps_to_the_right_check() {
+    use pb::put_memory_file_request::Expected as Wire;
+
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    for (who, expected, want) in [
+        (Who::Owner, None, (Code::InvalidArgument, "invalid-agent-field")),
+        (Who::Owner, Some(Wire::MustNotExist(false)), (Code::InvalidArgument, "invalid-agent-field")),
+        // The access decision comes first: a plain admin never learns that the field is invalid.
+        (Who::Admin, None, FORBIDDEN),
+        (Who::Admin, Some(Wire::MustNotExist(false)), FORBIDDEN),
+        (Who::Owner, Some(Wire::MustNotExist(true)), (Code::Aborted, "memory-conflict")),
+    ] {
+        f.restore().await;
+        let result =
+            f.op.put_memory_file(req(
+                pb::PutMemoryFileRequest {
+                    inbox_prn: t.inbox.clone(),
+                    path: t.path.clone(),
+                    content: PUT_CONTENT.to_owned(),
+                    expected,
+                },
+                who,
+            ))
+            .await;
+        let status = result.expect_err("the put is refused");
+        assert_eq!(refusal(&status), (want.0, want.1.to_owned()), "{who:?}");
+        assert_eq!(f.effects().await, untouched(), "a refused put wrote a row");
+    }
+    // A new path with `must_not_exist = true` creates the file.
+    f.restore().await;
+    f.op.put_memory_file(req(
+        pb::PutMemoryFileRequest {
+            inbox_prn: t.inbox.clone(),
+            path: "/notes/created.md".to_owned(),
+            content: PUT_CONTENT.to_owned(),
+            expected: Some(Wire::MustNotExist(true)),
+        },
+        Who::Owner,
+    ))
+    .await
+    .expect("create a new file");
+    let created = text(&f.db, "SELECT content AS v FROM memory_file WHERE path = '/notes/created.md'").await;
+    assert_eq!(created, PUT_CONTENT);
+}
+
+/// The numbers of a memory answer cross the wire as the store and the config gave them: the size
+/// of the file, the run flag and the largest file. The run flag is tested in both states and the
+/// owner and the admin of a service account both read, so a constant in the mapping fails.
+#[tokio::test]
+async fn the_size_the_run_flag_and_the_limit_cross_the_wire() {
+    let Some(mut f) = fixture().await else { return };
+    for (who, seed) in [(Who::Owner, &I1), (Who::Admin, &I2)] {
+        let t = target(seed);
+        for active in [false, true, false] {
+            f.restore().await;
+            // A running run has no report and no end time (a check of the table).
+            let sql = if active {
+                "UPDATE run SET status = 'running', report = NULL, finished_at = NULL WHERE id = $1"
+            } else {
+                "UPDATE run SET status = 'completed', report = 'message', finished_at = now() WHERE id = $1"
+            };
+            exec(&f.db, sql, [seed.run.into()]).await;
+            let list =
+                f.op.list_memory_files(req(pb::ListMemoryFilesRequest { inbox_prn: t.inbox.clone() }, who))
+                    .await
+                    .expect("list")
+                    .into_inner();
+            assert_eq!(list.files.len(), 1);
+            assert_eq!(list.files[0].path, memory_path(seed.tag));
+            assert_eq!(list.files[0].size_bytes, memory_content(seed.tag).len() as u64, "{seed_tag} list size", seed_tag = seed.tag);
+            assert_eq!(list.run_active, active, "list run flag, {}", seed.tag);
+            assert_eq!(list.max_file_bytes, host_caps().max_file_bytes);
+            let get =
+                f.op.get_memory_file(req(
+                    pb::GetMemoryFileRequest {
+                        inbox_prn: t.inbox.clone(),
+                        path: t.path.clone(),
+                    },
+                    who,
+                ))
+                .await
+                .expect("get")
+                .into_inner();
+            assert_eq!(get.path, t.path);
+            assert_eq!(get.content, memory_content(seed.tag));
+            assert_eq!(get.run_active, active, "get run flag, {}", seed.tag);
+            assert_eq!(get.max_file_bytes, host_caps().max_file_bytes);
+        }
+    }
+    // A longer file has a larger size: the size is not a constant of the mapping.
+    f.restore().await;
+    f.op.put_memory_file(req(
+        pb::PutMemoryFileRequest {
+            inbox_prn: inbox_prn(&I1),
+            path: memory_path("I1"),
+            content: "x".repeat(1234),
+            expected: Some(pb::put_memory_file_request::Expected::Version(f.versions[0].clone())),
+        },
+        Who::Owner,
+    ))
+    .await
+    .expect("put");
+    let list =
+        f.op.list_memory_files(req(pb::ListMemoryFilesRequest { inbox_prn: inbox_prn(&I1) }, Who::Owner))
+            .await
+            .expect("list")
+            .into_inner();
+    assert_eq!(list.files[0].size_bytes, 1234);
+}
+
+/// An empty version is not a version. The owner gets `invalid-agent-field`, a plain admin gets
+/// `forbidden` first, and nothing is written.
+#[tokio::test]
+async fn an_empty_version_is_refused_after_the_access_check() {
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    for (who, want) in [(Who::Owner, (Code::InvalidArgument, "invalid-agent-field")), (Who::Admin, FORBIDDEN)] {
+        f.restore().await;
+        let put =
+            f.op.put_memory_file(req(
+                pb::PutMemoryFileRequest {
+                    inbox_prn: t.inbox.clone(),
+                    path: t.path.clone(),
+                    content: PUT_CONTENT.to_owned(),
+                    expected: Some(pb::put_memory_file_request::Expected::Version(String::new())),
+                },
+                who,
+            ))
+            .await
+            .expect_err("an empty version is refused");
+        assert_eq!(refusal(&put), (want.0, want.1.to_owned()), "put as {who:?}");
+        assert_eq!(f.effects().await, untouched(), "a refused put wrote a row");
+    }
+    f.restore().await;
+    let delete =
+        f.op.delete_memory_file(req(
+            pb::DeleteMemoryFileRequest {
+                inbox_prn: t.inbox.clone(),
+                path: t.path.clone(),
+                version: String::new(),
+            },
+            Who::Owner,
+        ))
+        .await
+        .expect_err("an empty version is refused");
+    assert_eq!(refusal(&delete), (Code::InvalidArgument, "invalid-agent-field".to_owned()));
+    assert_eq!(f.effects().await, untouched(), "a refused delete wrote a row");
 }

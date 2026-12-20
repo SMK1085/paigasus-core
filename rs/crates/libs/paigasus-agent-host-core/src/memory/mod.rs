@@ -7,6 +7,7 @@ mod change;
 mod commands;
 #[cfg(any(test, feature = "test-support"))]
 pub mod conformance;
+mod edit;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod layout;
@@ -17,6 +18,7 @@ mod workspace;
 pub use caps::{CapError, MemoryCaps};
 pub use change::{Expected, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryVersion};
 pub use commands::{MemoryCommand, MemoryCommandError, MemoryRefusalKind, execute, parse_command};
+pub use edit::{EditError, FileRule, checked_delete, checked_path, checked_put};
 pub use path::{MemoryDir, MemoryPath, ParsedToolPath, PathError, TOOL_ROOT, parse_tool_path};
 pub use workspace::{MemoryWorkspace, WorkspaceError};
 

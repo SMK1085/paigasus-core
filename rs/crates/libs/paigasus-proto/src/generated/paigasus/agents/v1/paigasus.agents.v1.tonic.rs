@@ -2954,6 +2954,8 @@ pub mod operator_service_client {
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.
+ GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+ only remove fields.
 */
     #[derive(Debug, Clone)]
     pub struct OperatorServiceClient<T> {
@@ -3097,6 +3099,8 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** Lists the events of an inbox. No private field.
+*/
         pub async fn list_inbox_events(
             &mut self,
             request: impl tonic::IntoRequest<super::ListInboxEventsRequest>,
@@ -3126,6 +3130,8 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** Reads one event. The field `content` and the run fields `final_output` and `error` are private.
+*/
         pub async fn get_inbox_event(
             &mut self,
             request: impl tonic::IntoRequest<super::GetInboxEventRequest>,
@@ -3210,6 +3216,122 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn list_memory_files(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListMemoryFilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMemoryFilesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/ListMemoryFiles",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.OperatorService",
+                        "ListMemoryFiles",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn get_memory_file(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetMemoryFileResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/GetMemoryFile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.OperatorService",
+                        "GetMemoryFile",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn put_memory_file(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PutMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutMemoryFileResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/PutMemoryFile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.OperatorService",
+                        "PutMemoryFile",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn delete_memory_file(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteMemoryFileResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/DeleteMemoryFile",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.OperatorService",
+                        "DeleteMemoryFile",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -3243,6 +3365,8 @@ pub mod operator_service_server {
             tonic::Response<super::GetOperatedInboxResponse>,
             tonic::Status,
         >;
+        /** Lists the events of an inbox. No private field.
+*/
         async fn list_inbox_events(
             &self,
             request: tonic::Request<super::ListInboxEventsRequest>,
@@ -3250,6 +3374,8 @@ pub mod operator_service_server {
             tonic::Response<super::ListInboxEventsResponse>,
             tonic::Status,
         >;
+        /** Reads one event. The field `content` and the run fields `final_output` and `error` are private.
+*/
         async fn get_inbox_event(
             &self,
             request: tonic::Request<super::GetInboxEventRequest>,
@@ -3271,11 +3397,41 @@ pub mod operator_service_server {
             tonic::Response<super::ListRunsResponse>,
             tonic::Status,
         >;
+        async fn list_memory_files(
+            &self,
+            request: tonic::Request<super::ListMemoryFilesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMemoryFilesResponse>,
+            tonic::Status,
+        >;
+        async fn get_memory_file(
+            &self,
+            request: tonic::Request<super::GetMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetMemoryFileResponse>,
+            tonic::Status,
+        >;
+        async fn put_memory_file(
+            &self,
+            request: tonic::Request<super::PutMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PutMemoryFileResponse>,
+            tonic::Status,
+        >;
+        async fn delete_memory_file(
+            &self,
+            request: tonic::Request<super::DeleteMemoryFileRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteMemoryFileResponse>,
+            tonic::Status,
+        >;
     }
     /** The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.
+ GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+ only remove fields.
 */
     #[derive(Debug)]
     pub struct OperatorServiceServer<T> {
@@ -3616,6 +3772,190 @@ pub mod operator_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListRunsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/ListMemoryFiles" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListMemoryFilesSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::ListMemoryFilesRequest>
+                    for ListMemoryFilesSvc<T> {
+                        type Response = super::ListMemoryFilesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListMemoryFilesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::list_memory_files(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListMemoryFilesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/GetMemoryFile" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetMemoryFileSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::GetMemoryFileRequest>
+                    for GetMemoryFileSvc<T> {
+                        type Response = super::GetMemoryFileResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetMemoryFileRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::get_memory_file(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetMemoryFileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/PutMemoryFile" => {
+                    #[allow(non_camel_case_types)]
+                    struct PutMemoryFileSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::PutMemoryFileRequest>
+                    for PutMemoryFileSvc<T> {
+                        type Response = super::PutMemoryFileResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PutMemoryFileRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::put_memory_file(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PutMemoryFileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/DeleteMemoryFile" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteMemoryFileSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::DeleteMemoryFileRequest>
+                    for DeleteMemoryFileSvc<T> {
+                        type Response = super::DeleteMemoryFileResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteMemoryFileRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::delete_memory_file(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteMemoryFileSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -9,7 +9,7 @@
 //     sees, and does not change the proxy.
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, open, replayFlags } from './support/ops-page';
+import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, MEMORY_TAB_PATH, memoryPuts, open, replayFlags } from './support/ops-page';
 import { endSessionAtServer } from './support/session';
 
 test('a replay after the session ended at the server gives the sign-in text and a link back, and no call to the host', async ({ page, harness }) => {
@@ -34,6 +34,23 @@ test('a replay after the session ended at the server gives the sign-in text and 
   await page.getByTestId('replay-confirm').click();
   await expect(page.getByTestId('replay-progress')).toBeVisible();
   expect(replayFlags(harness)).toEqual([false]);
+});
+
+test('a memory save after the session ended keeps the draft, says so, and sends no write to the host', async ({ page, harness }) => {
+  harness.useWorld();
+  await signIn(page, harness, '/agents/overview');
+  await open(page, harness, MEMORY_TAB_PATH);
+  await page.getByTestId('memory-open').filter({ hasText: '/profile.md' }).click();
+  await page.getByTestId('memory-textarea').fill('my draft\n');
+  await endSessionAtServer(page, harness);
+
+  await page.getByTestId('memory-save').click();
+  const failure = page.getByTestId('memory-problem');
+  await expect(failure).toHaveAttribute('data-problem', 'session-ended');
+  await expect(failure).toHaveText('Your session ended. Your text is still here. Sign in again in a new tab, then save.');
+  await expect(page.getByTestId('memory-textarea')).toHaveValue('my draft\n');
+  await expect(page.getByTestId('console-error')).toHaveCount(0);
+  expect(memoryPuts(harness)).toHaveLength(0);
 });
 
 test('a decision after the session ended at the server gives the sign-in text and a link back', async ({ page, harness }) => {

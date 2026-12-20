@@ -50,7 +50,15 @@ fn inbox() -> Inbox {
 }
 
 fn router(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>) -> Router {
-    router_with(repo, iam, enabled(Served { grpc: true, approvals: false }))
+    router_with(
+        repo,
+        iam,
+        enabled(Served {
+            grpc: true,
+            approvals: false,
+            memory: false,
+        }),
+    )
 }
 
 fn router_with(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>, capabilities: Vec<Capability>) -> Router {
@@ -420,7 +428,19 @@ async fn service_info_needs_a_credential() {
 async fn service_info_accepts_an_unprovisioned_identity() {
     let repo = Arc::new(FakeInbox::with(inbox()));
     let iam = Arc::new(StubIam::unprovisioned());
-    let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc: false, approvals: false })), Some(TOKEN)).await;
+    let (status, body) = get_info(
+        &router_with(
+            &repo,
+            &iam,
+            enabled(Served {
+                grpc: false,
+                approvals: false,
+                memory: false,
+            }),
+        ),
+        Some(TOKEN),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": []}));
 }
@@ -429,19 +449,23 @@ async fn service_info_accepts_an_unprovisioned_identity() {
 #[tokio::test]
 async fn service_info_reports_each_combination_of_served() {
     let cases = [
-        (false, false, json!([])),
-        (false, true, json!([])),
-        (true, false, json!(["agents.registry", "agents.operations"])),
-        (true, true, json!(["agents.registry", "agents.operations", "agents.approvals"])),
+        (false, false, false, json!([])),
+        (false, true, false, json!([])),
+        (false, false, true, json!([])),
+        (false, true, true, json!([])),
+        (true, false, false, json!(["agents.registry", "agents.operations"])),
+        (true, true, false, json!(["agents.registry", "agents.operations", "agents.approvals"])),
+        (true, false, true, json!(["agents.registry", "agents.operations", "agents.memory"])),
+        (true, true, true, json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory"])),
     ];
-    for (grpc, approvals, want) in cases {
+    for (grpc, approvals, memory, want) in cases {
         let (repo, iam) = owner_setup();
-        let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc, approvals })), Some(TOKEN)).await;
+        let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc, approvals, memory })), Some(TOKEN)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             as_json(&body),
             json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": want}),
-            "grpc {grpc}, approvals {approvals}"
+            "grpc {grpc}, approvals {approvals}, memory {memory}"
         );
     }
 }

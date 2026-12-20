@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [Unreleased]
+
+### Added
+
+- The operator API of the agents console (SMA-799): the gRPC service `OperatorService` lists the
+  inboxes, events and runs of an organization, and it replays a dead event. `ApprovalService` has
+  the RPCs `ListPendingApprovals` and `DecidePendingApproval`. The capabilities are
+  `agents.operations` and `agents.approvals`. The migration `m0014` adds the dead reason and the
+  replay facts. See "Operator API" in the README.
+- The memory RPCs of `OperatorService` (SMA-799): `ListMemoryFiles`, `GetMemoryFile`,
+  `PutMemoryFile` and `DeleteMemoryFile`. Only the owner of an inbox, or an admin of a
+  service-account inbox, reads and changes the content. Another admin (the role `agent_admin`) sees
+  paths and sizes. The new reasons are `memory-conflict` (933), `invalid-memory-file` (934) and
+  `memory-limit-reached` (935). The new capability is `agents.memory` (number 13). The host reports
+  it when `grpc_addr` is set and `memory.backend` is `postgres`. The counter
+  `agent_host_memory_edits_total` counts the writes. No migration is in this change.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

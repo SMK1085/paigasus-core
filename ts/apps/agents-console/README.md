@@ -6,8 +6,7 @@ always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
 Today it has the sign-in, the console shell, the overview, the page of an organization (your inboxes, with the
-filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs and
-Approvals), the page of one event and the list of pending approvals of an organization.
+filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs, Approvals and Memory), the page of one event and the list of pending approvals of an organization.
 The overview shows the state of the agent host and a link for each of your organizations.
 
 The filter `?inboxes=` has the default `attention`. If the host refuses `ListAgents` (a caller with no role),
@@ -21,7 +20,7 @@ An admin sees the row and never the prompt, and has no button. The text of a los
 known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
-events and runs, and `agents.approvals` for the approvals. A host that does not answer is a different state from a
+events and runs, `agents.approvals` for the approvals, and `agents.memory` for the Memory tab. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
 
@@ -40,6 +39,31 @@ calls `OperatorService` on it.
 - Relative imports have no file extension (Turbopack, see `ts/CLAUDE.md`).
 - No `NEXT_PUBLIC_` variable (`repo:next-public-free`). The server reads every deployment value at request time.
 - No `loading.tsx` under `app/(console)`. It makes Next send status 200 before a page can answer 403.
+
+## The memory editor
+
+The tab Memory of an inbox lists the memory files of the agent. The owner of the inbox opens, creates, edits
+and deletes them. An admin (the role `agent_admin`) sees paths and sizes only, except an admin of a
+service-account inbox, who has the rights of the owner. Another admin gets "Only the owner can read or change
+a file." A host with `worker.enabled = false`, or a failed lookup of the principal, treats a service account as
+a person. The admin then sees paths and sizes only.
+The server renders the file list. A Server Action reads and writes the content, which goes as a string in
+a plain argument object and never as a form field, because a form field changes LF to CRLF.
+
+- The tab is hidden without `agents.memory`. A direct `?tab=memory` then shows Events. A host with
+  `memory.backend = "s3"` does not report the capability, so it has no Memory tab.
+- A save needs a change. The button is off while the text equals the loaded text.
+- A file with a CR character is view only, because a textarea changes CR to LF. A file over 131,072 bytes is
+  view only. The editor limit is the smaller value of the host limit and 131,072 bytes. The user who may edit can
+  still delete such a file.
+- A conflict keeps the text of the user. The page loads the newer text next to it, and the user chooses "Keep
+  my text" or "Use the newer text". Only a new Save then writes.
+- A tab switch loses a text that is not saved. The page shows a note. Client navigation has no hook to stop it.
+- A path is visible to an admin. The editor says so next to the path field. A path and a content never go
+  into a URL or a log line. `next.config.ts` turns off `logging.serverFunctions`, so
+  `next dev` does not print the arguments of an action.
+- The decisions of the editor are in the pure reducer `app/_components/memory-model.ts`. It has Node tests.
+  This app has no jsdom. Clicks, focus and timers have browser tests.
 
 ## Environment
 

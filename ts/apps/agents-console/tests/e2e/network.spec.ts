@@ -8,9 +8,9 @@
 // The loss is made in the browser: `route.fetch()` sends the request on, so the HOST ACTS, and then
 // `route.abort()` drops the answer. That is the real case: the write happened, and the page never knew.
 import type { Page, Route } from '@playwright/test';
-import { signIn } from './support/login';
+import { signIn, waitForHydration } from './support/login';
 import { expect, test } from './support/harness';
-import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, replayFlags } from './support/ops-page';
+import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, MEMORY_TAB_PATH, memoryPuts, replayFlags } from './support/ops-page';
 
 const isAction = (route: Route): boolean => route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined;
 
@@ -110,6 +110,34 @@ test('a lost decision answer says that the result is not known, with a Reload li
   await expect(page.getByTestId('approval-failure')).toHaveCount(0);
   await expect(page.getByTestId('pending-approval')).toHaveCount(0);
   expect(decisions(harness)).toHaveLength(1);
+});
+
+test('a lost memory save answer says that the result is not known, and Load the file then says that the text is saved', async ({ page, harness }) => {
+  const ops = harness.useWorld();
+  await signIn(page, harness, '/agents/overview');
+  await page.goto(harness.url(MEMORY_TAB_PATH));
+  await waitForHydration(page);
+  // The first action opens the file. The second is the save, and its answer is lost AFTER the host stored the text.
+  await loseAnswers(page, (n) => n === 2);
+  await page.getByTestId('memory-open').filter({ hasText: '/profile.md' }).click();
+  await page.getByTestId('memory-textarea').fill('saved but unknown\n');
+  await page.getByTestId('memory-save').click();
+
+  await expect(page.getByTestId('memory-problem')).toHaveAttribute('data-problem', 'unknown-result');
+  await expect(page.getByTestId('memory-problem')).toHaveText('The result is not known. Load the file to see its state.');
+  expect(memoryPuts(harness)).toHaveLength(1);
+  await noErrorPage(page);
+  await expect(page.getByTestId('memory-textarea')).toHaveValue('saved but unknown\n');
+  // No second write while the result is not known.
+  await page.getByTestId('memory-save').click({ force: true });
+  expect(memoryPuts(harness)).toHaveLength(1);
+
+  await page.getByTestId('memory-load').click();
+  await expect(page.getByTestId('memory-status')).toContainText('Your text is saved.');
+  await expect(page.getByTestId('memory-problem')).toHaveCount(0);
+  // A late extra put would show now, not before the answer.
+  expect(memoryPuts(harness)).toHaveLength(1);
+  expect(ops.memory.files().find((file) => file.path === '/profile.md')?.content).toBe('saved but unknown\n');
 });
 
 test('after a request that never reached the host, a second replay in place works', async ({ page, harness }) => {

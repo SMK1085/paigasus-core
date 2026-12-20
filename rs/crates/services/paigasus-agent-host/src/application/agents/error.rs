@@ -5,10 +5,34 @@
 //! caller value (a model name, a tool name, a field name) goes only into the error metadata.
 
 use paigasus_agent_host_core::ids::InboxId;
+use paigasus_agent_host_core::memory::FileRule;
 use paigasus_agent_host_core::ports::RepositoryError;
 use paigasus_agent_host_core::registry::RegistryError;
 
 use crate::application::auth::AuthError;
+
+/// The limit that refuses a memory write (SMA-799 D1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryLimit {
+    FileBytes,
+    StoreBytes,
+    StoreFiles,
+}
+
+impl MemoryLimit {
+    /// Every limit.
+    pub const ALL: [Self; 3] = [Self::FileBytes, Self::StoreBytes, Self::StoreFiles];
+
+    /// The value in the error metadata.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FileBytes => "file-bytes",
+            Self::StoreBytes => "store-bytes",
+            Self::StoreFiles => "store-files",
+        }
+    }
+}
 
 /// An answer of the agent API that is not a success.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +103,13 @@ pub enum AdminError {
     /// The replay would end an approval that waits in the thread, and the caller did not confirm
     /// it (SMA-799).
     ReplayEndsApproval,
+    /// A memory file has another version than the client sent, or it does not exist (SMA-799).
+    /// The answer holds no path and no version.
+    MemoryConflict,
+    /// A memory change breaks a file rule (SMA-799). The value is the rule only.
+    InvalidMemoryFile(FileRule),
+    /// A memory limit refuses the change (SMA-799). The value is the limit only.
+    MemoryLimit(MemoryLimit),
 }
 
 impl From<AuthError> for AdminError {

@@ -181,6 +181,14 @@ impl MemoryPath {
         MemoryDir(self.0.clone())
     }
 
+    /// The paths above the file that a file could occupy, nearest to the root first. The file
+    /// itself is not one of them. This is the one place that knows them.
+    #[must_use]
+    pub fn file_ancestors(&self) -> Vec<MemoryPath> {
+        // A prefix of a valid path is a valid path: it is shorter and has fewer segments.
+        self.0.match_indices('/').skip(1).map(|(i, _)| MemoryPath(self.0[..i].to_string())).collect()
+    }
+
     /// The directory that holds the file.
     #[must_use]
     pub fn parent(&self) -> MemoryDir {
@@ -280,6 +288,27 @@ pub fn parse_tool_path(raw: &str) -> Result<ParsedToolPath, PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_ancestors_run_from_the_root_and_leave_out_the_file() {
+        let names = |raw: &str| MemoryPath::parse(raw).unwrap().file_ancestors().iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>();
+        assert!(names("/a").is_empty());
+        assert_eq!(names("/a/b"), ["/a"]);
+        assert_eq!(names("/a/b/c.md"), ["/a", "/a/b"]);
+    }
+
+    #[test]
+    fn each_ancestor_of_a_path_at_the_limits_parses_again() {
+        // 8 segments of 31 bytes and 8 slashes: exactly 256 bytes.
+        let raw = format!("/{}", vec!["a".repeat(31); 8].join("/"));
+        assert_eq!(raw.len(), 256);
+        let path = MemoryPath::parse(&raw).expect("a path at the limits");
+        let ancestors = path.file_ancestors();
+        assert_eq!(ancestors.len(), 7);
+        for ancestor in &ancestors {
+            assert_eq!(MemoryPath::parse(ancestor.as_str()).as_ref(), Ok(ancestor), "{}", ancestor.as_str().len());
+        }
+    }
 
     #[test]
     fn the_tool_length_refusal_counts_the_tool_root() {

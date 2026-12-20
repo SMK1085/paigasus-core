@@ -33,7 +33,7 @@ use paigasus_agent_host_core::registry::{
 use paigasus_egress_core::{HostPattern, covered_by, parse_domain_pattern};
 use uuid::Uuid;
 
-pub use self::error::AdminError;
+pub use self::error::{AdminError, MemoryLimit};
 use crate::adapters::iam::Iam;
 use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
 use crate::application::sandbox::BASH_TOOL_NAME;

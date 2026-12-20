@@ -18,7 +18,9 @@
 // that hangs ends the request and the poller shows a failure.
 import { agentClientsForAction } from '../../../../../../lib/agents';
 import { decideApproval, eventProgress, replayEvent } from './commands';
+import { deleteMemoryFile, getMemoryFile, listMemoryFiles, putMemoryFile } from './memory-commands';
 import type { DecideState } from '@paigasus/ui';
+import type { MemoryDeleteResult, MemoryFileResult, MemoryListResult, MemoryPutResult, MemoryWrite } from './memory-state';
 import type { EventProgress, ReplayState } from './state';
 
 export async function replayEventAction(_previous: ReplayState, form: FormData): Promise<ReplayState> {
@@ -37,4 +39,31 @@ export async function decidePendingApprovalAction(_previous: DecideState, form: 
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'failure', failure: 'relogin', correlationId: null };
   return decideApproval({ operator: access.operator, approval: access.approval }, form);
+}
+
+// The memory actions (SMA-799 PR 3, Task 7). The content goes as a string in a plain argument, never as a
+// form field (a form field changes LF to CRLF). The shape of each argument is checked in memory-commands.ts,
+// because the browser can send any value. No path and no content is logged.
+export async function listMemoryFilesAction(inboxPrn: string): Promise<MemoryListResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return listMemoryFiles({ operator: access.operator }, inboxPrn);
+}
+
+export async function getMemoryFileAction(inboxPrn: string, path: string): Promise<MemoryFileResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return getMemoryFile({ operator: access.operator }, inboxPrn, path);
+}
+
+export async function putMemoryFileAction(input: MemoryWrite): Promise<MemoryPutResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return putMemoryFile({ operator: access.operator }, input);
+}
+
+export async function deleteMemoryFileAction(input: { readonly inboxPrn: string; readonly path: string; readonly version: string }): Promise<MemoryDeleteResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return deleteMemoryFile({ operator: access.operator }, input);
 }

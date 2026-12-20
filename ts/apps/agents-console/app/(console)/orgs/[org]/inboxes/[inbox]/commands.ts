@@ -22,14 +22,14 @@ import type { EventProgress, ReplayFailure, ReplayState } from './state';
 export const PROGRESS_TIMEOUT_MS = 4_000;
 
 /** An inbox PRN in the canonical form, or null. The grammar is the kernel's: see lib/inbox-prn.ts. */
-function canonicalInbox(value: unknown): { readonly prn: string; readonly orgId: string } | null {
+export function canonicalInbox(value: unknown): { readonly prn: string; readonly orgId: string } | null {
   if (typeof value !== 'string') return null;
   const ref = parseInboxPrn(value);
   if (ref === null) return null;
   return { prn: buildInboxPrn(ref.orgId, ref.inboxId), orgId: ref.orgId };
 }
 
-const inboxField = z.unknown().transform((value, ctx) => {
+export const inboxField = z.unknown().transform((value, ctx) => {
   const inbox = canonicalInbox(value);
   if (inbox === null) {
     ctx.addIssue({ code: 'custom', message: 'inbox' });
@@ -47,7 +47,7 @@ const uuidField = z.string().refine((value) => isUuid(value));
  * so they stay `unavailable`. `Unimplemented` is no unknown result: the host said that it does not serve
  * the call, so nothing happened.
  */
-function resultUnknown(error: PaigasusError): boolean {
+export function resultUnknown(error: PaigasusError): boolean {
   if (error.reason === ErrorReason.STORE_UNAVAILABLE || error.reason === ErrorReason.INTERNAL) return true;
   if (error.reason !== null) return false;
   if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;

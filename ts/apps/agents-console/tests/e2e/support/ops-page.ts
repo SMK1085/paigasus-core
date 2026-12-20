@@ -14,6 +14,7 @@ export const INBOX_B_PATH = `${ORG_PATH}/inboxes/${INBOX_B_ID}`;
 export const EVENT_PATH = `${INBOX_A_PATH}/events/${EVENT_ID}`;
 export const EVENTS_TAB_PATH = `${INBOX_A_PATH}?tab=events&status=dead`;
 export const APPROVALS_TAB_PATH = `${INBOX_A_PATH}?tab=approvals`;
+export const MEMORY_TAB_PATH = `${INBOX_A_PATH}?tab=memory`;
 export const ORG_APPROVALS_PATH = `${ORG_PATH}/approvals`;
 
 /** The requests of one method that the fake host got, newest last. */
@@ -48,4 +49,27 @@ export async function signInAt(page: Page, harness: Harness, path: string): Prom
   const signedIn = await signIn(page, harness, '/agents/overview');
   await open(page, harness, path);
   return signedIn;
+}
+
+/** What the fake host got in the memory writes: the path, the text, what the write expected, and the bearer. */
+export function memoryPuts(harness: Harness): { path: string; content: string; expected: { case?: string; value?: unknown }; authorization: string | null }[] {
+  return hostCalls(harness, 'PutMemoryFile').map((call) => {
+    const request = call.request as { path: string; content: string; expected: { case?: string; value?: unknown } };
+    return { path: request.path, content: request.content, expected: request.expected, authorization: call.authorization };
+  });
+}
+
+/** The memory deletes that the fake host got: the path, the version and the bearer. */
+export function memoryDeletes(harness: Harness): { path: string; version: string; authorization: string | null }[] {
+  return hostCalls(harness, 'DeleteMemoryFile').map((call) => {
+    const request = call.request as { path: string; version: string };
+    return { path: request.path, version: request.version, authorization: call.authorization };
+  });
+}
+
+/** The version that the fake host holds for a path now. */
+export function versionOf(ops: { readonly memory: { files(): readonly { path: string; version: string }[] } }, path: string): string {
+  const file = ops.memory.files().find((candidate) => candidate.path === path);
+  if (file === undefined) throw new Error(`the fake host has no file at ${path}`);
+  return file.version;
 }

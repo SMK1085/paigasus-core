@@ -30,6 +30,7 @@ export {
 // The enums of the agent host, for a fake that must answer in the proto's own values (the e2e world of an app cannot import the guarded sdk entry).
 export { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/proto/agents';
 export { agentsError, startFakeAgents, type Answer, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers, type FakeAgentsOperatorCall, type FakeAgentsRegistryCall } from './fake-agents';
+export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
 export { startFakeIdp, type FakeIdp } from './fake-idp';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';

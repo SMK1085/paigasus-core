@@ -21,6 +21,7 @@ import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@
 import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
+import { createFakeMemory } from './fake-memory';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
 
 const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
@@ -60,9 +61,9 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
- * pages. `agents.approvals` turns on the approval list.
+ * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -578,6 +579,23 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (owner) return DEV_APPROVAL;
     return { ...DEV_APPROVAL, approval: undefined, access, hidden: PendingApprovalHidden.NOT_OWNER };
   };
+  // The memory of the dev inbox: two files, with versions. The order of a write is the one of the host:
+  // access, archive, expectation, path, NUL character, file size, directory rules (a create), conflict, store totals.
+  // The first two are here. The others are in fake-memory.ts.
+  const memory = createFakeMemory([
+    ['/notes/todo.md', 'Check the open tickets.\n'],
+    ['/profile.md', 'The customer prefers email.\n'],
+  ]);
+  // The dev user is the owner or a plain admin. Only the owner sees private fields.
+  const sees = (): boolean => owner;
+  const memoryInbox = (inboxPrn: string): void => {
+    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+  const memoryWrite = (inboxPrn: string): void => {
+    memoryInbox(inboxPrn);
+    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+  };
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
@@ -631,6 +649,25 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     listPendingApprovals: (req) => ({
       approvals: approvalOpen() && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [pendingRow()] : [],
     }),
+    listMemoryFiles: (req) => {
+      memoryInbox(req.inboxPrn);
+      return { files: memory.list(), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+    },
+    getMemoryFile: (req) => {
+      memoryInbox(req.inboxPrn);
+      if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { ...memory.get(req.path), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+    },
+    putMemoryFile: (req) => {
+      memoryWrite(req.inboxPrn);
+      memory.put(req.path, req.content, req.expected);
+      return {};
+    },
+    deleteMemoryFile: (req) => {
+      memoryWrite(req.inboxPrn);
+      memory.delete(req.path, req.version);
+      return {};
+    },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
     replayInboxEvent: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');

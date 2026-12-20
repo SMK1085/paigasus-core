@@ -636,7 +636,11 @@ async fn the_desk_and_the_operator_api_share_one_access_rule() {
         support::approvals::approver_clients(),
     )
     .with_access_rule(Arc::clone(&rule));
-    let _admin = OperatorAdmin::new(Arc::new(PgOperatorStore::new(sea_orm::DatabaseConnection::default())), Arc::clone(&rule));
+    let _admin = OperatorAdmin::new(
+        Arc::new(PgOperatorStore::new(sea_orm::DatabaseConnection::default())),
+        Arc::clone(&rule),
+        support::operator_memory::operator_memory(),
+    );
     // The test, the desk and the operator API each hold one reference.
     assert_eq!(Arc::strong_count(&rule), 3);
 }

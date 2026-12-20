@@ -20,6 +20,14 @@ import {
   type GetAgentResponseSchema,
   type ListAgentsRequest,
   type ListAgentsResponseSchema,
+  type DeleteMemoryFileRequest,
+  type DeleteMemoryFileResponseSchema,
+  type GetMemoryFileRequest,
+  type GetMemoryFileResponseSchema,
+  type ListMemoryFilesRequest,
+  type ListMemoryFilesResponseSchema,
+  type PutMemoryFileRequest,
+  type PutMemoryFileResponseSchema,
   type ListInboxesRequest,
   type ListInboxesResponseSchema,
   type DecideApprovalRequest,
@@ -63,7 +71,19 @@ export type FakeAgentsRegistryCall = {
 
 /** One call of OperatorService, or of the two list RPCs of ApprovalService that the console reads (SMA-799). */
 export type FakeAgentsOperatorCall = {
-  readonly method: 'ListOperatedInboxes' | 'GetOperatedInbox' | 'ListInboxEvents' | 'GetInboxEvent' | 'ListRuns' | 'ReplayInboxEvent' | 'ListPendingApprovals' | 'DecidePendingApproval';
+  readonly method:
+    | 'ListOperatedInboxes'
+    | 'GetOperatedInbox'
+    | 'ListInboxEvents'
+    | 'GetInboxEvent'
+    | 'ListRuns'
+    | 'ReplayInboxEvent'
+    | 'ListPendingApprovals'
+    | 'DecidePendingApproval'
+    | 'ListMemoryFiles'
+    | 'GetMemoryFile'
+    | 'PutMemoryFile'
+    | 'DeleteMemoryFile';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -89,6 +109,11 @@ export type FakeAgentsHandlers = {
   // The two writes of the console (SMA-799). No handler: the host answers `forbidden`.
   replayInboxEvent?: (req: ReplayInboxEventRequest) => Answer<MessageInitShape<typeof ReplayInboxEventResponseSchema>>;
   decidePendingApproval?: (req: DecidePendingApprovalRequest) => Answer<MessageInitShape<typeof DecidePendingApprovalResponseSchema>>;
+  // The memory files of an inbox (SMA-799 PR 3). No handler: the host answers `forbidden`.
+  listMemoryFiles?: (req: ListMemoryFilesRequest) => Answer<MessageInitShape<typeof ListMemoryFilesResponseSchema>>;
+  getMemoryFile?: (req: GetMemoryFileRequest) => Answer<MessageInitShape<typeof GetMemoryFileResponseSchema>>;
+  putMemoryFile?: (req: PutMemoryFileRequest) => Answer<MessageInitShape<typeof PutMemoryFileResponseSchema>>;
+  deleteMemoryFile?: (req: DeleteMemoryFileRequest) => Answer<MessageInitShape<typeof DeleteMemoryFileResponseSchema>>;
 };
 
 export type FakeAgents = {
@@ -103,9 +128,12 @@ export type FakeAgents = {
   close(): Promise<void>;
 };
 
-/** A ConnectError shaped as the agent host shapes one: ErrorInfo with the domain `agents.paigasus.io`. */
-export function agentsError(code: Code, reason: string, message = 'the fake agent host refused the call'): ConnectError {
-  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: AGENTS_ERROR_DOMAIN, metadata: { retryable: 'false' } } }]);
+/**
+ * A ConnectError shaped as the agent host shapes one: ErrorInfo with the domain `agents.paigasus.io`.
+ * `metadata` is added to the ErrorInfo: the host sends `rule` or `limit` for a memory refusal.
+ */
+export function agentsError(code: Code, reason: string, message = 'the fake agent host refused the call', metadata: Readonly<Record<string, string>> = {}): ConnectError {
+  return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: AGENTS_ERROR_DOMAIN, metadata: { retryable: 'false', ...metadata } } }]);
 }
 
 export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = {}): Promise<FakeAgents> {
@@ -170,6 +198,26 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             operatorCalls.push({ method: 'ReplayInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
             if (handlers.replayInboxEvent === undefined) throw registryForbidden();
             return handlers.replayInboxEvent(req);
+          },
+          listMemoryFiles(req: ListMemoryFilesRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListMemoryFiles', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listMemoryFiles === undefined) throw registryForbidden();
+            return handlers.listMemoryFiles(req);
+          },
+          getMemoryFile(req: GetMemoryFileRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'GetMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getMemoryFile === undefined) throw registryForbidden();
+            return handlers.getMemoryFile(req);
+          },
+          putMemoryFile(req: PutMemoryFileRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'PutMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.putMemoryFile === undefined) throw registryForbidden();
+            return handlers.putMemoryFile(req);
+          },
+          deleteMemoryFile(req: DeleteMemoryFileRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'DeleteMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.deleteMemoryFile === undefined) throw registryForbidden();
+            return handlers.deleteMemoryFile(req);
           },
         });
         router.service(ApprovalService, {

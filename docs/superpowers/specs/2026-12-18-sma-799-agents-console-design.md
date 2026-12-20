@@ -26,7 +26,8 @@ Goals:
 - G3. Inbox events by status, and the replay of a dead event.
 - G4. A queue of pending approvals. The owner decides there.
 - G5. Timers: list, cancel, pause and resume. A separate issue delivers this goal (§5.4).
-- G6. Memory: the owner reads and edits files. An admin sees names and sizes only.
+- G6. Memory: the owner reads and edits files. An admin of a service-account inbox does the same.
+  An admin of a person's inbox sees names and sizes only.
 
 Non-goals:
 
@@ -89,7 +90,7 @@ An unknown inbox gives the same answer as a refused one (`deny_unknown`). An IAM
 | Approval: tool, prompt, arguments | yes | no |
 | Approval: decide | yes | **no** |
 | Memory: path, size | yes | yes |
-| Memory: content, create, edit, delete | yes | **no** |
+| Memory: content, create, edit, delete | yes | **no**, except for an inbox of a service account |
 
 Rules for every new RPC:
 
@@ -99,7 +100,8 @@ Rules for every new RPC:
   keeps a leaked owner key away from memory and approvals. **[C]**
 - **A request with the header `paigasus-agent-egress` is refused,** as `ApprovalDesk` does (A3).
 - **Every write makes one log line** with the action, the caller PRN, the inbox and the row id. It
-  has no path, body, note or content. New counters count replays by result, timer changes and memory
+  has no path, body, note or content. The line of a memory write has no row id, because the only id
+  of a file is its path, and a path never goes into a log. New counters count replays by result, timer changes and memory
   writes. A decision from the queue uses the existing reply counters.
 
 The owner must be able to find their own inboxes with no role. `ListAgents` needs `ReadAgents`, so a
@@ -142,8 +144,8 @@ first one.
 | `GetInboxEvent(inbox, event)` | 2 | The body for the owner. The runs that claimed it |
 | `ReplayInboxEvent(inbox, event)` | 2 | §5.2 |
 | `ListRuns(inbox or agent)` | 2 | Newest first. By agent, it holds only the inboxes that the caller can see |
-| `ListMemoryFiles(inbox)` | 3 | Path and size |
-| `GetMemoryFile`, `PutMemoryFile`, `DeleteMemoryFile` | 3 | §5.5, owner only |
+| `ListMemoryFiles(inbox)` | 3 | Path and size. No page token: the port has no paging, and `max_store_files` (default 512) limits the list. This differs from the general rule of this section |
+| `GetMemoryFile`, `PutMemoryFile`, `DeleteMemoryFile` | 3 | §5.5. The owner, and the admin of a service-account inbox |
 | `ListTimers(inbox)`, `PauseTimer`, `ResumeTimer`, `CancelTimer` | timer issue | §5.4. The list holds `active`, `paused` and `failed` |
 
 Two RPCs join `ApprovalService` in PR 2, because `ApprovalDesk` owns the approval rules:
@@ -156,7 +158,8 @@ After the access check, an id that belongs to another inbox gives `NotFound`. Th
 the inbox.
 
 New error reasons, each in `error.proto` and the error registry: `event-not-dead` (931),
-`replay-ends-approval` (932) (both PR 2), `memory-conflict` (PR 3), `timer-not-active` (timer issue).
+`replay-ends-approval` (932) (both PR 2), `memory-conflict` (933), `invalid-memory-file` (934) and
+`memory-limit-reached` (935) (all PR 3), `timer-not-active` (timer issue).
 `agent-archived` and `approval-forbidden` exist.
 
 ### 5.2 Replay
@@ -291,7 +294,22 @@ comes from the inbox (its agent and principal), and never from the request.
   overwrite a newer file. A new function in the core crate takes the path, the content and the version
   of the client. It checks the path, NUL, the caps and a file against a directory of the same name. It
   builds a `MemoryCommitSet`, which carries the expected version in both adapters.
-- A write to the memory of an archived agent is refused.
+- A write to the memory of an archived agent is refused with `agent-archived`. A read is allowed. An
+  archive can land between the check and the write. This race is accepted.
+- Three reasons, each with metadata that holds no path, content or version:
+
+| Reason | HTTP / gRPC | Metadata |
+|---|---|---|
+| `memory-conflict` | 409 / `ABORTED` | none. The file changed, or it is missing, or it exists |
+| `invalid-memory-file` | 400 / `INVALID_ARGUMENT` | `rule`: `path-invalid`, `path-is-directory`, `path-under-file` or `content-nul` |
+| `memory-limit-reached` | 409 / `FAILED_PRECONDITION` | `limit`: `file-bytes`, `store-bytes` or `store-files` |
+
+- **The CR rule.** A textarea changes CR and CRLF to LF. So the console shows a file that holds a CR
+  as view only, and the user who may edit can still delete it. A file over 131,072 bytes is also view only,
+  because the body of a Server Action is at most 1 MB.
+- **Accepted races.** (1) The archive race above. (2) A write whose client disconnects after the
+  commit can have no log line and no count. The write itself is correct. The flag that says a run is
+  active can also be wrong: a later run, or a crashed run that no claim has closed yet.
 - A run that writes the same path gets a conflict at its commit, and tries again. Its model and tool
   calls then repeat. The page warns before a save while a run of the inbox is active.
 
@@ -303,7 +321,10 @@ only when the gRPC listener serves it:
 - `agents.registry` (PR 1): `AgentService`.
 - `agents.operations` (PR 2, number 11): `OperatorService` events, inboxes and runs.
 - `agents.approvals` (PR 2, number 12): `ApprovalService`. The number 10 is `iam.invitations`.
-- `agents.memory` (PR 3) and `agents.timers` (timer issue).
+- `agents.memory` (PR 3, number 13): the memory RPCs of `OperatorService`. The host reports it only
+  when gRPC is served and `memory.backend` is `postgres`, because the worker pool reads only that
+  store. A host with S3 memory has no Memory tab.
+- `agents.timers` (timer issue).
 
 The console hides each section on its own when its key is absent. So a new console works with an older
 agent host. Approvals are the exception: the tab shows "Approvals are not configured on this host".

@@ -41,6 +41,8 @@ __all__ = (
     "DeleteChannelResponse",
     "DeleteCredentialRequest",
     "DeleteCredentialResponse",
+    "DeleteMemoryFileRequest",
+    "DeleteMemoryFileResponse",
     "DeliverySettings",
     "DeliverySettingsServiceStub",
     "EgressDomains",
@@ -57,6 +59,8 @@ __all__ = (
     "GetInboxEventResponse",
     "GetInboxRequest",
     "GetInboxResponse",
+    "GetMemoryFileRequest",
+    "GetMemoryFileResponse",
     "GetOperatedInboxRequest",
     "GetOperatedInboxResponse",
     "HeaderFormat",
@@ -76,12 +80,15 @@ __all__ = (
     "ListInboxEventsResponse",
     "ListInboxesRequest",
     "ListInboxesResponse",
+    "ListMemoryFilesRequest",
+    "ListMemoryFilesResponse",
     "ListOperatedInboxesRequest",
     "ListOperatedInboxesResponse",
     "ListPendingApprovalsRequest",
     "ListPendingApprovalsResponse",
     "ListRunsRequest",
     "ListRunsResponse",
+    "MemoryFileSummary",
     "OAuthClientCredentialsKind",
     "OAuthRefreshKind",
     "OperatedInbox",
@@ -96,6 +103,8 @@ __all__ = (
     "PutChannelResponse",
     "PutDeliverySettingsRequest",
     "PutDeliverySettingsResponse",
+    "PutMemoryFileRequest",
+    "PutMemoryFileResponse",
     "QuietHours",
     "RedriveDeliveryRequest",
     "RedriveDeliveryResponse",
@@ -1260,6 +1269,30 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DeleteMemoryFileRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    version: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteMemoryFileRequest", DeleteMemoryFileRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DeleteMemoryFileResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DeleteMemoryFileResponse", DeleteMemoryFileResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeliverySettings(betterproto2.Message):
     """
     The time zone and the quiet hours of a principal.
@@ -1467,6 +1500,47 @@ class GetInboxResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetInboxResponse", GetInboxResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetMemoryFileRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetMemoryFileRequest", GetMemoryFileRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetMemoryFileResponse(betterproto2.Message):
+    """
+    The fields `content` and `version` are private.
+    """
+
+    path: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    content: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    version: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    Opaque. Send it back in a put or a delete.
+    """
+
+    access: "InboxAccess" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    run_active: "bool" = betterproto2.field(5, betterproto2.TYPE_BOOL)
+
+    max_file_bytes: "int" = betterproto2.field(6, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetMemoryFileResponse", GetMemoryFileResponse
 )
 
 
@@ -1763,6 +1837,45 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListMemoryFilesRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListMemoryFilesRequest", ListMemoryFilesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListMemoryFilesResponse(betterproto2.Message):
+    files: "list[MemoryFileSummary]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    In byte order of the path. No page token: the host limits the number of files.
+    """
+
+    access: "InboxAccess" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    run_active: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+    """
+    A run of the inbox is active now. A write can make it start again.
+    """
+
+    max_file_bytes: "int" = betterproto2.field(4, betterproto2.TYPE_UINT64)
+    """
+    The largest file that the host accepts, in UTF-8 bytes.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListMemoryFilesResponse", ListMemoryFilesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListOperatedInboxesRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1869,6 +1982,25 @@ class ListRunsResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ListRunsResponse", ListRunsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class MemoryFileSummary(betterproto2.Message):
+    """
+    The path and the size of one memory file. An admin can read both.
+    """
+
+    path: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The store form, for example `/notes/todo.md`. The agent sees it as `/memories/notes/todo.md`.
+    """
+
+    size_bytes: "int" = betterproto2.field(2, betterproto2.TYPE_UINT64)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "MemoryFileSummary", MemoryFileSummary
 )
 
 
@@ -2211,6 +2343,45 @@ class PutDeliverySettingsResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "PutDeliverySettingsResponse", PutDeliverySettingsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutMemoryFileRequest(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - expected: Exactly one of the two is required. `must_not_exist`, when set, must be true.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    content: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    must_not_exist: "bool | None" = betterproto2.field(
+        4, betterproto2.TYPE_BOOL, optional=True, group="expected"
+    )
+
+    version: "str | None" = betterproto2.field(
+        5, betterproto2.TYPE_STRING, optional=True, group="expected"
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutMemoryFileRequest", PutMemoryFileRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PutMemoryFileResponse(betterproto2.Message):
+    pass
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PutMemoryFileResponse", PutMemoryFileResponse
 )
 
 
@@ -3013,6 +3184,8 @@ class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
     API key and a request with the header `paigasus-agent-egress` are refused before any store read.
     An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
     give the same answer. The private fields of the messages above are absent for an admin.
+    GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+    only remove fields.
     """
 
     async def list_operated_inboxes(
@@ -3138,6 +3311,93 @@ class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.OperatorService/ListRuns",
             message,
             ListRunsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_memory_files(
+        self,
+        message: "ListMemoryFilesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListMemoryFilesResponse":
+        """
+        Lists the memory files of an inbox, with path and size. The owner and an admin may call it.
+        No content and no version.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ListMemoryFiles",
+            message,
+            ListMemoryFilesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_memory_file(
+        self,
+        message: "GetMemoryFileRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetMemoryFileResponse":
+        """
+        Reads one memory file. Only the owner may call it, or an admin of a service account inbox.
+        The fields `content` and `version` are private: an admin of a person's inbox gets Forbidden.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/GetMemoryFile",
+            message,
+            GetMemoryFileResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def put_memory_file(
+        self,
+        message: "PutMemoryFileRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PutMemoryFileResponse":
+        """
+        Writes one memory file. Same callers as GetMemoryFile. The reasons `memory-conflict`,
+        `invalid-memory-file` and `memory-limit-reached` are possible refusals.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/PutMemoryFile",
+            message,
+            PutMemoryFileResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def delete_memory_file(
+        self,
+        message: "DeleteMemoryFileRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DeleteMemoryFileResponse":
+        """
+        Deletes one memory file. Same callers as GetMemoryFile. A missing file gives `memory-conflict`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/DeleteMemoryFile",
+            message,
+            DeleteMemoryFileResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

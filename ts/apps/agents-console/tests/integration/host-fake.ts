@@ -9,7 +9,7 @@
 // A test passes plain rows (the init shape of the proto messages) and gets handlers for `setHandlers`.
 import { createHash } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
-import { agentsError, type FakeAgentsHandlers } from '@paigasus/console-core/testing';
+import { agentsError, createFakeMemory, InboxAccess, type FakeAgentsHandlers, type FakeMemory } from '@paigasus/console-core/testing';
 
 type Row = Record<string, unknown>;
 
@@ -58,7 +58,17 @@ export type HostData = {
   readonly runs?: readonly Row[];
   /** The PendingApproval rows. */
   readonly pending?: readonly Row[];
+  /** The memory files, by inbox. The fake keeps them in its own copy, so a write of a test does not change this list. */
+  readonly memory?: readonly { readonly inboxPrn: string; readonly path: string; readonly content: string }[];
+  /** A run of the inbox is active now. Default false. */
+  readonly runActive?: boolean;
+  /** The limits that the host reports and enforces (fake-memory.ts). The defaults are those of the host. */
+  readonly maxFileBytes?: number;
+  readonly maxStoreBytes?: number;
+  readonly maxStoreFiles?: number;
 };
+
+const SEES_PRIVATE: readonly number[] = [InboxAccess.OWNER, InboxAccess.ADMIN_SERVICE_ACCOUNT];
 
 const attentionNeeded = (inbox: Row): boolean => Number(inbox['deadEvents'] ?? 0) > 0 || Number(inbox['openApprovals'] ?? 0) > 0;
 
@@ -69,7 +79,47 @@ export function operatorHost(data: HostData): FakeAgentsHandlers {
   const runs = data.runs ?? [];
   const pending = data.pending ?? [];
   const inboxOf = (prn: string): Row => inboxes.find((inbox) => inbox['inboxPrn'] === prn) ?? forbidden();
+  // The memory of each inbox, with the rules of the host (fake-memory.ts). A write of a test does not change `data`.
+  const memories = new Map<string, FakeMemory>();
+  const limits = { maxFileBytes: data.maxFileBytes, maxStoreBytes: data.maxStoreBytes, maxStoreFiles: data.maxStoreFiles };
+  const memoryOf = (inboxPrn: string): FakeMemory => {
+    let memory = memories.get(inboxPrn);
+    if (memory === undefined) {
+      const initial = (data.memory ?? []).filter((file) => file.inboxPrn === inboxPrn).map((file) => [file.path, file.content] as const);
+      memory = createFakeMemory(initial, Object.fromEntries(Object.entries(limits).filter(([, value]) => value !== undefined)));
+      memories.set(inboxPrn, memory);
+    }
+    return memory;
+  };
+  const runActive = data.runActive ?? false;
+  /** The order of the host for a write: access, then the archive. The checks of the file are in fake-memory.ts. */
+  const writeAccess = (inboxPrn: string): FakeMemory => {
+    const inbox = inboxOf(inboxPrn);
+    if (!SEES_PRIVATE.includes(Number(inbox['access']))) forbidden();
+    if (inbox['agentArchived'] === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    return memoryOf(inboxPrn);
+  };
   return {
+    listMemoryFiles: (req) => {
+      const inbox = inboxOf(req.inboxPrn);
+      const memory = memoryOf(req.inboxPrn);
+      // The list never holds a content or a version, also for the owner.
+      return { files: memory.list(), access: inbox['access'] as number, runActive, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+    },
+    getMemoryFile: (req) => {
+      const inbox = inboxOf(req.inboxPrn);
+      if (!SEES_PRIVATE.includes(Number(inbox['access']))) forbidden();
+      const memory = memoryOf(req.inboxPrn);
+      return { ...memory.get(req.path), access: inbox['access'] as number, runActive, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+    },
+    putMemoryFile: (req) => {
+      writeAccess(req.inboxPrn).put(req.path, req.content, req.expected);
+      return {};
+    },
+    deleteMemoryFile: (req) => {
+      writeAccess(req.inboxPrn).delete(req.path, req.version);
+      return {};
+    },
     listOperatedInboxes: (req) => {
       const agentPrn = req.agentPrn ?? '';
       const rows = inboxes.filter((inbox) => (!req.needsAttention || attentionNeeded(inbox)) && (agentPrn === '' || inbox['agentPrn'] === agentPrn));

@@ -52,8 +52,8 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the three capabilities', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] });
+  it('reports the four capabilities', () => {
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] });
   });
 
   it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
@@ -224,5 +224,71 @@ describe('devAgentsWorld', () => {
       expect(reasonOf(() => handlers.decidePendingApproval?.({ inboxPrn, approvalId, decision: 1 } as never))).toBe('approval-forbidden');
       expect(reasonOf(() => handlers.replayInboxEvent?.({ inboxPrn, eventId, confirmEndApproval: true } as never))).toBe('replay-ends-approval');
     });
+  });
+});
+
+describe('devAgentsWorld: memory', () => {
+  const INBOX_PRN = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000b001';
+  const code = (fn: () => unknown): { code: Code; reason: string } => {
+    try {
+      fn();
+    } catch (error) {
+      const e = ConnectError.from(error);
+      return { code: e.code, reason: (e.details[0] as unknown as { value: { reason: string } }).value.reason };
+    }
+    throw new Error('no error');
+  };
+
+  it('lists two files in byte order, with sizes and no content, and the limit', () => {
+    const list = devAgentsWorld().listMemoryFiles?.({ inboxPrn: INBOX_PRN } as never) as { files: { path: string; sizeBytes: bigint }[]; maxFileBytes: bigint };
+    expect(list.files).toHaveLength(2);
+    expect(list.files.map((file) => file.path)).toEqual([...list.files.map((file) => file.path)].sort());
+    expect(JSON.stringify(list, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))).not.toContain('content');
+    expect(list.maxFileBytes).toBeGreaterThan(0n);
+  });
+
+  it('refuses an unknown inbox with forbidden, and an admin read of a file with forbidden', () => {
+    expect(code(() => devAgentsWorld().listMemoryFiles?.({ inboxPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000ffff' } as never))).toEqual({
+      code: Code.PermissionDenied,
+      reason: 'forbidden',
+    });
+    const admin = devAgentsWorld({ admin: true });
+    const first = (admin.listMemoryFiles?.({ inboxPrn: INBOX_PRN } as never) as { files: { path: string }[] }).files[0]?.path;
+    expect(code(() => admin.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: first } as never))).toEqual({ code: Code.PermissionDenied, reason: 'forbidden' });
+  });
+
+  it('follows the order of the host on a put: access, archive, expectation, path, conflict, limit', () => {
+    const put = (options: Parameters<typeof devAgentsWorld>[0], req: Record<string, unknown>) =>
+      code(() => devAgentsWorld(options).putMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/x.md', content: 'c', expected: { case: 'mustNotExist', value: true }, ...req } as never));
+    // Access before archive.
+    expect(put({ admin: true, archived: true }, {})).toEqual({ code: Code.PermissionDenied, reason: 'forbidden' });
+    // Archive before path.
+    expect(put({ archived: true }, { path: 'bad' })).toEqual({ code: Code.FailedPrecondition, reason: 'agent-archived' });
+    // Expectation before path.
+    expect(put({}, { path: 'bad', expected: {} })).toEqual({ code: Code.InvalidArgument, reason: 'invalid-agent-field' });
+    // Path before conflict.
+    expect(put({}, { path: 'bad' })).toEqual({ code: Code.InvalidArgument, reason: 'invalid-memory-file' });
+    // A create of an existing file is a conflict.
+    const world = devAgentsWorld();
+    const existing = (world.listMemoryFiles?.({ inboxPrn: INBOX_PRN } as never) as { files: { path: string }[] }).files[0]?.path;
+    expect(code(() => world.putMemoryFile?.({ inboxPrn: INBOX_PRN, path: existing, content: 'c', expected: { case: 'mustNotExist', value: true } } as never))).toEqual({
+      code: Code.Aborted,
+      reason: 'memory-conflict',
+    });
+    // The limit last.
+    expect(put({}, { content: 'x'.repeat(70_000) })).toEqual({ code: Code.FailedPrecondition, reason: 'memory-limit-reached' });
+  });
+
+  it('writes, reads back with a new version, and deletes with the version', () => {
+    const world = devAgentsWorld();
+    world.putMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', content: 'one', expected: { case: 'mustNotExist', value: true } } as never);
+    const first = world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never) as { content: string; version: string };
+    expect(first.content).toBe('one');
+    world.putMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', content: 'two', expected: { case: 'version', value: first.version } } as never);
+    const second = world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never) as { content: string; version: string };
+    expect(second.version).not.toBe(first.version);
+    expect(code(() => world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: first.version } as never))).toEqual({ code: Code.Aborted, reason: 'memory-conflict' });
+    world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: second.version } as never);
+    expect(code(() => world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never))).toEqual({ code: Code.NotFound, reason: 'not-found' });
   });
 });

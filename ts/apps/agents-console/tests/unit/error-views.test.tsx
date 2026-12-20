@@ -9,6 +9,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
 import Forbidden from '../../app/(console)/forbidden';
 import { FORBIDDEN_VIEW_CORRELATION } from '@paigasus/console-core';
+import { SignInAgain } from '../../app/_components/error-reference';
 import { PageError } from '../../app/_components/page-error';
 import { SectionError } from '../../app/_components/section-error';
 import { setRequestHeaders } from '../support/next-headers';
@@ -73,6 +74,28 @@ describe('PageError', () => {
     setRequestHeaders({ 'x-paigasus-request-path': '/agents/overview' });
     const html = render(await PageError({ error: errorWith('relogin') }));
     expect(html).toContain('href="/agents/auth/login?returnTo=%2Fagents%2Foverview"');
+  });
+});
+
+describe('SignInAgain', () => {
+  it('opens in the same tab by default', () => {
+    const html = render(<SignInAgain returnTo="/agents/overview" />);
+    expect(html).toContain('href="/agents/auth/login?returnTo=%2Fagents%2Foverview"');
+    expect(html).not.toContain('target=');
+    expect(html).not.toContain('rel=');
+  });
+
+  it('newTab gives target="_blank" and rel="noopener", and the same href', () => {
+    const html = render(<SignInAgain returnTo="/agents/overview" newTab />);
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener"');
+    expect(html).toContain('href="/agents/auth/login?returnTo=%2Fagents%2Foverview"');
+  });
+
+  it('newTab without a returnTo links to the login route alone', () => {
+    const html = render(<SignInAgain returnTo={null} newTab />);
+    expect(html).toContain('href="/agents/auth/login"');
+    expect(html).toContain('target="_blank"');
   });
 });
 
