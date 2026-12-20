@@ -155,7 +155,7 @@ export function memoryReducer(state: EditorState, event: EditorEvent): EditorSta
     }
     case 'typed': {
       if (state.phase === 'loading' || !isEditable(state)) return state;
-      return { ...state, draft: event.text, notice: state.phase === 'saving' ? state.notice : null };
+      return { ...state, draft: event.text, notice: state.phase === 'saving' || state.stale ? state.notice : null };
     }
     case 'path-typed': {
       if (state.phase !== 'idle' || state.kind !== 'new') return state;

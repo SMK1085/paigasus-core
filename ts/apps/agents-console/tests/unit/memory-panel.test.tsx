@@ -33,7 +33,7 @@ function fileState(content: string, version = 'v1'): EditorState {
 }
 const newState = (): EditorState => memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'new' } });
 
-const editor = (state: EditorState, over: { hydrated?: boolean; canSave?: boolean; runActive?: boolean; maxFileBytes?: number } = {}): string =>
+const editor = (state: EditorState, over: { hydrated?: boolean; canSave?: boolean; runActive?: boolean; maxFileBytes?: number; lock?: 'archived' | 'owner-only' | null } = {}): string =>
   renderToStaticMarkup(
     <MemoryEditor
       state={state}
@@ -41,6 +41,7 @@ const editor = (state: EditorState, over: { hydrated?: boolean; canSave?: boolea
       canSave={over.canSave ?? false}
       maxFileBytes={over.maxFileBytes ?? 65_536}
       runActive={over.runActive ?? false}
+      lock={over.lock ?? null}
       onType={() => undefined}
       onPathType={() => undefined}
       onSave={() => undefined}
@@ -71,12 +72,20 @@ describe('the panel', () => {
     expect(html).not.toContain('data-testid="memory-editor"');
   });
 
-  it('shows an archived agent as view only, with the text and no button', () => {
+  it('lets the owner open the files of an archived agent, with the text, no New file and no Save', () => {
     const html = panel({ archived: true });
     expect(html).toContain('This agent is archived. You cannot change its memory.');
-    expect(html).not.toContain('<button');
+    expect(html).toContain('data-testid="memory-open"');
     expect(html).not.toContain('data-testid="memory-new"');
+    expect(html).not.toContain('data-testid="memory-save"');
     expect(html).toContain('data-testid="memory-files"');
+  });
+
+  it('gives a caller who cannot edit no New file and no file button', () => {
+    const html = panel({ list: { ...LIST, canEdit: false } });
+    expect(html).not.toContain('data-testid="memory-new"');
+    expect(html).not.toContain('data-testid="memory-open"');
+    expect(html).toContain('data-testid="memory-owner-only"');
   });
 });
 
@@ -135,7 +144,7 @@ describe('the editor', () => {
 
   it('disables Save before hydration, and when the model gives no request', () => {
     expect(editor(fileState('a'), { hydrated: false, canSave: true })).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-save"/);
-    expect(editor(fileState('a'), { canSave: false })).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-save"/);
+    expect(editor(fileState('a'), { canSave: false })).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
     expect(editor(fileState('a'), { canSave: true })).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-save"/);
   });
 
@@ -146,5 +155,70 @@ describe('the editor', () => {
   it('has no link and no href', () => {
     const html = editor(fileState('a'));
     expect(html).not.toContain('href=');
+  });
+});
+
+describe('the editor: states that the review found', () => {
+  const failedRead = (): EditorState => {
+    const loading = memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'file', path: '/notes/a.md' } });
+    return memoryReducer(loading, { type: 'answered', openNumber: loading.openNumber, answer: { kind: 'read', result: { kind: 'unavailable', correlationId: null } } });
+  };
+
+  it('says nothing false when a read failed: no size text, no view-only text, no textarea, no Save', () => {
+    const html = editor(failedRead());
+    expect(html).not.toContain('data-testid="memory-view-only"');
+    expect(html).not.toContain('larger than');
+    expect(html).not.toContain('CR line ends');
+    expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('data-testid="memory-save"');
+  });
+
+  it('shows only the loading text while a file loads', () => {
+    const loading = memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'file', path: '/notes/a.md' } });
+    const html = editor(loading);
+    expect(html).toContain('data-testid="memory-loading"');
+    expect(html).not.toContain('data-testid="memory-view-only"');
+    expect(html).not.toContain('<textarea');
+  });
+
+  it('does not make the textarea read only while a save runs, so no keystroke is dropped', () => {
+    const base = fileState('a');
+    const edited = memoryReducer(base, { type: 'typed', text: 'ab' });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'ab' });
+    const html = editor(saving);
+    expect(saving.phase).toBe('saving');
+    expect(html).toContain('<textarea');
+    expect(html).not.toMatch(/<textarea[^>]*readonly/i);
+  });
+
+  it('shows a draft as plain text when the agent is archived: no textarea, no Save, the archive text', () => {
+    const draft = memoryReducer(fileState('a'), { type: 'typed', text: 'my <i>draft</i>' });
+    const html = editor(draft, { lock: 'archived' });
+    expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('data-testid="memory-save"');
+    expect(html).toContain('This agent is archived. You cannot change its memory.');
+    expect(html).toContain('my &lt;i&gt;draft&lt;/i&gt;');
+    expect(html).not.toContain('<i>draft</i>');
+    expect(html).toContain('data-testid="memory-close"');
+  });
+
+  it('shows a loaded file of an archived agent as plain text', () => {
+    const html = editor(fileState('<script>x</script>'), { lock: 'archived' });
+    expect(html).toContain('data-testid="memory-pre"');
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt;');
+    expect(html).not.toContain('<script>');
+  });
+
+  it('uses aria-disabled after hydration, so a focused Save button keeps the focus', () => {
+    const html = editor(fileState('a'), { canSave: false });
+    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
+    expect(html).not.toMatch(/<button[^>]*\sdisabled=""[^>]*data-testid="memory-save"/);
+    expect(editor(fileState('a'), { canSave: true })).not.toContain('aria-disabled="true"');
+  });
+
+  it('shows the note about unsaved text only for an editable file', () => {
+    expect(editor(fileState('a'))).toContain('data-testid="memory-leave-note"');
+    expect(editor(fileState('a\r\nb'))).not.toContain('data-testid="memory-leave-note"');
+    expect(editor(failedRead())).not.toContain('data-testid="memory-leave-note"');
   });
 });

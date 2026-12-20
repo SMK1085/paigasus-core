@@ -16,7 +16,6 @@ import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { EventTable } from '../../../../../_components/event-table';
-import { MemoryFiles } from '../../../../../_components/memory-files';
 import { MemoryPanel } from '../../../../../_components/memory-panel';
 import { EventStatusFilter, InboxTabs } from '../../../../../_components/inbox-tabs';
 import { PageError } from '../../../../../_components/page-error';
@@ -162,11 +161,9 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
           </>
         ) : null}
         {content.tab === 'memory' && content.section.kind === 'ok' ? (
-          content.section.value.canEdit ? (
-            <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.value} archived={header.agentArchived} returnTo={first} />
-          ) : (
-            <MemoryFiles list={content.section.value} />
-          )
+          // One component for every access: the panel decides what an owner, an admin and an archived agent see,
+          // so a render with a new access never unmounts a draft.
+          <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.value} archived={header.agentArchived} returnTo={first} />
         ) : null}
       </section>
     </div>

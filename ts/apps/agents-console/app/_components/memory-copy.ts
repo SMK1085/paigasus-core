@@ -26,6 +26,7 @@ export const MEMORY_COPY = {
   changedAgain: 'Your text was saved. Then the file changed again. Open it again to see the newer text.',
   notSaved: 'The file was not saved, or the result is not known. Your text is still here.',
   openFailed: 'The file could not be opened. Try again later.',
+  listFailed: 'The file list could not be read again. Load the page again to see it.',
   open: 'Open',
 } as const;
 

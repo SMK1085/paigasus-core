@@ -14,7 +14,8 @@
 import type { ReactElement } from 'react';
 import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { MEMORY_COPY, sizeLine } from './memory-copy';
-import { byteLength, editorLimit, isEditable, viewOnlyReason, type EditorState } from './memory-model';
+import { byteLength, editorLimit, isEditable, viewOnlyReason, type EditorState, type ViewOnlyReason } from './memory-model';
+import { MEMORY_OWNER_ONLY } from './memory-files';
 import { ISOLATE, Untrusted } from './untrusted';
 
 export type MemoryEditorProps = {
@@ -25,23 +26,27 @@ export type MemoryEditorProps = {
   readonly maxFileBytes: number;
   /** A run of the inbox is active: the list says so, or the file said so when it loaded. */
   readonly runActive: boolean;
+  /** The caller cannot change the memory now (the agent is archived, or the access changed). The editor then shows plain text and no Save. */
+  readonly lock: 'archived' | 'owner-only' | null;
   readonly onType: (text: string) => void;
   readonly onPathType: (path: string) => void;
   readonly onSave: () => void;
   readonly onClose: () => void;
 };
 
-function ViewOnly({ state }: { readonly state: EditorState }): ReactElement {
-  const reason = viewOnlyReason(state.base);
+/** The text as plain text in a <pre>. `reason` explains why the editor does not edit a file that it could show. */
+function PlainText({ text, reason }: { readonly text: string; readonly reason: ViewOnlyReason | null }): ReactElement {
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm" data-testid="memory-view-only">
-        {reason === 'carriage-return' ? MEMORY_COPY.carriageReturn : MEMORY_COPY.tooLarge}
-      </p>
+      {reason === null ? null : (
+        <p className="text-sm" data-testid="memory-view-only">
+          {reason === 'carriage-return' ? MEMORY_COPY.carriageReturn : MEMORY_COPY.tooLarge}
+        </p>
+      )}
       {/* A scrollable text must take the focus, so the keyboard can scroll it. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
       <pre className="max-h-96 overflow-auto rounded border p-3 text-sm break-words whitespace-pre-wrap" style={ISOLATE} tabIndex={0} aria-label="Text of the file" data-testid="memory-pre">
-        {state.base}
+        {text}
       </pre>
     </div>
   );
@@ -53,12 +58,27 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
   const used = byteLength(state.draft);
   const busy = state.phase !== 'idle';
   const isNew = state.kind === 'new';
+  const editable = isEditable(state);
+  const locked = props.lock !== null;
+  // A file is loaded when it has a version, or when a save made the state stale. A failed read has neither,
+  // so it shows no file text and no reason.
+  const loaded = state.kind === 'file' && state.phase !== 'loading' && (state.version !== null || state.stale);
   return (
     <section aria-labelledby="memory-editor-title" className="flex flex-col gap-3 rounded border p-4" data-testid="memory-editor" data-kind={state.kind} data-phase={state.phase}>
       <h3 id="memory-editor-title" className="text-base font-semibold break-all" tabIndex={-1}>
         {isNew ? MEMORY_COPY.newFile : <Untrusted>{state.path}</Untrusted>}
       </h3>
-      {isNew ? (
+      {locked ? (
+        <p className="text-sm" data-testid="memory-locked">
+          {props.lock === 'archived' ? MEMORY_COPY.archived : MEMORY_OWNER_ONLY}
+        </p>
+      ) : null}
+      {isNew && locked ? (
+        <p className="text-sm break-all" data-testid="memory-locked-path">
+          {MEMORY_COPY.pathLabel}: <Untrusted>{state.path}</Untrusted>
+        </p>
+      ) : null}
+      {isNew && !locked ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="memory-path">{MEMORY_COPY.pathLabel}</Label>
           <Input
@@ -87,7 +107,7 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
         <p className="text-sm" data-testid="memory-loading">
           {MEMORY_COPY.loading}
         </p>
-      ) : isEditable(state) ? (
+      ) : editable && !locked ? (
         <>
           {props.runActive ? (
             <p className="text-sm" data-testid="memory-run-warning">
@@ -101,7 +121,6 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
               name="memory-text"
               className="border-input bg-background text-foreground min-h-48 w-full rounded border p-2 font-mono text-sm"
               value={state.draft}
-              readOnly={state.phase === 'saving'}
               spellCheck={false}
               autoCapitalize="off"
               autoComplete="off"
@@ -116,16 +135,25 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
               {used > limit ? ` ${MEMORY_COPY.overLimit}` : ''}
             </p>
           </div>
+          <p className="text-muted-foreground text-sm" data-testid="memory-leave-note">
+            {MEMORY_COPY.leavePage}
+          </p>
         </>
-      ) : state.kind === 'file' ? (
-        <ViewOnly state={state} />
+      ) : isNew || loaded ? (
+        <PlainText text={editable ? state.draft : state.base} reason={editable ? null : viewOnlyReason(state.base)} />
       ) : null}
-      <p className="text-muted-foreground text-sm" data-testid="memory-leave-note">
-        {MEMORY_COPY.leavePage}
-      </p>
       <div className="flex gap-2">
-        {!isEditable(state) ? null : (
-          <button type="button" className={PRIMARY_BUTTON_CLASS} disabled={!props.hydrated || !props.canSave} onClick={props.onSave} data-testid="memory-save">
+        {!editable || locked ? null : (
+          // aria-disabled, not disabled, after hydration: a focused button keeps the focus while a save runs.
+          // The panel ignores a click when `saveRequest` gives null.
+          <button
+            type="button"
+            className={`${PRIMARY_BUTTON_CLASS} aria-disabled:opacity-50`}
+            disabled={!props.hydrated}
+            aria-disabled={props.hydrated && !props.canSave ? true : undefined}
+            onClick={props.onSave}
+            data-testid="memory-save"
+          >
             {state.phase === 'saving' ? MEMORY_COPY.saving : MEMORY_COPY.save}
           </button>
         )}

@@ -222,7 +222,23 @@ describe('the reducer: the answer of a write', () => {
     expect(memoryReducer(saving, wrote(saving.openNumber + 5, file('mine', 'v2')))).toEqual(saving);
   });
 
-  it('a list refresh is no event: the editor state does not hold the list', () => {
-    expect(Object.keys(CLOSED_EDITOR)).not.toContain('files');
+  it('keeps the notice of a stale state when the user types, so the disabled Save has a reason', () => {
+    const saving = sending('my text');
+    const stale = memoryReducer(saving, wrote(saving.openNumber, file('THEIR TEXT', 'v9')));
+    const more = typed(stale, 'my text, more');
+    expect(more).toMatchObject({ notice: 'changed-again', stale: true, draft: 'my text, more' });
+    expect(saveRequest(more, PRN, LIMIT)).toBeNull();
+  });
+
+  it('keeps the new path after a failed create and sends the changed path with `absent`', () => {
+    const fresh = memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/bad' });
+    const edited = typed(fresh, 'text');
+    const request = saveRequest(edited, PRN, LIMIT);
+    expect(request).toMatchObject({ path: '/bad', expected: { kind: 'absent' } });
+    const saving = memoryReducer(edited, { type: 'sent', openNumber: edited.openNumber, content: 'text' });
+    const failed = memoryReducer(saving, { type: 'answered', openNumber: saving.openNumber, answer: { kind: 'write', result: { kind: 'invalid', rule: 'path-invalid' } } });
+    expect(failed).toMatchObject({ kind: 'new', path: '/bad', draft: 'text', phase: 'idle', notice: 'not-saved' });
+    const fixed = memoryReducer(failed, { type: 'path-typed', path: '/good.md' });
+    expect(saveRequest(fixed, PRN, LIMIT)).toEqual({ inboxPrn: PRN, path: '/good.md', content: 'text', expected: { kind: 'absent' } });
   });
 });

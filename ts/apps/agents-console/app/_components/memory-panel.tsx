@@ -63,9 +63,18 @@ export type MemoryPanelProps = {
   readonly returnTo: string;
 };
 
-function LivePanel({ inboxPrn, initial }: MemoryPanelProps): ReactElement {
+export function MemoryPanel({ inboxPrn, initial, archived }: MemoryPanelProps): ReactElement {
   const hydrated = useHydrated();
   const [list, setList] = useState(initial);
+  // The page renders again with a new list, run state and limit: take them. The editor and its draft
+  // stay as they are (set during render, as React documents).
+  const [seen, setSeen] = useState(initial);
+  const [listFailed, setListFailed] = useState(false);
+  if (seen !== initial) {
+    setSeen(initial);
+    setList(initial);
+    setListFailed(false);
+  }
   const [state, dispatch] = useReducer(memoryReducer, CLOSED_EDITOR);
   const writingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -117,9 +126,15 @@ function LivePanel({ inboxPrn, initial }: MemoryPanelProps): ReactElement {
   const refresh = async (): Promise<void> => {
     try {
       const result = await listMemoryFilesAction(inboxPrn);
-      if (result.kind === 'ok') setList(result.list);
+      if (result.kind === 'ok') {
+        setList(result.list);
+        setListFailed(false);
+      } else {
+        setListFailed(true);
+      }
     } catch {
       // The old list stays. The editor state is not touched.
+      setListFailed(true);
     }
   };
 
@@ -136,22 +151,32 @@ function LivePanel({ inboxPrn, initial }: MemoryPanelProps): ReactElement {
   };
 
   const busy = phase === 'saving';
+  // The archive and the access can change when the page renders again. An open draft then stays visible as
+  // plain text with no Save, so the user can copy it.
+  const lock = archived ? 'archived' : list.canEdit ? null : 'owner-only';
   return (
     <div ref={rootRef} className="flex flex-col gap-4" data-testid="memory-panel">
-      <div>
-        <button
-          ref={newButtonRef}
-          type="button"
-          className={SECONDARY_BUTTON_CLASS}
-          disabled={!hydrated || busy}
-          data-testid="memory-new"
-          onClick={() => {
-            if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'new' } });
-          }}
-        >
-          {MEMORY_COPY.newFile}
-        </button>
-      </div>
+      {lock === null ? (
+        <div>
+          <button
+            ref={newButtonRef}
+            type="button"
+            className={SECONDARY_BUTTON_CLASS}
+            disabled={!hydrated || busy}
+            data-testid="memory-new"
+            onClick={() => {
+              if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'new' } });
+            }}
+          >
+            {MEMORY_COPY.newFile}
+          </button>
+        </div>
+      ) : null}
+      {lock === 'archived' && state.kind === 'closed' ? (
+        <p className="text-sm" data-testid="memory-archived">
+          {MEMORY_COPY.archived}
+        </p>
+      ) : null}
       {state.kind === 'closed' ? null : (
         <MemoryEditor
           state={state}
@@ -159,6 +184,7 @@ function LivePanel({ inboxPrn, initial }: MemoryPanelProps): ReactElement {
           canSave={request !== null}
           maxFileBytes={list.maxFileBytes}
           runActive={list.runActive || state.runActive}
+          lock={lock}
           onType={(text) => {
             dispatch({ type: 'typed', text });
           }}
@@ -174,34 +200,25 @@ function LivePanel({ inboxPrn, initial }: MemoryPanelProps): ReactElement {
       {/* Both regions are always mounted, so a screen reader announces the text that comes into them. */}
       <div role="status" aria-live="polite" className="text-sm" data-testid="memory-status">
         {state.notice === null ? null : (POLITE[state.notice] ?? null)}
+        {listFailed ? <p data-testid="memory-list-failed">{MEMORY_COPY.listFailed}</p> : null}
       </div>
       <div aria-live="assertive" className="text-sm" data-testid="memory-failure-region">
         {state.notice === null ? null : (ASSERTIVE[state.notice] ?? null)}
       </div>
       <MemoryFiles
         list={list}
-        open={{
-          enabled: hydrated && !busy,
-          current: state.kind === 'file' ? state.path : null,
-          onOpen: (next) => {
-            if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'file', path: next } });
-          },
-        }}
+        {...(list.canEdit
+          ? {
+              open: {
+                enabled: hydrated && !busy,
+                current: state.kind === 'file' ? state.path : null,
+                onOpen: (next: string) => {
+                  if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'file', path: next } });
+                },
+              },
+            }
+          : {})}
       />
     </div>
   );
-}
-
-export function MemoryPanel(props: MemoryPanelProps): ReactElement {
-  if (props.archived) {
-    return (
-      <div className="flex flex-col gap-4" data-testid="memory-panel" data-archived="true">
-        <p className="text-sm" data-testid="memory-archived">
-          {MEMORY_COPY.archived}
-        </p>
-        <MemoryFiles list={props.initial} />
-      </div>
-    );
-  }
-  return <LivePanel {...props} />;
 }
