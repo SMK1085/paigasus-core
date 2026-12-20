@@ -17,7 +17,20 @@ export function bytesText(count: number): string {
   return `${String(count)} ${count === 1 ? 'byte' : 'bytes'}`;
 }
 
-export function MemoryFiles({ list }: { readonly list: MemoryListView }): ReactElement {
+export type MemoryFilesOpen = {
+  /** Called with the path of the file. The path goes to a Server Action argument only. */
+  readonly onOpen: (path: string) => void;
+  /** False before hydration, and while a write runs. */
+  readonly enabled: boolean;
+  /** The path of the open file, or null. */
+  readonly current: string | null;
+};
+
+/**
+ * `open` is for the editor. A file then has a BUTTON, never a link: a path in an href would reach the
+ * history, the address bar and the referrer. Without `open`, the list is plain text.
+ */
+export function MemoryFiles({ list, open }: { readonly list: MemoryListView; readonly open?: MemoryFilesOpen }): ReactElement {
   return (
     <div className="flex flex-col gap-4" data-testid="memory-section">
       {list.canEdit ? null : (
@@ -48,7 +61,22 @@ export function MemoryFiles({ list }: { readonly list: MemoryListView }): ReactE
             {list.files.map((file) => (
               <TableRow key={file.path} data-testid="memory-file">
                 <TableCell className="break-all">
-                  <Untrusted>{file.path}</Untrusted>
+                  {open === undefined ? (
+                    <Untrusted>{file.path}</Untrusted>
+                  ) : (
+                    <button
+                      type="button"
+                      className="rounded text-left underline"
+                      disabled={!open.enabled}
+                      aria-current={open.current === file.path ? 'true' : undefined}
+                      data-testid="memory-open"
+                      onClick={() => {
+                        open.onOpen(file.path);
+                      }}
+                    >
+                      <Untrusted>{file.path}</Untrusted>
+                    </button>
+                  )}
                 </TableCell>
                 <TableCell>{bytesText(file.sizeBytes)}</TableCell>
               </TableRow>

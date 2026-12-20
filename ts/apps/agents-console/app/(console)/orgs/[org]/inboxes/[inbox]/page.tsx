@@ -17,6 +17,7 @@ import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { EventTable } from '../../../../../_components/event-table';
 import { MemoryFiles } from '../../../../../_components/memory-files';
+import { MemoryPanel } from '../../../../../_components/memory-panel';
 import { EventStatusFilter, InboxTabs } from '../../../../../_components/inbox-tabs';
 import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
@@ -160,7 +161,13 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}
-        {content.tab === 'memory' && content.section.kind === 'ok' ? <MemoryFiles list={content.section.value} /> : null}
+        {content.tab === 'memory' && content.section.kind === 'ok' ? (
+          content.section.value.canEdit ? (
+            <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.value} archived={header.agentArchived} returnTo={first} />
+          ) : (
+            <MemoryFiles list={content.section.value} />
+          )
+        ) : null}
       </section>
     </div>
   );
