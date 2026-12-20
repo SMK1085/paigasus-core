@@ -289,12 +289,7 @@ async fn create(ws: &mut MemoryWorkspace, raw: &str, text: String) -> Result<Str
 
 /// The first existing file that is a directory of the path, if there is one.
 async fn file_ancestor(ws: &mut MemoryWorkspace, file: &MemoryPath) -> Result<Option<MemoryPath>, MemoryCommandError> {
-    let mut prefix = String::new();
-    let segments: Vec<&str> = file.as_str().split('/').skip(1).collect();
-    for segment in &segments[..segments.len() - 1] {
-        prefix.push('/');
-        prefix.push_str(segment);
-        let ancestor = MemoryPath::parse(&prefix)?;
+    for ancestor in file.file_ancestors() {
         if ws.exists(&ancestor).await? {
             return Ok(Some(ancestor));
         }

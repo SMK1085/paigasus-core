@@ -181,6 +181,14 @@ impl MemoryPath {
         MemoryDir(self.0.clone())
     }
 
+    /// The paths above the file that a file could occupy, nearest to the root first. The file
+    /// itself is not one of them. This is the one place that knows them.
+    #[must_use]
+    pub fn file_ancestors(&self) -> Vec<MemoryPath> {
+        // A prefix of a valid path is a valid path: it is shorter and has fewer segments.
+        self.0.match_indices('/').skip(1).map(|(i, _)| MemoryPath(self.0[..i].to_string())).collect()
+    }
+
     /// The directory that holds the file.
     #[must_use]
     pub fn parent(&self) -> MemoryDir {
@@ -280,6 +288,14 @@ pub fn parse_tool_path(raw: &str) -> Result<ParsedToolPath, PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_ancestors_run_from_the_root_and_leave_out_the_file() {
+        let names = |raw: &str| MemoryPath::parse(raw).unwrap().file_ancestors().iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>();
+        assert!(names("/a").is_empty());
+        assert_eq!(names("/a/b"), ["/a"]);
+        assert_eq!(names("/a/b/c.md"), ["/a", "/a/b"]);
+    }
 
     #[test]
     fn the_tool_length_refusal_counts_the_tool_root() {

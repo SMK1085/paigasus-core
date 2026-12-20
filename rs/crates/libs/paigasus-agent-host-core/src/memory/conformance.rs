@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
-use super::{Expected, MemoryCaps, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion};
+use super::{EditError, Expected, FileRule, MemoryCaps, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion, checked_delete, checked_put};
 use crate::ids::{AgentId, PrincipalId};
 use crate::ports::{MemoryApplyError, MemoryStore, MemoryUsage};
 
@@ -135,6 +135,11 @@ pub async fn run_all(store: &dyn MemoryStore) {
     a_guard_ignores_files_of_another_scope(store).await;
     guards_report_the_first_outsider_in_byte_order(store).await;
     guards_report_guard_order_before_path_order(store).await;
+    checked_create_then_update_then_delete(store).await;
+    two_checked_creates_of_one_path_give_one_conflict(store).await;
+    a_checked_delete_of_a_changed_or_missing_file_conflicts(store).await;
+    a_checked_create_under_a_file_or_over_a_directory_is_refused(store).await;
+    a_checked_create_conflicts_on_a_file_that_lands_under_its_path(store).await;
 }
 
 /// Check that scope `a` and scope `b` do not see or change each other.
@@ -559,4 +564,88 @@ pub async fn guards_report_guard_order_before_path_order(store: &dyn MemoryStore
     let s = fresh_scope();
     write(store, &s, &[("/a-b/x", "x"), ("/a/z", "z")]).await;
     assert_conflict(store.apply(&guarded(&s, vec![], &["/a-b", "/a"]), &caps()).await, "/a/z");
+}
+
+async fn checked_create(store: &dyn MemoryStore, scope: &MemoryScope, path: &str, content: &str) -> Result<MemoryCommitSet, EditError> {
+    checked_put(store, scope, &caps(), path, content.to_string(), Expected::Absent).await
+}
+
+async fn checked_update(store: &dyn MemoryStore, scope: &MemoryScope, path: &str, content: &str, v: &MemoryVersion) -> Result<MemoryCommitSet, EditError> {
+    checked_put(store, scope, &caps(), path, content.to_string(), Expected::Version(v.clone())).await
+}
+
+async fn content_of(store: &dyn MemoryStore, scope: &MemoryScope, path: &str) -> Option<String> {
+    store.get(scope, &p(path)).await.expect("get works").map(|f| f.content)
+}
+
+/// A checked create, update and delete work on an empty file and on exact bytes.
+pub async fn checked_create_then_update_then_delete(store: &dyn MemoryStore) {
+    let s = fresh_scope();
+    let exact = "\n\r\na \u{e9}\u{1F600}\n";
+    for (path, first) in [("/empty.md", ""), ("/notes/exact.md", exact)] {
+        let set = checked_create(store, &s, path, first).await.expect("the create is allowed");
+        store.apply(&set, &caps()).await.expect("the create applies");
+        assert_eq!(content_of(store, &s, path).await.as_deref(), Some(first));
+        let v = version_of(store, &s, path).await;
+        let next = if first.is_empty() { exact } else { "" };
+        let set = checked_update(store, &s, path, next, &v).await.expect("the update is allowed");
+        store.apply(&set, &caps()).await.expect("the update applies");
+        assert_eq!(content_of(store, &s, path).await.as_deref(), Some(next));
+        let v2 = version_of(store, &s, path).await;
+        assert_ne!(v, v2);
+        store.apply(&checked_delete(&s, path, v2).expect("the delete is allowed"), &caps()).await.expect("the delete applies");
+        assert_eq!(content_of(store, &s, path).await, None);
+    }
+}
+
+/// Two creates of one path: the first applies and the second conflicts.
+pub async fn two_checked_creates_of_one_path_give_one_conflict(store: &dyn MemoryStore) {
+    let s = fresh_scope();
+    let one = checked_create(store, &s, "/a.md", "one").await.expect("allowed");
+    let two = checked_create(store, &s, "/a.md", "two").await.expect("allowed");
+    store.apply(&one, &caps()).await.expect("the first create applies");
+    assert_conflict(store.apply(&two, &caps()).await, "/a.md");
+    assert_eq!(content_of(store, &s, "/a.md").await.as_deref(), Some("one"));
+}
+
+/// A delete or an update of a changed file, or of a missing file, conflicts.
+pub async fn a_checked_delete_of_a_changed_or_missing_file_conflicts(store: &dyn MemoryStore) {
+    let s = fresh_scope();
+    write(store, &s, &[("/f.md", "one")]).await;
+    let old = version_of(store, &s, "/f.md").await;
+    let delete = checked_delete(&s, "/f.md", old.clone()).expect("allowed");
+    let update = checked_update(store, &s, "/f.md", "mine", &old).await.expect("allowed");
+    let changed = checked_update(store, &s, "/f.md", "two", &old).await.expect("allowed");
+    store.apply(&changed, &caps()).await.expect("the other writer wins");
+    assert_conflict(store.apply(&delete, &caps()).await, "/f.md");
+    assert_conflict(store.apply(&update, &caps()).await, "/f.md");
+    assert_eq!(content_of(store, &s, "/f.md").await.as_deref(), Some("two"));
+    // A file that is gone.
+    let current = version_of(store, &s, "/f.md").await;
+    let gone = checked_delete(&s, "/f.md", current.clone()).expect("allowed");
+    store.apply(&gone, &caps()).await.expect("the delete applies");
+    assert_conflict(store.apply(&checked_delete(&s, "/f.md", current.clone()).expect("allowed"), &caps()).await, "/f.md");
+    let update = checked_update(store, &s, "/f.md", "late", &current).await.expect("an update reads nothing");
+    assert_conflict(store.apply(&update, &caps()).await, "/f.md");
+    assert_eq!(content_of(store, &s, "/f.md").await, None);
+}
+
+/// A create under a file, or over a directory, is refused before the commit.
+pub async fn a_checked_create_under_a_file_or_over_a_directory_is_refused(store: &dyn MemoryStore) {
+    let s = fresh_scope();
+    write(store, &s, &[("/a", "file"), ("/d/x", "x")]).await;
+    assert_eq!(checked_create(store, &s, "/a/b", "n").await.unwrap_err(), EditError::Rule(FileRule::PathUnderFile));
+    assert_eq!(checked_create(store, &s, "/a/b/c", "n").await.unwrap_err(), EditError::Rule(FileRule::PathUnderFile));
+    assert_eq!(checked_create(store, &s, "/d", "n").await.unwrap_err(), EditError::Rule(FileRule::PathIsDirectory));
+    checked_create(store, &s, "/ab", "n").await.expect("/ab is not under /a");
+    checked_create(store, &s, "/d2", "n").await.expect("/d2 is not /d");
+}
+
+/// A file that lands under the path between the check and the commit gives a conflict.
+pub async fn a_checked_create_conflicts_on_a_file_that_lands_under_its_path(store: &dyn MemoryStore) {
+    let s = fresh_scope();
+    let create = checked_create(store, &s, "/a", "n").await.expect("allowed");
+    write(store, &s, &[("/a/b", "b")]).await;
+    assert_conflict(store.apply(&create, &caps()).await, "/a/b");
+    assert_eq!(content_of(store, &s, "/a").await, None);
 }
