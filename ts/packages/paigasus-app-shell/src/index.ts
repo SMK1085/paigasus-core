@@ -20,5 +20,6 @@ export { Switcher, type SwitcherItem, type SwitcherProps } from './shell/switche
 export { OrganizationIcon } from './shell/icons';
 export { UserMenu } from './shell/user-menu';
 export { Breadcrumbs, type BreadcrumbsProps, type Crumb } from './shell/breadcrumbs';
+export { ConsolePage, type ConsolePageProps } from './shell/console-page';
 export { AppShell, type AppShellProps, type Brand } from './shell/app-shell';
 export { PublicShell, type PublicShellProps } from './shell/public-shell';

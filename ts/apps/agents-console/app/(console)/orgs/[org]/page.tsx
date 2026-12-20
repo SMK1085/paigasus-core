@@ -9,7 +9,7 @@
 // PageError is called as a function, so forbidden() and notFound() throw before the page renders.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { Link, EmptyState, Pager } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
@@ -40,8 +40,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
   const name = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
 
   return (
-    <div className="flex flex-col gap-4 p-8" data-testid="agent-list">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name }]} />
+    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name }]} className="gap-4" data-testid="agent-list">
       <h1 className="text-2xl font-semibold">{name}</h1>
       <p className="text-sm">
         <Link prefetch={false} href={includeArchived ? path : `${path}?archived=1`} className="hover:underline">
@@ -63,6 +62,6 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
           <Pager label="Agents pages" previousHref={pageToken === '' ? null : firstPage} previousLabel="First page" nextHref={nextHref(path, data.nextPageToken, keep)} prefetch={false} />
         </>
       ) : null}
-    </div>
+    </ConsolePage>
   );
 }

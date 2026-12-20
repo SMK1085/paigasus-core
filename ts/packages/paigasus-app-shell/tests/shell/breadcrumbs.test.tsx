@@ -77,6 +77,15 @@ describe('Breadcrumbs (spec § 8.4)', () => {
     for (const separator of separators) expect(separator).toHaveTextContent('/');
   });
 
+  it('is as small as a sidebar group heading, but not muted (SMA-975)', () => {
+    const { container } = render(inZone(<Breadcrumbs items={TRAIL} />));
+    const list = container.querySelector('ol');
+    expect(list).toHaveClass('text-xs');
+    expect(list).not.toHaveClass('text-sm');
+    expect(list).not.toHaveClass('text-muted-foreground');
+    expect(screen.getByText('Ada')).not.toHaveClass('text-muted-foreground');
+  });
+
   it('an empty list renders nothing', () => {
     const { container } = render(inZone(<Breadcrumbs items={[]} />));
     expect(container).toBeEmptyDOMElement();

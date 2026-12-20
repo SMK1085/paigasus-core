@@ -4,7 +4,7 @@
 // affordance and mayI() hides it (Task 15); a typed URL is a user action, and IAM answers it.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { EmptyState, ErrorState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
@@ -20,10 +20,9 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   if (gate === 'not-found') notFound();
   if (gate === 'degraded') {
     return (
-      <div className="flex flex-col gap-6 p-6" data-testid="audit-degraded">
-        <Breadcrumbs items={[{ label: 'Audit' }]} />
+      <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" data-testid="audit-degraded">
         <ErrorState title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
-      </div>
+      </ConsolePage>
     );
   }
 
@@ -38,8 +37,7 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   const { rows, cursor, nextCursor } = data.value;
 
   return (
-    <div className="flex flex-col gap-6 p-6">
-      <Breadcrumbs items={[{ label: 'Audit' }]} />
+    <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6">
       <h1 className="text-2xl font-semibold">Audit log</h1>
       {rows.length === 0 ? (
         <EmptyState title="No audit entries" />
@@ -87,6 +85,6 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
           </ZoneLink>
         )}
       </nav>
-    </div>
+    </ConsolePage>
   );
 }

@@ -6,7 +6,7 @@
 // decides only whether the form exists. The page shows no limit number before an export.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { DecisionTraceForm } from '../../../../_components/decision-trace-form';
 import { gatewayView } from '../../../../_components/gateway-state';
@@ -26,10 +26,11 @@ export default async function DecisionTracePage({ params }: Props): Promise<Reac
   if (head.kind === 'not-found') notFound();
   if (head.kind === 'error') return <PageError error={head.error} />;
   return (
-    <div className="flex flex-col gap-6 p-6" data-testid="decision-trace-page">
-      <Breadcrumbs
-        items={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Decision trace' }]}
-      />
+    <ConsolePage
+      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Decision trace' }]}
+      className="gap-6"
+      data-testid="decision-trace-page"
+    >
       <h1 className="text-xl font-semibold">Decision trace</h1>
       {gatewayView(gateway).decisionTrace ? (
         <DecisionTraceForm orgId={head.orgId} />
@@ -38,6 +39,6 @@ export default async function DecisionTracePage({ params }: Props): Promise<Reac
           {NOT_AVAILABLE_MESSAGE}
         </p>
       )}
-    </div>
+    </ConsolePage>
   );
 }

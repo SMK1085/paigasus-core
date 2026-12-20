@@ -4,7 +4,7 @@
 // asks IAM; mayI() only hides a row. It reads no query string, so an old `offset` or `moffset` does nothing.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../_components/page-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../lib/console';
 import { NodeHeader } from '../node-header';
@@ -24,10 +24,9 @@ export default async function OrganizationPage({ params }: Props): Promise<React
   const data = await loadOrganizationOverview({ tenancy: clients.tenancy, authz: clients.authz, iam, mayI: may }, node);
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <OverviewRows label="Organization settings" base={`/iam/orgs/${node.orgId}`} data={data} childList={{ title: 'Teams', description: 'Teams in this organization' }} />
-    </div>
+    </ConsolePage>
   );
 }

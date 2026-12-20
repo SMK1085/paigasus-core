@@ -10,7 +10,7 @@
 // Runs arrive with a later change.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
@@ -43,17 +43,15 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
   const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
   if (data.kind === 'unavailable') {
     return (
-      <div className="flex flex-col gap-4 p-8" data-testid="agent-detail">
-        <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: 'Agent' }]} />
+      <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: 'Agent' }]} className="gap-4" data-testid="agent-detail">
         <AgentsUnavailable />
-      </div>
+      </ConsolePage>
     );
   }
 
   const inboxes = data.inboxes;
   return (
-    <div className="flex flex-col gap-6 p-8" data-testid="agent-detail">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: data.agent.name }]} />
+    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: data.agent.name }]} className="gap-6" data-testid="agent-detail">
       <h1 className="break-words text-2xl font-semibold">{data.agent.name}</h1>
       <AgentDefinition agent={data.agent} />
       <section aria-labelledby="agent-inboxes-title" className="flex flex-col gap-4" data-testid="agent-inboxes">
@@ -76,6 +74,6 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
           await SectionError({ error: inboxes.error })
         )}
       </section>
-    </div>
+    </ConsolePage>
   );
 }

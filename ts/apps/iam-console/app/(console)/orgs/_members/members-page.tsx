@@ -5,7 +5,7 @@
 // call it. It parses the query (a refused value is a PageError), builds the loader deps, and renders the
 // breadcrumbs, the caller's header and the view.
 import type { ReactElement } from 'react';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../_components/page-error';
 import { currentPrincipal, discovery, iamClients, mayI, sessionToken } from '../../../../lib/console';
 import { loadMembersPage, type MembersNode } from './load';
@@ -31,10 +31,9 @@ export async function MembersPage({ node, searchParams, breadcrumbs, header }: M
   );
   if (!result.ok) return <PageError error={result.error} />;
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[...breadcrumbs]} />
+    <ConsolePage crumbs={breadcrumbs}>
       {header}
       <MembersView view={result.value} />
-    </div>
+    </ConsolePage>
   );
 }

@@ -16,6 +16,13 @@ zone must be a hard navigation (ADR-0017). `ZoneLink` makes it one.
 | `PrimaryNav`                          | `ZoneProvider` and `SessionProvider`.                                                                                                        |
 | `ZoneLink`, `Switcher`, `Breadcrumbs` | `ZoneProvider`.                                                                                                                              |
 
+## The page frame (SMA-975)
+
+A page with a trail renders `ConsolePage`, not `Breadcrumbs` and a `div` of its
+own. `ConsolePage` owns the page padding and the space around the trail, so the
+trail is equally compact in each console. `crumbs` is the trail. `className`
+replaces the default `gap-8` between the sections.
+
 ## The shell layout (SMA-783)
 
 `AppShell` renders a header and, below it, the Primary nav as a left sidebar

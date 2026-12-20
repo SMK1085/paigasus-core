@@ -3,7 +3,7 @@
 // "Your organizations" (spec § 5.1, AC 1). The login ends at /iam/, which sends a signed-in user
 // here. The page never uses the login snapshot: myScopes() runs a live WhoAmI per request (SMA-632).
 import type { ReactElement } from 'react';
-import { Breadcrumbs, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { Card, CardContent, CardHeader, CardTitle, EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PageError } from '../../_components/page-error';
 import { Pager } from '@paigasus/ui';
@@ -61,8 +61,7 @@ export default async function OrganizationsPage({ searchParams }: { searchParams
   const groups = groupByOrganization(scopes.value.entries);
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations' }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations' }]}>
       <section aria-labelledby="scopes-heading" className="flex flex-col gap-3">
         <h1 id="scopes-heading" className="text-2xl font-semibold">
           Your organizations
@@ -96,6 +95,6 @@ export default async function OrganizationsPage({ searchParams }: { searchParams
           </Card>
         </section>
       )}
-    </div>
+    </ConsolePage>
   );
 }
