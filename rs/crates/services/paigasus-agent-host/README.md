@@ -1140,9 +1140,10 @@ does not read `agent`, so it serves no agent that was made through the API.
 ## Operator API
 
 The operator API shows the inboxes of an organization to an owner and to an admin, and it lets them
-replay a dead event, and it lets the owner of an inbox read and change the memory files of the agent
-(SMA-799). The agents console is its only client. The API is on `grpc_addr`
-only, with no REST mirror. It needs `[iam]`. The service `OperatorService` has these RPCs:
+replay a dead event, and it lets the owner of an inbox read and change the memory files of the agent.
+The admin of a service-account inbox has the same access (SMA-799). The agents console is its only
+client. The API is on `grpc_addr` only, with no REST mirror. It needs `[iam]`. The service
+`OperatorService` has these RPCs:
 
 | RPC | Action |
 |---|---|

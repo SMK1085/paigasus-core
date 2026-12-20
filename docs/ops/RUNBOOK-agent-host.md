@@ -1360,14 +1360,15 @@ To make a file, select "New file", type a path and a text, and save. To delete a
 **Limits of the editor:**
 
 - A file with a CR character is view only. A textarea changes CR and CRLF to LF, so the editor does
-  not edit such a file. The owner can still delete it.
+  not edit such a file. The user who may edit can still delete it.
 - A file over 131,072 bytes is view only. The editor limit is the smaller value of
   `memory.caps.max_file_bytes` and 131,072 bytes. The default host limit is 65,536 bytes.
 - A tab switch loses a text that is not saved. The page shows a note under the editor.
 - A host with `memory.backend = "s3"` does not report `agents.memory`, so the inbox page has no
   Memory tab. No run uses S3 memory: the boot refuses `s3` with `worker.enabled = true`
-  (`WorkerNeedsPostgresMemory`), and a host with `worker.enabled = false` starts no run. The owner can
-  change such a file only with a direct call of the memory RPCs on `grpc_addr`.
+  (`WorkerNeedsPostgresMemory`), and a host with `worker.enabled = false` starts no run. The owner, or the admin of a
+  service-account inbox, can change such a file only with a direct call of the memory RPCs on
+  `grpc_addr`. The call needs an OIDC user. The memory RPCs refuse an API key.
 - A path is visible to an admin of the organization. Do not put private data in a path.
 - The memory of an archived agent is read only. A write gives `agent-archived`.
 

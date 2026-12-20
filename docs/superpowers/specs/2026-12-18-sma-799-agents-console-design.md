@@ -26,7 +26,8 @@ Goals:
 - G3. Inbox events by status, and the replay of a dead event.
 - G4. A queue of pending approvals. The owner decides there.
 - G5. Timers: list, cancel, pause and resume. A separate issue delivers this goal (§5.4).
-- G6. Memory: the owner reads and edits files. An admin sees names and sizes only.
+- G6. Memory: the owner reads and edits files. An admin of a service-account inbox does the same.
+  An admin of a person's inbox sees names and sizes only.
 
 Non-goals:
 
@@ -144,7 +145,7 @@ first one.
 | `ReplayInboxEvent(inbox, event)` | 2 | §5.2 |
 | `ListRuns(inbox or agent)` | 2 | Newest first. By agent, it holds only the inboxes that the caller can see |
 | `ListMemoryFiles(inbox)` | 3 | Path and size. No page token: the port has no paging, and `max_store_files` (default 512) limits the list. This differs from the general rule of this section |
-| `GetMemoryFile`, `PutMemoryFile`, `DeleteMemoryFile` | 3 | §5.5, owner only |
+| `GetMemoryFile`, `PutMemoryFile`, `DeleteMemoryFile` | 3 | §5.5. The owner, and the admin of a service-account inbox |
 | `ListTimers(inbox)`, `PauseTimer`, `ResumeTimer`, `CancelTimer` | timer issue | §5.4. The list holds `active`, `paused` and `failed` |
 
 Two RPCs join `ApprovalService` in PR 2, because `ApprovalDesk` owns the approval rules:
@@ -304,7 +305,7 @@ comes from the inbox (its agent and principal), and never from the request.
 | `memory-limit-reached` | 409 / `FAILED_PRECONDITION` | `limit`: `file-bytes`, `store-bytes` or `store-files` |
 
 - **The CR rule.** A textarea changes CR and CRLF to LF. So the console shows a file that holds a CR
-  as view only, and the owner can still delete it. A file over 131,072 bytes is also view only,
+  as view only, and the user who may edit can still delete it. A file over 131,072 bytes is also view only,
   because the body of a Server Action is at most 1 MB.
 - **Accepted races.** (1) The archive race above. (2) A write whose client disconnects after the
   commit can have no log line and no count. The write itself is correct. The flag that says a run is

@@ -52,8 +52,8 @@ a plain argument object and never as a form field, because a form field changes 
   `memory.backend = "s3"` does not report the capability, so it has no Memory tab.
 - A save needs a change. The button is off while the text equals the loaded text.
 - A file with a CR character is view only, because a textarea changes CR to LF. A file over 131,072 bytes is
-  view only. The editor limit is the smaller value of the host limit and 131,072 bytes. The owner can still
-  delete such a file.
+  view only. The editor limit is the smaller value of the host limit and 131,072 bytes. The user who may edit can
+  still delete such a file.
 - A conflict keeps the text of the user. The page loads the newer text next to it, and the user chooses "Keep
   my text" or "Use the newer text". Only a new Save then writes.
 - A tab switch loses a text that is not saved. The page shows a note. Client navigation has no hook to stop it.
