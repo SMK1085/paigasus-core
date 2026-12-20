@@ -8,7 +8,7 @@
 // The loss is made in the browser: `route.fetch()` sends the request on, so the HOST ACTS, and then
 // `route.abort()` drops the answer. That is the real case: the write happened, and the page never knew.
 import type { Page, Route } from '@playwright/test';
-import { signIn } from './support/login';
+import { signIn, waitForHydration } from './support/login';
 import { expect, test } from './support/harness';
 import { APPROVALS_TAB_PATH, decisions, EVENT_PATH, MEMORY_TAB_PATH, memoryPuts, replayFlags } from './support/ops-page';
 
@@ -116,6 +116,7 @@ test('a lost memory save answer says that the result is not known, and Load the 
   const ops = harness.useWorld();
   await signIn(page, harness, '/agents/overview');
   await page.goto(harness.url(MEMORY_TAB_PATH));
+  await waitForHydration(page);
   // The first action opens the file. The second is the save, and its answer is lost AFTER the host stored the text.
   await loseAnswers(page, (n) => n === 2);
   await page.getByTestId('memory-open').filter({ hasText: '/profile.md' }).click();
@@ -134,6 +135,8 @@ test('a lost memory save answer says that the result is not known, and Load the 
   await page.getByTestId('memory-load').click();
   await expect(page.getByTestId('memory-status')).toContainText('Your text is saved.');
   await expect(page.getByTestId('memory-problem')).toHaveCount(0);
+  // A late extra put would show now, not before the answer.
+  expect(memoryPuts(harness)).toHaveLength(1);
   expect(ops.memory.files().find((file) => file.path === '/profile.md')?.content).toBe('saved but unknown\n');
 });
 

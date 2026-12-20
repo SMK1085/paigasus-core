@@ -97,6 +97,10 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   return seen;
 }
 
+// NOTE ON MEMORY_SECRET. The two admin walks below scan for MEMORY_SECRET, but they CANNOT find it: an administrator has no
+// Open button, and a file list holds paths and sizes, never a content. So those scans prove only that the list and the tab
+// carry no content. They are NOT proof for the content of a file. The proof for the content is the test of the owner who
+// becomes an administrator on a leaky host (below): it is the only test in which a content reaches the console as an admin.
 test('an administrator gets no private text in any page, payload or action result', async ({ page, harness }) => {
   const seen = await walk(page, harness, { role: 'admin' });
 
@@ -169,8 +173,14 @@ test('a leaky host answers an owner who became an administrator: the opened file
   await expect(page.getByTestId('memory-problem')).toHaveAttribute('data-problem', 'forbidden');
   await expect(page.getByTestId('memory-textarea')).toHaveCount(0);
   expect(harness.agents.operatorCalls.some((call) => call.method === 'GetMemoryFile')).toBe(true);
+  // Control: the leaky host DID send the text, so an empty scan is not an empty world.
+  expect(ops.memoryReplies.some((reply) => reply.path === '/notes/todo.md' && reply.content.includes(MEMORY_SECRET))).toBe(true);
   const { seen, quiesced } = await scan.finish();
   expect(quiesced).toBe(true);
+  // Nothing was skipped, and the answer of the action was buffered and read. Before the role change no action ran, so this
+  // answer is the one of GetMemoryFile. An unbuffered answer would leave this list empty.
+  expectNothingSkipped(seen);
+  expect(seen.filter((response) => isAction(response) && response.buffered && scanned(response)).length, 'the answer of the open action was not scanned').toBeGreaterThan(0);
   expect(holding(seen, MEMORY_SECRET).map((response) => `${response.method} ${response.url}`)).toEqual([]);
   expect(await page.content()).not.toContain('Check the open tickets');
 });

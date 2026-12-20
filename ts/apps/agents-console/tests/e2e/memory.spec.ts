@@ -28,6 +28,9 @@ async function openFile(page: Page, path: string): Promise<void> {
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'idle');
 }
 
+/** The key that moves the caret to the end of the text in the browser of this host. */
+const END_OF_TEXT = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End';
+
 /** Puts the caret at the end of the text field and types there, as a user does. */
 async function typeAtEnd(page: Page, field: Locator, text: string): Promise<void> {
   await field.evaluate((element) => {
@@ -108,17 +111,25 @@ test('text typed while a save runs stays after the answer, and the next save sen
   await page.getByTestId('memory-save').click();
   await gate.arrived;
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'saving');
-  await typeAtEnd(page, textarea(page), 'BC');
+  // The design: the button that the user pressed keeps the focus while the save runs. The user then clicks into the text
+  // and types with the keyboard only. The answer must not take the focus from the text.
+  await expect(page.getByTestId('memory-save')).toBeFocused();
+  await textarea(page).click();
+  await page.keyboard.press(END_OF_TEXT);
+  await expect(textarea(page)).toBeFocused();
+  await page.keyboard.type('BC');
   gate.release();
 
   await expect(status(page)).toContainText(SAVED);
-  await expect(textarea(page)).toHaveValue('ABC');
+  await expect(textarea(page)).toBeFocused();
+  await page.keyboard.type('D');
+  await expect(textarea(page)).toHaveValue('ABCD');
   expect(ops.memory.files().find((file) => file.path === PROFILE)?.content).toBe('A');
   // The typed text is a new change: the next save sends it, with the version of the first save.
   const afterFirst = versionOf(ops, PROFILE);
   await page.getByTestId('memory-save').click();
   await expect.poll(() => memoryPuts(harness).length).toBe(2);
-  expect(memoryPuts(harness)[1]).toMatchObject({ content: 'ABC', expected: { case: 'version', value: afterFirst } });
+  expect(memoryPuts(harness)[1]).toMatchObject({ content: 'ABCD', expected: { case: 'version', value: afterFirst } });
 });
 
 test('text typed during a delete stays in the text field: the focus and the next keys never go to the path field', async ({ page, harness }) => {
@@ -131,7 +142,11 @@ test('text typed during a delete stays in the text field: the focus and the next
   await page.getByTestId('memory-delete-confirm').click();
   await gate.arrived;
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'deleting');
-  await typeAtEnd(page, textarea(page), 'kept');
+  // The user clicks into the text and types with the keyboard only. The answer must not move the focus.
+  await textarea(page).click();
+  await page.keyboard.press(END_OF_TEXT);
+  await expect(textarea(page)).toBeFocused();
+  await page.keyboard.type('kept');
   gate.release();
 
   // The file is deleted. The text that the user typed is kept as a new file with the old path.
@@ -156,7 +171,17 @@ test('a write with no answer after 20 seconds says that the result is not known,
   await page.getByTestId('memory-save').click();
   await gate.arrived;
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'saving');
-  await page.clock.fastForward(20_000);
+  // The timer is set by an effect after the render. Move the clock in steps until the notice shows, so a timer that
+  // is set late is still met. Each step is 5 s, so the notice needs at least 20 s on the clock after the timer is set.
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(5_000);
+        return await problem(page).count();
+      },
+      { intervals: [100], timeout: 15_000 },
+    )
+    .toBe(1);
 
   await expect(problem(page)).toHaveAttribute('data-problem', 'unknown-result');
   await expect(problem(page)).toHaveText('The result is not known. Load the file to see its state.');

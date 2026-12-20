@@ -137,6 +137,8 @@ export type Ops = {
   setRole(role: 'owner' | 'admin'): void;
   /** While true, ListMemoryFiles answers `unavailable`. A test sets it to make a section error on the next render. */
   memoryListFails: boolean;
+  /** What GetMemoryFile sent, as the host side saw it: a test checks that a leaky host did send the text. */
+  readonly memoryReplies: { path: string; content: string }[];
   /** The handlers of this world: the OperatorService RPCs and the two pending-approval RPCs. */
   handlers: FakeAgentsHandlers;
   /** Every call of the operator side, in order, with the time of its arrival. */
@@ -187,6 +189,7 @@ export function createOps(options: OpsOptions = {}): Ops {
       sendsPrivate = owner || options.leaky === true;
     },
     memoryListFails: false,
+    memoryReplies: [],
     handlers: {},
     log: [],
     maxConcurrentReads: 0,
@@ -411,10 +414,13 @@ export function createOps(options: OpsOptions = {}): Ops {
     getMemoryFile: (req) => {
       note('GetMemoryFile');
       memoryInbox(req.inboxPrn);
+      // The real host answers Forbidden to a plain administrator before it looks at the path (memory.rs, get_memory).
+      // `leaky` breaks that on purpose.
+      if (!sendsPrivate) throw forbidden();
       const file = memory.get(req.path);
       const header = { access, runActive: options.runActive === true, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
-      // The host sends no content and no version to an administrator. `leaky` breaks that on purpose.
-      return sendsPrivate ? { ...file, ...header } : { path: file.path, ...header };
+      ops.memoryReplies.push({ path: file.path, content: file.content });
+      return { ...file, ...header };
     },
     putMemoryFile: async (req) => {
       note('PutMemoryFile');
