@@ -14,6 +14,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
+use paigasus_agent_host_core::memory::{Expected, MemoryVersion};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::operator_service_server::{OperatorService, OperatorServiceServer};
 use tonic::{Request, Response, Status};
@@ -253,23 +254,67 @@ impl OperatorService for OperatorGrpcSlot {
         .await
     }
 
-    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
-    async fn list_memory_files(&self, _request: Request<pb::ListMemoryFilesRequest>) -> Result<Response<pb::ListMemoryFilesResponse>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+    async fn list_memory_files(&self, request: Request<pb::ListMemoryFilesRequest>) -> Result<Response<pb::ListMemoryFilesResponse>, Status> {
+        self.serve("ListMemoryFiles", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let view = admin.list_memory(&caller, &inbox).await?;
+            Ok(pb::ListMemoryFilesResponse {
+                files: view
+                    .files
+                    .iter()
+                    .map(|f| pb::MemoryFileSummary {
+                        path: f.path.as_str().to_owned(),
+                        size_bytes: f.size_bytes,
+                    })
+                    .collect(),
+                access: access_number(view.access).into(),
+                run_active: view.run_active,
+                max_file_bytes: view.max_file_bytes,
+            })
+        })
+        .await
     }
 
-    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
-    async fn get_memory_file(&self, _request: Request<pb::GetMemoryFileRequest>) -> Result<Response<pb::GetMemoryFileResponse>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+    /// The raw path goes to `OperatorAdmin`. The adapter parses only the inbox, so a bad path
+    /// cannot answer a caller who has no access.
+    async fn get_memory_file(&self, request: Request<pb::GetMemoryFileRequest>) -> Result<Response<pb::GetMemoryFileResponse>, Status> {
+        self.serve("GetMemoryFile", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let view = admin.get_memory(&caller, &inbox, &m.path).await?;
+            Ok(pb::GetMemoryFileResponse {
+                path: view.path.as_str().to_owned(),
+                content: view.content,
+                version: view.version.as_str().to_owned(),
+                access: access_number(view.access).into(),
+                run_active: view.run_active,
+                max_file_bytes: view.max_file_bytes,
+            })
+        })
+        .await
     }
 
-    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
-    async fn put_memory_file(&self, _request: Request<pb::PutMemoryFileRequest>) -> Result<Response<pb::PutMemoryFileResponse>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+    async fn put_memory_file(&self, request: Request<pb::PutMemoryFileRequest>) -> Result<Response<pb::PutMemoryFileResponse>, Status> {
+        self.serve("PutMemoryFile", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            // `must_not_exist = false` and an absent `expected` are not valid: both become `None`,
+            // and `OperatorAdmin` answers `invalid-field` after the access check.
+            let expected = match m.expected {
+                Some(pb::put_memory_file_request::Expected::MustNotExist(true)) => Some(Expected::Absent),
+                Some(pb::put_memory_file_request::Expected::Version(version)) => Some(Expected::Version(MemoryVersion::new(version))),
+                Some(pb::put_memory_file_request::Expected::MustNotExist(false)) | None => None,
+            };
+            admin.put_memory(&caller, &inbox, &m.path, m.content, expected).await?;
+            Ok(pb::PutMemoryFileResponse {})
+        })
+        .await
     }
 
-    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
-    async fn delete_memory_file(&self, _request: Request<pb::DeleteMemoryFileRequest>) -> Result<Response<pb::DeleteMemoryFileResponse>, Status> {
-        Err(Status::unimplemented("not implemented yet"))
+    async fn delete_memory_file(&self, request: Request<pb::DeleteMemoryFileRequest>) -> Result<Response<pb::DeleteMemoryFileResponse>, Status> {
+        self.serve("DeleteMemoryFile", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            admin.delete_memory(&caller, &inbox, &m.path, &m.version).await?;
+            Ok(pb::DeleteMemoryFileResponse {})
+        })
+        .await
     }
 }

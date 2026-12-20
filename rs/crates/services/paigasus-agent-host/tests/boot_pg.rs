@@ -614,10 +614,12 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
 }
 
 /// SMA-799: with `[iam]` and a gRPC listener but no `[approvals]`, the binary mounts the
-/// `OperatorService` and reports `agents.registry` and `agents.operations`. It does not report
-/// `agents.approvals`. A mount that `main` forgets answers `UNIMPLEMENTED`, so this test reds.
+/// `OperatorService` and reports `agents.registry`, `agents.operations` and `agents.memory` (the
+/// default backend is Postgres). It does not report `agents.approvals`. A mount that `main` forgets
+/// answers `UNIMPLEMENTED`, so this test reds. A memory call must get a verdict too: an unknown
+/// inbox gives `PERMISSION_DENIED`, not `UNIMPLEMENTED`.
 #[tokio::test]
-async fn a_boot_without_approvals_serves_the_operator_service_and_reports_two_capabilities() {
+async fn a_boot_without_approvals_serves_the_operator_service_and_reports_three_capabilities() {
     use paigasus_proto::paigasus::agents::v1::ListOperatedInboxesRequest;
     use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
@@ -665,7 +667,19 @@ async fn a_boot_without_approvals_serves_the_operator_service_and_reports_two_ca
         .await
         .expect("service-info body");
     let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
-    assert_eq!(json["capabilities"], serde_json::json!(["agents.registry", "agents.operations"]), "log:\n{}", child.tail());
+    assert_eq!(
+        json["capabilities"],
+        serde_json::json!(["agents.registry", "agents.operations", "agents.memory"]),
+        "log:\n{}",
+        child.tail()
+    );
+
+    let mut request = tonic::Request::new(paigasus_proto::paigasus::agents::v1::ListMemoryFilesRequest {
+        inbox_prn: paigasus_agent_host_core::ids::InboxId::new(org, uuid::Uuid::from_u128(0x2999)).as_prn().canonical(),
+    });
+    request.metadata_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    let status = client.list_memory_files(request).await.expect_err("an unknown inbox is refused");
+    assert_eq!(status.code(), tonic::Code::PermissionDenied, "ListMemoryFiles must be served; log:\n{}", child.tail());
 }
 
 /// The TOML of `[approvals]` for the boot tests, with its key file written into `dir`.
@@ -693,11 +707,11 @@ async fn service_info_capabilities(port: u16, token: &str) -> serde_json::Value 
     serde_json::from_str::<serde_json::Value>(&body).expect("service-info JSON")["capabilities"].clone()
 }
 
-/// SMA-799: with `[iam]`, `[approvals]` and a gRPC listener, the binary reports all three
+/// SMA-799: with `[iam]`, `[approvals]` and a gRPC listener, the binary reports all four
 /// capabilities and mounts `ApprovalService`. A host that mounts it for the wrong value, or that
-/// reports it wrongly, answers `UNIMPLEMENTED` or reports two capabilities, so this test reds.
+/// reports it wrongly, answers `UNIMPLEMENTED` or reports three capabilities, so this test reds.
 #[tokio::test]
-async fn a_boot_with_approvals_reports_three_capabilities_and_serves_the_queue() {
+async fn a_boot_with_approvals_reports_four_capabilities_and_serves_the_queue() {
     use paigasus_proto::paigasus::agents::v1::ListPendingApprovalsRequest;
     use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
@@ -729,7 +743,7 @@ async fn a_boot_with_approvals_reports_three_capabilities_and_serves_the_queue()
 
     assert_eq!(
         service_info_capabilities(port, TOKEN).await,
-        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory"]),
         "log:\n{}",
         child.tail()
     );

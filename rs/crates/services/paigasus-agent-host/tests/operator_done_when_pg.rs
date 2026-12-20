@@ -260,7 +260,15 @@ async fn rig() -> Option<Rig> {
         .expect("install the approval service");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
-    let operator = mount_operator_service(Served { grpc: true, approvals: true }, &operator_slot).expect("mounted");
+    let operator = mount_operator_service(
+        Served {
+            grpc: true,
+            approvals: true,
+            memory: true,
+        },
+        &operator_slot,
+    )
+    .expect("mounted");
     let approvals = mount_approval_service(true, &approval_slot).expect("mounted");
     tokio::spawn(async move {
         tonic::transport::Server::builder()

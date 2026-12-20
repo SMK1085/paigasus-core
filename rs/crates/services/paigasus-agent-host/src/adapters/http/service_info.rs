@@ -39,6 +39,9 @@ pub struct Served {
     pub grpc: bool,
     /// The approval desk exists (`[iam]` and `[approvals]`), so `ApprovalService` is mounted.
     pub approvals: bool,
+    /// The memory backend is Postgres. The config refuses S3 with a worker pool, so a run reads
+    /// only this store. The memory calls answer on both backends, but only this one is reported.
+    pub memory: bool,
 }
 
 impl Served {
@@ -48,14 +51,16 @@ impl Served {
         Self {
             grpc: config.grpc_addr.is_some(),
             approvals: config.iam.is_some() && config.approvals.is_some(),
+            memory: config.memory.backend == crate::config::MemoryBackend::Postgres,
         }
     }
 }
 
 /// The capabilities that this host reports. `agents.registry` means that `AgentService` is
 /// served, and `agents.operations` means that `OperatorService` is served. Both need the gRPC
-/// listener. `agents.approvals` also needs the approval desk. A host with no gRPC listener
-/// reports nothing, also when it has a desk.
+/// listener. `agents.approvals` also needs the approval desk. `agents.memory` also needs the
+/// Postgres memory backend, because the worker pool reads only that store (SMA-799 D2). A host with
+/// no gRPC listener reports nothing, also when it has a desk. `agents.memory` is last.
 #[must_use]
 pub fn enabled(served: Served) -> Vec<Capability> {
     if !served.grpc {
@@ -64,6 +69,9 @@ pub fn enabled(served: Served) -> Vec<Capability> {
     let mut capabilities = vec![Capability::AgentsRegistry, Capability::AgentsOperations];
     if served.approvals {
         capabilities.push(Capability::AgentsApprovals);
+    }
+    if served.memory {
+        capabilities.push(Capability::AgentsMemory);
     }
     capabilities
 }
@@ -77,22 +85,83 @@ pub async fn service_info(State(ingress): State<Arc<Ingress>>) -> Json<ServiceIn
 mod tests {
     use super::*;
 
+    const BASE: [Capability; 2] = [Capability::AgentsRegistry, Capability::AgentsOperations];
+
+    /// Every combination of the three flags, with the list that `enabled` must give.
     #[test]
-    fn a_host_with_no_grpc_listener_reports_nothing() {
-        assert!(enabled(Served { grpc: false, approvals: false }).is_empty());
-        assert!(enabled(Served { grpc: false, approvals: true }).is_empty());
+    fn each_combination_of_served_gives_its_capabilities() {
+        for grpc in [false, true] {
+            for approvals in [false, true] {
+                for memory in [false, true] {
+                    let mut want: Vec<Capability> = Vec::new();
+                    if grpc {
+                        want.extend(BASE);
+                        if approvals {
+                            want.push(Capability::AgentsApprovals);
+                        }
+                        // `agents.memory` is last, and it needs only gRPC and the memory backend.
+                        if memory {
+                            want.push(Capability::AgentsMemory);
+                        }
+                    }
+                    assert_eq!(enabled(Served { grpc, approvals, memory }), want, "grpc {grpc}, approvals {approvals}, memory {memory}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_host_with_a_grpc_listener_reports_the_registry_and_the_operations() {
-        assert_eq!(enabled(Served { grpc: true, approvals: false }), vec![Capability::AgentsRegistry, Capability::AgentsOperations]);
-    }
-
-    #[test]
-    fn a_host_with_the_desk_also_reports_the_approvals() {
-        assert_eq!(
-            enabled(Served { grpc: true, approvals: true }),
-            vec![Capability::AgentsRegistry, Capability::AgentsOperations, Capability::AgentsApprovals]
+    fn a_host_with_no_grpc_listener_reports_nothing_also_with_memory() {
+        assert!(
+            enabled(Served {
+                grpc: false,
+                approvals: true,
+                memory: true
+            })
+            .is_empty()
         );
+    }
+
+    /// `Served::from_config` for a TOML. The worker is off, so the S3 store is valid.
+    #[allow(clippy::result_large_err, reason = "the closure of `Jail` returns `figment::Error`")]
+    fn served_from(toml: &str, grpc: bool) -> Served {
+        let mut served = None;
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            if grpc {
+                jail.set_env("AGENT_HOST_GRPC_ADDR", "127.0.0.1:50051");
+                // A gRPC listener needs `[iam]`.
+                jail.set_env("AGENT_HOST_IAM__GRPC_ADDR", "http://127.0.0.1:50052");
+                jail.set_env("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure");
+            }
+            jail.create_file("agent-host.toml", toml)?;
+            let config: crate::config::Config = crate::config::Config::figment().extract().expect("config");
+            assert_eq!(config.validate(), Ok(()));
+            served = Some(Served::from_config(&config));
+            Ok(())
+        });
+        served.expect("served")
+    }
+
+    #[test]
+    fn the_postgres_memory_backend_is_reported_with_grpc() {
+        let served = served_from("[worker]\nenabled = false\n", true);
+        assert!(served.grpc && served.memory);
+        assert_eq!(enabled(served), vec![Capability::AgentsRegistry, Capability::AgentsOperations, Capability::AgentsMemory]);
+    }
+
+    #[test]
+    fn s3_memory_is_not_reported() {
+        let toml = "[worker]\nenabled = false\n[memory]\nbackend = \"s3\"\n[memory.s3]\nbucket = \"paigasus-mem\"\nprefix = \"mem\"\n";
+        let served = served_from(toml, true);
+        assert!(served.grpc && !served.memory);
+        assert_eq!(enabled(served), BASE.to_vec());
+    }
+
+    #[test]
+    fn memory_without_a_grpc_listener_is_not_reported() {
+        let served = served_from("[worker]\nenabled = false\n", false);
+        assert!(!served.grpc && served.memory);
+        assert!(enabled(served).is_empty());
     }
 }
