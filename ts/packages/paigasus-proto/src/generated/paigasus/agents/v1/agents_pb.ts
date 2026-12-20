@@ -2377,32 +2377,44 @@ export const InboxEventContentSchema: GenMessage<InboxEventContent> = /*@__PURE_
   messageDesc(file_paigasus_agents_v1_agents, 72);
 
 /**
+ * The request of ListOperatedInboxes.
+ *
  * @generated from message paigasus.agents.v1.ListOperatedInboxesRequest
  */
 export type ListOperatedInboxesRequest = Message<"paigasus.agents.v1.ListOperatedInboxesRequest"> & {
   /**
+   * The organization. The caller must be a member of it.
+   *
    * @generated from field: string org_prn = 1;
    */
   orgPrn: string;
 
   /**
+   * Only the inboxes of this agent. Not set: the inboxes of every agent.
+   *
    * @generated from field: optional string agent_prn = 2;
    */
   agentPrn?: string | undefined;
 
   /**
-   * Only the inboxes with a dead event or an open approval.
+   * Only the inboxes with a dead event or an open approval. An inbox of an archived agent never
+   * matches, because no worker reads its events.
    *
    * @generated from field: bool needs_attention = 3;
    */
   needsAttention: boolean;
 
   /**
+   * The most inboxes in one page. 0 gives the default. A larger value than the host limit is refused.
+   *
    * @generated from field: uint32 page_size = 4;
    */
   pageSize: number;
 
   /**
+   * The value of `next_page_token` of the page before. A token belongs to its filter. Empty for
+   * the first page.
+   *
    * @generated from field: string page_token = 5;
    */
   pageToken: string;
@@ -2416,6 +2428,8 @@ export const ListOperatedInboxesRequestSchema: GenMessage<ListOperatedInboxesReq
   messageDesc(file_paigasus_agents_v1_agents, 73);
 
 /**
+ * One page of inboxes, in order of inbox id.
+ *
  * @generated from message paigasus.agents.v1.ListOperatedInboxesResponse
  */
 export type ListOperatedInboxesResponse = Message<"paigasus.agents.v1.ListOperatedInboxesResponse"> & {
@@ -2425,6 +2439,8 @@ export type ListOperatedInboxesResponse = Message<"paigasus.agents.v1.ListOperat
   inboxes: OperatedInbox[];
 
   /**
+   * Empty when this is the last page.
+   *
    * @generated from field: string next_page_token = 2;
    */
   nextPageToken: string;
@@ -2438,10 +2454,14 @@ export const ListOperatedInboxesResponseSchema: GenMessage<ListOperatedInboxesRe
   messageDesc(file_paigasus_agents_v1_agents, 74);
 
 /**
+ * The request of GetOperatedInbox.
+ *
  * @generated from message paigasus.agents.v1.GetOperatedInboxRequest
  */
 export type GetOperatedInboxRequest = Message<"paigasus.agents.v1.GetOperatedInboxRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
@@ -2455,6 +2475,8 @@ export const GetOperatedInboxRequestSchema: GenMessage<GetOperatedInboxRequest> 
   messageDesc(file_paigasus_agents_v1_agents, 75);
 
 /**
+ * One inbox with its counts.
+ *
  * @generated from message paigasus.agents.v1.GetOperatedInboxResponse
  */
 export type GetOperatedInboxResponse = Message<"paigasus.agents.v1.GetOperatedInboxResponse"> & {
@@ -2472,25 +2494,35 @@ export const GetOperatedInboxResponseSchema: GenMessage<GetOperatedInboxResponse
   messageDesc(file_paigasus_agents_v1_agents, 76);
 
 /**
+ * The request of ListInboxEvents.
+ *
  * @generated from message paigasus.agents.v1.ListInboxEventsRequest
  */
 export type ListInboxEventsRequest = Message<"paigasus.agents.v1.ListInboxEventsRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * Only the events with this status. UNSPECIFIED: events of every status.
+   *
    * @generated from field: paigasus.agents.v1.InboxEventStatus status = 2;
    */
   status: InboxEventStatus;
 
   /**
+   * The most events in one page. 0 gives the default. A larger value than the host limit is refused.
+   *
    * @generated from field: uint32 page_size = 3;
    */
   pageSize: number;
 
   /**
+   * The value of `next_page_token` of the page before. Empty for the first page.
+   *
    * @generated from field: string page_token = 4;
    */
   pageToken: string;
@@ -2504,6 +2536,8 @@ export const ListInboxEventsRequestSchema: GenMessage<ListInboxEventsRequest> = 
   messageDesc(file_paigasus_agents_v1_agents, 77);
 
 /**
+ * One page of events, newest first.
+ *
  * @generated from message paigasus.agents.v1.ListInboxEventsResponse
  */
 export type ListInboxEventsResponse = Message<"paigasus.agents.v1.ListInboxEventsResponse"> & {
@@ -2513,11 +2547,15 @@ export type ListInboxEventsResponse = Message<"paigasus.agents.v1.ListInboxEvent
   events: InboxEventSummary[];
 
   /**
+   * Empty when this is the last page.
+   *
    * @generated from field: string next_page_token = 2;
    */
   nextPageToken: string;
 
   /**
+   * How the caller relates to the inbox.
+   *
    * @generated from field: paigasus.agents.v1.InboxAccess access = 3;
    */
   access: InboxAccess;
@@ -2531,15 +2569,21 @@ export const ListInboxEventsResponseSchema: GenMessage<ListInboxEventsResponse> 
   messageDesc(file_paigasus_agents_v1_agents, 78);
 
 /**
+ * The request of GetInboxEvent.
+ *
  * @generated from message paigasus.agents.v1.GetInboxEventRequest
  */
 export type GetInboxEventRequest = Message<"paigasus.agents.v1.GetInboxEventRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The id of the event. It must belong to the inbox.
+   *
    * @generated from field: string event_id = 2;
    */
   eventId: string;
@@ -2553,6 +2597,8 @@ export const GetInboxEventRequestSchema: GenMessage<GetInboxEventRequest> = /*@_
   messageDesc(file_paigasus_agents_v1_agents, 79);
 
 /**
+ * One event with the last runs that claimed it.
+ *
  * @generated from message paigasus.agents.v1.GetInboxEventResponse
  */
 export type GetInboxEventResponse = Message<"paigasus.agents.v1.GetInboxEventResponse"> & {
@@ -2574,7 +2620,8 @@ export type GetInboxEventResponse = Message<"paigasus.agents.v1.GetInboxEventRes
   content?: InboxEventContent | undefined;
 
   /**
-   * The fields `final_output` and `error` of each run are private.
+   * The last runs that claimed the event, at most 20. The fields `final_output` and `error` of
+   * each run are private.
    *
    * @generated from field: repeated paigasus.agents.v1.OperatorRun runs = 4;
    */
@@ -2589,21 +2636,28 @@ export const GetInboxEventResponseSchema: GenMessage<GetInboxEventResponse> = /*
   messageDesc(file_paigasus_agents_v1_agents, 80);
 
 /**
+ * The request of ReplayInboxEvent.
+ *
  * @generated from message paigasus.agents.v1.ReplayInboxEventRequest
  */
 export type ReplayInboxEventRequest = Message<"paigasus.agents.v1.ReplayInboxEventRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The id of the dead event.
+   *
    * @generated from field: string event_id = 2;
    */
   eventId: string;
 
   /**
-   * The caller accepts that the replay ends the approval that waits in the thread.
+   * The caller accepts that the replay ends the approval that waits in the thread. Without it, a
+   * replay of such an event is refused with the reason `replay-ends-approval`.
    *
    * @generated from field: bool confirm_end_approval = 3;
    */
@@ -2618,15 +2672,21 @@ export const ReplayInboxEventRequestSchema: GenMessage<ReplayInboxEventRequest> 
   messageDesc(file_paigasus_agents_v1_agents, 81);
 
 /**
+ * The event after the replay.
+ *
  * @generated from message paigasus.agents.v1.ReplayInboxEventResponse
  */
 export type ReplayInboxEventResponse = Message<"paigasus.agents.v1.ReplayInboxEventResponse"> & {
   /**
+   * The event is pending again, with 0 attempts.
+   *
    * @generated from field: paigasus.agents.v1.InboxEventSummary event = 1;
    */
   event?: InboxEventSummary | undefined;
 
   /**
+   * The thread of the event still has an approval that waits.
+   *
    * @generated from field: bool waiting_on_approval = 2;
    */
   waitingOnApproval: boolean;
@@ -2640,10 +2700,14 @@ export const ReplayInboxEventResponseSchema: GenMessage<ReplayInboxEventResponse
   messageDesc(file_paigasus_agents_v1_agents, 82);
 
 /**
+ * The request of ListRuns.
+ *
  * @generated from message paigasus.agents.v1.ListRunsRequest
  */
 export type ListRunsRequest = Message<"paigasus.agents.v1.ListRunsRequest"> & {
   /**
+   * The runs of one inbox or of one agent.
+   *
    * @generated from oneof paigasus.agents.v1.ListRunsRequest.scope
    */
   scope: {
@@ -2661,11 +2725,15 @@ export type ListRunsRequest = Message<"paigasus.agents.v1.ListRunsRequest"> & {
   } | { case: undefined; value?: undefined };
 
   /**
+   * The most runs in one page. 0 gives the default. A larger value than the host limit is refused.
+   *
    * @generated from field: uint32 page_size = 3;
    */
   pageSize: number;
 
   /**
+   * The value of `next_page_token` of the page before. Empty for the first page.
+   *
    * @generated from field: string page_token = 4;
    */
   pageToken: string;
@@ -2679,6 +2747,8 @@ export const ListRunsRequestSchema: GenMessage<ListRunsRequest> = /*@__PURE__*/
   messageDesc(file_paigasus_agents_v1_agents, 83);
 
 /**
+ * One page of runs, newest first. Each run has the access of the caller to its inbox.
+ *
  * @generated from message paigasus.agents.v1.ListRunsResponse
  */
 export type ListRunsResponse = Message<"paigasus.agents.v1.ListRunsResponse"> & {
@@ -2688,6 +2758,8 @@ export type ListRunsResponse = Message<"paigasus.agents.v1.ListRunsResponse"> & 
   runs: OperatorRun[];
 
   /**
+   * Empty when this is the last page.
+   *
    * @generated from field: string next_page_token = 2;
    */
   nextPageToken: string;
@@ -2727,10 +2799,14 @@ export const MemoryFileSummarySchema: GenMessage<MemoryFileSummary> = /*@__PURE_
   messageDesc(file_paigasus_agents_v1_agents, 85);
 
 /**
+ * The request of ListMemoryFiles.
+ *
  * @generated from message paigasus.agents.v1.ListMemoryFilesRequest
  */
 export type ListMemoryFilesRequest = Message<"paigasus.agents.v1.ListMemoryFilesRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
@@ -2782,15 +2858,21 @@ export const ListMemoryFilesResponseSchema: GenMessage<ListMemoryFilesResponse> 
   messageDesc(file_paigasus_agents_v1_agents, 87);
 
 /**
+ * The request of GetMemoryFile.
+ *
  * @generated from message paigasus.agents.v1.GetMemoryFileRequest
  */
 export type GetMemoryFileRequest = Message<"paigasus.agents.v1.GetMemoryFileRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The store form of the path, for example `/notes/todo.md`.
+   *
    * @generated from field: string path = 2;
    */
   path: string;
@@ -2804,7 +2886,7 @@ export const GetMemoryFileRequestSchema: GenMessage<GetMemoryFileRequest> = /*@_
   messageDesc(file_paigasus_agents_v1_agents, 88);
 
 /**
- * The fields `content` and `version` are private.
+ * One memory file. The fields `content` and `version` are private.
  *
  * @generated from message paigasus.agents.v1.GetMemoryFileResponse
  */
@@ -2850,20 +2932,28 @@ export const GetMemoryFileResponseSchema: GenMessage<GetMemoryFileResponse> = /*
   messageDesc(file_paigasus_agents_v1_agents, 89);
 
 /**
+ * The request of PutMemoryFile. It makes or replaces one file.
+ *
  * @generated from message paigasus.agents.v1.PutMemoryFileRequest
  */
 export type PutMemoryFileRequest = Message<"paigasus.agents.v1.PutMemoryFileRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The store form of the path, for example `/notes/todo.md`.
+   *
    * @generated from field: string path = 2;
    */
   path: string;
 
   /**
+   * The new text of the file. It must be valid UTF-8 and not longer than `max_file_bytes`.
+   *
    * @generated from field: string content = 3;
    */
   content: string;
@@ -2896,6 +2986,8 @@ export const PutMemoryFileRequestSchema: GenMessage<PutMemoryFileRequest> = /*@_
   messageDesc(file_paigasus_agents_v1_agents, 90);
 
 /**
+ * The file is written. The message has no field.
+ *
  * @generated from message paigasus.agents.v1.PutMemoryFileResponse
  */
 export type PutMemoryFileResponse = Message<"paigasus.agents.v1.PutMemoryFileResponse"> & {
@@ -2909,20 +3001,28 @@ export const PutMemoryFileResponseSchema: GenMessage<PutMemoryFileResponse> = /*
   messageDesc(file_paigasus_agents_v1_agents, 91);
 
 /**
+ * The request of DeleteMemoryFile.
+ *
  * @generated from message paigasus.agents.v1.DeleteMemoryFileRequest
  */
 export type DeleteMemoryFileRequest = Message<"paigasus.agents.v1.DeleteMemoryFileRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The store form of the path.
+   *
    * @generated from field: string path = 2;
    */
   path: string;
 
   /**
+   * The version of the file that the caller read. A different version gives `memory-conflict`.
+   *
    * @generated from field: string version = 3;
    */
   version: string;
@@ -2936,6 +3036,8 @@ export const DeleteMemoryFileRequestSchema: GenMessage<DeleteMemoryFileRequest> 
   messageDesc(file_paigasus_agents_v1_agents, 92);
 
 /**
+ * The file is deleted. The message has no field.
+ *
  * @generated from message paigasus.agents.v1.DeleteMemoryFileResponse
  */
 export type DeleteMemoryFileResponse = Message<"paigasus.agents.v1.DeleteMemoryFileResponse"> & {
@@ -3008,25 +3110,35 @@ export const PendingApprovalSchema: GenMessage<PendingApproval> = /*@__PURE__*/
   messageDesc(file_paigasus_agents_v1_agents, 94);
 
 /**
+ * The request of ListPendingApprovals.
+ *
  * @generated from message paigasus.agents.v1.ListPendingApprovalsRequest
  */
 export type ListPendingApprovalsRequest = Message<"paigasus.agents.v1.ListPendingApprovalsRequest"> & {
   /**
+   * The organization. The caller must be a member of it.
+   *
    * @generated from field: string org_prn = 1;
    */
   orgPrn: string;
 
   /**
+   * Only the approvals of this inbox. Not set: every inbox the caller may see.
+   *
    * @generated from field: optional string inbox_prn = 2;
    */
   inboxPrn?: string | undefined;
 
   /**
+   * The most approvals in one page. 0 gives the default. A larger value than the host limit is refused.
+   *
    * @generated from field: uint32 page_size = 3;
    */
   pageSize: number;
 
   /**
+   * The value of `next_page_token` of the page before. Empty for the first page.
+   *
    * @generated from field: string page_token = 4;
    */
   pageToken: string;
@@ -3040,6 +3152,9 @@ export const ListPendingApprovalsRequestSchema: GenMessage<ListPendingApprovalsR
   messageDesc(file_paigasus_agents_v1_agents, 95);
 
 /**
+ * One page of open approvals, with the earliest expiry first. An expired approval and the
+ * approval of an archived agent are not in the list.
+ *
  * @generated from message paigasus.agents.v1.ListPendingApprovalsResponse
  */
 export type ListPendingApprovalsResponse = Message<"paigasus.agents.v1.ListPendingApprovalsResponse"> & {
@@ -3049,6 +3164,8 @@ export type ListPendingApprovalsResponse = Message<"paigasus.agents.v1.ListPendi
   approvals: PendingApproval[];
 
   /**
+   * Empty when this is the last page.
+   *
    * @generated from field: string next_page_token = 2;
    */
   nextPageToken: string;
@@ -3062,20 +3179,28 @@ export const ListPendingApprovalsResponseSchema: GenMessage<ListPendingApprovals
   messageDesc(file_paigasus_agents_v1_agents, 96);
 
 /**
+ * The request of DecidePendingApproval.
+ *
  * @generated from message paigasus.agents.v1.DecidePendingApprovalRequest
  */
 export type DecidePendingApprovalRequest = Message<"paigasus.agents.v1.DecidePendingApprovalRequest"> & {
   /**
+   * The PRN of the inbox.
+   *
    * @generated from field: string inbox_prn = 1;
    */
   inboxPrn: string;
 
   /**
+   * The id of the approval, from ListPendingApprovals.
+   *
    * @generated from field: string approval_id = 2;
    */
   approvalId: string;
 
   /**
+   * Approve or deny.
+   *
    * @generated from field: paigasus.agents.v1.ApprovalDecisionKind decision = 3;
    */
   decision: ApprovalDecisionKind;
@@ -3089,6 +3214,8 @@ export const DecidePendingApprovalRequestSchema: GenMessage<DecidePendingApprova
   messageDesc(file_paigasus_agents_v1_agents, 97);
 
 /**
+ * The approval after the decision.
+ *
  * @generated from message paigasus.agents.v1.DecidePendingApprovalResponse
  */
 export type DecidePendingApprovalResponse = Message<"paigasus.agents.v1.DecidePendingApprovalResponse"> & {
@@ -3424,7 +3551,7 @@ export const ApprovalStateSchema: GenEnum<ApprovalState> = /*@__PURE__*/
   enumDesc(file_paigasus_agents_v1_agents, 9);
 
 /**
- * How the caller relates to an inbox (SMA-799).
+ * How the caller relates to an inbox.
  *
  * @generated from enum paigasus.agents.v1.InboxAccess
  */
@@ -3786,7 +3913,7 @@ export const ApprovalService: GenService<{
     output: typeof DecideApprovalResponseSchema;
   },
   /**
-   * Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
+   * Lists the approvals that wait for a decision in the inboxes of an organization. Only
    * an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
    * refused. The owner of an inbox sees the approval. An admin sees the row. The field
    * `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
@@ -3800,7 +3927,7 @@ export const ApprovalService: GenService<{
     output: typeof ListPendingApprovalsResponseSchema;
   },
   /**
-   * Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
+   * Decides an approval through the console. Only the OIDC user that owns the inbox may
    * call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
    * service-account inbox.
    *
@@ -3815,7 +3942,7 @@ export const ApprovalService: GenService<{
   serviceDesc(file_paigasus_agents_v1_agents, 3);
 
 /**
- * The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
+ * The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
  * API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  * An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  * give the same answer. The private fields of the messages above are absent for an admin.

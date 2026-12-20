@@ -666,19 +666,19 @@ service ApprovalService {
   // `approvals.approver_clients`, is accepted (SMA-954). A request with the header
   // `paigasus-agent-egress` is refused. Both refusals are `approval-forbidden`.
   rpc DecideApproval(DecideApprovalRequest) returns (DecideApprovalResponse);
-  // Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
+  // Lists the approvals that wait for a decision in the inboxes of an organization. Only
   // an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
   // refused. The owner of an inbox sees the approval. An admin sees the row. The field
   // `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
   // the prompt and the arguments are private.
   rpc ListPendingApprovals(ListPendingApprovalsRequest) returns (ListPendingApprovalsResponse);
-  // Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
+  // Decides an approval through the console. Only the OIDC user that owns the inbox may
   // call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
   // service-account inbox.
   rpc DecidePendingApproval(DecidePendingApprovalRequest) returns (DecidePendingApprovalResponse);
 }
 
-// How the caller relates to an inbox (SMA-799).
+// How the caller relates to an inbox.
 enum InboxAccess {
   INBOX_ACCESS_UNSPECIFIED = 0;
   // The caller owns the inbox. The private fields are present.
@@ -759,78 +759,116 @@ message InboxEventContent {
   string last_error = 4;
 }
 
+// The request of ListOperatedInboxes.
 message ListOperatedInboxesRequest {
+  // The organization. The caller must be a member of it.
   string org_prn = 1;
+  // Only the inboxes of this agent. Not set: the inboxes of every agent.
   optional string agent_prn = 2;
-  // Only the inboxes with a dead event or an open approval.
+  // Only the inboxes with a dead event or an open approval. An inbox of an archived agent never
+  // matches, because no worker reads its events.
   bool needs_attention = 3;
+  // The most inboxes in one page. 0 gives the default. A larger value than the host limit is refused.
   uint32 page_size = 4;
+  // The value of `next_page_token` of the page before. A token belongs to its filter. Empty for
+  // the first page.
   string page_token = 5;
 }
 
+// One page of inboxes, in order of inbox id.
 message ListOperatedInboxesResponse {
   repeated OperatedInbox inboxes = 1;
+  // Empty when this is the last page.
   string next_page_token = 2;
 }
 
+// The request of GetOperatedInbox.
 message GetOperatedInboxRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
 }
 
+// One inbox with its counts.
 message GetOperatedInboxResponse {
   OperatedInbox inbox = 1;
 }
 
+// The request of ListInboxEvents.
 message ListInboxEventsRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // Only the events with this status. UNSPECIFIED: events of every status.
   InboxEventStatus status = 2;
+  // The most events in one page. 0 gives the default. A larger value than the host limit is refused.
   uint32 page_size = 3;
+  // The value of `next_page_token` of the page before. Empty for the first page.
   string page_token = 4;
 }
 
+// One page of events, newest first.
 message ListInboxEventsResponse {
   repeated InboxEventSummary events = 1;
+  // Empty when this is the last page.
   string next_page_token = 2;
+  // How the caller relates to the inbox.
   InboxAccess access = 3;
 }
 
+// The request of GetInboxEvent.
 message GetInboxEventRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The id of the event. It must belong to the inbox.
   string event_id = 2;
 }
 
+// One event with the last runs that claimed it.
 message GetInboxEventResponse {
   InboxEventSummary event = 1;
   InboxAccess access = 2;
   // Private. Absent for INBOX_ACCESS_ADMIN.
   InboxEventContent content = 3;
-  // The fields `final_output` and `error` of each run are private.
+  // The last runs that claimed the event, at most 20. The fields `final_output` and `error` of
+  // each run are private.
   repeated OperatorRun runs = 4;
 }
 
+// The request of ReplayInboxEvent.
 message ReplayInboxEventRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The id of the dead event.
   string event_id = 2;
-  // The caller accepts that the replay ends the approval that waits in the thread.
+  // The caller accepts that the replay ends the approval that waits in the thread. Without it, a
+  // replay of such an event is refused with the reason `replay-ends-approval`.
   bool confirm_end_approval = 3;
 }
 
+// The event after the replay.
 message ReplayInboxEventResponse {
+  // The event is pending again, with 0 attempts.
   InboxEventSummary event = 1;
+  // The thread of the event still has an approval that waits.
   bool waiting_on_approval = 2;
 }
 
+// The request of ListRuns.
 message ListRunsRequest {
+  // The runs of one inbox or of one agent.
   oneof scope {
     string inbox_prn = 1;
     string agent_prn = 2;
   }
+  // The most runs in one page. 0 gives the default. A larger value than the host limit is refused.
   uint32 page_size = 3;
+  // The value of `next_page_token` of the page before. Empty for the first page.
   string page_token = 4;
 }
 
+// One page of runs, newest first. Each run has the access of the caller to its inbox.
 message ListRunsResponse {
   repeated OperatorRun runs = 1;
+  // Empty when this is the last page.
   string next_page_token = 2;
 }
 
@@ -841,7 +879,9 @@ message MemoryFileSummary {
   uint64 size_bytes = 2;
 }
 
+// The request of ListMemoryFiles.
 message ListMemoryFilesRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
 }
 
@@ -855,12 +895,15 @@ message ListMemoryFilesResponse {
   uint64 max_file_bytes = 4;
 }
 
+// The request of GetMemoryFile.
 message GetMemoryFileRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The store form of the path, for example `/notes/todo.md`.
   string path = 2;
 }
 
-// The fields `content` and `version` are private.
+// One memory file. The fields `content` and `version` are private.
 message GetMemoryFileResponse {
   string path = 1;
   string content = 2;
@@ -871,9 +914,13 @@ message GetMemoryFileResponse {
   uint64 max_file_bytes = 6;
 }
 
+// The request of PutMemoryFile. It makes or replaces one file.
 message PutMemoryFileRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The store form of the path, for example `/notes/todo.md`.
   string path = 2;
+  // The new text of the file. It must be valid UTF-8 and not longer than `max_file_bytes`.
   string content = 3;
   // Exactly one of the two is required. `must_not_exist`, when set, must be true.
   oneof expected {
@@ -882,17 +929,23 @@ message PutMemoryFileRequest {
   }
 }
 
+// The file is written. The message has no field.
 message PutMemoryFileResponse {}
 
+// The request of DeleteMemoryFile.
 message DeleteMemoryFileRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The store form of the path.
   string path = 2;
+  // The version of the file that the caller read. A different version gives `memory-conflict`.
   string version = 3;
 }
 
+// The file is deleted. The message has no field.
 message DeleteMemoryFileResponse {}
 
-// The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
+// The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
 // API key and a request with the header `paigasus-agent-egress` are refused before any store read.
 // An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
 // give the same answer. The private fields of the messages above are absent for an admin.
@@ -950,24 +1003,37 @@ message PendingApproval {
   Approval approval = 8;
 }
 
+// The request of ListPendingApprovals.
 message ListPendingApprovalsRequest {
+  // The organization. The caller must be a member of it.
   string org_prn = 1;
+  // Only the approvals of this inbox. Not set: every inbox the caller may see.
   optional string inbox_prn = 2;
+  // The most approvals in one page. 0 gives the default. A larger value than the host limit is refused.
   uint32 page_size = 3;
+  // The value of `next_page_token` of the page before. Empty for the first page.
   string page_token = 4;
 }
 
+// One page of open approvals, with the earliest expiry first. An expired approval and the
+// approval of an archived agent are not in the list.
 message ListPendingApprovalsResponse {
   repeated PendingApproval approvals = 1;
+  // Empty when this is the last page.
   string next_page_token = 2;
 }
 
+// The request of DecidePendingApproval.
 message DecidePendingApprovalRequest {
+  // The PRN of the inbox.
   string inbox_prn = 1;
+  // The id of the approval, from ListPendingApprovals.
   string approval_id = 2;
+  // Approve or deny.
   ApprovalDecisionKind decision = 3;
 }
 
+// The approval after the decision.
 message DecidePendingApprovalResponse {
   Approval approval = 1;
 }
