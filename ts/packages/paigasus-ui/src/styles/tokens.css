@@ -56,6 +56,8 @@
   --color-primary-foreground: var(--pgs-primary-foreground);
   --color-destructive: var(--pgs-destructive);
   --color-destructive-foreground: var(--pgs-destructive-foreground);
+  --color-card: var(--pgs-card);
+  --color-card-foreground: var(--pgs-card-foreground);
   --color-popover: var(--pgs-popover);
   --color-popover-foreground: var(--pgs-popover-foreground);
   --color-overlay: var(--pgs-overlay);
@@ -99,6 +101,9 @@
   --pgs-primary-foreground: oklch(0.985 0 0);
   --pgs-destructive: oklch(0.577 0.245 27.3);
   --pgs-destructive-foreground: oklch(0.985 0 0);
+  /* A card is off-white on the white page. In dark mode it has the popover value, so it lifts off the page. */
+  --pgs-card: oklch(0.985 0.001 286.4);
+  --pgs-card-foreground: oklch(0.21 0.006 285.9);
   --pgs-popover: oklch(1 0 0);
   --pgs-popover-foreground: oklch(0.21 0.006 285.9);
   /*
@@ -125,6 +130,8 @@
     --pgs-primary-foreground: oklch(0.21 0.006 285.9);
     --pgs-destructive: oklch(0.704 0.191 22.2);
     --pgs-destructive-foreground: oklch(0.21 0.006 285.9); /* dark ink: white was 2.8:1 on this fill, this is 6.1:1 (SMA-783) */
+    --pgs-card: oklch(0.21 0.006 285.9);
+    --pgs-card-foreground: oklch(0.985 0 0);
     --pgs-popover: oklch(0.21 0.006 285.9);
     --pgs-popover-foreground: oklch(0.985 0 0);
     /* See the :root block's comment — the scrim intentionally does not vary by theme. */
@@ -145,6 +152,8 @@
   --pgs-primary-foreground: oklch(0.21 0.006 285.9);
   --pgs-destructive: oklch(0.704 0.191 22.2);
   --pgs-destructive-foreground: oklch(0.21 0.006 285.9); /* dark ink: white was 2.8:1 on this fill, this is 6.1:1 (SMA-783) */
+  --pgs-card: oklch(0.21 0.006 285.9);
+  --pgs-card-foreground: oklch(0.985 0 0);
   --pgs-popover: oklch(0.21 0.006 285.9);
   --pgs-popover-foreground: oklch(0.985 0 0);
   /* See the :root block's comment — the scrim intentionally does not vary by theme. */

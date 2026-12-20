@@ -72,7 +72,7 @@ export function TokenPanel({ ref, onClosed }: TokenPanelProps): ReactElement | n
 
   if (issued === null) return null;
   return (
-    <div role="region" aria-label="New API key" data-testid="token-panel" className="border-input rounded-pgs flex flex-col gap-2 border p-3">
+    <div role="region" aria-label="New API key" data-testid="token-panel" className="border-input bg-card rounded-pgs flex flex-col gap-2 border p-3">
       <p className="text-sm">
         API key <code>{issued.prefix}</code> was issued. Copy the token now.
       </p>

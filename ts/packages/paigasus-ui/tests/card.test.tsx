@@ -18,7 +18,8 @@ describe('Card', () => {
     );
     const card = screen.getByTestId('card');
     expect(card).toHaveAttribute('aria-labelledby', 't');
-    expect(card).toHaveClass('extra');
+    expect(card).toHaveClass('extra', 'bg-card', 'text-card-foreground');
+    expect(card).not.toHaveClass('bg-background');
     expect(screen.getByRole('heading', { name: 'Title' })).toBeInTheDocument();
     for (const text of ['Description', 'Body', 'Footer']) expect(screen.getByText(text)).toBeInTheDocument();
   });
