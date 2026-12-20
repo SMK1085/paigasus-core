@@ -1255,15 +1255,20 @@ caller. The RPCs use the `MemoryStore` port, so they work on the Postgres adapte
 adapter. They are not in `AGENT_EGRESS_ALLOWED_METHODS`.
 
 - **Access.** Only an owner, or an admin of a service-account inbox, can read content or write. An
-  admin of a person's inbox can list paths and sizes. For `GetMemoryFile`, `PutMemoryFile` and
-  `DeleteMemoryFile` the admin gets `forbidden`. The access check comes before the path check and
-  before any memory read. An API key is refused.
+  admin is a caller with `ManageAgents`, for example the role `agent_admin`. The role `org_admin`
+  has no `ManageAgents`. An admin of a person's inbox can list paths and sizes. For `GetMemoryFile`,
+  `PutMemoryFile` and `DeleteMemoryFile` the admin gets `forbidden`. The access check comes before
+  the path check and before any memory read. An API key is refused.
 - **Archived agent.** An archived agent refuses a write with `agent-archived`. It permits reads.
   An archive can land between the check and the write. The host accepts this race.
 - **Rules of a change.** The path must be valid (at most 256 bytes and 8 parts, 64 bytes for each
   part). The content has no NUL character. The content is at most `memory.caps.max_file_bytes`.
   A new file cannot have a path that is a directory, and no part of its path can be a file. An
   update has no such rule, so the owner can repair old data.
+- **Accepted races.** `DeleteMemoryFile` on an S3 store sends a `HEAD` for the version and then a
+  `DELETE` with no condition, so a write between the two requests is lost. The Postgres store does
+  not have this race. A create of `/a` and a create of `/a/b` at the same moment can leave a file
+  under a file. The owner repairs it with a delete of one of the two files.
 - **No change of a missing file.** A put with a version, and a delete, give `memory-conflict` when
   the file is missing. A put with `must_not_exist` gives `memory-conflict` when the file exists.
 - **`run_active`.** `ListMemoryFiles` and `GetMemoryFile` say whether a run of the inbox is active.

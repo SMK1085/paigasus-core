@@ -1339,10 +1339,10 @@ Do not send the same request again without a change. Read the state first.
 #### Correct a memory file
 
 The owner of an inbox reads and changes the memory files of the agent in the agents console. The
-tab is "Memory" on the inbox page. An admin of an organization sees paths and sizes only. An admin
-of a service-account inbox can read and write, in the scope of the inbox principal. The host needs
-the capability `agents.memory`. A run of the agent reads these files, so a change affects the next
-run.
+tab is "Memory" on the inbox page. An admin (a caller with `ManageAgents`, for example the role
+`agent_admin`) sees paths and sizes only. The role `org_admin` has no `ManageAgents`. An admin of a
+service-account inbox can read and write, in the scope of the inbox principal. The host needs the
+capability `agents.memory`. A run of the agent reads these files, so a change affects the next run.
 
 To correct a file, do these steps:
 
@@ -1352,7 +1352,8 @@ To correct a file, do these steps:
    run to the same path makes the run start again, and the run can repeat its tool calls.
 3. Change the text. Select "Save". The save is off while the text equals the loaded text.
 4. Read the result. A conflict keeps your text and shows the newer text. Choose "Keep my text" or
-   "Use the newer text", then save again.
+   "Use the newer text". After "Use the newer text" no save is needed, because your text then equals
+   the stored text. Save only if you kept your text or changed the text.
 
 To make a file, select "New file", type a path and a text, and save. To delete a file, select
 "Delete" and confirm. The agent cannot read a deleted file again.
@@ -1370,7 +1371,7 @@ To make a file, select "New file", type a path and a text, and save. To delete a
   owner can change such a file, with a direct call of the memory RPCs on `grpc_addr`. The call needs
   an OIDC user. The memory RPCs refuse an API key. An admin of a service-account inbox cannot do it,
   because a host with `worker.enabled = false` treats every principal as a person.
-- A path is visible to an admin of the organization. Do not put private data in a path.
+- A path is visible to an admin (the role `agent_admin`). Do not put private data in a path.
 - The memory of an archived agent is read only. A write gives `agent-archived`.
 
 | Reason | gRPC status | Meaning and action |
@@ -1395,6 +1396,15 @@ The line has no row id, because the only id of a file is its path, and a path ne
   file in the console, not the log.
 - **The archive race.** An archive can land between the check of the agent and the write. A write
   can then succeed for an agent that is archived now.
+- **The delete race on S3.** `DeleteMemoryFile` on an S3 store sends a `HEAD` for the version and
+  then a `DELETE` that has no condition. A write between the two requests is lost. The Postgres
+  store does not have this race: it checks the version inside one transaction. Only a direct call
+  reaches an S3 store, because the console has no Memory tab for it.
+- **Two creates at the same time.** A create of `/a` and a create of `/a/b` at the same moment can
+  leave a file under a file. The create of `/a/b` checks its parents before the commit, and a
+  change set has no guard for a parent. The memory tool of the agent has the same race. The effect:
+  the list shows both paths, and the path rule refuses a new file under `/a`. To repair it, the
+  owner deletes one of the two files. An update and a delete have no path rule, so they still work.
 - **The run flag.** `run_active` can be wrong. A run that starts after the read makes it false. A
   crashed run that no claim has closed yet keeps it true.
 - **A lost answer.** If the console loses the answer of a save or a delete, it says that the result

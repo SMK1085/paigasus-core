@@ -77,7 +77,9 @@ pub fn checked_path(path: &str) -> Result<MemoryPath, EditError> {
 /// A create puts a guard on its own path. A file that lands under the path before the commit
 /// gives a conflict. A store that checks a guard before the write only (S3, race 1 in
 /// `memory_s3/mod.rs`) keeps that window. An ancestor that becomes a file after the check has no
-/// guard, because a change set cannot express it. The memory tool has the same race.
+/// guard, because a change set cannot express it. The memory tool has the same race. So a create of
+/// `/a` and a create of `/a/b` at the same time can leave a file under a file. Both files stay. The
+/// owner repairs it with a delete of one of them: a delete has no path rule. The runbook says this.
 pub async fn checked_put(store: &dyn MemoryStore, scope: &MemoryScope, caps: &MemoryCaps, path: &str, content: String, expected: Expected) -> Result<MemoryCommitSet, EditError> {
     let path = checked_path(path)?;
     if content.contains('\0') {

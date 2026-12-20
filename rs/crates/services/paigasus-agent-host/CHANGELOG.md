@@ -19,11 +19,11 @@ manifest sets `publish = false`.
   replay facts. See "Operator API" in the README.
 - The memory RPCs of `OperatorService` (SMA-799): `ListMemoryFiles`, `GetMemoryFile`,
   `PutMemoryFile` and `DeleteMemoryFile`. Only the owner of an inbox, or an admin of a
-  service-account inbox, reads and changes the content. Another admin sees paths and sizes. The
-  new reasons are `memory-conflict` (933), `invalid-memory-file` (934) and `memory-limit-reached`
-  (935). The new capability is `agents.memory` (number 13). The host reports it when `grpc_addr`
-  is set and `memory.backend` is `postgres`. The counter `agent_host_memory_edits_total` counts
-  the writes. No migration is in this change.
+  service-account inbox, reads and changes the content. Another admin (the role `agent_admin`) sees
+  paths and sizes. The new reasons are `memory-conflict` (933), `invalid-memory-file` (934) and
+  `memory-limit-reached` (935). The new capability is `agents.memory` (number 13). The host reports
+  it when `grpc_addr` is set and `memory.backend` is `postgres`. The counter
+  `agent_host_memory_edits_total` counts the writes. No migration is in this change.
 
 ## [0.6.0] - 2026-12-19
 

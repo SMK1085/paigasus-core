@@ -43,8 +43,9 @@ calls `OperatorService` on it.
 ## The memory editor
 
 The tab Memory of an inbox lists the memory files of the agent. The owner of the inbox opens, creates, edits
-and deletes them. An admin sees paths and sizes only, except an admin of a service-account inbox, who has the rights of the
-owner. Another admin gets "Only the owner can read or change a file."
+and deletes them. An admin (the role `agent_admin`) sees paths and sizes only, except an admin of a
+service-account inbox, who has the rights of the owner. Another admin gets "Only the owner can read or change
+a file."
 The server renders the file list. A Server Action reads and writes the content, which goes as a string in
 a plain argument object and never as a form field, because a form field changes LF to CRLF.
 
