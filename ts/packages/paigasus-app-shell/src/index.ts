@@ -18,6 +18,8 @@ export { navStateOf, type NavEntryState } from './nav/state';
 export { PrimaryNav, type NavEntry, type PrimaryNavProps } from './nav/primary-nav';
 export { Switcher, type SwitcherItem, type SwitcherProps } from './shell/switcher';
 export { OrganizationIcon } from './shell/icons';
+export { ORG_COOKIE, parseOrgCookie } from './shell/org-cookie';
+export { useOrgSelection, type OrgSelection, type OrgSelectionInput } from './shell/use-org-selection';
 export { UserMenu } from './shell/user-menu';
 export { Breadcrumbs, type BreadcrumbsProps, type Crumb } from './shell/breadcrumbs';
 export { ConsolePage, type ConsolePageProps } from './shell/console-page';

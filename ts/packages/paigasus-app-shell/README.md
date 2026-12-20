@@ -23,6 +23,20 @@ own. `ConsolePage` owns the page padding and the space around the trail, so the
 trail is equally compact in each console. `crumbs` is the trail. `className`
 replaces the default `gap-8` between the sections.
 
+## The selected organization (SMA-975)
+
+`useOrgSelection` gives the organization to show in the header, and the console
+entries that keep it. The `[org]` segment of the URL wins. A page with no such
+segment uses the last organization that the user opened, from the cookie
+`__Host-pgs_org`.
+
+- The server layout reads the cookie: `parseOrgCookie((await
+cookies()).get(ORG_COOKIE)?.value)`. Pass the result as `remembered`.
+- Set `orgsPath` on each entry of `consoles`. An entry without it keeps its
+  `href`.
+- An organization that is not in `orgIds` is not selected and not remembered.
+- The cookie is a preference. Do not use it for an authorization decision.
+
 ## The shell layout (SMA-783)
 
 `AppShell` renders a header and, below it, the Primary nav as a left sidebar

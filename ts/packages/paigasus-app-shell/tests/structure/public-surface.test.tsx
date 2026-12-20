@@ -13,6 +13,7 @@ describe('the public surface (spec § 2)', () => {
       'AppShell',
       'Breadcrumbs',
       'ConsolePage',
+      'ORG_COOKIE',
       'OrganizationIcon',
       'PrimaryNav',
       'PublicShell',
@@ -24,7 +25,9 @@ describe('the public surface (spec § 2)', () => {
       'ZoneProvider',
       'ZoneProviderMissingError',
       'navStateOf',
+      'parseOrgCookie',
       'resolveZone',
+      'useOrgSelection',
       'useZone',
     ]);
   });

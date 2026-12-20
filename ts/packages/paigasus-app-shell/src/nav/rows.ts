@@ -25,6 +25,11 @@ export type NavEntry = {
    * console switcher.
    */
   readonly group?: string;
+  /**
+   * Console switcher only: the full path that an organization id is added to, for example
+   * "/gateway/orgs" (SMA-975). useOrgSelection() uses it. An entry without it keeps its href.
+   */
+  readonly orgsPath?: string;
 };
 
 export type NavRow =
