@@ -33,6 +33,26 @@ function renderForm(action: Action, extra: Partial<Parameters<typeof DecisionFor
 }
 
 describe('DecisionForm', () => {
+  it('points both buttons at the description that the caller names, and keeps their names', () => {
+    render(
+      <>
+        <p id="what">The request of mailer</p>
+        <DecisionForm fields={{ token: T }} action={() => Promise.resolve(null)} describedBy="what" />
+      </>,
+    );
+    for (const name of ['Approve', 'Deny']) {
+      const button = screen.getByRole('button', { name });
+      expect(button.getAttribute('aria-describedby')).toBe('what');
+    }
+    expect(screen.getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription('The request of mailer');
+  });
+
+  it('sets no aria-describedby when the caller names none', () => {
+    renderForm(() => Promise.resolve(null));
+    expect(screen.getByRole('button', { name: 'Approve' }).hasAttribute('aria-describedby')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Deny' }).hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('shows two buttons and the hidden token', () => {
     const { container } = renderForm(() => Promise.resolve(null));
 

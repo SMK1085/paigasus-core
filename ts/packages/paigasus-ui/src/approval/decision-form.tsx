@@ -23,9 +23,14 @@ export type DecisionFormProps = {
   readonly failureTail?: (state: Extract<DecideState, { kind: 'failure' }>) => ReactNode;
   /** Disables both buttons from outside, for example until the page has hydrated. */
   readonly disabled?: boolean;
+  /**
+   * The id of the element that says WHAT the buttons decide. A page with many forms has many buttons
+   * named "Approve", so each button gets this description. The button keeps its name.
+   */
+  readonly describedBy?: string;
 };
 
-export function DecisionForm({ fields, action, failureTail, disabled = false }: DecisionFormProps): ReactElement {
+export function DecisionForm({ fields, action, failureTail, disabled = false, describedBy }: DecisionFormProps): ReactElement {
   const [state, submit, pending] = useActionState(action, null);
   const names = Object.keys(fields);
   if (names.includes('decision')) throw new Error('DecisionForm: the field name "decision" is reserved for the buttons');
@@ -36,10 +41,10 @@ export function DecisionForm({ fields, action, failureTail, disabled = false }: 
         {names.map((name) => (
           <input key={name} type="hidden" name={name} value={fields[name]} />
         ))}
-        <button type="submit" name="decision" value="approve" disabled={pending || disabled} className="rounded border px-4 py-2 text-sm font-medium">
+        <button type="submit" name="decision" value="approve" disabled={pending || disabled} aria-describedby={describedBy} className="rounded border px-4 py-2 text-sm font-medium">
           Approve
         </button>
-        <button type="submit" name="decision" value="deny" disabled={pending || disabled} className="rounded border px-4 py-2 text-sm font-medium">
+        <button type="submit" name="decision" value="deny" disabled={pending || disabled} aria-describedby={describedBy} className="rounded border px-4 py-2 text-sm font-medium">
           Deny
         </button>
       </form>
