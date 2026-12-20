@@ -67,7 +67,7 @@ fn member_lists(db: &DatabaseConnection) -> OperatorAdmin {
 
 fn lists(db: &DatabaseConnection, iam: StubIam) -> OperatorAdmin {
     let iam: Arc<dyn Iam> = Arc::new(iam);
-    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, None))
+    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, None), support::operator_memory::operator_memory())
 }
 
 async fn exec(db: &DatabaseConnection, sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) {
@@ -566,6 +566,9 @@ impl OperatorStore for NoRead {
     async fn runs_by_ids(&self, _: Uuid, _: &[RunRef], _: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError> {
         panic!("a store read");
     }
+    async fn run_active(&self, _: &InboxId) -> Result<bool, RepositoryError> {
+        panic!("a store read");
+    }
     async fn replay(&self, _: &paigasus_agent_host::application::operator::ReplayCommand) -> Result<paigasus_agent_host::application::operator::ReplayResult, RepositoryError> {
         panic!("a store read");
     }
@@ -575,7 +578,7 @@ impl OperatorStore for NoRead {
 async fn an_api_key_is_refused_before_any_store_read_or_iam_call() {
     let iam = Arc::new(StubIam::unprovisioned().granting(u(1), &[MANAGE_AGENTS_ACTION]));
     let dyn_iam: Arc<dyn Iam> = iam.clone();
-    let lists = OperatorAdmin::new(Arc::new(NoRead), AccessRule::new(dyn_iam, None));
+    let lists = OperatorAdmin::new(Arc::new(NoRead), AccessRule::new(dyn_iam, None), support::operator_memory::operator_memory());
     let key = api_key(4);
     let inbox = InboxId::new(u(1), u(2));
     let forbidden = AdminError::Forbidden;
@@ -626,7 +629,11 @@ impl PrincipalCheck for Kinds {
 fn admin_lists_with_kinds(db: &DatabaseConnection, org: Uuid, kinds: &Arc<Kinds>) -> OperatorAdmin {
     let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().granting(org, &[MANAGE_AGENTS_ACTION]));
     let check: Arc<dyn PrincipalCheck> = kinds.clone();
-    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, Some(check)))
+    OperatorAdmin::new(
+        Arc::new(PgOperatorStore::new(db.clone())),
+        AccessRule::new(iam, Some(check)),
+        support::operator_memory::operator_memory(),
+    )
 }
 
 #[tokio::test]
@@ -708,7 +715,11 @@ async fn a_service_account_inbox_shows_private_fields_to_an_admin_and_a_person_i
     let members = {
         let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().allowing(false));
         let check: Arc<dyn PrincipalCheck> = kinds.clone();
-        OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, Some(check)))
+        OperatorAdmin::new(
+            Arc::new(PgOperatorStore::new(db.clone())),
+            AccessRule::new(iam, Some(check)),
+            support::operator_memory::operator_memory(),
+        )
     };
     let (runs, _) = members.list_runs(&oidc(4, &[u(1)]), agent(), 50, "").await.expect("owner runs");
     assert_eq!(runs.iter().map(|r| r.run.id).collect::<Vec<_>>(), [u(0x501)]);

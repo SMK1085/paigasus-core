@@ -243,6 +243,7 @@ async fn rig() -> Option<Rig> {
         .install(Arc::new(OperatorAdmin::new(
             Arc::new(PgOperatorStore::new(db.clone())),
             AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
+            support::operator_memory::operator_memory(),
         )))
         .expect("install the operator service");
     let approval_slot = ApprovalGrpcSlot::default();

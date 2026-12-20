@@ -6,6 +6,7 @@
 pub mod access;
 pub mod cursor;
 pub mod lists;
+pub mod memory;
 pub mod replay;
 
 use async_trait::async_trait;
@@ -19,6 +20,7 @@ pub use lists::{
     EventContent, EventDeadReason, EventDetail, EventPage, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxQuery, InboxRow, OperatedInboxView, OperatorAdmin, RunRef, RunRow, RunScope,
     RunView,
 };
+pub use memory::{MemoryFileRow, MemoryFileView, MemoryListView, OperatorMemory};
 pub use replay::{ReplayCommand, ReplayResult, ReplayedView};
 
 /// The reads and the replay of the operator API.
@@ -66,6 +68,10 @@ pub trait OperatorStore: Send + Sync {
     /// selected in SQL for the rows of an inbox that is in `private`. The order of the answer is
     /// not defined.
     async fn runs_by_ids(&self, org: Uuid, refs: &[RunRef], private: &[Uuid]) -> Result<Vec<RunRow>, RepositoryError>;
+
+    /// Does a run of the inbox have the status `running` now? The query binds the inbox. A run
+    /// that crashed and that no claim has closed yet counts as running.
+    async fn run_active(&self, inbox: &InboxId) -> Result<bool, RepositoryError>;
 
     /// Replay one dead event: the event goes back to `pending` (see [`ReplayCommand`]). The query
     /// binds the inbox. The method locks the agent, the thread and the event, in this order.

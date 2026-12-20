@@ -101,6 +101,21 @@ impl AgentApiError {
                 "the replay ends an approval that waits in the thread, and the caller did not confirm it",
                 Vec::new(),
             ),
+            // The three memory answers (SMA-799 D1). The metadata holds a rule or a limit, never a
+            // path, a content or a version.
+            AdminError::MemoryConflict => (StatusCode::CONFLICT, "memory-conflict", "the memory file changed or does not exist", Vec::new()),
+            AdminError::InvalidMemoryFile(rule) => (
+                StatusCode::BAD_REQUEST,
+                "invalid-memory-file",
+                "the memory file breaks a rule",
+                vec![("rule", rule.as_str().to_owned())],
+            ),
+            AdminError::MemoryLimit(limit) => (
+                StatusCode::CONFLICT,
+                "memory-limit-reached",
+                "a memory limit refuses the change",
+                vec![("limit", limit.as_str().to_owned())],
+            ),
         }
     }
 }
@@ -122,10 +137,12 @@ impl IntoResponse for AgentApiError {
 #[cfg(test)]
 mod tests {
     use paigasus_agent_host_core::ids::InboxId;
+    use paigasus_agent_host_core::memory::FileRule;
     use paigasus_proto::paigasus::common::v1::ErrorReason;
     use uuid::Uuid;
 
     use super::*;
+    use crate::application::agents::MemoryLimit;
 
     fn inbox() -> InboxId {
         InboxId::new(Uuid::from_u128(1), Uuid::from_u128(2))
@@ -164,9 +181,29 @@ mod tests {
             (AdminError::SandboxNotConfigured, ErrorReason::SandboxNotConfigured),
             (AdminError::EventNotDead, ErrorReason::EventNotDead),
             (AdminError::ReplayEndsApproval, ErrorReason::ReplayEndsApproval),
+            (AdminError::MemoryConflict, ErrorReason::MemoryConflict),
+            (AdminError::InvalidMemoryFile(FileRule::PathInvalid), ErrorReason::InvalidMemoryFile),
+            (AdminError::MemoryLimit(MemoryLimit::FileBytes), ErrorReason::MemoryLimitReached),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
+        }
+    }
+
+    #[test]
+    fn the_memory_answers_have_their_status_and_metadata() {
+        let (status, code, _, metadata) = AgentApiError(AdminError::MemoryConflict).parts();
+        assert_eq!((status, code), (StatusCode::CONFLICT, "memory-conflict"));
+        assert!(metadata.is_empty());
+        for rule in FileRule::ALL {
+            let (status, code, _, metadata) = AgentApiError(AdminError::InvalidMemoryFile(rule)).parts();
+            assert_eq!((status, code), (StatusCode::BAD_REQUEST, "invalid-memory-file"));
+            assert_eq!(metadata, vec![("rule", rule.as_str().to_owned())]);
+        }
+        for limit in MemoryLimit::ALL {
+            let (status, code, _, metadata) = AgentApiError(AdminError::MemoryLimit(limit)).parts();
+            assert_eq!((status, code), (StatusCode::CONFLICT, "memory-limit-reached"));
+            assert_eq!(metadata, vec![("limit", limit.as_str().to_owned())]);
         }
     }
 

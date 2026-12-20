@@ -410,6 +410,7 @@ async fn fixture() -> Option<Fixture> {
         .install(Arc::new(OperatorAdmin::new(
             Arc::new(PgOperatorStore::new(db.clone())),
             AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
+            support::operator_memory::operator_memory(),
         )))
         .unwrap();
     let approval_slot = ApprovalGrpcSlot::default();

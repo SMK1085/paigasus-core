@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::OperatorStore;
 use super::access::{Access, AccessRule, InboxFacts, refuse_api_key};
 use super::cursor::{self, Cursor};
+use super::memory::OperatorMemory;
 use crate::adapters::iam::Iam;
 use crate::adapters::persistence::time::to_micros;
 use crate::application::agents::{AdminError, page_size_of};
@@ -226,12 +227,13 @@ pub struct RunRef {
 pub struct OperatorAdmin {
     pub(super) store: Arc<dyn OperatorStore>,
     pub(super) rule: Arc<AccessRule>,
+    pub(super) memory: OperatorMemory,
 }
 
 impl OperatorAdmin {
     #[must_use]
-    pub fn new(store: Arc<dyn OperatorStore>, rule: impl Into<Arc<AccessRule>>) -> Self {
-        Self { store, rule: rule.into() }
+    pub fn new(store: Arc<dyn OperatorStore>, rule: impl Into<Arc<AccessRule>>, memory: OperatorMemory) -> Self {
+        Self { store, rule: rule.into(), memory }
     }
 
     /// The IAM link of the access rule.

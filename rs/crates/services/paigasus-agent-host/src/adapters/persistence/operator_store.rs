@@ -65,6 +65,9 @@ fn inbox_counts_sql() -> String {
     )
 }
 
+/// Does a run of the inbox run now? `$1` inbox.
+const RUN_ACTIVE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM run r WHERE r.inbox_id = $1 AND r.status = 'running') AS active";
+
 /// The inboxes of an agent. `$1` agent, `$2` org, `$3` principal or NULL.
 const AGENT_INBOXES_SQL: &str = "SELECT i.id, i.org_id, i.agent_id, i.principal_id, a.name AS agent_name, (a.archived_at IS NOT NULL) AS archived \
      FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id \
@@ -634,6 +637,13 @@ impl OperatorStore for PgOperatorStore {
         let stmt = pg(&runs_by_ids_sql(), [runs.into(), inboxes.into(), org.into(), private.to_vec().into()]);
         let rows = self.db.query_all_raw(stmt).await.map_err(store_err)?;
         rows.iter().map(to_run_row).collect()
+    }
+
+    async fn run_active(&self, inbox: &InboxId) -> Result<bool, RepositoryError> {
+        let Some(row) = self.db.query_one_raw(pg(RUN_ACTIVE_SQL, [inbox.uuid().into()])).await.map_err(store_err)? else {
+            return Err(RepositoryError::NotFound);
+        };
+        get(&row, "active")
     }
 
     async fn replay(&self, cmd: &ReplayCommand) -> Result<ReplayResult, RepositoryError> {

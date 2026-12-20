@@ -85,7 +85,7 @@ use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
-use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin};
+use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin, OperatorMemory};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
@@ -993,9 +993,14 @@ async fn boot(
         )),
         _ => None,
     };
-    let operator = access_rule
-        .as_ref()
-        .map(|rule| Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule))));
+    let operator = access_rule.as_ref().map(|rule| {
+        // The memory store and the caps are those of the worker pool.
+        let memory = OperatorMemory {
+            store: memory.store(),
+            caps: config.memory.caps.to_caps(),
+        };
+        Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule), memory))
+    });
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
     }

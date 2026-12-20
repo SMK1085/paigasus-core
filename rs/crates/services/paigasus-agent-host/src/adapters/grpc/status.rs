@@ -25,7 +25,7 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::Forbidden => Code::PermissionDenied,
         ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists | ErrorReason::CredentialConflict => Code::AlreadyExists,
-        ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged => Code::Aborted,
+        ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged | ErrorReason::MemoryConflict => Code::Aborted,
         ErrorReason::AgentArchived
         | ErrorReason::GatewayOrgTaken
         | ErrorReason::CapabilityDisabled
@@ -33,7 +33,8 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::CredentialLimitReached
         | ErrorReason::SandboxNotConfigured
         | ErrorReason::EventNotDead
-        | ErrorReason::ReplayEndsApproval => Code::FailedPrecondition,
+        | ErrorReason::ReplayEndsApproval
+        | ErrorReason::MemoryLimitReached => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
@@ -45,7 +46,8 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::InvalidRequestBody
         | ErrorReason::InvalidRequestSchema
         | ErrorReason::InvalidQueryParameter
-        | ErrorReason::InvalidUuid => Code::InvalidArgument,
+        | ErrorReason::InvalidUuid
+        | ErrorReason::InvalidMemoryFile => Code::InvalidArgument,
         _ => Code::Internal,
     }
 }
@@ -88,10 +90,12 @@ pub fn migrating() -> Status {
 #[cfg(test)]
 mod tests {
     use paigasus_agent_host_core::ids::InboxId;
+    use paigasus_agent_host_core::memory::FileRule;
     use tonic_types::StatusExt;
     use uuid::Uuid;
 
     use super::*;
+    use crate::application::agents::MemoryLimit;
 
     fn all_errors() -> Vec<AdminError> {
         vec![
@@ -125,6 +129,9 @@ mod tests {
             AdminError::SandboxNotConfigured,
             AdminError::EventNotDead,
             AdminError::ReplayEndsApproval,
+            AdminError::MemoryConflict,
+            AdminError::InvalidMemoryFile(FileRule::ContentNul),
+            AdminError::MemoryLimit(MemoryLimit::StoreFiles),
         ]
     }
 
@@ -174,6 +181,9 @@ mod tests {
             Code::Unavailable,
             Code::FailedPrecondition,
             Code::FailedPrecondition,
+            Code::FailedPrecondition,
+            Code::Aborted,
+            Code::InvalidArgument,
             Code::FailedPrecondition,
         ];
         let errors = all_errors();

@@ -262,6 +262,7 @@ pub mod inbox;
 pub mod leak_scan;
 pub mod lease;
 pub mod memory_registry;
+pub mod operator_memory;
 pub mod outbox;
 pub mod permissions;
 pub mod session;

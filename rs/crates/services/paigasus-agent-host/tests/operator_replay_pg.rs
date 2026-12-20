@@ -345,12 +345,12 @@ async fn only_a_dead_event_of_the_inbox_of_an_active_agent_is_replayed() {
 
 fn admin_of(db: &DatabaseConnection, kinds: Option<Arc<dyn PrincipalCheck>>) -> OperatorAdmin {
     let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().granting(u(ORG), &[MANAGE_AGENTS_ACTION]));
-    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, kinds))
+    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, kinds), support::operator_memory::operator_memory())
 }
 
 fn owner_of(db: &DatabaseConnection) -> OperatorAdmin {
     let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned().allowing(false));
-    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, None))
+    OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(iam, None), support::operator_memory::operator_memory())
 }
 
 fn caller(principal: u128) -> Caller {
@@ -530,6 +530,9 @@ impl OperatorStore for NoRead {
     async fn runs_by_ids(&self, _: Uuid, _: &[paigasus_agent_host::application::operator::RunRef], _: &[Uuid]) -> Result<Vec<paigasus_agent_host::application::operator::RunRow>, RepositoryError> {
         panic!("a store read");
     }
+    async fn run_active(&self, _: &InboxId) -> Result<bool, RepositoryError> {
+        panic!("a store read");
+    }
     async fn replay(&self, _: &ReplayCommand) -> Result<ReplayResult, RepositoryError> {
         panic!("a store read");
     }
@@ -539,7 +542,7 @@ impl OperatorStore for NoRead {
 async fn an_api_key_is_refused_before_any_store_read_or_iam_call() {
     let iam = Arc::new(StubIam::unprovisioned().granting(u(ORG), &[MANAGE_AGENTS_ACTION]));
     let dyn_iam: Arc<dyn Iam> = iam.clone();
-    let admin = OperatorAdmin::new(Arc::new(NoRead), AccessRule::new(dyn_iam, None));
+    let admin = OperatorAdmin::new(Arc::new(NoRead), AccessRule::new(dyn_iam, None), support::operator_memory::operator_memory());
     let key = Caller {
         principal: PrincipalId::from_uuid(u(ADMIN)),
         credential: CallerCredential::ApiKey("key".to_owned()),
