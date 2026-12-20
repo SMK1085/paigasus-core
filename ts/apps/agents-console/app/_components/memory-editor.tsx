@@ -14,7 +14,7 @@
 import type { ReactElement } from 'react';
 import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { MEMORY_COPY, sizeLine } from './memory-copy';
-import { byteLength, editorLimit, isDirty, isEditable, type EditorState, type ViewOnlyReason } from './memory-model';
+import { byteLength, editorLimit, isDirty, isEditable, pathLocked, type EditorState, type ViewOnlyReason } from './memory-model';
 import { MemoryConflict } from './memory-conflict';
 import { MemoryDelete } from './memory-delete';
 import { MEMORY_OWNER_ONLY } from './memory-files';
@@ -98,7 +98,7 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
             id="memory-path"
             name="memory-path"
             value={state.path}
-            disabled={busy}
+            disabled={busy || pathLocked(state)}
             spellCheck={false}
             autoCapitalize="off"
             autoComplete="off"

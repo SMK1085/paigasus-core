@@ -11,7 +11,7 @@ import type { ReactElement } from 'react';
 import { SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { MEMORY_COPY, needsSignIn, problemText } from './memory-copy';
-import { viewOnlyReason, type EditorNotice, type EditorState } from './memory-model';
+import { viewOnlyReason, waitsForWrite, type EditorNotice, type EditorState } from './memory-model';
 import { ISOLATE } from './untrusted';
 
 export type MemoryConflictProps = {
@@ -33,8 +33,11 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
   const showLoad = compare === null && (props.canLoad || state.reading);
   if (!showSignIn && !showLoad && compare === null && state.readProblem === null) return null;
   // After a conflict or a stale save the button says "newer text". After a lost answer it says "file".
-  const loadLabel = problem?.kind === 'unknown-result' || state.notice === 'saved-unopened' ? MEMORY_COPY.loadFile : MEMORY_COPY.loadNewer;
+  const loadLabel = problem?.kind === 'unknown-result' || state.notice === 'saved-unread' ? MEMORY_COPY.loadFile : MEMORY_COPY.loadNewer;
   const newer = compare?.newer ?? null;
+  // A view-only file never becomes editable by "Keep my text" (D9, D11). For a missing file the user closes the editor.
+  const canKeep = state.viewOnly === null;
+  const hint = newer === null ? (canKeep ? MEMORY_COPY.compareHintKeepOnly : MEMORY_COPY.compareHintNone) : canKeep ? MEMORY_COPY.compareHintBoth : MEMORY_COPY.compareHintUseOnly;
   const newerReason = newer === null ? null : viewOnlyReason(newer.content);
   return (
     <div className="flex flex-col gap-3" data-testid="memory-conflict">
@@ -86,11 +89,15 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
               {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
             </>
           )}
-          <p className="text-muted-foreground text-sm">{MEMORY_COPY.compareHint}</p>
+          <p className="text-muted-foreground text-sm" data-testid="memory-compare-hint">
+            {hint}
+          </p>
           <div className="flex gap-2">
-            <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated} onClick={props.onKeep} data-testid="memory-keep">
-              {MEMORY_COPY.keepMine}
-            </button>
+            {canKeep ? (
+              <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated} onClick={props.onKeep} data-testid="memory-keep">
+                {MEMORY_COPY.keepMine}
+              </button>
+            ) : null}
             {newer === null ? null : (
               <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated} onClick={props.onUse} data-testid="memory-use">
                 {MEMORY_COPY.useNewer}
@@ -106,6 +113,8 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
 const POLITE: Partial<Record<NonNullable<EditorNotice>, string>> = {
   saved: MEMORY_COPY.saved,
   'saved-unopened': MEMORY_COPY.savedUnopened,
+  'saved-unread': MEMORY_COPY.savedUnread,
+  'deleted-text-kept': MEMORY_COPY.deletedTextKept,
   'saved-equal': MEMORY_COPY.savedEqual,
   unchanged: MEMORY_COPY.unchanged,
   deleted: MEMORY_COPY.deleted,
@@ -126,6 +135,7 @@ export function MemoryRegions({ state, listFailed }: { readonly state: EditorSta
       <div role="status" aria-live="polite" className="text-sm" data-testid="memory-status">
         {state.notice === null ? null : (POLITE[state.notice] ?? null)}
         {listFailed ? <p data-testid="memory-list-failed">{MEMORY_COPY.listFailed}</p> : null}
+        {waitsForWrite(state) ? <p data-testid="memory-waits">{MEMORY_COPY.waitsForWrite}</p> : null}
       </div>
       <div aria-live="assertive" className="flex flex-col gap-1 text-sm" data-testid="memory-failure-region">
         {state.notice === null ? null : (ASSERTIVE[state.notice] ?? null)}

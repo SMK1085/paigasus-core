@@ -27,7 +27,7 @@ const { MemoryPanel } = await import('../../app/_components/memory-panel');
 const { MemoryEditor } = await import('../../app/_components/memory-editor');
 const { MemoryRegions } = await import('../../app/_components/memory-conflict');
 const { MemoryDeleteText } = await import('../../app/_components/memory-delete');
-const { problemText } = await import('../../app/_components/memory-copy');
+const { problemText, MEMORY_COPY: MEMORY_COPY_TEXT } = await import('../../app/_components/memory-copy');
 const { canLoad, deleteRequest } = await import('../../app/_components/memory-model');
 const { CLOSED_EDITOR, memoryReducer } = await import('../../app/_components/memory-model');
 type EditorState = import('../../app/_components/memory-model').EditorState;
@@ -478,5 +478,108 @@ describe('delete', () => {
     const html = renderToStaticMarkup(<MemoryDeleteText path="/a.md" runActive dirty />);
     expect(html).toContain('A run of this agent is active. A delete can make it start again, and it can repeat its tool calls.');
     expect(html).toContain('Your text that is not saved is lost.');
+  });
+});
+
+// ---- Task 9 review fixes ----
+
+describe('review fix 4: a refused read says nothing about the save', () => {
+  const READS = [
+    { kind: 'forbidden' },
+    { kind: 'not-found' },
+    { kind: 'archived' },
+    { kind: 'invalid', rule: null },
+    { kind: 'limit', limit: null },
+    { kind: 'conflict' },
+    { kind: 'unavailable', correlationId: null },
+  ] as const;
+
+  it('gives each read failure its own text with no claim on the save', () => {
+    for (const kind of READS) {
+      const text = problemText({ kind: kind.kind, op: 'compare', detail: null, correlationId: null });
+      expect(text).not.toMatch(/not saved|You may not change|not deleted|was saved/);
+      expect(text).toContain('Your text is still here.');
+    }
+    expect(new Set(READS.map((r) => problemText({ kind: r.kind, op: 'compare', detail: null, correlationId: null }))).size).toBeGreaterThan(2);
+  });
+
+  it('after an unknown save and after a save that another writer changed, a refused read adds no second claim', () => {
+    const lost = afterSave({ kind: 'unknown-result', correlationId: null });
+    const changed = (() => {
+      const sent = memoryReducer(memoryReducer(fileState('old'), { type: 'typed', text: 'mine' }), { type: 'sent', openNumber: 1, writeNumber: 1, content: 'mine' });
+      return memoryReducer(sent, {
+        type: 'answered',
+        openNumber: 1,
+        answer: { kind: 'write', writeNumber: 1, result: { kind: 'saved', file: { path: '/notes/a.md', content: 'THEIRS', version: 'v9', runActive: false, maxFileBytes: 65_536 } } },
+      });
+    })();
+    for (const base of [lost, changed]) {
+      for (const read of READS.filter((r) => r.kind !== 'not-found')) {
+        const state = memoryReducer(memoryReducer(base, { type: 'load-started', openNumber: 1 }), { type: 'answered', openNumber: 1, answer: { kind: 'compare', result: read } });
+        const html = regions(state);
+        expect(html).toContain('data-testid="memory-read-problem"');
+        expect(html).not.toMatch(/data-testid="memory-read-problem"[^>]*>[^<]*(not saved|You may not change)/);
+      }
+    }
+  });
+});
+
+describe('review fixes 6 and 7: the texts', () => {
+  it('names the load button, and says nothing false about a create', () => {
+    expect(MEMORY_COPY_TEXT.changedAgain).toContain('Load the newer text');
+    expect(MEMORY_COPY_TEXT.changedAgain).not.toContain('Open it again');
+    expect(MEMORY_COPY_TEXT.savedUnread).toContain('Load the file');
+    expect(MEMORY_COPY_TEXT.savedUnopened).toContain('list');
+    const create = memoryReducer(
+      memoryReducer(memoryReducer(memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), { type: 'typed', text: 'x' }),
+      { type: 'sent', openNumber: 1, writeNumber: 1, content: 'x' },
+    );
+    const conflict = memoryReducer(create, { type: 'answered', openNumber: 1, answer: { kind: 'write', writeNumber: 1, result: { kind: 'conflict' } } });
+    expect(regions(conflict)).not.toContain('after you opened it');
+    expect(regions(conflict)).toContain('Your text is not saved.');
+    expect(regions(afterSave({ kind: 'conflict' }))).toContain('after you opened it');
+  });
+
+  it('the hint does not name "Use the newer text" when that button does not exist', () => {
+    const html = editor(comparing(null));
+    expect(html).not.toContain('Use the newer text');
+    expect(editor(comparing('x'))).toContain('Use the newer text');
+  });
+
+  it('a view-only file has no "Keep my text"', () => {
+    const view = fileState('a\r\nb');
+    const sent = memoryReducer(view, { type: 'delete-sent', openNumber: 1, writeNumber: 1 });
+    const conflict = memoryReducer(sent, { type: 'answered', openNumber: 1, answer: { kind: 'delete', writeNumber: 1, result: { kind: 'conflict' } } });
+    const loadedNewer = memoryReducer(memoryReducer(conflict, { type: 'load-started', openNumber: 1 }), {
+      type: 'answered',
+      openNumber: 1,
+      answer: { kind: 'compare', result: { kind: 'ok', file: { path: '/notes/a.md', content: 'N', version: 'v2', runActive: false, maxFileBytes: 65_536 } } },
+    });
+    const html = editor(loadedNewer);
+    expect(html).not.toContain('data-testid="memory-keep"');
+    expect(html).toContain('data-testid="memory-use"');
+    const none = memoryReducer(memoryReducer(conflict, { type: 'load-started', openNumber: 1 }), { type: 'answered', openNumber: 1, answer: { kind: 'compare', result: { kind: 'not-found' } } });
+    expect(editor(none)).not.toContain('data-testid="memory-keep"');
+    expect(editor(none)).toContain('data-testid="memory-close"');
+  });
+
+  it('locks the path field while the state needs the path to stay', () => {
+    const fresh = memoryReducer(memoryReducer(memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/a' }), { type: 'typed', text: 'x' });
+    expect(editor(fresh)).not.toMatch(/<input[^>]*disabled=""[^>]*memory-path/);
+    const lost = memoryReducer(memoryReducer(fresh, { type: 'sent', openNumber: 1, writeNumber: 1, content: 'x' }), {
+      type: 'answered',
+      openNumber: 1,
+      answer: { kind: 'write', writeNumber: 1, result: { kind: 'unknown-result', correlationId: null } },
+    });
+    expect(editor(lost)).toMatch(/<input[^>]*disabled=""/);
+  });
+});
+
+describe('review fix 9: the wait text', () => {
+  it('shows "The page waits for the first request to end." while a read waits behind a write', () => {
+    const saving = memoryReducer(memoryReducer(fileState('old'), { type: 'typed', text: 'x' }), { type: 'sent', openNumber: 1, writeNumber: 3, content: 'x' });
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: 1, writeNumber: 3 });
+    expect(regions(slow)).not.toContain('The page waits for the first request to end.');
+    expect(regions(memoryReducer(slow, { type: 'load-started', openNumber: 1 }))).toContain('The page waits for the first request to end.');
   });
 });

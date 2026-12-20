@@ -117,7 +117,10 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
     let live = true;
     if (target === 'list') {
       void listCall(inboxPrn).then((result) => {
-        if (live) dispatch({ type: 'answered', openNumber, answer: { kind: 'list', result } });
+        if (!live) return;
+        // The list is the newest list of the files. The visible list takes it too.
+        if (result.kind === 'ok') setList(result.list);
+        dispatch({ type: 'answered', openNumber, answer: { kind: 'list', result } });
       });
     } else {
       void getCall(inboxPrn, path).then((result) => {
@@ -170,6 +173,7 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
   }, [openNumber, phase, state.kind, state.notice]);
 
   // Focus after a comparison: the button that the user pressed goes away, so the focus must not be lost.
+  // The rule for the move is below: a text field that has the focus keeps it.
   // A comparison that appears gets the focus. After a choice, or after a read that gives no comparison, the
   // focus goes to the text, or stays on the button while the button is still there.
   const hasCompare = state.compare !== null;
@@ -183,6 +187,11 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
     if (state.kind === 'closed' || phase !== 'idle') return;
     const root = rootRef.current;
     const text = root?.querySelector<HTMLElement>('#memory-text') ?? root?.querySelector<HTMLElement>('#memory-editor-title');
+    // An answer never takes the focus from a field while the user types. The focus moves only when the
+    // focused element is gone (the focus is on the body) or the user pressed a button of the panel.
+    const active = document.activeElement;
+    const mayMove = active === null || active === document.body || (root !== null && root.contains(active) && active.tagName === 'BUTTON');
+    if (!mayMove) return;
     if (wasDeleting) {
       // A delete that failed: the dialog is closed. The focus goes to the next step, or to the button.
       (root?.querySelector<HTMLElement>('#memory-load') ?? root?.querySelector<HTMLElement>('[data-testid="memory-delete"]') ?? text)?.focus();

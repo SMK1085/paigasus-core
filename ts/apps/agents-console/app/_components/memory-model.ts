@@ -51,7 +51,7 @@ export function editorLimit(maxFileBytes: number): number {
 export type EditorKind = 'closed' | 'file' | 'new';
 export type EditorPhase = 'idle' | 'loading' | 'saving' | 'deleting';
 /** A result that is true and calm. A failure is a `Problem`. */
-export type EditorNotice = 'saved' | 'saved-unopened' | 'saved-equal' | 'unchanged' | 'changed-again' | 'deleted' | 'delete-not-done' | null;
+export type EditorNotice = 'saved' | 'saved-unopened' | 'saved-equal' | 'unchanged' | 'changed-again' | 'deleted' | 'deleted-text-kept' | 'delete-not-done' | 'saved-unread' | null;
 
 export type Op = 'open' | 'save' | 'delete' | 'compare';
 export type ProblemKind = 'conflict' | 'unknown-result' | 'session-ended' | 'not-found' | 'archived' | 'forbidden' | 'unavailable' | 'invalid' | 'limit';
@@ -173,6 +173,19 @@ export function canLoad(state: EditorState): boolean {
   return holdsWrites(state) || state.stale;
 }
 
+/**
+ * The path of a new file is fixed while the state needs it: a write or a read runs, the save happened and
+ * the file is not read (stale), or the result is not known. After a conflict the path may change.
+ */
+export function pathLocked(state: EditorState): boolean {
+  return state.phase !== 'idle' || state.reading || state.stale || state.problem?.kind === 'unknown-result';
+}
+
+/** A read waits behind a write that has no answer. The server runs actions one after the other. */
+export function waitsForWrite(state: EditorState): boolean {
+  return state.reading && state.inflight !== null;
+}
+
 /** After a lost delete the read is the list. Else it is the file. */
 export function loadTarget(state: EditorState): 'file' | 'list' {
   return state.problem?.kind === 'unknown-result' && state.problem.op === 'delete' ? 'list' : 'file';
@@ -209,13 +222,15 @@ function writeAnswered(state: EditorState, answer: WriteAnswer): EditorState {
   const settled: EditorState = { ...state, ...NO_FLOW };
   if (result.kind !== 'saved') {
     // Every failure keeps the draft, the base and the version.
-    return { ...settled, problem: problemOf(result, 'save') };
+    const problem = problemOf(result, 'save');
+    // A conflict of a create has its own text: the page never says that the file was "opened".
+    return { ...settled, problem: state.kind === 'new' && problem.kind === 'conflict' ? { ...problem, detail: 'create' } : problem };
   }
   const file = result.file;
   if (file === null) {
     // The write worked and the read after it failed: there is no version.
     if (state.draft === sent) return { ...CLOSED_EDITOR, openNumber: state.openNumber + 1, notice: 'saved-unopened' };
-    return { ...settled, notice: 'saved-unopened', stale: true };
+    return { ...settled, notice: 'saved-unread', stale: true };
   }
   if (file.content !== sent) {
     // The save happened. Then another writer changed the file. The draft stays, and no save goes out.
@@ -225,10 +240,22 @@ function writeAnswered(state: EditorState, answer: WriteAnswer): EditorState {
   return { ...settled, kind: 'file', path: file.path, notice: 'saved', ...viewOf(file) };
 }
 
+/**
+ * The file is gone. Text that the user typed after the confirmation stays: it becomes a new file with the
+ * old path, and the page says that the file is deleted and the text is not saved.
+ */
+function afterDelete(state: EditorState, sentDraft: string | null): EditorState {
+  const openNumber = state.openNumber + 1;
+  if (sentDraft !== null && state.draft !== sentDraft) {
+    return { ...CLOSED_EDITOR, kind: 'new', path: state.path, draft: state.draft, openNumber, notice: 'deleted-text-kept' };
+  }
+  return { ...CLOSED_EDITOR, openNumber, notice: 'deleted' };
+}
+
 function deleteAnswered(state: EditorState, answer: DeleteAnswer): EditorState {
   const inflight = state.inflight;
   if (inflight === null || inflight.op !== 'delete' || inflight.writeNumber !== answer.writeNumber) return state;
-  if (answer.result.kind === 'deleted') return { ...CLOSED_EDITOR, openNumber: state.openNumber + 1, notice: 'deleted' };
+  if (answer.result.kind === 'deleted') return afterDelete(state, inflight.sent);
   return { ...state, ...NO_FLOW, problem: problemOf(answer.result, 'delete') };
 }
 
@@ -247,7 +274,8 @@ function compareAnswered(state: EditorState, result: MemoryFileResult): EditorSt
   }
   if (state.version !== null && file.version === state.version) {
     // The file has the version that the user loaded, so the write did not happen.
-    return { ...settled, ...NO_FLOW, notice: 'unchanged' };
+    // The write can still land: keep it open, so its late answer counts.
+    return { ...settled, ...NO_FLOW, inflight: state.inflight, notice: 'unchanged' };
   }
   // The late answer of the write is not needed now: the file is newer information.
   return { ...settled, inflight: null, compare: { newer: file } };
@@ -258,12 +286,14 @@ function listAnswered(state: EditorState, result: MemoryListResult): EditorState
   const settled: EditorState = { ...state, reading: false, readProblem: null };
   if (result.kind !== 'ok') return { ...settled, readProblem: problemOf(result, 'compare') };
   if (result.list.files.some((entry) => entry.path === state.path)) return { ...settled, ...NO_FLOW, notice: 'delete-not-done' };
-  return { ...CLOSED_EDITOR, openNumber: state.openNumber + 1, notice: 'deleted' };
+  return afterDelete(state, state.inflight?.sent ?? null);
 }
 
 function chose(state: EditorState, take: 'draft' | 'newer'): EditorState {
   const compare = state.compare;
   if (compare === null || state.reading || state.phase !== 'idle') return state;
+  // A view-only file would become editable, against D9 and D11. The user may only use the newer text.
+  if (take === 'draft' && state.viewOnly !== null) return state;
   const newer = compare.newer;
   const settled: EditorState = { ...state, ...NO_FLOW };
   if (take === 'newer') {
@@ -291,16 +321,17 @@ export function memoryReducer(state: EditorState, event: EditorEvent): EditorSta
       return { ...state, draft: event.text, notice: state.phase === 'saving' || state.stale ? state.notice : null, problem: editClears(state.problem) ? null : state.problem };
     }
     case 'path-typed': {
-      if (state.phase !== 'idle' || state.kind !== 'new') return state;
-      return { ...state, path: event.path, notice: state.stale ? state.notice : null, problem: editClears(state.problem) ? null : state.problem };
+      if (state.kind !== 'new' || pathLocked(state)) return state;
+      // A new path ends a create conflict and its comparison: the next save creates the new path.
+      return { ...state, path: event.path, notice: null, problem: editClears(state.problem) || state.problem?.kind === 'conflict' ? null : state.problem, readProblem: null, compare: null };
     }
     case 'sent': {
-      if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind === 'closed' || state.inflight !== null || state.reading) return state;
+      if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind === 'closed' || state.reading) return state;
       return { ...state, phase: 'saving', inflight: { op: 'save', writeNumber: event.writeNumber, sent: event.content }, notice: null, problem: null, readProblem: null };
     }
     case 'delete-sent': {
-      if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind !== 'file' || state.inflight !== null || state.reading) return state;
-      return { ...state, phase: 'deleting', inflight: { op: 'delete', writeNumber: event.writeNumber, sent: null }, notice: null, problem: null, readProblem: null };
+      if (event.openNumber !== state.openNumber || state.phase !== 'idle' || state.kind !== 'file' || state.reading) return state;
+      return { ...state, phase: 'deleting', inflight: { op: 'delete', writeNumber: event.writeNumber, sent: state.draft }, notice: null, problem: null, readProblem: null };
     }
     case 'slow': {
       const inflight = state.inflight;
@@ -352,7 +383,7 @@ function editClears(problem: Problem | null): boolean {
  * file has no path. A new file with an empty text can be saved.
  */
 export function saveRequest(state: EditorState, inboxPrn: string, maxFileBytes: number): MemoryWrite | null {
-  if (state.phase !== 'idle' || state.stale || state.inflight !== null || state.reading || state.compare !== null || holdsWrites(state)) return null;
+  if (state.phase !== 'idle' || state.stale || state.reading || state.compare !== null || holdsWrites(state)) return null;
   if (byteLength(state.draft) > editorLimit(maxFileBytes)) return null;
   if (state.kind === 'new') {
     if (state.path === '') return null;
@@ -372,6 +403,6 @@ export function saveRequest(state: EditorState, inboxPrn: string, maxFileBytes: 
  */
 export function deleteRequest(state: EditorState, inboxPrn: string): { readonly inboxPrn: string; readonly path: string; readonly version: string } | null {
   if (state.kind !== 'file' || state.version === null || state.phase !== 'idle' || state.stale) return null;
-  if (state.inflight !== null || state.reading || state.compare !== null || holdsWrites(state)) return null;
+  if (state.reading || state.compare !== null || holdsWrites(state)) return null;
   return { inboxPrn, path: state.path, version: state.version };
 }

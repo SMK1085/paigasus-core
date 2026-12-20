@@ -22,10 +22,13 @@ export const MEMORY_COPY = {
   carriageReturn: 'This file contains CR line ends. The editor would change them, so it only shows the file.',
   tooLarge: `This file is larger than ${String(EDITOR_MAX_BYTES)} bytes. The editor only shows the file.`,
   saved: 'The file is saved.',
-  savedUnopened: 'The file is saved. Open it again to edit it.',
-  changedAgain: 'Your text was saved. Then the file changed again. Open it again to see the newer text.',
+  savedUnopened: 'The file is saved. Open it from the list to edit it.',
+  savedUnread: 'The file is saved. The page could not read it again. Load the file to see it.',
+  deletedTextKept: 'The file is deleted. Your text that you typed after that is not saved. It is a new file now.',
+  waitsForWrite: 'The page waits for the first request to end.',
+  changedAgain: 'Your text was saved. Then the file changed again. Load the newer text to see it.',
   savedEqual: 'Your text is saved.',
-  unchanged: 'The file did not change. Your text is not saved. You can save it again.',
+  unchanged: 'The file did not have your text when the page read it. Your text is still here.',
   deleted: 'The file is deleted.',
   deleteNotDone: 'The file was not deleted. It is still there.',
   loadNewer: 'Load the newer text',
@@ -33,8 +36,11 @@ export const MEMORY_COPY = {
   keepMine: 'Keep my text',
   useNewer: 'Use the newer text',
   compareTitle: 'The newer text',
-  compareNone: 'The file does not exist any more. "Keep my text" makes your text a new file.',
-  compareHint: 'Your text is in the editor. "Keep my text" keeps it and takes the newer version as the base. "Use the newer text" replaces your text. Neither one saves.',
+  compareNone: 'The file does not exist any more.',
+  compareHintBoth: 'Your text is in the editor. "Keep my text" keeps it and takes the newer version as the base. "Use the newer text" replaces your text. Neither one saves.',
+  compareHintKeepOnly: 'Your text is in the editor. "Keep my text" makes it a new file. Nothing is saved yet.',
+  compareHintUseOnly: 'This file cannot be edited here. "Use the newer text" shows the newer text. Nothing is saved.',
+  compareHintNone: 'This file cannot be edited here, and it does not exist any more. Close the editor.',
   newerViewOnly: 'This text cannot be edited here. "Use the newer text" shows it as view only.',
   signIn: 'Sign in again',
   delete: 'Delete',
@@ -75,9 +81,12 @@ const LIMIT_TEXT: Readonly<Record<string, string>> = {
  */
 export function problemText(problem: Problem): string {
   const del = problem.op === 'delete';
+  // A read after a save says nothing about the save: the save has its own text, and it may be true or not.
+  if (problem.op === 'compare' && problem.kind !== 'session-ended') return readProblemText(problem);
   switch (problem.kind) {
     case 'conflict':
-      return del ? 'The file changed or does not exist any more. The file was not deleted by this action.' : 'The file changed after you opened it. Your text is not saved.';
+      if (del) return 'The file changed or does not exist any more. The file was not deleted by this action.';
+      return problem.detail === 'create' ? 'A file with this path exists now. Your text is not saved.' : 'The file changed after you opened it. Your text is not saved.';
     case 'unknown-result':
       return 'The result is not known. Load the file to see its state.';
     case 'session-ended':
@@ -102,6 +111,20 @@ export function problemText(problem: Problem): string {
       if (problem.op === 'open') return 'The file could not be opened. Try again later.';
       if (problem.op === 'compare') return 'The file could not be read. Your text is still here. Try again later.';
       return del ? 'The agent host is not available. The file was not deleted.' : `The agent host is not available. Your text is not saved. ${STILL_HERE}`;
+  }
+}
+
+/** The text of a refused read that follows a save, a conflict or a lost answer. */
+function readProblemText(problem: Problem): string {
+  switch (problem.kind) {
+    case 'forbidden':
+      return `You may not read this file. ${STILL_HERE}`;
+    case 'not-found':
+      return `The file or the inbox was not found. ${STILL_HERE}`;
+    case 'unavailable':
+      return `The file could not be read. The agent host is not available. ${STILL_HERE} Try again later.`;
+    default:
+      return `The file could not be read. ${STILL_HERE}`;
   }
 }
 
