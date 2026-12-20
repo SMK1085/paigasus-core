@@ -158,11 +158,19 @@ export function isEditable(state: EditorState): boolean {
   return (state.version !== null || state.stale) && state.viewOnly === null;
 }
 
+/**
+ * A save has no answer, or its answer was lost. The sent text can still land, so the draft is not clean,
+ * also when the user typed the old text again.
+ */
+function hasUnresolvedSave(state: EditorState): boolean {
+  return state.inflight?.op === 'save' || (state.problem?.kind === 'unknown-result' && state.problem.op === 'save');
+}
+
 /** The user has text that is not saved. */
 export function isDirty(state: EditorState): boolean {
   if (state.kind === 'new') return state.path !== '' || state.draft !== '';
   // A stale draft is never saved text, also when the user changed it back to the old base.
-  if (state.kind === 'file') return isEditable(state) && (state.stale || state.draft !== state.base);
+  if (state.kind === 'file') return isEditable(state) && (state.stale || state.draft !== state.base || hasUnresolvedSave(state));
   return false;
 }
 
@@ -274,16 +282,19 @@ function compareAnswered(state: EditorState, result: MemoryFileResult): EditorSt
   if (result.kind === 'not-found') return { ...settled, inflight: null, compare: { newer: null } };
   if (result.kind !== 'ok') return { ...settled, readProblem: problemOf(result, 'compare') };
   const file = result.file;
+  const unchanged = state.version !== null && file.version === state.version;
+  if (unchanged && state.problem?.op !== 'delete') {
+    // The file has the version that the user loaded, so the write did not happen. This holds also when
+    // the content equals the draft: the user may have typed the old text again. The sent text is not
+    // stored, and the write can still land: keep it open, so its late answer counts.
+    return { ...settled, ...NO_FLOW, inflight: state.inflight, notice: 'unchanged' };
+  }
   if (file.content === state.draft) {
-    // The stored text is the draft. This is a fact of the file, so the page may say that the text is saved.
-    // After a delete the same fact means that the file is still there, and the new version is its pair.
+    // The stored text is the draft with a version that is new, or a create. This is a fact of the file, so
+    // the page may say that the text is saved. After a delete the same fact means that the file is still
+    // there, and the new version is its pair.
     const notice = state.problem?.op === 'delete' ? 'delete-not-done' : 'saved-equal';
     return { ...settled, ...NO_FLOW, kind: 'file', path: file.path, notice, ...viewOf(file) };
-  }
-  if (state.version !== null && file.version === state.version) {
-    // The file has the version that the user loaded, so the write did not happen.
-    // The write can still land: keep it open, so its late answer counts.
-    return { ...settled, ...NO_FLOW, inflight: state.inflight, notice: 'unchanged' };
   }
   // The late answer of the write is not needed now: the file is newer information.
   return { ...settled, inflight: null, compare: { newer: file } };

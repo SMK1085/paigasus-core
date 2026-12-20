@@ -284,6 +284,38 @@ describe('the reducer: the answer of a write', () => {
   });
 });
 
+describe('an unresolved save keeps the file dirty', () => {
+  const restored = (): EditorState => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'B'), 7);
+    return typed(saving, 'old');
+  };
+
+  it('a draft that equals the base is dirty while the save has no answer', () => {
+    const state = restored();
+    expect(state.draft).toBe(state.base);
+    expect(isDirty(state)).toBe(true);
+  });
+
+  it('the 20 second notice and a returned unknown-result keep it dirty', () => {
+    const slow = memoryReducer(restored(), { type: 'slow', openNumber: 1, writeNumber: 7 });
+    expect(slow.phase).toBe('idle');
+    expect(isDirty(slow)).toBe(true);
+    const lost = answerWrite(restored(), { kind: 'unknown-result', correlationId: null }, 7);
+    expect(isDirty(lost)).toBe(true);
+  });
+
+  it('a clean file with no open write, and a settled save, stay clean', () => {
+    expect(isDirty(loaded('old'))).toBe(false);
+    const saved = answerWrite(sendDraft(typed(loaded('old', 'v1'), 'B'), 7), { kind: 'saved', file: file('B', 'v2') }, 7);
+    expect(isDirty(saved)).toBe(false);
+    const lostDelete = memoryReducer(
+      memoryReducer(loaded('old'), { type: 'delete-sent', openNumber: 1, writeNumber: 3 }),
+      DEL(1, { kind: 'unknown-result', correlationId: null }, 3),
+    );
+    expect(isDirty(lostDelete)).toBe(false);
+  });
+});
+
 // ---- Task 9: conflict, delete and lost answers ----
 
 const DEL = (openNumber: number, result: MemoryDeleteResult, writeNumber = 1): EditorEvent => ({ type: 'answered', openNumber, answer: { kind: 'delete', writeNumber, result } });
@@ -704,6 +736,33 @@ describe('review fix 5: an unchanged version only proves the state at read time'
     const again = sendDraft(unchanged, 8);
     expect(again.phase).toBe('saving');
     expect(answerWrite(again, { kind: 'conflict' }, 7)).toEqual(again);
+  });
+});
+
+describe('an unchanged version after the user restored the old text', () => {
+  const lostAfterRestore = (): EditorState => {
+    const saving = sendDraft(typed(loaded('old', 'v1'), 'B'), 7);
+    return answerWrite(typed(saving, 'old'), { kind: 'unknown-result', correlationId: null }, 7);
+  };
+
+  it('claims only the state at read time, and a late saved still counts', () => {
+    const saving = typed(sendDraft(typed(loaded('old', 'v1'), 'B'), 7), 'old');
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    const state = compared(load(slow), file('old', 'v1'));
+    expect(state).toMatchObject({ notice: 'unchanged', problem: null, draft: 'old', inflight: { writeNumber: 7 } });
+    expect(isDirty(state)).toBe(true);
+    expect(answerWrite(state, { kind: 'saved', file: file('B', 'v2') }, 7)).toMatchObject({ notice: 'saved', base: 'B', version: 'v2', draft: 'old' });
+  });
+
+  it('keeps saved-equal for an equal text with a new version', () => {
+    const state = compared(load(lostAfterRestore()), file('old', 'v2'));
+    expect(state).toMatchObject({ notice: 'saved-equal', version: 'v2' });
+  });
+
+  it('a lost create whose file equals the draft is still saved-equal', () => {
+    const fresh = typed(memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), 'mine');
+    const lost = answerWrite(sendDraft(fresh, 7), { kind: 'unknown-result', correlationId: null }, 7);
+    expect(compared(load(lost), file('mine', 'v1', '/n.md')).notice).toBe('saved-equal');
   });
 });
 
