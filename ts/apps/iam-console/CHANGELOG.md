@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.9.0] - 2026-12-20
+
+### Added
+
+- The console remembers the last organization in the cookie `__Host-pgs_org`. A switch to the AI
+  Gateway or the Agents console opens the same organization. The cookie is a preference only and
+  never an access check (SMA-975, #670).
+- The tool grant panel shows who saved the grant: "You", or the display name of the user. If IAM
+  does not give a name within 2 s, the panel shows the PRN (SMA-917, #667).
+
+### Changed
+
+- The breadcrumb is smaller and has less space above and below it. Cards and settings lists have
+  their own surface colour: dark grey in dark mode, off-white in light mode (SMA-975, #670).
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
