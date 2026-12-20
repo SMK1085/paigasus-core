@@ -2,8 +2,10 @@
 //
 // The events of one inbox as a table. An event has no body here: the body is on the page of the event.
 // The type and the source come from the sender of the event, so they are React text children.
+// A server component: it passes the Server Actions to the client ReplayButton (SMA-976).
 import type { ReactElement } from 'react';
 import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { eventPath, inboxPath } from '../../lib/nav';
 import type { EventSummaryView, TimeView } from '../../lib/operator-view';
 import { ReplayButton } from './replay-button';
@@ -84,6 +86,8 @@ export function EventTable({
             <TableCell className="min-w-40">
               {event.status === 'dead' ? (
                 <ReplayButton
+                  replayAction={replayEventAction}
+                  progressAction={eventProgressAction}
                   key={`${event.eventId}:${String(event.replayCount)}:${event.status}`}
                   inboxPrn={replay.inboxPrn}
                   eventId={event.eventId.toLowerCase()}

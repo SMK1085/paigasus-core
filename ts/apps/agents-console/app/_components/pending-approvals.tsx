@@ -4,9 +4,10 @@
 // other caller sees a fixed text that says why not. The tool, the prompt and the arguments are agent
 // text: ApprovalDetails renders them as plain text. The owner with an approver client gets the two
 // buttons of ApprovalDecision for an open request. The host decides: a decision of any other caller is
-// refused there.
+// refused there. A server component: it passes the Server Action to the client ApprovalDecision (SMA-976).
 import type { ReactElement } from 'react';
 import { ApprovalDetails, Link } from '@paigasus/ui';
+import { decidePendingApprovalAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { inboxPath } from '../../lib/nav';
 import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
 import { ApprovalDecision } from './approval-decision';
@@ -67,7 +68,15 @@ export function PendingApprovals({
           ) : (
             <>
               <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />
-              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={reloadHref} describedBy={`pending-row-${item.approvalId}`} /> : null}
+              {item.decidable ? (
+                <ApprovalDecision
+                  decideAction={decidePendingApprovalAction}
+                  inboxPrn={item.inboxPrn}
+                  approvalId={item.approvalId}
+                  returnTo={reloadHref}
+                  describedBy={`pending-row-${item.approvalId}`}
+                />
+              ) : null}
             </>
           )}
         </li>

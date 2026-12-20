@@ -11,9 +11,14 @@ const actions = vi.hoisted(() => ({
   putMemoryFileAction: vi.fn(),
   deleteMemoryFileAction: vi.fn(),
 }));
-vi.mock('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions', () => actions);
-
-const { deleteCall, getCall, listCall, putCall, settle } = await import('../../app/_components/memory-calls');
+const { memoryCalls, settle } = await import('../../app/_components/memory-calls');
+// The panel gets the actions as a prop (SMA-976), so the test passes the mocks the same way.
+const { deleteCall, getCall, listCall, putCall } = memoryCalls({
+  list: actions.listMemoryFilesAction,
+  get: actions.getMemoryFileAction,
+  put: actions.putMemoryFileAction,
+  delete: actions.deleteMemoryFileAction,
+});
 
 const WRITE = { inboxPrn: 'prn:pgs:agents::o:inbox/i', path: '/a.md', content: 'x', expected: { kind: 'absent' } } as const;
 const LOST = new Error('network lost');

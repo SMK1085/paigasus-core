@@ -29,7 +29,11 @@ import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav'
 import { myScopes } from '../../../../../../lib/console';
 import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
+import { deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, putMemoryFileAction } from './actions';
 import { filterOf, loadInbox, tabOf, type Section } from './load';
+
+// The Server Actions of the memory panel. The page passes them, so no client module imports an action (SMA-976).
+const MEMORY_ACTIONS = { list: listMemoryFilesAction, get: getMemoryFileAction, put: putMemoryFileAction, delete: deleteMemoryFileAction } as const;
 
 type Props = {
   params: Promise<{ org: string; inbox: string }>;
@@ -163,7 +167,14 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
           // open draft. The panel shows the error in place of the list. Without an open editor the page looks as
           // before: the section error. One component for every access: the panel decides what an owner, an admin
           // and an archived agent see.
-          <MemoryPanel inboxPrn={inboxPrn(orgId, inboxId)} initial={content.section.kind === 'ok' ? content.section.value : null} error={problem} archived={header.agentArchived} returnTo={first} />
+          <MemoryPanel
+            actions={MEMORY_ACTIONS}
+            inboxPrn={inboxPrn(orgId, inboxId)}
+            initial={content.section.kind === 'ok' ? content.section.value : null}
+            error={problem}
+            archived={header.agentArchived}
+            returnTo={first}
+          />
         ) : null}
       </section>
     </ConsolePage>

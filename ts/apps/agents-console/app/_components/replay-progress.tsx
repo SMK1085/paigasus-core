@@ -12,7 +12,7 @@
 // this component. This component takes the focus when it mounts: a keyboard user lands on the progress.
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { Link } from '@paigasus/ui';
-import { eventProgressAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
+import type { eventProgressAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { EventProgress } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { SignInAgain } from './error-reference';
 import { startPoller, type PollerEnv } from './progress-poller';
@@ -38,6 +38,7 @@ const browserEnv: PollerEnv = {
 type View = { readonly progress: EventProgress | null; readonly limit: boolean };
 
 export function ReplayProgress({
+  progressAction,
   inboxPrn,
   eventId,
   initialWaiting,
@@ -48,6 +49,8 @@ export function ReplayProgress({
   openEvent,
   returnTo,
 }: {
+  /** The Server Action that reads the progress. A server component passes it (SMA-976: no client module imports an action). */
+  readonly progressAction: typeof eventProgressAction;
   readonly inboxPrn: string;
   readonly eventId: string;
   readonly initialWaiting: boolean;
@@ -62,6 +65,9 @@ export function ReplayProgress({
 }): ReactElement {
   const [view, setView] = useState<View>({ progress: null, limit: false });
   const rootRef = useRef<HTMLDivElement>(null);
+  // The action of the first render. A new render of the page sends the same action as a new object, and a
+  // new value here would start the poller again.
+  const [ask] = useState(() => progressAction);
 
   useEffect(() => {
     rootRef.current?.focus();
@@ -69,7 +75,7 @@ export function ReplayProgress({
 
   useEffect(() => {
     const poller = startPoller<EventProgress>({
-      ask: () => eventProgressAction(inboxPrn, eventId),
+      ask: () => ask(inboxPrn, eventId),
       isFinal: (result) => result.kind !== 'pending',
       onResult: (progress) => {
         setView({ progress, limit: false });
@@ -84,7 +90,7 @@ export function ReplayProgress({
       env: browserEnv,
     });
     return poller.stop;
-  }, [inboxPrn, eventId]);
+  }, [ask, inboxPrn, eventId]);
 
   const { progress, limit } = view;
   const waiting = progress !== null && progress.kind !== 'failure' ? progress.waitingOnApproval : initialWaiting;

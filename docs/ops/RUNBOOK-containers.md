@@ -545,13 +545,20 @@ Two more facts about the staged-tree parity check are important:
   no `.dockerignore`). Such a file would enter the image build context of `images.yml` but not of
   `release.yml`, which builds from a clean checkout.
 - **Parity depends on an assumption: the host build and the image build give the same chunk
-  names.** This was true in every measurement, but nothing makes sure of it. Four things can make
+  names.** This was true in every measurement, but nothing makes sure of it. Five things can make
   it false. The first is a Next or Turbopack bump that changes how chunk names are hashed. The
   second is a compile-time variable that is different between the two builds. The third is the
   platform difference between a developer's machine and the builder image. The fourth is that the
   filtered `pnpm install` resolves a different optional platform dependency than a full install.
   In `images.yml` both builds run on the same linux runner, so the third cause does not apply
-  there. When the assumption fails, it fails on every run. In `images.yml` the error then says
+  there. The fifth is a client module that imports a Server Action (SMA-976). Next makes a random
+  encryption key for each build and makes the action ids from it. An imported action puts its id
+  into a static chunk, so each build gets other chunk names. This broke `images.yml` on `main`
+  after PR 669. It is the only one of the five causes that has occurred. A server component must
+  import the action and pass it to the client component as a prop. The test
+  `ts/apps/agents-console/tests/unit/client-action-imports.test.ts` fails on such an import, and
+  also on an action id in a built chunk. The IAM and gateway consoles have no such test. When the
+  assumption fails, it fails on every run. In `images.yml` the error then says
   that both builds come from the same commit and names "the chunk-name assumption failing". Read it
   as that, not as a drift between `ts/Dockerfile` and `moon.yml`. Do not delete `.next` to silence
   it. The rollback is a reviewed PR that removes the two `CONSOLE_PARITY_REQUIRED` lines from

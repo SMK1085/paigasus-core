@@ -7,7 +7,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions', () => ({ eventProgressAction: vi.fn() }));
 vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children?: unknown }) => <a href={href}>{children as string}</a> }));
 
 const { ReplayProgress } = await import('../../app/_components/replay-progress');
@@ -16,6 +15,7 @@ const html = (props: { owner: boolean; initialWaiting: boolean }): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
       <ReplayProgress
+        progressAction={vi.fn()}
         inboxPrn="prn:pgs:agents::o:inbox/i"
         eventId="e"
         approvalsHref="/agents/orgs/o/inboxes/i?tab=approvals"
