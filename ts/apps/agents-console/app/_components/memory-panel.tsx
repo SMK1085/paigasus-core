@@ -159,11 +159,14 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
   }, [protect]);
 
   // Focus: into the editor once per open, and back to the list when it closes. `chooseFocus` decides.
+  const editable = isEditable(state);
+  const { kind, notice } = state;
+  const statePath = state.path;
   useEffect(() => {
     const root = rootRef.current;
     const active = document.activeElement;
     const inField = root !== null && active !== null && root.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT');
-    const choice = chooseFocus({ openNumber, focusedNumber: focusedRef.current, kind: state.kind, phase, path: state.path, notice: state.notice, editable: isEditable(state), inField });
+    const choice = chooseFocus({ openNumber, focusedNumber: focusedRef.current, kind, phase, path: statePath, notice, editable, inField });
     if (choice === 'none') return;
     focusedRef.current = openNumber;
     if (choice === 'skip' || root === null) return;
@@ -179,8 +182,7 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
               ? (byId('#memory-text') ?? byId('#memory-editor-title'))
               : byId('#memory-editor-title');
     target?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openNumber, phase, state.kind, state.notice, state.path]);
+  }, [openNumber, phase, kind, notice, statePath, editable]);
 
   // Focus after a comparison: the button that the user pressed goes away, so the focus must not be lost.
   // The rule for the move is below: a text field that has the focus keeps it.
