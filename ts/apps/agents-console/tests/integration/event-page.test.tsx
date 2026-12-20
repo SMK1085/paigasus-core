@@ -145,6 +145,12 @@ describe('the event page for an owner', () => {
     const html = await renderPage();
     expect(html).toContain('data-testid="event-body-cut"');
     expect(html).toContain('The agent host cut this body.');
+    // The note says "The text below". It must stand BEFORE the body, so that "below" points at the body.
+    const note = html.indexOf('data-testid="event-body-cut"');
+    const body = html.indexOf('{&quot;a&quot;:&quot;b');
+    expect(body).toBeGreaterThan(-1);
+    expect(note).toBeLessThan(body);
+    expect(html.indexOf('data-testid="event-last-error"')).toBeGreaterThan(body);
   });
 
   it('shows no cut note for a body that is whole', async () => {
@@ -426,5 +432,54 @@ describe('the agent text on the event page is isolated', () => {
     const html = await renderPage();
     for (const text of ['a\u202Eb', 'c\u202Ed', 'e\u202Ef']) expect(html).toContain(`<bdi>${text}</bdi>`);
     expect(html).toMatch(/<pre style="unicode-bidi:isolate"[^>]*>x\u202Ey<\/pre>/);
+  });
+});
+
+describe('the link to the approvals on the event page', () => {
+  const LINK = 'data-testid="event-approvals-link"';
+  const older = (over: Record<string, unknown> = {}): Record<string, unknown> => run({ runId: '0190a1e2-0000-7000-8000-0000000000d0', ...over });
+
+  it('shows the link to the owner when the event waits on an approval', async () => {
+    serve({ event: eventSummary({ status: InboxEventStatus.PENDING, deadReason: EventDeadReason.UNSPECIFIED, waitingOnApproval: true }) });
+    const html = await renderPage();
+    expect(html).toContain(LINK);
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals"`);
+  });
+
+  it('shows the link to the owner when the newest run is deferred', async () => {
+    serve({ runs: [run({ status: 'deferred' }), older({ status: 'failed' })] });
+    expect(await renderPage()).toContain(LINK);
+  });
+
+  it('shows no link when only an older run is deferred', async () => {
+    serve({ runs: [run({ status: 'completed' }), older({ status: 'deferred' })] });
+    expect(await renderPage()).not.toContain(LINK);
+  });
+
+  it('shows no link when nothing waits for an approval', async () => {
+    serve();
+    expect(await renderPage()).not.toContain(LINK);
+  });
+
+  it('shows no link when the host has no agents.approvals', async () => {
+    resetHost(env, ['agents.registry', 'agents.operations']);
+    serve({ runs: [run({ status: 'deferred' })] });
+    expect(await renderPage()).not.toContain(LINK);
+  });
+
+  it('shows no link to an admin, who does not decide', async () => {
+    serve(
+      { access: InboxAccess.ADMIN, event: eventSummary({ waitingOnApproval: true }), runs: [run({ status: 'deferred', access: InboxAccess.ADMIN })] },
+      operatedInbox({ access: InboxAccess.ADMIN }),
+    );
+    expect(await renderPage()).not.toContain(LINK);
+  });
+
+  it('shows no link to an admin of a service account', async () => {
+    serve(
+      { access: InboxAccess.ADMIN_SERVICE_ACCOUNT, event: eventSummary({ waitingOnApproval: true }), runs: [run({ status: 'deferred', access: InboxAccess.ADMIN_SERVICE_ACCOUNT })] },
+      operatedInbox({ access: InboxAccess.ADMIN_SERVICE_ACCOUNT }),
+    );
+    expect(await renderPage()).not.toContain(LINK);
   });
 });

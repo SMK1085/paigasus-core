@@ -6,10 +6,11 @@
 import type { ReactNode } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetDiscoveryForTest } from '@paigasus/console-core';
+import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
 import { operatorHost, tokenOf } from './host-fake';
+import { agentPrn } from '../../lib/agent-prn';
 import { cutText } from '../../lib/text';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import {
@@ -238,12 +239,52 @@ describe('the inbox page: the events tab', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
   });
 
-  it('links the agent to its page when the host has the registry, and shows plain text when it has not', async () => {
-    expect(await renderPage()).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT}"><bdi>support</bdi></a>`);
+  it('links the agent to its page when the host has the registry and the caller can open the agent', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [], nextPageToken: '' }),
+      getAgent: () => ({ agent: { agentPrn: agentPrn(ORG, AGENT), orgPrn: organizationPrn(ORG), name: 'support' } }),
+    });
+    const html = await renderPage();
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT}"><bdi>support</bdi></a>`);
+    expect(env.agents.registryCalls.map((call) => call.method)).toEqual(['GetAgent']);
+  });
+
+  it('shows the agent name as plain text for an owner with no ReadAgents, and the page still renders', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [], nextPageToken: '' }),
+      getAgent: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="inbox-agent"><bdi>support</bdi><');
+    expect(html).not.toContain(`/agents/${AGENT}`);
+    expect(html).toContain('data-testid="inbox-header"');
+  });
+
+  it('shows plain text, and no error page, when the agent check fails because IAM is down', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [], nextPageToken: '' }),
+      getAgent: () => {
+        throw new ConnectError('iam down', Code.Unavailable);
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="inbox-agent"><bdi>support</bdi><');
+    expect(html).toContain('data-testid="inbox-header"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+  });
+
+  it('shows plain text, with no GetAgent call, when the host has no registry', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [], nextPageToken: '' }) });
     resetDiscoveryForTest();
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.operations'] });
     const html = await renderPage();
     expect(html).toContain('data-testid="inbox-agent"><bdi>support</bdi><');
+    expect(env.agents.registryCalls).toHaveLength(0);
   });
 });
 

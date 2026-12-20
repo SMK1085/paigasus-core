@@ -110,6 +110,18 @@ test('a screened event says that the screen checks it again and that a tool call
   await expect(page.getByTestId('replay-confirm-text')).toHaveText('The screen checks the event again. A tool call that already ran can run again.');
 });
 
+test('the replay dialog names the type and the time of its event, and the button has its description', async ({ page, harness }) => {
+  await signIn(page, harness, EVENT_PATH);
+  const button = page.getByTestId('replay-button');
+  await expect(button).toBeEnabled();
+  await expect(button).toHaveAccessibleName('Replay');
+  await expect(button).toHaveAccessibleDescription(/ticket\.created/);
+  await button.click();
+  const target = page.getByTestId('replay-target');
+  await expect(target).toContainText('ticket.created');
+  await expect(target).toContainText(/received \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+});
+
 test('an event that is not screened says only that a tool call can run again', async ({ page, harness }) => {
   await signIn(page, harness, EVENT_PATH);
   await expect(page.getByTestId('replay-button')).toBeEnabled();

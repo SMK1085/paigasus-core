@@ -254,7 +254,7 @@ describe('the facts of a pending approval', () => {
 
   it('breaks a long word in the row text', async () => {
     env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending({ agentName: 'x'.repeat(300) })] }) });
-    expect(await renderPage()).toMatch(/<p class="break-words text-sm" data-testid="pending-row">/);
+    expect(await renderPage()).toMatch(/<p [^>]*class="break-words text-sm" data-testid="pending-row">/);
   });
 });
 

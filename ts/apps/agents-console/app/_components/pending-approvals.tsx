@@ -43,7 +43,7 @@ export function PendingApprovals({
     <ul className="flex flex-col gap-6" data-testid="pending-approvals">
       {items.map((item) => (
         <li key={item.approvalId} className="flex flex-col gap-2 rounded border p-4" data-testid="pending-approval">
-          <p className="break-words text-sm" data-testid="pending-row">
+          <p id={`pending-row-${item.approvalId}`} className="break-words text-sm" data-testid="pending-row">
             {linkInbox ? (
               <Link prefetch={false} href={inboxPath(orgId, item.inboxId)}>
                 <Untrusted>{item.agentName}</Untrusted>
@@ -67,7 +67,7 @@ export function PendingApprovals({
           ) : (
             <>
               <ApprovalDetails approval={item.approval} headingLevel={headingLevel} />
-              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={reloadHref} /> : null}
+              {item.decidable ? <ApprovalDecision inboxPrn={item.inboxPrn} approvalId={item.approvalId} returnTo={reloadHref} describedBy={`pending-row-${item.approvalId}`} /> : null}
             </>
           )}
         </li>

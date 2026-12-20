@@ -96,7 +96,7 @@ export function RunTable({ runs }: { readonly runs: readonly RunView[] }): React
       <TableBody>
         {runs.map((run) => (
           <TableRow key={run.runId}>
-            <TableCell>
+            <TableCell id={`run-started-${run.runId}`}>
               <Time value={run.startedAt} />
             </TableCell>
             <TableCell>
@@ -110,7 +110,9 @@ export function RunTable({ runs }: { readonly runs: readonly RunView[] }): React
             </TableCell>
             <TableCell className="min-w-48">
               <details>
-                <summary className="cursor-pointer text-sm">Show</summary>
+                <summary aria-describedby={`run-started-${run.runId}`} className="cursor-pointer text-sm">
+                  Show
+                </summary>
                 <RunPrivateFields run={run} />
               </details>
             </TableCell>

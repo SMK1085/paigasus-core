@@ -25,6 +25,8 @@ export type EventPage =
       readonly access: AccessView;
       readonly content: EventContentView | null;
       readonly runs: RunView[];
+      /** The host has the capability `agents.approvals`: the approvals tab can show a row. */
+      readonly approvals: boolean;
     }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'no-operations' }
@@ -60,5 +62,6 @@ export async function loadEvent(input: { orgId: string; inboxId: string; eventId
     access,
     content: toContentView(access, result.value.content),
     runs,
+    approvals: caps.approvals,
   };
 }

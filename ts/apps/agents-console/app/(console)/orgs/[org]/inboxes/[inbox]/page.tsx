@@ -100,7 +100,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="inbox-header">
         <dt className="font-medium">Agent</dt>
         <dd className="min-w-0 break-words" data-testid="inbox-agent">
-          {data.registry && header.agentId !== null ? (
+          {header.agentLink && header.agentId !== null ? (
             <Link prefetch={false} href={`${orgPath(orgId)}/agents/${header.agentId}`}>
               <Untrusted>{header.agentName}</Untrusted>
             </Link>

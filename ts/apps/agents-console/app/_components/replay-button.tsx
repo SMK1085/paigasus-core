@@ -21,8 +21,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
+import type { TimeView } from '../../lib/operator-view';
 import { openEventText, REPLAY_COPY } from './replay-copy';
-import { startPendingGuard } from './pending-guard';
+import { Untrusted } from './untrusted';
+import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { ReplayForm, replayStage } from './replay-model';
 import { ReplayProgress } from './replay-progress';
 import { useHydrated } from './use-hydrated';
@@ -41,6 +43,14 @@ async function replayOrUnknown(previous: ReplayState, form: FormData): Promise<R
   }
 }
 
+// The timer functions of the browser, in a module constant: the effect below then has no object to rebuild.
+const browserEnv: GuardEnv = {
+  setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+  clearTimeout: (handle) => {
+    window.clearTimeout(handle as number);
+  },
+};
+
 export type ReplayButtonProps = {
   readonly inboxPrn: string;
   readonly eventId: string;
@@ -57,7 +67,27 @@ export type ReplayButtonProps = {
    * not dead any more, so a Reload there would not show it. `null` on the event page, where Reload is right.
    */
   readonly openEventHref: string | null;
+  /** The ids of the elements that name the event (its type and its time). The Replay button gets them as its description. */
+  readonly describedBy: string;
+  /** The type of the event, for the dialog. It is public to an admin (spec §3), and it is agent text. */
+  readonly eventType: string;
+  /** The time of the event, for the dialog. */
+  readonly receivedAt: TimeView;
 };
+
+/** Names the event in a dialog, so a dialog opened from a table of many events says which event it replays. */
+function ReplayTarget({ props }: { readonly props: ReplayButtonProps }): ReactElement {
+  return (
+    <p className="text-sm" data-testid="replay-target">
+      Event: <Untrusted>{props.eventType}</Untrusted>
+      {props.receivedAt === null ? null : (
+        <>
+          , received <time dateTime={props.receivedAt.iso}>{props.receivedAt.text}</time>
+        </>
+      )}
+    </p>
+  );
+}
 
 /** The link for a state that the filter `dead` can hide: not-dead, an unknown result. */
 function Reload({ props }: { readonly props: ReplayButtonProps }): ReactElement {
@@ -127,12 +157,9 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
   // A submit that does not end after 20 seconds: the answer may be lost, so say that nothing is known.
   useEffect(() => {
     if (!pending) return undefined;
-    const stop = startPendingGuard(
-      () => {
-        setSlow(true);
-      },
-      { setTimeout: (callback, ms) => window.setTimeout(callback, ms), clearTimeout: (handle) => window.clearTimeout(handle as number) },
-    );
+    const stop = startPendingGuard(() => {
+      setSlow(true);
+    }, browserEnv);
     return () => {
       stop();
       setSlow(false);
@@ -163,7 +190,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
           }}
         >
           <DialogTrigger asChild>
-            <button ref={triggerRef} type="button" disabled={!hydrated || pending} data-testid="replay-button" className={SECONDARY_BUTTON_CLASS}>
+            <button ref={triggerRef} type="button" disabled={!hydrated || pending} aria-describedby={props.describedBy} data-testid="replay-button" className={SECONDARY_BUTTON_CLASS}>
               {REPLAY_COPY.trigger}
             </button>
           </DialogTrigger>
@@ -172,6 +199,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
               <DialogTitle>{REPLAY_COPY.title}</DialogTitle>
               <DialogDescription data-testid="replay-confirm-text">{props.screened ? REPLAY_COPY.confirmScreened : REPLAY_COPY.confirm}</DialogDescription>
             </DialogHeader>
+            <ReplayTarget props={props} />
             <ReplayForm
               stage="first"
               inboxPrn={props.inboxPrn}
@@ -206,6 +234,7 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
             <DialogTitle>{REPLAY_COPY.secondTitle}</DialogTitle>
             <DialogDescription data-testid="replay-second-text">{REPLAY_COPY.secondConfirm}</DialogDescription>
           </DialogHeader>
+          <ReplayTarget props={props} />
           <ReplayForm
             stage="second"
             inboxPrn={props.inboxPrn}

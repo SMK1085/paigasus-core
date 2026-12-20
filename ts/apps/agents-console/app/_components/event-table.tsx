@@ -49,12 +49,12 @@ export function EventTable({
       <TableBody>
         {events.map((event) => (
           <TableRow key={event.eventId}>
-            <TableCell>
+            <TableCell id={`event-received-${event.eventId}`}>
               <Link prefetch={false} href={eventPath(orgId, inboxId, event.eventId.toLowerCase())}>
                 {event.receivedAt === null ? 'Event' : <Time value={event.receivedAt} />}
               </Link>
             </TableCell>
-            <TableCell className="min-w-32 wrap-anywhere">
+            <TableCell id={`event-type-${event.eventId}`} className="min-w-32 wrap-anywhere">
               <Untrusted>{event.type}</Untrusted>
             </TableCell>
             <TableCell className="min-w-32 wrap-anywhere">
@@ -93,6 +93,9 @@ export function EventTable({
                   approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
                   reloadHref={reloadHref}
                   openEventHref={eventPath(orgId, inboxId, event.eventId)}
+                  describedBy={`event-type-${event.eventId} event-received-${event.eventId}`}
+                  eventType={event.type}
+                  receivedAt={event.receivedAt}
                 />
               ) : null}
             </TableCell>

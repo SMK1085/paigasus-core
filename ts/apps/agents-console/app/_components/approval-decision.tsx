@@ -24,11 +24,23 @@ async function decideOrUnknown(previous: DecideState, form: FormData): Promise<D
   }
 }
 
-export function ApprovalDecision({ inboxPrn, approvalId, returnTo }: { readonly inboxPrn: string; readonly approvalId: string; readonly returnTo: string }): ReactElement {
+export function ApprovalDecision({
+  inboxPrn,
+  approvalId,
+  returnTo,
+  describedBy,
+}: {
+  readonly inboxPrn: string;
+  readonly approvalId: string;
+  readonly returnTo: string;
+  /** The id of the element that names the request. Each Approve and Deny button gets it as its description. */
+  readonly describedBy: string;
+}): ReactElement {
   const hydrated = useHydrated();
   return (
     <DecisionForm
       disabled={!hydrated}
+      describedBy={describedBy}
       fields={{ inboxPrn, approvalId }}
       action={decideOrUnknown}
       failureTail={(state) => (

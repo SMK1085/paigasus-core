@@ -189,3 +189,62 @@ describe('the decision form on the approvals page', () => {
     expect(inZone(await approvalsElement())).not.toContain('name="decision"');
   });
 });
+
+describe('the description of a button that repeats (K7)', () => {
+  const idsOf = (value: string): string[] => value.split(' ');
+  const hasId = (html: string, id: string): boolean => html.includes(`id="${id}"`);
+  const describedBy = (html: string, testId: string): string => {
+    const tag = html.match(new RegExp(`<[a-z]+ [^>]*data-testid="${testId}"[^>]*>`))?.[0] ?? '';
+    return tag.match(/aria-describedby="([^"]*)"/)?.[1] ?? '';
+  };
+
+  it('points the Replay button of the event page at the type and the time of the event, and keeps its name', async () => {
+    serveEvent();
+    const html = inZone(await eventElement());
+    const ids = idsOf(describedBy(html, 'replay-button'));
+    expect(ids).toEqual(['event-type', 'event-received']);
+    for (const id of ids) expect(hasId(html, id)).toBe(true);
+    expect(html).toMatch(/data-testid="replay-button"[^>]*>Replay<\/button>/);
+  });
+
+  it('points each Replay button of the events table at the type and the time of its own row', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [eventSummary(), eventSummary({ eventId: '0190a1e1-0000-7000-8000-0000000000e2', type: 'ticket.closed' })], access: InboxAccess.OWNER }),
+    });
+    const html = inZone(await inboxElement());
+    const buttons = [...html.matchAll(/<button [^>]*data-testid="replay-button"[^>]*>/g)].map((match) => match[0]);
+    expect(buttons).toHaveLength(2);
+    const all = new Set<string>();
+    for (const tag of buttons) {
+      const ids = idsOf(tag.match(/aria-describedby="([^"]*)"/)?.[1] ?? '');
+      expect(ids).toHaveLength(2);
+      for (const id of ids) {
+        expect(hasId(html, id)).toBe(true);
+        all.add(id);
+      }
+    }
+    expect(all.size).toBe(4);
+  });
+
+  it('points Approve and Deny at the row of their own request', async () => {
+    env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending()] }) });
+    const html = inZone(await ApprovalsPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve({}) }));
+    const buttons = [...html.matchAll(/<button [^>]*name="decision"[^>]*>/g)].map((match) => match[0]);
+    expect(buttons).toHaveLength(2);
+    for (const tag of buttons) {
+      const id = tag.match(/aria-describedby="([^"]*)"/)?.[1] ?? '';
+      expect(id).toBe('pending-row-0190a1e3-0000-7000-8000-0000000000f1');
+      expect(hasId(html, id)).toBe(true);
+    }
+  });
+
+  it('points Show of a run at the start time of that run', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run()], access: InboxAccess.OWNER }) });
+    const page = await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({ tab: 'runs' }) });
+    const html = inZone(page);
+    const id = html.match(/<summary [^>]*aria-describedby="([^"]*)"/)?.[1] ?? '';
+    expect(id).toMatch(/^run-started-/);
+    expect(hasId(html, id)).toBe(true);
+  });
+});

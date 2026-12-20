@@ -11,7 +11,7 @@ import 'server-only';
 import { approvalFailureOf, organizationPrn, parseAgentPrn } from '@paigasus/console-core';
 import { InboxEventStatus } from '@paigasus/sdk/agents';
 import type { PaigasusError } from '@paigasus/sdk/errors';
-import { approvalClient, callAgents, operatorClient } from '../../../../../../lib/agents';
+import { agentClient, approvalClient, callAgents, operatorClient } from '../../../../../../lib/agents';
 import { agentsCapabilities } from '../../../../../../lib/capabilities';
 import { loadOperatedInbox } from '../../../../../../lib/operated-inbox';
 import { PAGE_SIZE } from '../../../../../../lib/page-token';
@@ -50,6 +50,8 @@ export type InboxHeader = {
   readonly agentName: string;
   readonly agentId: string | null;
   readonly agentArchived: boolean;
+  /** The caller can open the page of the agent: the host has the registry, and GetAgent answers. */
+  readonly agentLink: boolean;
   readonly principalPrn: string;
   readonly access: AccessView;
   readonly deadEvents: string;
@@ -62,6 +64,21 @@ export type InboxPage =
   | { readonly kind: 'no-operations' }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'error'; readonly error: PaigasusError };
+
+/**
+ * Can the caller open the agent page? The page of the agent needs ReadAgents, and an owner of an inbox may
+ * have none. One GetAgent call answers it, as the agent page makes the same call. Any failure (a refusal,
+ * an IAM outage, a timeout) gives `false`: the name shows as plain text, and the page does not fail.
+ */
+async function canOpenAgent(agentPrnValue: string): Promise<boolean> {
+  try {
+    const client = await agentClient();
+    const result = await callAgents('GetAgent', () => client.getAgent({ agentPrn: agentPrnValue }));
+    return result.ok;
+  } catch {
+    return false;
+  }
+}
 
 async function section<R, V>(call: Promise<{ ok: true; value: R } | { ok: false; error: PaigasusError }>, view: (value: R) => { value: V; nextPageToken: string }): Promise<Section<V>> {
   const result = await call;
@@ -83,6 +100,9 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   const principalLabel = principalLabels([inbox.principalPrn], input.orgId);
   // A throw in the tab must not leave this promise unhandled. The `await` below still sees its own error.
   principalLabel.catch(() => undefined);
+  // The link to the agent page: asked only when the host has the registry. It runs while the tab loads.
+  const agentId = parseAgentPrn(inbox.agentPrn)?.agentId.toLowerCase() ?? null;
+  const agentLink = caps.registry && agentId !== null ? canOpenAgent(inbox.agentPrn) : Promise.resolve(false);
 
   let content: TabContent;
   if (input.tab === 'events') {
@@ -133,8 +153,9 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
     content,
     header: {
       agentName: inbox.agentName,
-      agentId: parseAgentPrn(inbox.agentPrn)?.agentId.toLowerCase() ?? null,
+      agentId,
       agentArchived: inbox.agentArchived,
+      agentLink: await agentLink,
       principalPrn: inbox.principalPrn,
       access: accessOf(inbox.access),
       deadEvents: String(inbox.deadEvents),

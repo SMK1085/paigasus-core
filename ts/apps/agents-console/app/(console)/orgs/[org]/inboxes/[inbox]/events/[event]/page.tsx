@@ -75,7 +75,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
         <dt className="font-medium">Your access</dt>
         <dd data-testid="event-access">{access.label}</dd>
         <dt className="font-medium">Type</dt>
-        <dd className="min-w-0 break-words">
+        <dd id="event-type" className="min-w-0 break-words">
           <Untrusted>{summary.type}</Untrusted>
         </dd>
         <dt className="font-medium">Source</dt>
@@ -83,7 +83,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           <Untrusted>{summary.source}</Untrusted>
         </dd>
         <dt className="font-medium">Received</dt>
-        <dd>
+        <dd id="event-received">
           <Time value={summary.receivedAt} />
         </dd>
         <dt className="font-medium">Status</dt>
@@ -114,6 +114,13 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           )}
         </dd>
       </dl>
+      {access.owner && data.approvals && (summary.waitingOnApproval || runs[0]?.status === 'deferred') ? (
+        <p className="text-sm" data-testid="event-approvals-link">
+          <Link prefetch={false} href={`${inboxPath(orgId, inboxId)}?tab=approvals`} className="underline">
+            Go to the approvals of this inbox
+          </Link>
+        </p>
+      ) : null}
       {summary.status === 'dead' ? (
         <section aria-label="Replay" data-testid="event-replay">
           <ReplayButton
@@ -126,6 +133,9 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
             reloadHref={eventPath(orgId, inboxId, eventId)}
             openEventHref={null}
+            describedBy="event-type event-received"
+            eventType={summary.type}
+            receivedAt={summary.receivedAt}
           />
         </section>
       ) : null}
@@ -140,12 +150,12 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           </dd>
           <dt className="font-medium">Body</dt>
           <dd className="min-w-0" data-testid="event-body">
-            <PrivateField state={state} value={content === null ? null : content.dataJson} block />
             {content?.dataTruncated === true ? (
-              <p className="mt-1 text-xs" data-testid="event-body-cut">
+              <p className="mb-1 text-xs" data-testid="event-body-cut">
                 {BODY_CUT_NOTE}
               </p>
             ) : null}
+            <PrivateField state={state} value={content === null ? null : content.dataJson} block />
           </dd>
           <dt className="font-medium">Last error</dt>
           <dd className="min-w-0" data-testid="event-last-error">
