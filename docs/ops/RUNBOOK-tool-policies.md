@@ -1930,6 +1930,14 @@ With 0 grant rules the baseline is p99 1.242 ms and first load 6.693 ms. The fir
 a small margin: one run measured 46.1 ms. These numbers are from one machine. Measure again on
 your hardware.
 
+### Deploy order
+
+Upgrade every gateway to `0.5.0` or later before anyone sets a grant on an API key. Gateway `0.4.0`
+does not send `context.request.key`. The rule of a key grant then gives an error, and an errored
+`forbid` denies the call. The gateway evaluates the rule for each request of the organization. So
+one key grant denies every tool call of that organization in the mode `enforce`. To recover,
+delete the key grants, or upgrade the gateway. Grants on a team or a project do not read the key.
+
 ### Migration pre-flight
 
 The `up` step of `m0021_tool_grants` refuses to run when a live tenant set already uses the `@id`
