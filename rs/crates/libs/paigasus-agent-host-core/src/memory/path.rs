@@ -298,6 +298,19 @@ mod tests {
     }
 
     #[test]
+    fn each_ancestor_of_a_path_at_the_limits_parses_again() {
+        // 8 segments of 31 bytes and 8 slashes: exactly 256 bytes.
+        let raw = format!("/{}", vec!["a".repeat(31); 8].join("/"));
+        assert_eq!(raw.len(), 256);
+        let path = MemoryPath::parse(&raw).expect("a path at the limits");
+        let ancestors = path.file_ancestors();
+        assert_eq!(ancestors.len(), 7);
+        for ancestor in &ancestors {
+            assert_eq!(MemoryPath::parse(ancestor.as_str()).as_ref(), Ok(ancestor), "{}", ancestor.as_str().len());
+        }
+    }
+
+    #[test]
     fn the_tool_length_refusal_counts_the_tool_root() {
         assert_eq!(TOOL_TOO_LONG, format!("a path has at most {} bytes including {TOOL_ROOT}", MAX_BYTES + TOOL_ROOT.len()));
         assert_eq!(TOO_LONG, format!("a path has at most {MAX_BYTES} bytes"));

@@ -186,6 +186,14 @@ mod tests {
         assert_eq!(e, EditError::Rule(FileRule::ContentNul));
         let e = checked_put(&store, &scope, &caps, "/a", "abcde".into(), Expected::Absent).await.unwrap_err();
         assert_eq!(e, EditError::FileTooLarge);
+        // The same checks run for an update with a version, and they read nothing either.
+        let version = || Expected::Version(MemoryVersion::new("1"));
+        let e = checked_put(&store, &scope, &caps, "no-slash", "a\0bcdef".into(), version()).await.unwrap_err();
+        assert_eq!(e, EditError::Rule(FileRule::PathInvalid));
+        let e = checked_put(&store, &scope, &caps, "/a", "a\0bcdef".into(), version()).await.unwrap_err();
+        assert_eq!(e, EditError::Rule(FileRule::ContentNul));
+        let e = checked_put(&store, &scope, &caps, "/a", "abcde".into(), version()).await.unwrap_err();
+        assert_eq!(e, EditError::FileTooLarge);
         assert_eq!(store.reads.load(Ordering::SeqCst), 0, "the first three checks read nothing");
         // The directory rule is the first check that reads.
         seed(&store.inner, &scope, &["/d/f"]).await;

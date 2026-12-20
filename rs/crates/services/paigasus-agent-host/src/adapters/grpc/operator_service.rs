@@ -297,7 +297,7 @@ impl OperatorService for OperatorGrpcSlot {
         self.serve("PutMemoryFile", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             // `must_not_exist = false` and an absent `expected` are not valid: both become `None`,
-            // and `OperatorAdmin` answers `invalid-field` after the access check.
+            // and `OperatorAdmin` answers `invalid-agent-field` after the access check.
             let expected = match m.expected {
                 Some(pb::put_memory_file_request::Expected::MustNotExist(true)) => Some(Expected::Absent),
                 Some(pb::put_memory_file_request::Expected::Version(version)) => Some(Expected::Version(MemoryVersion::new(version))),

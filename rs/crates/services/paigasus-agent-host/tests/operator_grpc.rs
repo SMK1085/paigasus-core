@@ -217,40 +217,68 @@ async fn text(db: &DatabaseConnection, sql: &str) -> String {
 }
 
 /// What a cell wrote: the status of both events, the state of both approvals, the replay facts
-/// (count, time set, caller set) of both events, and after `~` the scope, the path and the content of
-/// every memory file.
-async fn effects(db: &DatabaseConnection) -> String {
-    text(
+/// (count, time set, caller set) of both events, and after the first `~` the scope, the agent, the
+/// path, the content and the version change of every memory file, and after the second `~` the
+/// totals of every memory scope. `versions` are the versions that the last seed made: a file with
+/// another version shows `new`.
+async fn effects(db: &DatabaseConnection, versions: &[String; 2]) -> String {
+    let rows = text(
         db,
         "SELECT (SELECT string_agg(status, ',' ORDER BY id) FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) \
          || '+' || (SELECT count(*) FROM inbox_event WHERE id NOT IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002'))::text \
          || '|' || (SELECT string_agg(state, ',' ORDER BY id) FROM pending_tool_call) \
          || '|' || (SELECT string_agg(replay_count::text || (replayed_at IS NOT NULL)::text || (replayed_by IS NOT NULL)::text, ',' ORDER BY id) \
-                    FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) \
-         || '~' || (SELECT coalesce(string_agg(principal_id::text || path || '=' || content, ',' ORDER BY path), '') FROM memory_file) AS v",
+                    FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) AS v",
     )
-    .await
+    .await;
+    let files = text(
+        db,
+        &format!(
+            "SELECT coalesce(string_agg(principal_id::text || '/' || agent_id::text || path || '=' || content || '@' || \
+                    (CASE WHEN version IN ('{}', '{}') THEN 'same' ELSE 'new' END), ',' ORDER BY path), '') AS v FROM memory_file",
+            versions[0], versions[1]
+        ),
+    )
+    .await;
+    let scopes = text(
+        db,
+        "SELECT coalesce(string_agg(principal_id::text || ':' || files::text || '/' || bytes::text, ',' ORDER BY agent_id), '') AS v FROM memory_scope",
+    )
+    .await;
+    format!("{rows}~{files}~{scopes}")
+}
+
+impl Fixture {
+    async fn effects(&self) -> String {
+        effects(&self.db, &self.versions).await
+    }
 }
 
 /// The statuses of the two seed events, the count of other events, the states of the approvals, and the
 /// replay facts of the two events ("0falsefalse": no replay).
 const ROWS_UNTOUCHED: &str = "dead,dead+0|open,open|0falsefalse,0falsefalse";
 
-/// The memory files as `effects` prints them. `change` is one inbox tag with its new content, or
-/// `None` for a deleted file.
+/// The memory files and scopes as `effects` prints them. `change` is one inbox tag with its new
+/// content (a put: new version, new size), or `None` for a deleted file.
 fn memory_state(change: Option<(&str, Option<&str>)>) -> String {
-    let mut parts = Vec::new();
-    for (principal, tag) in [(OWNER, "I1"), (SERVICE_ACCOUNT, "I2")] {
-        let content = match change {
+    let mut files = Vec::new();
+    let mut scopes = Vec::new();
+    for (principal, agent, tag) in [(OWNER, I1.agent, "I1"), (SERVICE_ACCOUNT, I2.agent, "I2")] {
+        let (content, version, present) = match change {
             Some((changed, new)) if changed == tag => match new {
-                Some(new) => new.to_owned(),
-                None => continue,
+                Some(new) => (new.to_owned(), "new", true),
+                None => (String::new(), "same", false),
             },
-            _ => memory_content(tag),
+            _ => (memory_content(tag), "same", true),
         };
-        parts.push(format!("{principal}{}={content}", memory_path(tag)));
+        if present {
+            files.push(format!("{principal}/{agent}{}={content}@{version}", memory_path(tag)));
+        }
+        scopes.push((agent, format!("{principal}:{}/{}", usize::from(present), content.len())));
     }
-    parts.join(",")
+    // `effects` orders the scopes by agent id.
+    scopes.sort();
+    format!("{}~{}", files.join(","), scopes.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(","))
 }
 
 /// The whole `effects` text of a cell that wrote nothing.
@@ -432,6 +460,15 @@ struct Fixture {
     all_versions: Vec<String>,
 }
 
+/// The caps of the host in this test. The file limit is not the default, so a constant in the
+/// mapping of `max_file_bytes` fails the test.
+fn host_caps() -> MemoryCaps {
+    MemoryCaps {
+        max_file_bytes: 4096,
+        ..MemoryCaps::default()
+    }
+}
+
 /// Write the memory file of one inbox and return its version.
 async fn seed_memory(store: &PgMemoryStore, seed: &Seed, principal: Uuid) -> String {
     let scope = MemoryScope::new(AgentId::new(ORG, seed.agent), PrincipalId::from_uuid(principal));
@@ -494,7 +531,7 @@ async fn fixture() -> Option<Fixture> {
             AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
             OperatorMemory {
                 store: memory.clone(),
-                caps: MemoryCaps::default(),
+                caps: host_caps(),
             },
         )))
         .unwrap();
@@ -943,7 +980,7 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                     failures.push(format!("{}: expected {want_seen:?}, got {got:?}", describe(rpc, who, t)));
                 }
                 // A refused cell writes nothing. A replay or a decision writes exactly its row.
-                let wrote = effects(&f.db).await;
+                let wrote = f.effects().await;
                 let ok = got.is_ok();
                 let rows = match (rpc, ok, t.label) {
                     (Rpc::Replay, true, "I1") => "pending,dead+0|open,open|1truetrue,0falsefalse",
@@ -966,6 +1003,18 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 for needle in ["SECRET-MEMORY", "path-marker"] {
                     if cell_logs.contains(needle) {
                         failures.push(format!("{}: a log line holds {needle}", describe(rpc, who, t)));
+                    }
+                }
+                // The answer of a refused cell (status message and details) holds no secret and no path.
+                if !ok {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if !text.contains("code:") {
+                        failures.push(format!("{}: the refusal bytes are not a status", describe(rpc, who, t)));
+                    }
+                    for needle in ["SECRET-", "path-marker"] {
+                        if text.contains(needle) {
+                            failures.push(format!("{}: the refusal holds {needle}", describe(rpc, who, t)));
+                        }
                     }
                 }
                 if MEMORY_RPCS.contains(&rpc) && ok {
@@ -1119,7 +1168,7 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
             assert_eq!(seen, Err((unavailable.0, unavailable.1.to_owned())), "introspection outage: {}", describe(rpc, who, &t1));
         }
     }
-    assert_eq!(effects(&f.db).await, untouched());
+    assert_eq!(f.effects().await, untouched());
 }
 
 /// A request with a bad field that is not an inbox or an event id.
@@ -1341,7 +1390,7 @@ async fn the_expectation_of_a_put_maps_to_the_right_check() {
             .await;
         let status = result.expect_err("the put is refused");
         assert_eq!(refusal(&status), (want.0, want.1.to_owned()), "{who:?}");
-        assert_eq!(effects(&f.db).await, untouched(), "a refused put wrote a row");
+        assert_eq!(f.effects().await, untouched(), "a refused put wrote a row");
     }
     // A new path with `must_not_exist = true` creates the file.
     f.restore().await;
@@ -1358,4 +1407,108 @@ async fn the_expectation_of_a_put_maps_to_the_right_check() {
     .expect("create a new file");
     let created = text(&f.db, "SELECT content AS v FROM memory_file WHERE path = '/notes/created.md'").await;
     assert_eq!(created, PUT_CONTENT);
+}
+
+/// The numbers of a memory answer cross the wire as the store and the config gave them: the size
+/// of the file, the run flag and the largest file. The run flag is tested in both states and the
+/// owner and the admin of a service account both read, so a constant in the mapping fails.
+#[tokio::test]
+async fn the_size_the_run_flag_and_the_limit_cross_the_wire() {
+    let Some(mut f) = fixture().await else { return };
+    for (who, seed) in [(Who::Owner, &I1), (Who::Admin, &I2)] {
+        let t = target(seed);
+        for active in [false, true, false] {
+            f.restore().await;
+            // A running run has no report and no end time (a check of the table).
+            let sql = if active {
+                "UPDATE run SET status = 'running', report = NULL, finished_at = NULL WHERE id = $1"
+            } else {
+                "UPDATE run SET status = 'completed', report = 'message', finished_at = now() WHERE id = $1"
+            };
+            exec(&f.db, sql, [seed.run.into()]).await;
+            let list =
+                f.op.list_memory_files(req(pb::ListMemoryFilesRequest { inbox_prn: t.inbox.clone() }, who))
+                    .await
+                    .expect("list")
+                    .into_inner();
+            assert_eq!(list.files.len(), 1);
+            assert_eq!(list.files[0].path, memory_path(seed.tag));
+            assert_eq!(list.files[0].size_bytes, memory_content(seed.tag).len() as u64, "{seed_tag} list size", seed_tag = seed.tag);
+            assert_eq!(list.run_active, active, "list run flag, {}", seed.tag);
+            assert_eq!(list.max_file_bytes, host_caps().max_file_bytes);
+            let get =
+                f.op.get_memory_file(req(
+                    pb::GetMemoryFileRequest {
+                        inbox_prn: t.inbox.clone(),
+                        path: t.path.clone(),
+                    },
+                    who,
+                ))
+                .await
+                .expect("get")
+                .into_inner();
+            assert_eq!(get.path, t.path);
+            assert_eq!(get.content, memory_content(seed.tag));
+            assert_eq!(get.run_active, active, "get run flag, {}", seed.tag);
+            assert_eq!(get.max_file_bytes, host_caps().max_file_bytes);
+        }
+    }
+    // A longer file has a larger size: the size is not a constant of the mapping.
+    f.restore().await;
+    f.op.put_memory_file(req(
+        pb::PutMemoryFileRequest {
+            inbox_prn: inbox_prn(&I1),
+            path: memory_path("I1"),
+            content: "x".repeat(1234),
+            expected: Some(pb::put_memory_file_request::Expected::Version(f.versions[0].clone())),
+        },
+        Who::Owner,
+    ))
+    .await
+    .expect("put");
+    let list =
+        f.op.list_memory_files(req(pb::ListMemoryFilesRequest { inbox_prn: inbox_prn(&I1) }, Who::Owner))
+            .await
+            .expect("list")
+            .into_inner();
+    assert_eq!(list.files[0].size_bytes, 1234);
+}
+
+/// An empty version is not a version. The owner gets `invalid-agent-field`, a plain admin gets
+/// `forbidden` first, and nothing is written.
+#[tokio::test]
+async fn an_empty_version_is_refused_after_the_access_check() {
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    for (who, want) in [(Who::Owner, (Code::InvalidArgument, "invalid-agent-field")), (Who::Admin, FORBIDDEN)] {
+        f.restore().await;
+        let put =
+            f.op.put_memory_file(req(
+                pb::PutMemoryFileRequest {
+                    inbox_prn: t.inbox.clone(),
+                    path: t.path.clone(),
+                    content: PUT_CONTENT.to_owned(),
+                    expected: Some(pb::put_memory_file_request::Expected::Version(String::new())),
+                },
+                who,
+            ))
+            .await
+            .expect_err("an empty version is refused");
+        assert_eq!(refusal(&put), (want.0, want.1.to_owned()), "put as {who:?}");
+        assert_eq!(f.effects().await, untouched(), "a refused put wrote a row");
+    }
+    f.restore().await;
+    let delete =
+        f.op.delete_memory_file(req(
+            pb::DeleteMemoryFileRequest {
+                inbox_prn: t.inbox.clone(),
+                path: t.path.clone(),
+                version: String::new(),
+            },
+            Who::Owner,
+        ))
+        .await
+        .expect_err("an empty version is refused");
+    assert_eq!(refusal(&delete), (Code::InvalidArgument, "invalid-agent-field".to_owned()));
+    assert_eq!(f.effects().await, untouched(), "a refused delete wrote a row");
 }
