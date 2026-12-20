@@ -16,9 +16,9 @@
 // the button when a dialog closes. The live region (role=status) is always mounted, so a screen reader
 // announces the text that arrives in it. A failure shows in a region that is
 // always mounted (aria-live=assertive), so a screen reader announces the text that comes into it.
-import { useActionState, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useActionState, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
-import { replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
+import type { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import type { TimeView } from '../../lib/operator-view';
@@ -35,12 +35,14 @@ import { useHydrated } from './use-hydrated';
  * not show the error page of the console, whose "Try again" asks for a second replay. The text says that
  * the result is not known, and gives the Reload link.
  */
-async function replayOrUnknown(previous: ReplayState, form: FormData): Promise<ReplayState> {
-  try {
-    return await replayEventAction(previous, form);
-  } catch {
-    return { kind: 'failure', failure: 'unknown-result', correlationId: null };
-  }
+function replayOrUnknown(replayAction: typeof replayEventAction): (previous: ReplayState, form: FormData) => Promise<ReplayState> {
+  return async (previous, form) => {
+    try {
+      return await replayAction(previous, form);
+    } catch {
+      return { kind: 'failure', failure: 'unknown-result', correlationId: null };
+    }
+  };
 }
 
 // The timer functions of the browser, in a module constant: the effect below then has no object to rebuild.
@@ -52,6 +54,12 @@ const browserEnv: GuardEnv = {
 };
 
 export type ReplayButtonProps = {
+  /**
+   * The Server Actions of a replay. A server component passes them. A client module never imports an
+   * action: its id would go into a static chunk, and each build would get other chunk names (SMA-976).
+   */
+  readonly replayAction: typeof replayEventAction;
+  readonly progressAction: typeof eventProgressAction;
   readonly inboxPrn: string;
   readonly eventId: string;
   /** The event died because the screen stopped it. The dialog makes no claim on tools. */
@@ -102,6 +110,7 @@ function Status({ state, props }: { readonly state: ReplayState; readonly props:
   if (state?.kind === 'replayed') {
     return (
       <ReplayProgress
+        progressAction={props.progressAction}
         inboxPrn={props.inboxPrn}
         eventId={props.eventId}
         initialWaiting={state.waitingOnApproval}
@@ -143,7 +152,8 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
     </p>
   );
   const hydrated = useHydrated();
-  const [state, submit, pending] = useActionState(replayOrUnknown, null);
+  const replay = useMemo(() => replayOrUnknown(props.replayAction), [props.replayAction]);
+  const [state, submit, pending] = useActionState(replay, null);
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [slow, setSlow] = useState(false);

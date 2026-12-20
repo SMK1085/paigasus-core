@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
 import { SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { MemoryListView } from '../../lib/operator-view';
-import { deleteCall, getCall, listCall, putCall } from './memory-calls';
+import { memoryCalls, type MemoryActions } from './memory-calls';
 import { MEMORY_COPY } from './memory-copy';
 import { MemoryRegions } from './memory-conflict';
 import { MemoryEditor } from './memory-editor';
@@ -43,6 +43,11 @@ const browserEnv: GuardEnv = {
 };
 
 export type MemoryPanelProps = {
+  /**
+   * The Server Actions of the panel. The server page passes them. A client module never imports an
+   * action: its id would go into a static chunk, and each build would get other chunk names (SMA-976).
+   */
+  readonly actions: MemoryActions;
   readonly inboxPrn: string;
   /** The list of this render, or null when the list failed. The panel then keeps the last list and an open editor. */
   readonly initial: MemoryListView | null;
@@ -55,8 +60,11 @@ export type MemoryPanelProps = {
 
 const NO_LIST: MemoryListView = { files: [], canEdit: false, runActive: false, maxFileBytes: 0 };
 
-export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: MemoryPanelProps): ReactElement {
+export function MemoryPanel({ actions, inboxPrn, initial, error, archived, returnTo }: MemoryPanelProps): ReactElement {
   const hydrated = useHydrated();
+  // The calls of the first render. A new render of the page sends the same actions as new objects, and a
+  // new value here would run the read effects below again.
+  const [{ deleteCall, getCall, listCall, putCall }] = useState(() => memoryCalls(actions));
   const [list, setList] = useState(initial);
   // The page renders again with a new list, run state and limit: take them. The editor and its draft
   // stay as they are (set during render, as React documents).
@@ -92,7 +100,7 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
       // The old list stays. The editor state is not touched.
       setListFailed(true);
     }
-  }, [inboxPrn]);
+  }, [inboxPrn, listCall]);
 
   // The read of an open file. An answer counts only for the open that asked, and only while it loads.
   const { phase, openNumber, path, reading } = state;
@@ -108,7 +116,7 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
     return () => {
       live = false;
     };
-  }, [phase, openNumber, path, inboxPrn, refresh]);
+  }, [phase, openNumber, path, inboxPrn, refresh, getCall]);
 
   // The read after a conflict or a lost answer. It writes nothing. After a lost delete it reads the list.
   const target = loadTarget(state);
@@ -133,7 +141,7 @@ export function MemoryPanel({ inboxPrn, initial, error, archived, returnTo }: Me
     return () => {
       live = false;
     };
-  }, [reading, target, openNumber, path, inboxPrn]);
+  }, [reading, target, openNumber, path, inboxPrn, listCall, getCall]);
 
   // A write with no answer after 20 seconds: say that the result is not known. The answer still counts.
   const inflightNumber = state.inflight?.writeNumber ?? 0;

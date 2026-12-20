@@ -28,6 +28,7 @@ import { AGENTS_BASE_PATH, eventPath, inboxPath, orgPath } from '../../../../../
 import { myScopes } from '../../../../../../../../lib/console';
 import { inboxPrn } from '../../../../../../../../lib/inbox-prn';
 import { EVENT_RUNS_MAX } from '../../../../../../../../lib/operator-view';
+import { eventProgressAction, replayEventAction } from '../../actions';
 import { loadEvent } from './load';
 
 type Props = { params: Promise<{ org: string; inbox: string; event: string }> };
@@ -122,6 +123,8 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
       {summary.status === 'dead' ? (
         <section aria-label="Replay" data-testid="event-replay">
           <ReplayButton
+            replayAction={replayEventAction}
+            progressAction={eventProgressAction}
             key={`${summary.eventId}:${String(summary.replayCount)}:${summary.status}`}
             inboxPrn={inboxPrn(orgId, inboxId)}
             eventId={eventId}

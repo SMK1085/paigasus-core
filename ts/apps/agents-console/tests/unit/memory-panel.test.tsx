@@ -8,12 +8,8 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { describe, expect, it, vi } from 'vitest';
 import type { MemoryListView } from '../../lib/operator-view';
 
-vi.mock('../../app/(console)/orgs/[org]/inboxes/[inbox]/actions', () => ({
-  listMemoryFilesAction: vi.fn(),
-  getMemoryFileAction: vi.fn(),
-  putMemoryFileAction: vi.fn(),
-  deleteMemoryFileAction: vi.fn(),
-}));
+// The panel gets its Server Actions as a prop (SMA-976). A static render calls none of them.
+const ACTIONS = { list: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() };
 // next/link needs the App Router's context, which a static render does not have.
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children?: ReactNode }) => (
@@ -37,6 +33,7 @@ const LIST: MemoryListView = { files: [{ path: '/notes/<b>x</b>.md', sizeBytes: 
 const panel = (over: { archived?: boolean; list?: MemoryListView | null; error?: ReactElement } = {}): string =>
   renderToStaticMarkup(
     <MemoryPanel
+      actions={ACTIONS}
       inboxPrn="prn:pgs:agents::o:inbox/i"
       initial={over.list === undefined ? LIST : over.list}
       error={over.error ?? null}
