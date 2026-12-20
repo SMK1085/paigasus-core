@@ -729,7 +729,10 @@ describe('the inbox page: the memory tab', () => {
     expect(html.indexOf('/a.md')).toBeGreaterThan(-1);
     expect(html.indexOf('/a.md')).toBeLessThan(html.indexOf('/notes/todo.md'));
     // `héllo` is 6 bytes in UTF-8.
-    expect(html).toMatch(/\/a\.md[\s\S]*?6 bytes/);
+    const rows = html.match(/<tr[^>]*data-testid="memory-file"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
+    const row = rows.find((candidate) => candidate.includes('/a.md'));
+    expect(row).toBeDefined();
+    expect(row).toMatch(/<td[^>]*>6 bytes<\/td>/);
     expect(html).not.toContain('SECRET-MEMORY-CONTENT-4711');
     expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListMemoryFiles']);
     expect(lastRequest<{ inboxPrn: string }>('ListMemoryFiles').inboxPrn).toBe(inboxPrnOf());
