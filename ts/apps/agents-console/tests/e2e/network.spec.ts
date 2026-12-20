@@ -45,8 +45,9 @@ test('a lost progress answer gives the failure text and not the error page', asy
   const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
   await page.clock.install();
   await signIn(page, harness, EVENT_PATH);
-  // The first action is the replay. The second is the first ask of the poller.
-  await loseAnswers(page, (n) => n === 2);
+  // The first action is the replay. Every later action is an ask of the poller. The poller tries a lost ask
+  // again after 3, 6 and 12 seconds, so only a loss of all four asks gives the failure text.
+  await loseAnswers(page, (n) => n >= 2);
 
   await expect(page.getByTestId('replay-button')).toBeEnabled();
   await page.getByTestId('replay-button').click();
@@ -65,6 +66,31 @@ test('a lost progress answer gives the failure text and not the error page', asy
   await expect(page.getByTestId('replay-progress').getByRole('link', { name: 'Reload' })).toBeVisible();
   await noErrorPage(page);
   expect(ops.calls('GetInboxEvent').length).toBeGreaterThan(0);
+});
+
+test('one lost progress answer does not end the progress: the next ask goes on', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
+  await page.clock.install();
+  await signIn(page, harness, EVENT_PATH);
+  // The first action is the replay. The second is the first ask of the poller.
+  await loseAnswers(page, (n) => n === 2);
+
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await page.getByTestId('replay-button').click();
+  await page.getByTestId('replay-confirm').click();
+  await expect(page.getByTestId('replay-progress')).toBeVisible();
+  // The lost ask, then the retry after 3 seconds, then the asks of every 3 seconds.
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(3_000);
+        return ops.calls('GetInboxEvent').length;
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBeGreaterThanOrEqual(4);
+  await expect(page.getByTestId('replay-progress')).toHaveAttribute('data-kind', 'pending');
+  await noErrorPage(page);
 });
 
 test('a lost replay answer says that the result is not known, with a Reload link, and not the error page', async ({ page, harness }) => {
