@@ -579,8 +579,9 @@ the envelope and replaces any value from the caller.
 `GET /v1/service-info` uses the same authentication and has no authorisation check. It reports the
 capabilities `agents.registry` and `agents.operations` when `grpc_addr` is set, because the host
 then serves `AgentService` and `OperatorService` over gRPC. It also reports `agents.approvals`
-when `[iam]` and `[approvals]` are set, because the approval desk then exists. Without
-`grpc_addr` the capability list is empty.
+when `[iam]` and `[approvals]` are set, because the approval desk then exists. It reports
+`agents.memory` when `memory.backend` is `postgres`. Without `grpc_addr` the capability list is
+empty.
 
 ### Authentication and authorisation
 
@@ -1139,7 +1140,8 @@ does not read `agent`, so it serves no agent that was made through the API.
 ## Operator API
 
 The operator API shows the inboxes of an organization to an owner and to an admin, and it lets them
-replay a dead event (SMA-799). The agents console is its only client. The API is on `grpc_addr`
+replay a dead event, and it lets the owner of an inbox read and change the memory files of the agent
+(SMA-799). The agents console is its only client. The API is on `grpc_addr`
 only, with no REST mirror. It needs `[iam]`. The service `OperatorService` has these RPCs:
 
 | RPC | Action |
@@ -1150,6 +1152,10 @@ only, with no REST mirror. It needs `[iam]`. The service `OperatorService` has t
 | `GetInboxEvent` | Read one event with the runs that claimed it. The body is for the owner. |
 | `ReplayInboxEvent` | Set a dead event to `pending` again. |
 | `ListRuns` | List the runs of an inbox or of an agent, newest first. |
+| `ListMemoryFiles` | List the memory files of an inbox with path and size. It also gives `run_active` and `max_file_bytes`. No content, no version, no page token. |
+| `GetMemoryFile` | Read one file with its content and version. A missing file gives `NotFound`. |
+| `PutMemoryFile` | Create or update one file. It carries the version that the caller read, or `must_not_exist` for a new file. |
+| `DeleteMemoryFile` | Delete one file. It carries the version that the caller read. |
 
 `ApprovalService` has two more RPCs for the queue: `ListPendingApprovals` and
 `DecidePendingApproval`. All lists use `page_size` (default 50, maximum 100) and an opaque
@@ -1177,6 +1183,8 @@ the access level (`InboxAccess`), so the console can show "Only the owner can se
 | Approval row: agent, created and expiry time | yes | yes |
 | Approval tool, prompt and arguments | yes | no |
 | Decide an approval | yes | no |
+| Memory file: path and size | yes | yes |
+| Memory file: content, version, create, edit, delete | yes | no |
 
 **Inboxes of a service account.** No person owns such an inbox. An admin of it gets the access
 level `ADMIN_SERVICE_ACCOUNT` and sees the owner column of events and runs. An admin still never
@@ -1239,9 +1247,50 @@ the replays (`replayed`, `not_dead`, `archived`, `ends_approval`, `not_found`, `
 uses the counters of the approval routes. The runbook `docs/ops/RUNBOOK-agent-host.md` section 2.12
 lists the labels.
 
+**Memory.** The four memory RPCs work on the memory of the agent in the scope of the inbox. The
+scope is the agent and the principal of the inbox. It never comes from the request or from the
+caller. The RPCs use the `MemoryStore` port, so they work on the Postgres adapter and on the S3
+adapter. They are not in `AGENT_EGRESS_ALLOWED_METHODS`.
+
+- **Access.** Only an owner, or an admin of a service-account inbox, can read content or write. An
+  admin of a person's inbox can list paths and sizes. For `GetMemoryFile`, `PutMemoryFile` and
+  `DeleteMemoryFile` the admin gets `forbidden`. The access check comes before the path check and
+  before any memory read. An API key is refused.
+- **Archived agent.** An archived agent refuses a write with `agent-archived`. It permits reads.
+  An archive can land between the check and the write. The host accepts this race.
+- **Rules of a change.** The path must be valid (at most 256 bytes and 8 parts, 64 bytes for each
+  part). The content has no NUL character. The content is at most `memory.caps.max_file_bytes`.
+  A new file cannot have a path that is a directory, and no part of its path can be a file. An
+  update has no such rule, so the owner can repair old data.
+- **No change of a missing file.** A put with a version, and a delete, give `memory-conflict` when
+  the file is missing. A put with `must_not_exist` gives `memory-conflict` when the file exists.
+- **`run_active`.** `ListMemoryFiles` and `GetMemoryFile` say whether a run of the inbox is active.
+  The flag can be wrong. A run that starts after the read makes it stale. A crashed run that no
+  claim has closed yet makes it true. If a run writes the same path, its commit gets a conflict and
+  it starts again.
+
+| Reason | gRPC status | Metadata | Meaning |
+|---|---|---|---|
+| `memory-conflict` (933) | `ABORTED` | none | The file changed, or it is missing, or it exists. Read the file again. |
+| `invalid-memory-file` (934) | `INVALID_ARGUMENT` | `rule`: `path-invalid`, `path-is-directory`, `path-under-file` or `content-nul` | The path or the content breaks a rule. |
+| `memory-limit-reached` (935) | `FAILED_PRECONDITION` | `limit`: `file-bytes`, `store-bytes` or `store-files` | The change would pass a memory limit. |
+
+The metadata holds a rule or a limit, never a path, a content or a version.
+
+**Memory writes and logs.** A successful put or delete writes one `info` line with the action
+(`PutMemoryFile` or `DeleteMemoryFile`), the caller PRN and the inbox. The line has no row id,
+because the only id of a file is its path, and the path never goes into a log. A store failure
+writes one `error` line with a fixed text and no cause. The counter
+`agent_host_memory_edits_total{action,result}` counts each write that passed the access check. See
+`docs/ops/RUNBOOK-agent-host.md` section 2.13. **Accepted limit:** a write whose client disconnects
+after the commit can have no `info` line and no count. The write itself is correct.
+
 **Capabilities.** `GET /v1/service-info` reports `agents.operations` (number 11) when `grpc_addr` is
-set, and `agents.approvals` (number 12) when the approval desk exists. `CAPABILITY_IAM_INVITATIONS`
-keeps number 10. The console hides each section whose key is absent.
+set, and `agents.approvals` (number 12) when the approval desk exists. It reports `agents.memory`
+(number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory
+does not report it, because the config refuses `s3` with a worker pool, so no run reads that
+store. The memory RPCs still work on `s3`. `CAPABILITY_IAM_INVITATIONS` keeps number 10. The
+console hides each section whose key is absent, so a host with `s3` memory has no Memory tab.
 
 **Migration m0014** adds the dead reason and the replay facts. A dead row from before m0014 gets
 `screened` when `last_error` starts with `screened: `. A row with the error `rolled back` or with

@@ -1223,10 +1223,12 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.registry` | 9 | `grpc_addr` is set. `AgentService` is mounted. |
 | `agents.operations` | 11 | `grpc_addr` is set. It shows that the host serves `OperatorService`. |
 | `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
+| `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
 
-Each console page makes no gRPC call without the capability of its section. Without
+Each console page makes no gRPC call without the capability of its section. The Memory tab of an
+inbox needs `agents.memory`. Without
 `agents.registry`, the agent pages show "Agents are not available". Version `0.5.0` and older
-versions report none of the three. A host that reports only `agents.registry` shows the agent
+versions report none of the three. A host that has the memory RPCs is a release later than `0.6.0`. A host that reports only `agents.registry` shows the agent
 pages and no inbox page.
 
 To check the capabilities, forward the port and send an access token that IAM accepts:
@@ -1236,13 +1238,16 @@ kubectl port-forward svc/<agent host Service name> 8086:8086
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
-The answer of a host with `grpc_addr` and with `[approvals]` holds
-`"capabilities":["agents.registry","agents.operations","agents.approvals"]`. Read another answer as
-follows:
+The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
+`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory"]`. Read
+another answer as follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
 - No `agents.approvals`: `[approvals]` is not set. The console shows "Approvals are not
   configured on this host".
+- No `agents.memory`: `memory.backend` is `s3`, or the host is too old. The inbox page has no
+  Memory tab. The memory RPCs still answer on an `s3` host, but a run reads only the Postgres
+  store, so the console does not offer the editor.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
@@ -1262,6 +1267,11 @@ the migration and the sidecar. Follow it.
    table `agent_host_migrations` must hold the row `m0014_add_replay`. No pod may wait for it.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
+
+The memory RPCs need no migration. For them, deploy the host first, then the console. A console that
+runs before the host has no Memory tab, because the host does not report `agents.memory`. Do not
+roll the host back to a version before the memory RPCs while a console is open: the editor then
+gets an error on each call.
 
 #### Replay a dead event
 
@@ -1325,6 +1335,66 @@ Do not send the same request again without a change. Read the state first.
 - `confirm_end_approval` names no approval id. If another approval opens between the two dialogs
   of the owner, it ends too.
 - The server cannot prove that the owner read the prompt on the by-id path of a decision.
+
+#### Correct a memory file
+
+The owner of an inbox reads and changes the memory files of the agent in the agents console. The
+tab is "Memory" on the inbox page. An admin of an organization sees paths and sizes only. An admin
+of a service-account inbox can read and write, in the scope of the inbox principal. The host needs
+the capability `agents.memory`. A run of the agent reads these files, so a change affects the next
+run.
+
+To correct a file, do these steps:
+
+1. Open the inbox, then the tab "Memory". If the tab is absent, check the capability (see "The
+   agents console" above).
+2. Select the file. Read the note about a run. If it says that a run is active, wait. A write of a
+   run to the same path makes the run start again, and the run can repeat its tool calls.
+3. Change the text. Select "Save". The save is off while the text equals the loaded text.
+4. Read the result. A conflict keeps your text and shows the newer text. Choose "Keep my text" or
+   "Use the newer text", then save again.
+
+To make a file, select "New file", type a path and a text, and save. To delete a file, select
+"Delete" and confirm. The agent cannot read a deleted file again.
+
+**Limits of the editor:**
+
+- A file with a CR character is view only. A textarea changes CR and CRLF to LF, so the editor does
+  not edit such a file. The owner can still delete it.
+- A file over 131,072 bytes is view only. The editor limit is the smaller value of
+  `memory.caps.max_file_bytes` and 131,072 bytes. The default host limit is 65,536 bytes.
+- A tab switch loses a text that is not saved. The page shows a note under the editor.
+- A host with `memory.backend = "s3"` does not report `agents.memory`, so the inbox page has no
+  Memory tab. Change such a file with the memory tool of the agent.
+- A path is visible to an admin of the organization. Do not put private data in a path.
+- The memory of an archived agent is read only. A write gives `agent-archived`.
+
+| Reason | gRPC status | Meaning and action |
+|---|---|---|
+| `memory-conflict` (933) | `ABORTED` | The file changed, or it is missing, or it exists. Load the newer text and decide. |
+| `invalid-memory-file` (934) | `INVALID_ARGUMENT` | The metadata `rule` is `path-invalid`, `path-is-directory`, `path-under-file` or `content-nul`. Change the path or the text. |
+| `memory-limit-reached` (935) | `FAILED_PRECONDITION` | The metadata `limit` is `file-bytes`, `store-bytes` or `store-files`. Make the text smaller, or delete a file. |
+
+**The metric.** `agent_host_memory_edits_total{action,result}` (section 2.13) counts each write that
+passed the access check. Writes by result:
+`sum by (action, result) (increase(agent_host_memory_edits_total[1h]))`. A rise of `conflict` means
+that a person and a run, or two people, changed the same file. A rise of `error` means a store
+fault: read the logs of the host. The host writes one `error` line with a fixed text and no cause.
+
+**Logs.** A successful write makes one `info` line with the action, the caller PRN and the inbox.
+The line has no row id, because the only id of a file is its path, and a path never goes into a log.
+
+**Limits that the project accepted:**
+
+- **A write that loses its client.** If the client disconnects after the store commits, the write
+  stays, and the host may write no `info` line and count nothing. The write is correct. Check the
+  file in the console, not the log.
+- **The archive race.** An archive can land between the check of the agent and the write. A write
+  can then succeed for an agent that is archived now.
+- **The run flag.** `run_active` can be wrong. A run that starts after the read makes it false. A
+  crashed run that no claim has closed yet keeps it true.
+- **A lost answer.** If the console loses the answer of a save or a delete, it says that the result
+  is not known. Load the file to see its state.
 
 #### Inboxes of a service account
 

@@ -10,6 +10,18 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [Unreleased]
 
+### Added
+
+- The operator pages (SMA-799): the page of one inbox with the tabs Events, Runs and Approvals, the
+  page of one event with the replay of a dead event, and the queue of pending approvals of an
+  organization. The owner approves or denies a call. An admin sees the row and never the prompt.
+- The Memory tab of an inbox (SMA-799). The owner lists, opens, creates, edits and deletes the
+  memory files of the agent. An admin sees paths and sizes only. A save that finds a newer file
+  keeps the text of the user and offers "Keep my text" or "Use the newer text". The tab needs the
+  capability `agents.memory` of the agent host, so it is absent for a host with `s3` memory or for
+  an older host. The editor shows a file with a CR character, or over 131,072 bytes, as view only.
+  A tab switch loses a text that is not saved.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added
