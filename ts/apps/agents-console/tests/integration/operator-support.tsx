@@ -27,6 +27,7 @@ export const FAR = { seconds: 4_102_444_800n, nanos: 0 };
 export const inboxPrnOf = (inbox: string = INBOX, org: string = ORG): string => `prn:pgs:agents::${org}:inbox/${inbox}`;
 
 export const ALL_CAPABILITIES = ['agents.registry', 'agents.operations', 'agents.approvals'];
+export const MEMORY_CAPABILITIES = [...ALL_CAPABILITIES, 'agents.memory'];
 
 /** The text that the admin must never see. Each fixture of a private field holds one of these. */
 export const SECRET = {

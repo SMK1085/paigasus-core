@@ -6,13 +6,14 @@
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 
-export type InboxTab = 'events' | 'runs' | 'approvals';
+export type InboxTab = 'events' | 'runs' | 'approvals' | 'memory';
 export type EventFilter = 'dead' | 'pending' | 'done';
 
 export const INBOX_TABS: readonly { readonly tab: InboxTab; readonly label: string }[] = [
   { tab: 'events', label: 'Events' },
   { tab: 'runs', label: 'Runs' },
   { tab: 'approvals', label: 'Approvals' },
+  { tab: 'memory', label: 'Memory' },
 ];
 
 export const EVENT_FILTERS: readonly { readonly filter: EventFilter; readonly label: string }[] = [
@@ -23,11 +24,12 @@ export const EVENT_FILTERS: readonly { readonly filter: EventFilter; readonly la
 
 const LINK = 'rounded px-2 py-1 hover:underline aria-[current=page]:font-semibold aria-[current=page]:underline';
 
-export function InboxTabs({ path, tab }: { readonly path: string; readonly tab: InboxTab }): ReactElement {
+/** `memory` is false when the host lacks `agents.memory`: the Memory tab is not offered. */
+export function InboxTabs({ path, tab, memory }: { readonly path: string; readonly tab: InboxTab; readonly memory: boolean }): ReactElement {
   return (
     <nav aria-label="Inbox sections" data-testid="inbox-tabs">
       <ul className="flex gap-2 border-b text-sm">
-        {INBOX_TABS.map((entry) => (
+        {INBOX_TABS.filter((entry) => entry.tab !== 'memory' || memory).map((entry) => (
           <li key={entry.tab}>
             {/* No prefetch: each tab is a server render that calls the agent host. */}
             <ZoneLink prefetch={false} href={`${path}?tab=${entry.tab}`} className={LINK} aria-current={entry.tab === tab ? 'page' : undefined} data-testid={`tab-${entry.tab}`}>

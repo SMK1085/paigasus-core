@@ -22,7 +22,20 @@ export {
   PendingApprovalHidden,
   PromptCache,
 } from '@paigasus/proto/agents';
-export type { Agent, Approval, ContextPolicy, Inbox, InboxEventContent, InboxEventSummary, MemoryFileSummary, OperatedInbox, OperatorRun, PendingApproval } from '@paigasus/proto/agents';
+export type {
+  Agent,
+  Approval,
+  ContextPolicy,
+  GetMemoryFileResponse,
+  Inbox,
+  InboxEventContent,
+  InboxEventSummary,
+  ListMemoryFilesResponse,
+  MemoryFileSummary,
+  OperatedInbox,
+  OperatorRun,
+  PendingApproval,
+} from '@paigasus/proto/agents';
 export { disposeTransports } from './transport';
 export type { Auth, TransportOptions } from './transport';
 

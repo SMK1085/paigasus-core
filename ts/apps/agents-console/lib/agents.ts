@@ -25,7 +25,11 @@ export type AgentsMethod =
   | 'ListRuns'
   | 'ReplayInboxEvent'
   | 'ListPendingApprovals'
-  | 'DecidePendingApproval';
+  | 'DecidePendingApproval'
+  | 'ListMemoryFiles'
+  | 'GetMemoryFile'
+  | 'PutMemoryFile'
+  | 'DeleteMemoryFile';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 

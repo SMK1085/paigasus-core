@@ -26,6 +26,7 @@ import {
   flightOf,
   hiddenPending,
   inZone,
+  MEMORY_CAPABILITIES,
   inboxPrnOf,
   operatedInbox,
   operatorMethods,
@@ -705,5 +706,143 @@ describe('an unauthenticated answer inside a tab', () => {
     const html = await renderPage({ tab });
     expect(html).toContain('data-presentation="relogin"');
     expect(html.match(/>Sign in again</g)).toHaveLength(1);
+  });
+});
+
+describe('the inbox page: the memory tab', () => {
+  const FILES = [
+    { inboxPrn: inboxPrnOf(), path: '/notes/todo.md', content: 'SECRET-MEMORY-CONTENT-4711' },
+    { inboxPrn: inboxPrnOf(), path: '/a.md', content: 'héllo' },
+  ];
+  const serveMemory = (inbox: Record<string, unknown>, data: Partial<Parameters<typeof operatorHost>[0]> = {}): void => {
+    env.agents.setHandlers(operatorHost({ inboxes: [inbox], memory: FILES, ...data }));
+  };
+  beforeEach(() => {
+    resetHost(env, MEMORY_CAPABILITIES);
+  });
+
+  it('shows the files of the owner with path and size, in byte order, and reads only the list', async () => {
+    serveMemory(operatedInbox());
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('data-tab="memory"');
+    expect(html).toContain('data-testid="memory-files"');
+    expect(html.indexOf('/a.md')).toBeGreaterThan(-1);
+    expect(html.indexOf('/a.md')).toBeLessThan(html.indexOf('/notes/todo.md'));
+    // `héllo` is 6 bytes in UTF-8.
+    expect(html).toMatch(/\/a\.md[\s\S]*?6 bytes/);
+    expect(html).not.toContain('SECRET-MEMORY-CONTENT-4711');
+    expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListMemoryFiles']);
+    expect(lastRequest<{ inboxPrn: string }>('ListMemoryFiles').inboxPrn).toBe(inboxPrnOf());
+    expect(html).toMatch(/data-testid="tab-memory"/);
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="tab-memory"|data-testid="tab-memory"[^>]*aria-current="page"/);
+    expect(html).not.toContain('data-testid="memory-owner-only"');
+  });
+
+  it('shows no path in any link or URL of the page', async () => {
+    serveMemory(operatedInbox());
+    const html = await renderPage({ tab: 'memory' });
+    for (const href of html.match(/href="[^"]*"/g) ?? []) expect(href).not.toMatch(/todo\.md|a\.md|notes/);
+  });
+
+  it('shows the list and the owner text to an admin of a person, with no content', async () => {
+    serveMemory(operatedInbox({ access: InboxAccess.ADMIN }));
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('/notes/todo.md');
+    expect(html).toContain('data-testid="memory-owner-only"');
+    expect(html).toContain('Only the owner can read or change a file.');
+    expect(html).not.toContain('SECRET-MEMORY-CONTENT-4711');
+    expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListMemoryFiles']);
+  });
+
+  it('does not show the owner text to an admin of a service account, who can edit', async () => {
+    serveMemory(operatedInbox({ access: InboxAccess.ADMIN_SERVICE_ACCOUNT }));
+    expect(await renderPage({ tab: 'memory' })).not.toContain('data-testid="memory-owner-only"');
+  });
+
+  it('hides the tab without the capability, and ?tab=memory shows the events tab with no memory call', async () => {
+    resetHost(env);
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [eventSummary()] }) });
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).not.toContain('data-testid="tab-memory"');
+    expect(html).toContain('data-tab="events"');
+    expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListInboxEvents']);
+  });
+
+  it('shows the tab with the capability on every other tab', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
+    expect(await renderPage()).toContain('data-testid="tab-memory"');
+  });
+
+  it('shows an empty state for an inbox with no file', async () => {
+    serveMemory(operatedInbox(), { memory: [] });
+    expect(await renderPage({ tab: 'memory' })).toContain('This agent has no memory files.');
+  });
+
+  it('shows the section error, never an empty list, when the list fails', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listMemoryFiles: () => {
+        throw new ConnectError('upstream text 4711', Code.Unavailable);
+      },
+    });
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).not.toContain('This agent has no memory files.');
+    expect(html).not.toContain('upstream text 4711');
+    expect(html).toContain('data-testid="inbox-header"');
+  });
+
+  it('lists the files of an archived agent', async () => {
+    serveMemory(operatedInbox({ agentArchived: true }));
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('data-testid="inbox-archived"');
+    expect(html).toContain('/notes/todo.md');
+  });
+
+  it('shows a path with markup as text', async () => {
+    // The real host refuses such a path. The fake sends one, as a leaky host could.
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listMemoryFiles: () => ({ files: [{ path: '/<b>x</b>.md', sizeBytes: 1n }], access: InboxAccess.OWNER, maxFileBytes: 65_536n }),
+    });
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt;.md');
+    expect(html).not.toContain('<b>x</b>');
+  });
+
+  it('says whether a run is active, and the file limit', async () => {
+    serveMemory(operatedInbox(), { runActive: true, maxFileBytes: 1000 });
+    const html = await renderPage({ tab: 'memory' });
+    expect(html).toContain('data-testid="memory-run-active"');
+    expect(html).toContain('1000 bytes');
+    serveMemory(operatedInbox(), { runActive: false });
+    expect(await renderPage({ tab: 'memory' })).not.toContain('data-testid="memory-run-active"');
+  });
+
+  it('puts no path and no content in a log line', async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listMemoryFiles: () => {
+        throw agentsError(Code.Unavailable, 'iam-unavailable', 'leak /notes/todo.md SECRET-MEMORY-CONTENT-4711');
+      },
+    });
+    await renderPage({ tab: 'memory' });
+    spy.mockRestore();
+    const log = lines.join('');
+    expect(log).toContain('agents.call_failed');
+    expect(log).toContain('ListMemoryFiles');
+    expect(log).not.toMatch(/todo\.md|SECRET-MEMORY|\/notes/);
+  });
+
+  it('sends no whole proto message to a component', async () => {
+    serveMemory(operatedInbox());
+    const flight = await flightOf(await element({ tab: 'memory' }));
+    expect(flight.protoMessages).toBe(0);
+    expect(flight.text).not.toContain('SECRET-MEMORY-CONTENT-4711');
   });
 });

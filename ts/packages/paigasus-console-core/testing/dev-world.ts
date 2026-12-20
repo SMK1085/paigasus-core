@@ -60,9 +60,9 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
- * pages. `agents.approvals` turns on the approval list.
+ * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -578,6 +578,36 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (owner) return DEV_APPROVAL;
     return { ...DEV_APPROVAL, approval: undefined, access, hidden: PendingApprovalHidden.NOT_OWNER };
   };
+  // The memory of the dev inbox: two files, with versions. A write changes the version. The order of checks
+  // is the one of the host: access, archive, expectation, path and content, conflict, limit.
+  const MAX_FILE_BYTES = 65_536;
+  let versions = 0;
+  const memory = new Map<string, { content: string; version: string }>();
+  for (const [path, content] of [
+    ['/notes/todo.md', 'Check the open tickets.\n'],
+    ['/profile.md', 'The customer prefers email.\n'],
+  ] as const)
+    memory.set(path, { content, version: `v${String(++versions)}` });
+  // The dev user is the owner or a plain admin. Only the owner sees private fields.
+  const sees = (): boolean => owner;
+  const memoryInbox = (inboxPrn: string): void => {
+    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+  const memoryWrite = (inboxPrn: string): void => {
+    memoryInbox(inboxPrn);
+    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+  };
+  const memoryRule = (rule: string): never => {
+    throw agentsError(Code.InvalidArgument, 'invalid-memory-file', 'the memory file is not valid', { rule });
+  };
+  const memoryPath = (path: string, creating: boolean): void => {
+    if (!/^(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){1,8}$/.test(path)) memoryRule('path-invalid');
+    if (!creating) return;
+    if ([...memory.keys()].some((other) => other.startsWith(`${path}/`))) memoryRule('path-is-directory');
+    const parts = path.split('/');
+    for (let i = 2; i < parts.length; i += 1) if (memory.has(parts.slice(0, i).join('/'))) memoryRule('path-under-file');
+  };
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
@@ -631,6 +661,40 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     listPendingApprovals: (req) => ({
       approvals: approvalOpen() && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [pendingRow()] : [],
     }),
+    listMemoryFiles: (req) => {
+      memoryInbox(req.inboxPrn);
+      const files = [...memory.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, file]) => ({ path, sizeBytes: BigInt(Buffer.byteLength(file.content)) }));
+      return { files, access, runActive: false, maxFileBytes: BigInt(MAX_FILE_BYTES) };
+    },
+    getMemoryFile: (req) => {
+      memoryInbox(req.inboxPrn);
+      if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+      const file = memory.get(req.path);
+      if (file === undefined) throw agentsError(Code.NotFound, 'not-found');
+      return { path: req.path, content: file.content, version: file.version, access, runActive: false, maxFileBytes: BigInt(MAX_FILE_BYTES) };
+    },
+    putMemoryFile: (req) => {
+      memoryWrite(req.inboxPrn);
+      const expected = req.expected;
+      if (expected.case === undefined || (expected.case === 'mustNotExist' && !expected.value) || (expected.case === 'version' && expected.value === '')) {
+        throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field is not valid', { field: 'expected' });
+      }
+      memoryPath(req.path, expected.case === 'mustNotExist');
+      if (req.content.includes('\0')) memoryRule('content-nul');
+      if (Buffer.byteLength(req.content) > MAX_FILE_BYTES) throw agentsError(Code.FailedPrecondition, 'memory-limit-reached', 'a limit is reached', { limit: 'file-bytes' });
+      const current = memory.get(req.path);
+      if (expected.case === 'mustNotExist' ? current !== undefined : current?.version !== expected.value) throw agentsError(Code.Aborted, 'memory-conflict');
+      memory.set(req.path, { content: req.content, version: `v${String(++versions)}` });
+      return {};
+    },
+    deleteMemoryFile: (req) => {
+      memoryWrite(req.inboxPrn);
+      if (req.version === '') throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field is not valid', { field: 'version' });
+      memoryPath(req.path, false);
+      if (memory.get(req.path)?.version !== req.version) throw agentsError(Code.Aborted, 'memory-conflict');
+      memory.delete(req.path);
+      return {};
+    },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
     replayInboxEvent: (req) => {
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');

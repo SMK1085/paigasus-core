@@ -31,6 +31,10 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   'decideApproval',
   'listPendingApprovals',
   'decidePendingApproval',
+  'listMemoryFiles',
+  'getMemoryFile',
+  'putMemoryFile',
+  'deleteMemoryFile',
 ]);
 
 function sourceFiles(dir: string): string[] {

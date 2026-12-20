@@ -17,11 +17,22 @@ import { loadOperatedInbox } from '../../../../../../lib/operated-inbox';
 import { PAGE_SIZE } from '../../../../../../lib/page-token';
 import { RUN_TEXT_LIST_MAX } from '../../../../../../lib/text';
 import { LABEL_TIMEOUT_MS, principalLabels } from '../../../../../../lib/principals';
-import { accessOf, toEventSummary, toPendingView, toRunView, type AccessView, type EventSummaryView, type PendingApprovalView, type RunView } from '../../../../../../lib/operator-view';
+import {
+  accessOf,
+  toEventSummary,
+  toMemoryListView,
+  toPendingView,
+  toRunView,
+  type AccessView,
+  type EventSummaryView,
+  type MemoryListView,
+  type PendingApprovalView,
+  type RunView,
+} from '../../../../../../lib/operator-view';
 import type { EventFilter, InboxTab } from '../../../../../_components/inbox-tabs';
 
 export function tabOf(raw: string | null): InboxTab {
-  return raw === 'runs' || raw === 'approvals' ? raw : 'events';
+  return raw === 'runs' || raw === 'approvals' || raw === 'memory' ? raw : 'events';
 }
 
 export function filterOf(raw: string | null): EventFilter {
@@ -44,7 +55,8 @@ export type Section<T> =
 export type TabContent =
   | { readonly tab: 'events'; readonly filter: EventFilter; readonly section: Section<EventSummaryView[]> }
   | { readonly tab: 'runs'; readonly section: Section<RunView[]> }
-  | { readonly tab: 'approvals'; readonly section: Section<PendingApprovalView[]> };
+  | { readonly tab: 'approvals'; readonly section: Section<PendingApprovalView[]> }
+  | { readonly tab: 'memory'; readonly section: Section<MemoryListView> };
 
 export type InboxHeader = {
   readonly agentName: string;
@@ -59,7 +71,7 @@ export type InboxHeader = {
 };
 
 export type InboxPage =
-  | { readonly kind: 'ok'; readonly header: InboxHeader; readonly labels: ReadonlyMap<string, string>; readonly content: TabContent; readonly registry: boolean }
+  | { readonly kind: 'ok'; readonly header: InboxHeader; readonly labels: ReadonlyMap<string, string>; readonly content: TabContent; readonly registry: boolean; readonly memory: boolean }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'no-operations' }
   | { readonly kind: 'not-found' }
@@ -93,6 +105,9 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   const found = await loadOperatedInbox(input.orgId, input.inboxId);
   if (found.kind !== 'ok') return found;
   const { inbox, prn } = found;
+  // A host without `agents.memory` has no Memory tab: `?tab=memory` shows Events, as an unknown tab does.
+  // This comes before any list call, so the host gets no memory call.
+  const tab: InboxTab = input.tab === 'memory' && !caps.memory ? 'events' : input.tab;
   const client = await operatorClient();
   // The principal of the inbox is known now, so its label loads while the tab loads.
   const principalLabel = principalLabels([inbox.principalPrn], input.orgId);
@@ -105,7 +120,7 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   agentLink.catch(() => undefined);
 
   let content: TabContent;
-  if (input.tab === 'events') {
+  if (tab === 'events') {
     const filter = input.filter;
     content = {
       tab: 'events',
@@ -115,13 +130,21 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
         (value) => ({ value: value.events.map(toEventSummary), nextPageToken: value.nextPageToken }),
       ),
     };
-  } else if (input.tab === 'runs') {
+  } else if (tab === 'runs') {
     content = {
       tab: 'runs',
       section: await section(
         callAgents('ListRuns', () => client.listRuns({ scope: { case: 'inboxPrn', value: prn }, pageSize: PAGE_SIZE, pageToken: input.pageToken })),
         // A run of another inbox is a host defect. The page drops it.
         (value) => ({ value: value.runs.filter((run) => run.inboxPrn === prn).map((run) => toRunView(run, { maxText: RUN_TEXT_LIST_MAX })), nextPageToken: value.nextPageToken }),
+      ),
+    };
+  } else if (tab === 'memory') {
+    content = {
+      tab: 'memory',
+      section: await section(
+        callAgents('ListMemoryFiles', () => client.listMemoryFiles({ inboxPrn: prn })),
+        (value) => ({ value: toMemoryListView(value), nextPageToken: '' }),
       ),
     };
   } else if (!caps.approvals) {
@@ -149,6 +172,7 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   return {
     kind: 'ok',
     registry: caps.registry,
+    memory: caps.memory,
     labels,
     content,
     header: {

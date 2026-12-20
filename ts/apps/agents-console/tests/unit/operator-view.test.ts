@@ -2,8 +2,19 @@
 //
 // lib/operator-view.ts: the views read the private fields only for an ACCESS value that may see them.
 import { describe, expect, it } from 'vitest';
-import { ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, type InboxEventContent, type OperatorRun, type PendingApproval } from '@paigasus/sdk/agents';
-import { accessOf, toAttentionRow, toContentView, toEventSummary, toPendingView, toRunView } from '../../lib/operator-view';
+import {
+  ApprovalState,
+  EventDeadReason,
+  InboxAccess,
+  InboxEventStatus,
+  PendingApprovalHidden,
+  type GetMemoryFileResponse,
+  type InboxEventContent,
+  type ListMemoryFilesResponse,
+  type OperatorRun,
+  type PendingApproval,
+} from '@paigasus/sdk/agents';
+import { accessOf, toAttentionRow, toContentView, toEventSummary, toMemoryFileView, toMemoryListView, toPendingView, toRunView } from '../../lib/operator-view';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const INBOX = '0190a1e0-0000-7000-8000-0000000000b1';
@@ -134,5 +145,42 @@ describe('toRunView: the cut of a long text', () => {
     const view = toRunView(run(InboxAccess.OWNER, { finalOutput: 'o', error: 'e'.repeat(30) }), { maxText: 10 });
     expect(view.outputCut).toBe(false);
     expect(view.errorCut).toBe(true);
+  });
+});
+
+const listOf = (access: InboxAccess, over: Record<string, unknown> = {}): ListMemoryFilesResponse =>
+  ({ files: [{ path: '/notes/a.md', sizeBytes: 12n }], access, runActive: true, maxFileBytes: 65_536n, ...over }) as unknown as ListMemoryFilesResponse;
+const fileOf = (access: InboxAccess, over: Record<string, unknown> = {}): GetMemoryFileResponse =>
+  ({ path: '/notes/a.md', content: 'LEAKED-CONTENT', version: 'LEAKED-VERSION', access, runActive: false, maxFileBytes: 65_536n, ...over }) as unknown as GetMemoryFileResponse;
+
+describe('toMemoryListView', () => {
+  it('gives the path and the size as plain values, and the numbers as numbers', () => {
+    expect(toMemoryListView(listOf(InboxAccess.OWNER))).toEqual({ files: [{ path: '/notes/a.md', sizeBytes: 12 }], canEdit: true, runActive: true, maxFileBytes: 65_536 });
+  });
+  it.each([
+    [InboxAccess.OWNER, true],
+    [InboxAccess.ADMIN_SERVICE_ACCOUNT, true],
+    [InboxAccess.ADMIN, false],
+    [InboxAccess.UNSPECIFIED, false],
+  ])('sets canEdit for access %s from the access', (access, canEdit) => {
+    expect(toMemoryListView(listOf(access)).canEdit).toBe(canEdit);
+  });
+  it('carries no field of the host that the page does not show', () => {
+    const view = toMemoryListView(listOf(InboxAccess.ADMIN, { content: 'X', version: 'Y' }));
+    expect(JSON.stringify(view)).not.toMatch(/"content"|"version"|X|Y/);
+  });
+});
+
+describe('toMemoryFileView', () => {
+  it('reads the content and the version for the owner and for an admin of a service account', () => {
+    for (const access of [InboxAccess.OWNER, InboxAccess.ADMIN_SERVICE_ACCOUNT]) {
+      expect(toMemoryFileView(fileOf(access))).toEqual({ path: '/notes/a.md', content: 'LEAKED-CONTENT', version: 'LEAKED-VERSION', runActive: false, maxFileBytes: 65_536 });
+    }
+  });
+  it.each([InboxAccess.ADMIN, InboxAccess.UNSPECIFIED, 99 as InboxAccess])('gives null for access %s, though the host sent a content and a version', (access) => {
+    expect(toMemoryFileView(fileOf(access))).toBeNull();
+  });
+  it('keeps an empty content for the owner', () => {
+    expect(toMemoryFileView(fileOf(InboxAccess.OWNER, { content: '' }))?.content).toBe('');
   });
 });

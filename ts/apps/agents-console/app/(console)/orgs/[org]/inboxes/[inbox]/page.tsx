@@ -2,7 +2,7 @@
 //
 // /agents/orgs/[org]/inboxes/[inbox]: one inbox, with the tabs Events, Runs and Approvals.
 //
-// `?tab=` is one of the three names, else Events. `?status=` is dead, pending or done, else dead. A
+// `?tab=` is one of the four names (Memory only on a host with `agents.memory`), else Events. `?status=` is dead, pending or done, else dead. A
 // value that is an array or junk falls back to the default. A tab loads only its own data. A path
 // segment that is not a UUID is not found, with no call to the agent host. An inbox of another
 // organization is not found too (lib/operated-inbox.ts).
@@ -16,6 +16,7 @@ import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { EventTable } from '../../../../../_components/event-table';
+import { MemoryFiles } from '../../../../../_components/memory-files';
 import { EventStatusFilter, InboxTabs } from '../../../../../_components/inbox-tabs';
 import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
@@ -119,11 +120,11 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         <dt className="font-medium">Open approvals</dt>
         <dd>{header.openApprovals}</dd>
       </dl>
-      <InboxTabs path={path} tab={content.tab} />
+      <InboxTabs path={path} tab={content.tab} memory={data.memory} />
       {content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : null}
       <section aria-labelledby="tab-title" className="flex flex-col gap-4" data-testid="inbox-tab-content" data-tab={content.tab}>
         <h2 id="tab-title" className="text-lg font-semibold">
-          {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : 'Approvals'}
+          {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : 'Approvals'}
         </h2>
         {problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
@@ -159,6 +160,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}
+        {content.tab === 'memory' && content.section.kind === 'ok' ? <MemoryFiles list={content.section.value} /> : null}
       </section>
     </div>
   );

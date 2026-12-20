@@ -15,7 +15,9 @@ import {
   InboxEventStatus,
   PendingApprovalHidden,
   type InboxEventContent,
+  type GetMemoryFileResponse,
   type InboxEventSummary,
+  type ListMemoryFilesResponse,
   type OperatedInbox,
   type OperatorRun,
   type PendingApproval,
@@ -248,4 +250,39 @@ export function toPendingView(orgId: string, pending: PendingApproval): PendingA
     hidden,
     decidable: approval !== null && phaseOf(approval, Date.now()) === 'open',
   };
+}
+
+export type MemoryListView = {
+  readonly files: readonly { readonly path: string; readonly sizeBytes: number }[];
+  /** The caller may read and change a file: the access allows private fields. Decided from the ACCESS, never from the files. */
+  readonly canEdit: boolean;
+  readonly runActive: boolean;
+  readonly maxFileBytes: number;
+};
+
+/**
+ * The view of the file list. The list holds a path and a size, which an admin may read. It never holds a
+ * content or a version, so the view takes none, whatever the host sent. Strings and numbers only.
+ */
+export function toMemoryListView(message: ListMemoryFilesResponse): MemoryListView {
+  return {
+    files: message.files.map((file) => ({ path: file.path, sizeBytes: Number(file.sizeBytes) })),
+    canEdit: accessOf(message.access).privateState === 'visible',
+    runActive: message.runActive,
+    maxFileBytes: Number(message.maxFileBytes),
+  };
+}
+
+export type MemoryFileView = {
+  readonly path: string;
+  readonly content: string;
+  readonly version: string;
+  readonly runActive: boolean;
+  readonly maxFileBytes: number;
+};
+
+/** The view of one file, or null unless the access permits private fields. A leaky host gets no content and no version through. */
+export function toMemoryFileView(message: GetMemoryFileResponse): MemoryFileView | null {
+  if (accessOf(message.access).privateState !== 'visible') return null;
+  return { path: message.path, content: message.content, version: message.version, runActive: message.runActive, maxFileBytes: Number(message.maxFileBytes) };
 }
