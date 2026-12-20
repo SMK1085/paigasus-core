@@ -163,6 +163,20 @@ test('text typed during a delete stays in the text field: the focus and the next
 test('a write with no answer after 20 seconds says that the result is not known, and the late answer still counts', async ({ page, harness }) => {
   const ops = harness.useWorld();
   await page.clock.install();
+  // Count the timers of 20 s. This script runs after the install, so it wraps the fake setTimeout.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __guardTimers: number; setTimeout: (...args: unknown[]) => unknown };
+    w.__guardTimers = 0;
+    (w as unknown as { __guardSetAt: number }).__guardSetAt = 0;
+    const original = w.setTimeout.bind(window);
+    w.setTimeout = (callback: unknown, ms?: unknown, ...rest: unknown[]) => {
+      if (ms === 20_000) {
+        w.__guardTimers += 1;
+        (w as unknown as { __guardSetAt: number }).__guardSetAt = Date.now();
+      }
+      return original(callback, ms, ...rest);
+    };
+  });
   await signInAt(page, harness, MEMORY_TAB_PATH);
   await openFile(page, PROFILE);
 
@@ -171,17 +185,20 @@ test('a write with no answer after 20 seconds says that the result is not known,
   await page.getByTestId('memory-save').click();
   await gate.arrived;
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'saving');
-  // The timer is set by an effect after the render. Move the clock in steps until the notice shows, so a timer that
-  // is set late is still met. Each step is 5 s, so the notice needs at least 20 s on the clock after the timer is set.
-  await expect
-    .poll(
-      async () => {
-        await page.clock.fastForward(5_000);
-        return await problem(page).count();
-      },
-      { intervals: [100], timeout: 15_000 },
-    )
-    .toBe(1);
+  // The timer is set by an effect after the render. The fake clock runs with real time until it is paused, so
+  // wait until the page has set the 20 s timer, then pause the clock a little later and compute what is left.
+  await page.waitForFunction(() => (window as unknown as { __guardTimers?: number }).__guardTimers === 1);
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 100));
+  const elapsed = await page.evaluate(() => Date.now() - (window as unknown as { __guardSetAt: number }).__guardSetAt);
+  const left = 20_000 - elapsed;
+  expect(left).toBeGreaterThan(1_000);
+  // One millisecond short of 20 s: a timer of 5 s or 19 s would have fired. The notice is not there.
+  await page.clock.fastForward(left - 1);
+  await expect(problem(page)).toHaveCount(0);
+  // The last millisecond fires the timer, and only a timer of exactly 20 s fires here.
+  await page.clock.fastForward(1);
+  await expect(problem(page)).toHaveCount(1);
 
   await expect(problem(page)).toHaveAttribute('data-problem', 'unknown-result');
   await expect(problem(page)).toHaveText('The result is not known. Load the file to see its state.');

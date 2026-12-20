@@ -1166,9 +1166,10 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
             f.restore().await;
             let (seen, _) = f.call(rpc, who, &t1).await;
             assert_eq!(seen, Err((unavailable.0, unavailable.1.to_owned())), "introspection outage: {}", describe(rpc, who, &t1));
+            // Check here: the next restore() would delete a wrong write of this cell.
+            assert_eq!(f.effects().await, untouched(), "introspection outage wrote a row: {}", describe(rpc, who, &t1));
         }
     }
-    assert_eq!(f.effects().await, untouched());
 }
 
 /// A request with a bad field that is not an inbox or an event id.
