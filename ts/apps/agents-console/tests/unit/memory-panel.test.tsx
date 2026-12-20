@@ -346,6 +346,34 @@ describe('the text of each failure', () => {
   });
 });
 
+describe('the reference of a failed write', () => {
+  const failedDelete = (): EditorState => {
+    const sent = memoryReducer(fileState('a'), { type: 'delete-sent', openNumber: 1, writeNumber: 1 });
+    return memoryReducer(sent, { type: 'answered', openNumber: 1, answer: { kind: 'delete', writeNumber: 1, result: { kind: 'unavailable', correlationId: 'ref-del-1' } } });
+  };
+
+  it.each([
+    ['a save', () => afterSave({ kind: 'unavailable', correlationId: 'ref-save-1' }), 'ref-save-1'],
+    ['a delete', failedDelete, 'ref-del-1'],
+  ] as const)('shows the reference of %s that failed with unavailable, and no empty section or button', (_name, make, id) => {
+    const state = make();
+    expect(state.problem).toMatchObject({ kind: 'unavailable', correlationId: id });
+    const html = editor(state);
+    expect(html).toContain(`<code data-testid="correlation-id">${id}</code>`);
+    expect(html).not.toContain('data-testid="memory-compare"');
+    expect(html).not.toContain('memory-compare-title');
+    expect(html).not.toContain('data-testid="memory-load"');
+    expect(html).not.toContain('data-testid="memory-keep"');
+    expect(html).not.toContain('data-testid="memory-use"');
+  });
+
+  it('shows no reference and no conflict block when the failure has none', () => {
+    const html = editor(afterSave({ kind: 'unavailable', correlationId: null }));
+    expect(html).not.toContain('data-testid="correlation-id"');
+    expect(html).not.toContain('data-testid="memory-conflict"');
+  });
+});
+
 describe('a lost answer', () => {
   it('never says that nothing happened', () => {
     const lost = regions(afterSave({ kind: 'unknown-result', correlationId: null }));

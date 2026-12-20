@@ -31,7 +31,9 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
   const compare = state.compare;
   const showSignIn = needsSignIn(problem) || needsSignIn(state.readProblem);
   const showLoad = compare === null && (props.canLoad || state.reading);
-  if (!showSignIn && !showLoad && compare === null && state.readProblem === null) return null;
+  // A save or a delete that failed with `unavailable` has a reference and no action. The reference must show.
+  const reference = problem?.correlationId ?? state.readProblem?.correlationId ?? null;
+  if (!showSignIn && !showLoad && compare === null && state.readProblem === null && reference === null) return null;
   // After a conflict or a stale save the button says "newer text". After a lost answer it says "file".
   const loadLabel = problem?.kind === 'unknown-result' || state.notice === 'saved-unread' ? MEMORY_COPY.loadFile : MEMORY_COPY.loadNewer;
   const newer = compare?.newer ?? null;
@@ -58,7 +60,7 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
         </div>
       ) : null}
       {showSignIn ? <SignInAgain returnTo={props.returnTo} newTab /> : null}
-      <CorrelationReference id={problem?.correlationId ?? state.readProblem?.correlationId ?? null} />
+      <CorrelationReference id={reference} />
       {compare === null ? null : (
         <section aria-labelledby="memory-compare-title" className="flex flex-col gap-2 rounded border p-3" data-testid="memory-compare">
           <h4 id="memory-compare-title" tabIndex={-1} className="text-sm font-semibold">
