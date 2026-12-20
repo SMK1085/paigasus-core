@@ -548,4 +548,17 @@ enum ErrorReason {
   // "replay-ends-approval" — the replay ends an approval that waits in the thread, and the caller
   // did not confirm it. HTTP 409, gRPC FAILED_PRECONDITION. Not retryable.
   ERROR_REASON_REPLAY_ENDS_APPROVAL = 932;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "memory-conflict" — the file changed, or it is missing, or it exists. HTTP 409, gRPC ABORTED.
+  // No metadata. The path is never in it.
+  ERROR_REASON_MEMORY_CONFLICT = 933;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "invalid-memory-file" — the path or the content is not valid. HTTP 400, gRPC INVALID_ARGUMENT.
+  // Metadata `rule`: `path-invalid`, `path-is-directory`, `path-under-file` or `content-nul`. The
+  // path is never in it.
+  ERROR_REASON_INVALID_MEMORY_FILE = 934;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "memory-limit-reached" — a memory limit would be passed. HTTP 409, gRPC FAILED_PRECONDITION.
+  // Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
+  ERROR_REASON_MEMORY_LIMIT_REACHED = 935;
 }

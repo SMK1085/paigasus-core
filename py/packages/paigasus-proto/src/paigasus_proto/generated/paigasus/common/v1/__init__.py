@@ -132,6 +132,12 @@ class Capability(betterproto2.Enum):
     one through the console (SMA-799).
     """
 
+    AGENTS_MEMORY = 13
+    """
+    "agents.memory" — the agent host reads and writes the memory files of an inbox through
+    OperatorService (SMA-799). Present only when the memory backend is Postgres.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -148,6 +154,7 @@ class Capability(betterproto2.Enum):
             10: "CAPABILITY_IAM_INVITATIONS",
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
+            13: "CAPABILITY_AGENTS_MEMORY",
         }
 
     @classmethod
@@ -166,6 +173,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_INVITATIONS": 10,
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
+            "CAPABILITY_AGENTS_MEMORY": 13,
         }
 
 
@@ -1155,6 +1163,28 @@ class ErrorReason(betterproto2.Enum):
     did not confirm it. HTTP 409, gRPC FAILED_PRECONDITION. Not retryable.
     """
 
+    MEMORY_CONFLICT = 933
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "memory-conflict" — the file changed, or it is missing, or it exists. HTTP 409, gRPC ABORTED.
+    No metadata. The path is never in it.
+    """
+
+    INVALID_MEMORY_FILE = 934
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "invalid-memory-file" — the path or the content is not valid. HTTP 400, gRPC INVALID_ARGUMENT.
+    Metadata `rule`: `path-invalid`, `path-is-directory`, `path-under-file` or `content-nul`. The
+    path is never in it.
+    """
+
+    MEMORY_LIMIT_REACHED = 935
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "memory-limit-reached" — a memory limit would be passed. HTTP 409, gRPC FAILED_PRECONDITION.
+    Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1300,6 +1330,9 @@ class ErrorReason(betterproto2.Enum):
             930: "ERROR_REASON_SANDBOX_NOT_CONFIGURED",
             931: "ERROR_REASON_EVENT_NOT_DEAD",
             932: "ERROR_REASON_REPLAY_ENDS_APPROVAL",
+            933: "ERROR_REASON_MEMORY_CONFLICT",
+            934: "ERROR_REASON_INVALID_MEMORY_FILE",
+            935: "ERROR_REASON_MEMORY_LIMIT_REACHED",
         }
 
     @classmethod
@@ -1447,6 +1480,9 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_SANDBOX_NOT_CONFIGURED": 930,
             "ERROR_REASON_EVENT_NOT_DEAD": 931,
             "ERROR_REASON_REPLAY_ENDS_APPROVAL": 932,
+            "ERROR_REASON_MEMORY_CONFLICT": 933,
+            "ERROR_REASON_INVALID_MEMORY_FILE": 934,
+            "ERROR_REASON_MEMORY_LIMIT_REACHED": 935,
         }
 
 

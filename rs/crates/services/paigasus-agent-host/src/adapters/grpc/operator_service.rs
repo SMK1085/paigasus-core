@@ -252,4 +252,24 @@ impl OperatorService for OperatorGrpcSlot {
         })
         .await
     }
+
+    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
+    async fn list_memory_files(&self, _request: Request<pb::ListMemoryFilesRequest>) -> Result<Response<pb::ListMemoryFilesResponse>, Status> {
+        Err(Status::unimplemented("not implemented yet"))
+    }
+
+    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
+    async fn get_memory_file(&self, _request: Request<pb::GetMemoryFileRequest>) -> Result<Response<pb::GetMemoryFileResponse>, Status> {
+        Err(Status::unimplemented("not implemented yet"))
+    }
+
+    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
+    async fn put_memory_file(&self, _request: Request<pb::PutMemoryFileRequest>) -> Result<Response<pb::PutMemoryFileResponse>, Status> {
+        Err(Status::unimplemented("not implemented yet"))
+    }
+
+    // Temporary: Task 5 of SMA-799 PR 3 replaces this with the real call.
+    async fn delete_memory_file(&self, _request: Request<pb::DeleteMemoryFileRequest>) -> Result<Response<pb::DeleteMemoryFileResponse>, Status> {
+        Err(Status::unimplemented("not implemented yet"))
+    }
 }

@@ -177,6 +177,10 @@ enum Capability {
   // "agents.approvals" — the agent host lists the pending approvals of an organization and decides
   // one through the console (SMA-799).
   CAPABILITY_AGENTS_APPROVALS = 12;
+
+  // "agents.memory" — the agent host reads and writes the memory files of an inbox through
+  // OperatorService (SMA-799). Present only when the memory backend is Postgres.
+  CAPABILITY_AGENTS_MEMORY = 13;
 }
 
 message GetServiceInfoRequest {}

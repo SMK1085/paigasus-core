@@ -834,6 +834,64 @@ message ListRunsResponse {
   string next_page_token = 2;
 }
 
+// The path and the size of one memory file. An admin can read both.
+message MemoryFileSummary {
+  // The store form, for example `/notes/todo.md`. The agent sees it as `/memories/notes/todo.md`.
+  string path = 1;
+  uint64 size_bytes = 2;
+}
+
+message ListMemoryFilesRequest {
+  string inbox_prn = 1;
+}
+
+message ListMemoryFilesResponse {
+  // In byte order of the path. No page token: the host limits the number of files.
+  repeated MemoryFileSummary files = 1;
+  InboxAccess access = 2;
+  // A run of the inbox is active now. A write can make it start again.
+  bool run_active = 3;
+  // The largest file that the host accepts, in UTF-8 bytes.
+  uint64 max_file_bytes = 4;
+}
+
+message GetMemoryFileRequest {
+  string inbox_prn = 1;
+  string path = 2;
+}
+
+// The fields `content` and `version` are private.
+message GetMemoryFileResponse {
+  string path = 1;
+  string content = 2;
+  // Opaque. Send it back in a put or a delete.
+  string version = 3;
+  InboxAccess access = 4;
+  bool run_active = 5;
+  uint64 max_file_bytes = 6;
+}
+
+message PutMemoryFileRequest {
+  string inbox_prn = 1;
+  string path = 2;
+  string content = 3;
+  // Required. `must_not_exist` must be true.
+  oneof expected {
+    bool must_not_exist = 4;
+    string version = 5;
+  }
+}
+
+message PutMemoryFileResponse {}
+
+message DeleteMemoryFileRequest {
+  string inbox_prn = 1;
+  string path = 2;
+  string version = 3;
+}
+
+message DeleteMemoryFileResponse {}
+
 // The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
 // API key and a request with the header `paigasus-agent-egress` are refused before any store read.
 // An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
@@ -853,6 +911,17 @@ service OperatorService {
   rpc ReplayInboxEvent(ReplayInboxEventRequest) returns (ReplayInboxEventResponse);
   // Lists the runs of an inbox or of an agent. The fields `final_output` and `error` are private.
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // Lists the memory files of an inbox, with path and size. The owner and an admin may call it.
+  // No content and no version.
+  rpc ListMemoryFiles(ListMemoryFilesRequest) returns (ListMemoryFilesResponse);
+  // Reads one memory file. Only the owner may call it, or an admin of a service account inbox.
+  // The fields `content` and `version` are private: an admin of a person's inbox gets Forbidden.
+  rpc GetMemoryFile(GetMemoryFileRequest) returns (GetMemoryFileResponse);
+  // Writes one memory file. Same callers as GetMemoryFile. The reasons `memory-conflict`,
+  // `invalid-memory-file` and `memory-limit-reached` are possible refusals.
+  rpc PutMemoryFile(PutMemoryFileRequest) returns (PutMemoryFileResponse);
+  // Deletes one memory file. Same callers as GetMemoryFile. A missing file gives `memory-conflict`.
+  rpc DeleteMemoryFile(DeleteMemoryFileRequest) returns (DeleteMemoryFileResponse);
 }
 
 // Why the approval content is hidden in a PendingApproval.
