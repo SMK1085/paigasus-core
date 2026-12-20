@@ -11,6 +11,7 @@ use paigasus_observability::names::EventReplayResult;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
+use super::open_approval::OPEN_APPROVAL;
 use super::thread_facts::{self, EventParts};
 use super::time::from_micros;
 use crate::application::operator::Cursor;
@@ -37,9 +38,6 @@ fn get<T: sea_orm::TryGetable>(row: &QueryResult, column: &str) -> Result<T, Rep
 fn unsigned(value: i64, column: &str) -> Result<u64, RepositoryError> {
     u64::try_from(value).map_err(|_| RepositoryError::Store(format!("the column {column} is negative")))
 }
-
-/// The open approvals of an inbox: the rule of the approval queue.
-const OPEN_APPROVAL: &str = "p.state = 'open' AND p.decision IS NULL AND p.expires_at > now()";
 
 /// A page of inboxes with the exact counts. `$1` org, `$2` principal or NULL, `$3` agent or NULL,
 /// `$4` the last inbox id of the page before or NULL, `$5` needs attention, `$6` limit. An archived agent never needs attention: no worker reads its events.
@@ -341,8 +339,9 @@ const REPLAY_LOCK_THREAD_SQL: &str = "SELECT id FROM thread WHERE id = $1 AND in
 const REPLAY_LOCK_EVENT_SQL: &str = "SELECT status, thread_id FROM inbox_event WHERE id = $1 AND inbox_id = $2 FOR UPDATE";
 
 /// `$1` = inbox, `$2` = thread. Open calls that can still get a decision.
-const REPLAY_OPEN_CALLS_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pending_tool_call WHERE inbox_id = $1 AND thread_id = $2 \
-     AND state = 'open' AND expires_at > statement_timestamp()) AS open";
+fn replay_open_calls_sql() -> String {
+    format!("SELECT EXISTS (SELECT 1 FROM pending_tool_call p WHERE p.inbox_id = $1 AND p.thread_id = $2 AND {OPEN_APPROVAL}) AS open")
+}
 
 /// `$1` = event, `$2` = inbox, `$3` = the PRN of the caller. Only a `dead` row changes. The event is as new, with no claim,
 /// no park, no error and no death. The attempts start at 0. `thread_id` and `received_at` stay.
@@ -445,7 +444,7 @@ async fn replay_in(txn: &DatabaseTransaction, cmd: &ReplayCommand) -> Result<Rep
     };
     let facts = thread_facts::event_facts(&parts, end, facts_of);
     if let (EventClass::Superseding, Some(end), false) = (classify_event(&facts), end, cmd.may_end_approval) {
-        let open = txn.query_one_raw(pg(REPLAY_OPEN_CALLS_SQL, [inbox.into(), end.into()])).await.map_err(store_err)?;
+        let open = txn.query_one_raw(pg(&replay_open_calls_sql(), [inbox.into(), end.into()])).await.map_err(store_err)?;
         if open.map(|r| get::<bool>(&r, "open")).transpose()?.unwrap_or(false) {
             return Ok(Replay::Done(ReplayResult::EndsApproval));
         }
