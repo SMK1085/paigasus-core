@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01MDrMRLUbAjM1RaM8eoQTQH",
+  "agent_id": "a835d122703f7e131",
+  "subagent_type": "Explore",
+  "task_description": "Map egress proxy host policy",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 126685,
+    "cache_read_tokens": 1188591,
+    "output_tokens": 8418,
+    "api_call_count": 16
+  },
+  "started_at": "2026-12-17T18:19:06.395889+01:00",
+  "completed_at": "2026-12-17T18:20:17.047612+01:00"
+}

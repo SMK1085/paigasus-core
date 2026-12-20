@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01JLQp9FB87U7JM15VmV4kEH",
+  "agent_id": "a67909dd83b368307",
+  "subagent_type": "Explore",
+  "task_description": "Map reply route auth and IAM introspection",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 43291,
+    "cache_read_tokens": 113530,
+    "output_tokens": 2110,
+    "api_call_count": 4
+  },
+  "started_at": "2026-12-17T18:19:06.395811+01:00",
+  "completed_at": "2026-12-17T18:19:24.615792+01:00"
+}
