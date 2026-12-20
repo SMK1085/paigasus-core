@@ -21,7 +21,15 @@ import { describe, expect, it } from 'vitest';
 const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
-  '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': ['decidePendingApprovalAction', 'eventProgressAction', 'replayEventAction'],
+  '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [
+    'decidePendingApprovalAction',
+    'deleteMemoryFileAction',
+    'eventProgressAction',
+    'getMemoryFileAction',
+    'listMemoryFilesAction',
+    'putMemoryFileAction',
+    'replayEventAction',
+  ],
 };
 
 // A Server Action never navigates (SMA-630). redirect() and permanentRedirect() from
