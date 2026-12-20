@@ -33,5 +33,6 @@ export { agentsError, startFakeAgents, type Answer, type FakeAgents, type FakeAg
 export { startFakeIdp, type FakeIdp } from './fake-idp';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
+export { describeUnread, errorNameOf, type UnreadFacts } from './unread';
 export { testTls, type TlsMaterial } from './tls';
 export { startTlsTerminator, type TerminatorRoute } from './tls-terminator';

@@ -3274,6 +3274,8 @@ struct FakeToolGrantsState {
     catalogs: HashMap<Uuid, (Vec<ToolEntry>, u64)>,
     team_projects: HashMap<(Uuid, Uuid), Vec<String>>,
     subjects: Vec<(paigasus_iam_core::tool_grant::SubjectRef, paigasus_iam_core::tool_grant::ResolvedSubject)>,
+    /// What `resolve_subject_in` finds, when it differs from `subjects`. `None` is a subject that is gone.
+    subjects_after_lock: Vec<(paigasus_iam_core::tool_grant::SubjectRef, Option<paigasus_iam_core::tool_grant::ResolvedSubject>)>,
     revoked_keys: HashSet<Uuid>,
     first_seen: HashMap<Uuid, std::collections::BTreeMap<String, u64>>,
 }
@@ -3298,6 +3300,12 @@ impl FakeToolGrants {
             s.revoked_keys.insert(resolved.key.id);
         }
         s.subjects.push((subject, resolved));
+    }
+
+    /// Makes the read under the grants lock find `resolved`, while the read before it finds the
+    /// subject of `seed_subject`.
+    pub fn change_subject_after_lock(&self, subject: paigasus_iam_core::tool_grant::SubjectRef, resolved: Option<paigasus_iam_core::tool_grant::ResolvedSubject>) {
+        self.0.lock().unwrap().subjects_after_lock.push((subject, resolved));
     }
 
     pub fn set_state(&self, org: Uuid, state: paigasus_iam_core::tool_grant::ToolGrantState) {
@@ -3437,7 +3445,7 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
     }
 
     async fn orgs_with_generator_other_than(&self, generator_revision: u32) -> Result<Vec<Uuid>, RepositoryError> {
-        Ok(self
+        let mut orgs: Vec<Uuid> = self
             .0
             .lock()
             .unwrap()
@@ -3445,11 +3453,22 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
             .iter()
             .filter(|(_, st)| st.generator_revision != generator_revision)
             .map(|(org, _)| *org)
-            .collect())
+            .collect();
+        // The same order as the SQL (`ORDER BY org_id`).
+        orgs.sort();
+        Ok(orgs)
     }
 
     async fn resolve_subject(&self, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {
         Ok(self.0.lock().unwrap().subjects.iter().find(|(s, _)| s == subject).map(|(_, r)| r.clone()))
+    }
+
+    async fn resolve_subject_in(&self, _tx: &dyn Transaction, subject: &paigasus_iam_core::tool_grant::SubjectRef) -> Result<Option<paigasus_iam_core::tool_grant::ResolvedSubject>, RepositoryError> {
+        let changed = self.0.lock().unwrap().subjects_after_lock.iter().find(|(s, _)| s == subject).map(|(_, r)| r.clone());
+        match changed {
+            Some(resolved) => Ok(resolved),
+            None => self.resolve_subject(subject).await,
+        }
     }
 
     async fn record_first_seen_in(&self, _tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError> {
@@ -3466,12 +3485,12 @@ impl paigasus_iam_core::tool_grant::ToolGrantRepository for FakeToolGrants {
     }
 }
 
-/// Records every `on_project_created` call as `(org, team, commits_at_call)`. `commits_at_call` is
+/// Records every `on_project_created` call as `(org, team, commits_at_call, corr)`. `commits_at_call` is
 /// the commit count of the shared `FakeUnitOfWork` at call time, so a test can prove that the hook
 /// runs before the commit (SMA-917).
 pub struct RecordingGrantsHook {
     uow: FakeUnitOfWork,
-    pub calls: Mutex<Vec<(Uuid, Uuid, usize)>>,
+    pub calls: Mutex<Vec<(Uuid, Uuid, usize, Uuid)>>,
 }
 
 impl RecordingGrantsHook {
@@ -3482,8 +3501,8 @@ impl RecordingGrantsHook {
 
 #[async_trait]
 impl paigasus_iam_core::tool_grant::ToolGrantsHook for RecordingGrantsHook {
-    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
-        self.calls.lock().unwrap().push((org, team, self.uow.commits()));
+    async fn on_project_created(&self, _tx: &dyn Transaction, org: Uuid, team: Uuid, _actor: &Prn, corr: Uuid) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+        self.calls.lock().unwrap().push((org, team, self.uow.commits(), corr));
         Ok(())
     }
 }
@@ -3493,7 +3512,7 @@ pub struct FailingGrantsHook(pub fn() -> paigasus_iam_core::tool_grant::GrantHoo
 
 #[async_trait]
 impl paigasus_iam_core::tool_grant::ToolGrantsHook for FailingGrantsHook {
-    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
+    async fn on_project_created(&self, _tx: &dyn Transaction, _org: Uuid, _team: Uuid, _actor: &Prn, _corr: Uuid) -> Result<(), paigasus_iam_core::tool_grant::GrantHookError> {
         Err((self.0)())
     }
 }

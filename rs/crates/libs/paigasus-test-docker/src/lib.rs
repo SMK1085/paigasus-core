@@ -139,6 +139,62 @@ pub async fn mapped_port(src: &impl PortSource, port: u16, what: &str) -> u16 {
     }
 }
 
+/// Why one start of a server container failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartFailure {
+    /// The runtime did not publish the host port in time, or the container stopped.
+    PortNotPublished(String),
+    /// Another server answers on the host port.
+    WrongServer(String),
+    /// The right server did not accept a connection in time.
+    NotReady(String),
+}
+
+impl StartFailure {
+    /// Whether a new container can help. A new container gets a new host port. A server that is
+    /// slow under load is as slow in a new container, so `NotReady` ends the start.
+    pub fn needs_new_container(&self) -> bool {
+        match self {
+            Self::PortNotPublished(_) | Self::WrongServer(_) => true,
+            Self::NotReady(_) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, cause) = match self {
+            Self::PortNotPublished(cause) => ("no host port", cause),
+            Self::WrongServer(cause) => ("wrong server on the host port", cause),
+            Self::NotReady(cause) => ("server not ready", cause),
+        };
+        write!(f, "{kind}: {cause}")
+    }
+}
+
+/// Runs `start` until it succeeds, at most `attempts` times, and only while
+/// [`StartFailure::needs_new_container`] holds. It prints the cause of each failed start. The
+/// error holds every cause. `start` makes a new container each time and removes it on failure.
+pub async fn start_with_retry<T, F, Fut>(what: &str, attempts: usize, mut start: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, StartFailure>>,
+{
+    let mut causes = Vec::new();
+    loop {
+        let failure = match start().await {
+            Ok(started) => return Ok(started),
+            Err(failure) => failure,
+        };
+        let cause = format!("{what}: start {} of {attempts} failed: {failure}", causes.len() + 1);
+        eprintln!("{cause}");
+        causes.push(cause);
+        if causes.len() >= attempts || !failure.needs_new_container() {
+            return Err(causes.join("\n"));
+        }
+    }
+}
+
 /// Parses a human-typed on/off environment variable: `1`, `true` or `yes`, case-insensitively
 /// and ignoring surrounding whitespace. Everything else — including `0`, the empty string and
 /// unset — is off.

@@ -26,7 +26,16 @@ export default defineConfig({
   // test that needs a CI retry to pass is reported FLAKY, not just PASSED, so a genuine regression
   // still shows in the report.
   retries: isCI ? 2 : 0,
-  reporter: 'list',
+  // CI ONLY: a second reporter writes the name and the outcome of each test to a JSON file OUTSIDE the
+  // app directory, and ci.yml uploads it. Moon discards the output of a task that passes, so a test
+  // that failed and then passed on a retry (`flaky`) would otherwise have no name. The reporter writes
+  // no error text, so no token can reach the file (ts/scripts/playwright-outcome-reporter.mjs).
+  reporter: isCI
+    ? [
+        ['list'],
+        ['../../scripts/playwright-outcome-reporter.mjs', { outputFile: path.join(process.env.PLAYWRIGHT_OUTCOME_DIR || path.join(os.tmpdir(), 'paigasus-playwright-outcomes'), 'iam-console.json') }],
+      ]
+    : 'list',
   timeout: isCI ? 120_000 : 60_000,
   // OUTSIDE the app directory. The app directory is Tailwind's scan root, the tailwind-source guard
   // walks all of it, and the Moon `test` inputs hash tests/**: none of them may see run artifacts.

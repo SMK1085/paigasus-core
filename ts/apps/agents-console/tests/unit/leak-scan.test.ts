@@ -13,6 +13,9 @@ function response(text: string, over: Partial<Seen> = {}): Seen {
   return {
     url: 'https://x/agents/p',
     method: 'GET',
+    status: 200,
+    resourceType: 'document',
+    errorName: null,
     contentType: 'text/html',
     action: false,
     expectsBody: true,

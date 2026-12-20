@@ -33,6 +33,7 @@ function ok(revision: string): ToolGrantOk {
     names: [],
     parentEffective: [],
     setBy: null,
+    setByLabel: null,
     setAtLevel: null,
     updatedAt: null,
     canManage: true,

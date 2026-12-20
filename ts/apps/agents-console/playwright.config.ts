@@ -21,7 +21,19 @@ export default defineConfig({
   // Retries and longer limits in CI ONLY. A CI runner has the load of other tasks, and a local run
   // does not. Playwright reports a test that needs a retry as FLAKY, not as passed.
   retries: isCI ? 2 : 0,
-  reporter: 'list',
+  // CI ONLY: a second reporter writes the name and the outcome of each test to a JSON file OUTSIDE the
+  // app directory, and ci.yml uploads it. Moon discards the output of a task that passes, so a test
+  // that failed and then passed on a retry (`flaky`) would otherwise have no name. The reporter writes
+  // no error text, so no token can reach the file (ts/scripts/playwright-outcome-reporter.mjs).
+  reporter: isCI
+    ? [
+        ['list'],
+        [
+          '../../scripts/playwright-outcome-reporter.mjs',
+          { outputFile: path.join(process.env.PLAYWRIGHT_OUTCOME_DIR || path.join(os.tmpdir(), 'paigasus-playwright-outcomes'), 'agents-console.json') },
+        ],
+      ]
+    : 'list',
   timeout: isCI ? 120_000 : 60_000,
   // OUTSIDE the app directory. That directory is the scan root of Tailwind, and the Moon `test`
   // inputs hash tests/**. Neither must see the files of a test run.

@@ -125,14 +125,32 @@ pub fn generate_grant_rules(model: &GrantModel, catalog: &BTreeSet<String>) -> S
     out
 }
 
-/// Every @id in `cedar` that starts with GRANT_ID_PREFIX. Text that does not parse gives an empty list.
-pub fn reserved_grant_ids(cedar: &str) -> Vec<String> {
-    let Ok(set) = PolicySet::from_str(cedar) else {
-        return Vec::new();
-    };
+fn reserved_ids_of(set: &PolicySet) -> Vec<String> {
     let policies = set.policies().map(|p| p.annotation("id").map(str::to_owned));
     let templates = set.templates().map(|t| t.annotation("id").map(str::to_owned));
     policies.chain(templates).flatten().filter(|id| id.starts_with(GRANT_ID_PREFIX)).collect()
+}
+
+/// Every @id in `cedar` that starts with GRANT_ID_PREFIX. Text that does not parse gives an empty
+/// list. Use [`check_no_reserved_grant_id`] when such text must not pass.
+pub fn reserved_grant_ids(cedar: &str) -> Vec<String> {
+    PolicySet::from_str(cedar).map(|set| reserved_ids_of(&set)).unwrap_or_default()
+}
+
+/// Why a set does not pass [`check_no_reserved_grant_id`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReservedGrantId {
+    /// These ids start with GRANT_ID_PREFIX.
+    Used(Vec<String>),
+    /// The text does not parse as Cedar, so its ids are not known.
+    Unparsable,
+}
+
+/// Passes only when `cedar` parses and no policy and no template has an @id with GRANT_ID_PREFIX.
+pub fn check_no_reserved_grant_id(cedar: &str) -> Result<(), ReservedGrantId> {
+    let set = PolicySet::from_str(cedar).map_err(|_| ReservedGrantId::Unparsable)?;
+    let ids = reserved_ids_of(&set);
+    if ids.is_empty() { Ok(()) } else { Err(ReservedGrantId::Used(ids)) }
 }
 
 #[cfg(test)]
@@ -300,6 +318,19 @@ mod tests {
     fn reserved_grant_ids_scans_templates() {
         let text = "@id(\"grant/t\") forbid (principal == ?principal, action, resource);\n";
         assert_eq!(reserved_grant_ids(text), vec!["grant/t".to_owned()]);
+    }
+
+    #[test]
+    fn the_reserved_id_check_passes_only_text_that_parses_without_the_prefix() {
+        let used = |id: &str| Err(ReservedGrantId::Used(vec![id.to_owned()]));
+        let comment = "// @id(\"grant/x\")\n@id(\"all\") permit (principal, action, resource);\n";
+        assert_eq!(check_no_reserved_grant_id(comment), Ok(()));
+        assert_eq!(check_no_reserved_grant_id("@id(\"grant/x\") forbid (principal, action, resource);"), used("grant/x"));
+        assert_eq!(check_no_reserved_grant_id("@id(\"grant/t\") forbid (principal == ?principal, action, resource);"), used("grant/t"));
+        assert_eq!(check_no_reserved_grant_id("// @id(\"grant/x\")\nnot cedar {"), Err(ReservedGrantId::Unparsable));
+        // A history rule is not plain Cedar.
+        let history = "// @id(\"grant/x\")\npermit (principal, action, resource) when temporal { true };\n";
+        assert_eq!(check_no_reserved_grant_id(history), Err(ReservedGrantId::Unparsable));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 // started while it recorded has a response or has failed, and the stream was quiet for QUIESCE_MS. A page
 // that never goes quiet, or a request that never answers, fails the test and does not hang.
 import type { Page, Request, Response } from '@playwright/test';
+import { errorNameOf } from '@paigasus/console-core/testing';
 
 /** The scan counts as quiet after this long with no request, response or failure. */
 export const QUIESCE_MS = 500;
@@ -23,6 +24,11 @@ const POLL_MS = 50;
 export type Seen = {
   readonly url: string;
   readonly method: string;
+  readonly status: number;
+  /** `request.resourceType()`: the kind of request, for the residue line. */
+  readonly resourceType: string;
+  /** `error.name` of a failed body read, else null. Never the message. */
+  readonly errorName: string | null;
   readonly contentType: string;
   /** A POST with Next's `next-action` header: a Server Action call. */
   readonly action: boolean;
@@ -87,18 +93,23 @@ async function capture(response: Response, buffered: ReadonlyMap<Request, string
   const fromRoute = buffered.get(request);
   let body = fromRoute ?? '';
   let bodyRead = fromRoute !== undefined;
+  let errorName: string | null = null;
   if (!bodyRead && expectsBody && !prefetchRsc) {
     try {
       body = (await response.body()).toString('utf8');
       bodyRead = true;
-    } catch {
+    } catch (error) {
       // The read failed. bodyRead stays false, so no vacuity guard counts this response as
-      // scanned AND the residue assertion reports it.
+      // scanned AND the residue assertion reports it, with the name of this error.
+      errorName = errorNameOf(error);
     }
   }
   return {
     url: response.url(),
     method: request.method(),
+    status,
+    resourceType: request.resourceType(),
+    errorName,
     contentType: headers['content-type'] ?? '',
     action: requestHeaders['next-action'] !== undefined,
     expectsBody,

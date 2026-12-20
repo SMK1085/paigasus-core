@@ -139,6 +139,27 @@ describe('MemberRowActions', () => {
     expect((await screen.findByTestId('form-error')).textContent).toContain('Only admin of this team.');
   });
 
+  // The observer runs right after the commit that shows the error, before React runs a passive effect.
+  it('shows_the_chosen_role_from_the_first_moment_of_a_refused_change', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Only admin of this team.') }));
+    mount(view(), refused);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => {
+      if (screen.queryByTestId('form-error') === null) return;
+      observer.disconnect();
+      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
+    await screen.findByTestId('form-error');
+    expect(shown).toEqual(['admin']);
+    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('admin');
+  });
+
   it('shows_the_too_many_roles_copy_of_a_refused_change', async () => {
     const user = userEvent.setup();
     const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('too-many-grants', 'The console message') }));

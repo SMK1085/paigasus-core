@@ -40,6 +40,9 @@ pub trait ToolGrantRepository: Send + Sync {
     async fn set_generation_in(&self, tx: &dyn Transaction, org: Uuid, generator_revision: u32) -> Result<(), RepositoryError>;
     async fn orgs_with_generator_other_than(&self, generator_revision: u32) -> Result<Vec<Uuid>, RepositoryError>;
     async fn resolve_subject(&self, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError>;
+    /// The same read on the caller's transaction. A grant write calls it after `lock_state_in`,
+    /// because the subject can change while the write waits for the lock. It takes no lock.
+    async fn resolve_subject_in(&self, tx: &dyn Transaction, subject: &SubjectRef) -> Result<Option<ResolvedSubject>, RepositoryError>;
     /// ON CONFLICT DO NOTHING.
     async fn record_first_seen_in(&self, tx: &dyn Transaction, org: Uuid, names: &[String], catalog_revision: u64) -> Result<(), RepositoryError>;
     async fn first_seen(&self, org: Uuid) -> Result<BTreeMap<String, u64>, RepositoryError>;
@@ -47,8 +50,9 @@ pub trait ToolGrantRepository: Send + Sync {
 
 #[async_trait]
 pub trait ToolGrantsHook: Send + Sync {
-    /// Called by CreateProject inside its transaction, after the project row is written.
-    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn) -> Result<(), GrantHookError>;
+    /// Called by CreateProject inside its transaction, after the project row is written. `corr` is
+    /// the correlation id of the `ProjectCreated` event. The event of the hook carries the same id.
+    async fn on_project_created(&self, tx: &dyn Transaction, org: Uuid, team: Uuid, actor: &Prn, corr: Uuid) -> Result<(), GrantHookError>;
 }
 
 #[derive(Debug, thiserror::Error)]

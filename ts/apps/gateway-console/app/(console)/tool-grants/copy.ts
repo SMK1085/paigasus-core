@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The words of the Tools panel (SMA-917). A COPY of ts/apps/iam-console/app/(console)/orgs/_tools/copy.ts, with
-// no change in the words (plan D16: two products, two copies; nothing gates a divergence). The panel of this
+// no change in the words (plan D16: two products, two copies). tests/unit/tool-grants-copy-parity.test.ts
+// fails when the code of the two copies differs. The panel of this
 // app always uses the noun 'key'. CLIENT-SAFE: no `server-only`, and type imports only
 // besides the copy. The notices follow spec § 5.9.
 import type { EnforcementView, ToolGrantLevelView } from '@paigasus/console-core';

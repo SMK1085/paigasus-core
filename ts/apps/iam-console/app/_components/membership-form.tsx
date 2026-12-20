@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useEffect, useId, useRef, useState, type ReactElement } from 'react';
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import { FormError } from './form-error';
@@ -63,8 +63,10 @@ export function AttachMembershipForm({
       onAddedRef.current?.();
     }
   }, [state]);
-  // React 19 resets the form before every action. It does not restore a controlled select, so do it here.
-  useEffect(() => {
+  // React 19 resets the form in the commit that shows the result. It does not restore a controlled select, so do
+  // it here. A layout effect runs in that same commit. A passive effect runs later: until then the menu shows the
+  // role of the first render, and a submit posts that role.
+  useLayoutEffect(() => {
     if (roleRef.current !== null) roleRef.current.value = role;
   }, [state, role]);
   // The same form can keep the error of an old submit while the admin picks another person: hide it then.

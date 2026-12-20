@@ -7,18 +7,20 @@
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { IamClients, MayI } from '@paigasus/console-core';
-import { currentSession, discovery, iamClients, mayI } from '../../lib/console';
+import { currentPrincipal, currentSession, discovery, iamClients, mayI } from '../../lib/console';
 
 export type SettingsPrelude = {
   readonly clients: IamClients;
   readonly may: MayI;
   readonly iam: ServiceState;
   readonly gateway: ServiceState;
+  /** The PRN of the signed-in principal, from the server session. null when it is not known. */
+  readonly callerPrn: string | null;
 };
 
 export async function loadSettingsPrelude(): Promise<SettingsPrelude> {
-  const [session, clients, may] = await Promise.all([currentSession(), iamClients(), mayI()]);
+  const [session, clients, may, principal] = await Promise.all([currentSession(), iamClients(), mayI(), currentPrincipal()]);
   const probe = discovery();
   const [iam, gateway] = await Promise.all([probe.getServiceState('iam', session.accessToken), probe.getServiceState('gateway', session.accessToken)]);
-  return { clients, may, iam, gateway };
+  return { clients, may, iam, gateway, callerPrn: principal.ok ? principal.value.prn : null };
 }

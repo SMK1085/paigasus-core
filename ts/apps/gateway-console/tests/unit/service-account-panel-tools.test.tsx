@@ -67,7 +67,8 @@ function toolView(overrides: Partial<ToolGrantOk> = {}): ToolGrantOk {
       { name: 'files.read', newNotSelected: false },
       { name: 'web.fetch', newNotSelected: false },
     ],
-    setBy: 'Ada',
+    setBy: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1',
+    setByLabel: 'Ada',
     setAtLevel: 'team',
     updatedAt: '2026-12-17',
     canManage: true,
@@ -166,10 +167,14 @@ const PERMISSION_ERROR: PaigasusError = {
   transport: { kind: 'http', status: 409 },
 };
 
+// The token shows one commit before the issue transition ends. A click in that gap makes React suspend
+// inside the act() of the click. That act() is not awaited, so it drops the render of the next action
+// for ever. Only act() does this: a browser has no act queue. So wait until the section is not busy.
 async function openTokenPanel(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(within(screen.getByTestId('sa-panel')).getByRole('button', { name: 'Issue key' }));
   await waitFor(() => {
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
+    expect(within(screen.getByTestId('sa-create-form')).getByRole<HTMLButtonElement>('button', { name: 'Create' }).disabled).toBe(false);
   });
 }
 

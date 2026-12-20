@@ -23,6 +23,7 @@
 // on exactly the response class the rule is about; buffering makes it strictly larger, and the
 // prefetch bodies that Chromium never handed over are now scanned too.
 import type { Request, Response } from '@playwright/test';
+import { describeUnread, errorNameOf } from '@paigasus/console-core/testing';
 import { DEAD_LETTER_A_ID, DEAD_LETTERS_AND_TOOLS_DESCRIPTOR, ORG_ID, ORG_NAME, PROJECT_ID, TEAM_ID } from './support/world';
 import { signIn, waitForHydration } from './support/login';
 import { expect, test } from './support/harness';
@@ -30,6 +31,11 @@ import { expect, test } from './support/harness';
 type Seen = {
   readonly url: string;
   readonly method: string;
+  readonly status: number;
+  /** `request.resourceType()`: the kind of request, for the residue line. */
+  readonly resourceType: string;
+  /** `error.name` of a failed body read, else null. Never the message. */
+  readonly errorName: string | null;
   readonly contentType: string;
   readonly action: boolean;
   /** false for a redirect, which carries no body. The residue assertion ignores those. */
@@ -94,18 +100,23 @@ async function capture(response: Response, buffered: ReadonlyMap<Request, string
   const fromRoute = buffered.get(request);
   let body = fromRoute ?? '';
   let bodyRead = fromRoute !== undefined;
+  let errorName: string | null = null;
   if (!bodyRead && expectsBody && !prefetchRsc) {
     try {
       body = (await response.body()).toString('utf8');
       bodyRead = true;
-    } catch {
+    } catch (error) {
       // The read failed. bodyRead stays false, so no vacuity guard counts this response as
-      // scanned AND the residue assertion reports it.
+      // scanned AND the residue assertion reports it, with the name of this error.
+      errorName = errorNameOf(error);
     }
   }
   return {
     url: response.url(),
     method: request.method(),
+    status,
+    resourceType: request.resourceType(),
+    errorName,
     contentType: headers['content-type'] ?? '',
     action: requestHeaders['next-action'] !== undefined,
     expectsBody,
@@ -223,7 +234,7 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   // must belong to the one measured class. A positive match, so a NEW unread response — a body
   // read that failed, or another class Next starts to stream — reds this row instead of leaving
   // the scan quietly smaller.
-  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc).map(describeUnread)).toEqual([]);
   // The census of the scan, so a SHRINKING scan is visible in the log and not only in a red. Moon
   // discards a passing task's output, so this costs nothing on a green run and is there on a red.
   console.log(
@@ -233,16 +244,34 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   // Vacuity guards: for each kind of response the row names, at least one non-empty body was READ
   // and scanned. A response is not enough: if every body read of a kind failed, the scan above
   // searched only headers for that kind, and the guard fails.
-  expect(seen.some((response) => response.contentType.startsWith('text/html') && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.method === 'POST' && response.action && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/html') && scanned(response)),
+    'the scan read no HTML document with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response)),
+    'the scan read no RSC payload with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.method === 'POST' && response.action && scanned(response)),
+    'the scan read no Server Action result with a body',
+  ).toBe(true);
 
   // The last two guards keep the load regressions from returning in silence: a Server Action body
   // AND an RSC GET body were each scanned FROM THE ROUTE BUFFER. The guards above are satisfied by
   // either path, so on their own they would go green again the moment `response.body()` happens to
   // work — which is exactly what made the CI-only failure invisible locally.
-  expect(seen.some((response) => response.action && response.method === 'POST' && response.buffered && scanned(response))).toBe(true);
-  expect(seen.some((response) => response.method === 'GET' && !response.action && response.contentType.startsWith('text/x-component') && response.buffered && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)),
+    'no Server Action body was scanned from the route buffer',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.method === 'GET' && !response.action && response.contentType.startsWith('text/x-component') && response.buffered && scanned(response)),
+    'no RSC GET body was scanned from the route buffer',
+  ).toBe(true);
   // SMA-629: the dead-letters action body was buffered and scanned, not only the create action's.
-  expect(seen.some((response) => response.action && response.method === 'POST' && new URL(response.url).pathname === '/iam/dead-letters' && response.buffered && scanned(response))).toBe(true);
+  expect(
+    seen.some((response) => response.action && response.method === 'POST' && new URL(response.url).pathname === '/iam/dead-letters' && response.buffered && scanned(response)),
+    'the dead-letters action body was not scanned from the route buffer',
+  ).toBe(true);
 });
