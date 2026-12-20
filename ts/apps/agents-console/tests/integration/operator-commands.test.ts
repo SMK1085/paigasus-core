@@ -367,6 +367,11 @@ describe('decidePendingApprovalAction', () => {
       expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'forbidden' });
     });
 
+    it('says that the session ended when it ends between the refusal and the read of the inbox', async () => {
+      env.agents.setHandlers({ ...refuse, getOperatedInbox: fail('invalid-token', Code.Unauthenticated) });
+      expect(await decidePendingApprovalAction(null, decideForm())).toEqual({ kind: 'failure', failure: 'relogin', correlationId: null });
+    });
+
     it('answers unavailable, with a reference, when the read of the inbox fails in another way', async () => {
       env.agents.setHandlers({ ...refuse, getOperatedInbox: fail('store-unavailable', Code.Unavailable) });
       expect(await decidePendingApprovalAction(null, decideForm())).toMatchObject({ kind: 'failure', failure: 'unavailable' });

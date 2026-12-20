@@ -132,6 +132,7 @@ type DecideFailure = Extract<DecideState, { kind: 'failure' }>;
 async function forbiddenFailure(deps: { readonly operator: OperatorServiceClient }, inbox: { readonly prn: string }): Promise<DecideFailure> {
   const read = await callAgents('GetOperatedInbox', () => deps.operator.getOperatedInbox({ inboxPrn: inbox.prn }));
   if (read.ok) return { kind: 'failure', failure: read.value.inbox?.access === InboxAccess.OWNER ? 'approver-client-required' : 'forbidden', correlationId: null };
+  if (read.error.presentation === 'relogin') return { kind: 'failure', failure: 'relogin', correlationId: null };
   if (read.error.reason === ErrorReason.FORBIDDEN || read.error.presentation === 'forbidden') return { kind: 'failure', failure: 'forbidden', correlationId: null };
   return { kind: 'failure', failure: 'unavailable', correlationId: read.error.correlationId };
 }
