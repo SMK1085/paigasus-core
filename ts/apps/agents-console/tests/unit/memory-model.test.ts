@@ -768,6 +768,15 @@ describe('delete: the draft that the user confirmed lives until the flow ends', 
   it('a refused delete, or a path still in the list, ends the flow', () => {
     const refused = memoryReducer(confirmed(), DEL(1, { kind: 'forbidden' }, 5));
     expect(refused.problem?.kind).toBe('forbidden');
+    expect(refused.deleteSent).toBeNull();
+    const lostFlow = lost(confirmed());
+    const stillListed = memoryReducer(load(lostFlow), {
+      type: 'answered',
+      openNumber: lostFlow.openNumber,
+      answer: { kind: 'list', result: { kind: 'ok', list: { files: [{ path: lostFlow.path, sizeBytes: 3 }], canEdit: true, runActive: false, maxFileBytes: LIMIT } } },
+    });
+    expect(stillListed.notice).toBe('delete-not-done');
+    expect(stillListed.deleteSent).toBeNull();
     // A later `deleted` of nothing is dropped, and a later list does not close the editor on old text.
     const typedLater = typed(refused, 'x');
     expect(typedLater.kind).toBe('file');

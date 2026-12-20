@@ -8,7 +8,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
+import { APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
 import { agentId, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID } from './support/world';
 
 /** The `Table` of @paigasus/ui wraps the table in a box with `overflow-x: auto`. That box is the parent. */
@@ -69,6 +69,24 @@ test('a long name, model id and instructions wrap on the agent page and do not s
 
   await expectNoSidewaysScroll(page.getByTestId('inbox-table'));
   await expectMainFits(page);
+});
+
+// A memory path of 256 bytes has no space: four parts of 63 characters. It sits in the list and in the title of the editor.
+test('a memory path of 256 bytes does not widen the page, in the list and in the editor, also at a narrow width', async ({ page, harness }) => {
+  const path = `/${['a', 'b', 'c', 'd'].map((letter) => letter.repeat(63)).join('/')}`;
+  expect(Buffer.byteLength(path)).toBe(256);
+  harness.useWorld({ ops: { memory: [[path, 'text\n']] } });
+  await signIn(page, harness, '/agents/overview');
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 740 });
+    await open(page, harness, MEMORY_TAB_PATH);
+    await expect(page.getByTestId('memory-files')).toContainText(path);
+    await expectMainFits(page);
+    await page.getByTestId('memory-open').click();
+    await expect(page.getByTestId('memory-textarea')).toBeVisible();
+    await expect(page.locator('#memory-editor-title')).toContainText(path);
+    await expectMainFits(page);
+  }
 });
 
 // The operator pages at a narrow viewport (a phone). Long names with no space sit in the attention table,

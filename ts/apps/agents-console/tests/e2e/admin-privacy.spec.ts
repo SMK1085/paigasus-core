@@ -15,8 +15,8 @@ import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight } from '.
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
 import { expect, test, type Harness } from './support/harness';
-import { EVENT_PATH, INBOX_A_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
-import { INBOX_A_AGENT_NAME, SECRETS, type OpsOptions } from './support/ops-world';
+import { EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
+import { INBOX_A_AGENT_NAME, MEMORY_SECRET, SECRETS, type OpsOptions } from './support/ops-world';
 import { ORG_NAME } from './support/world';
 
 const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
@@ -56,12 +56,26 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   await page.getByTestId('tab-approvals').click();
   await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'approvals');
   await expect(page.getByTestId('pending-approval')).toHaveCount(1);
+  // The Memory tab by a click. An owner opens the file: the content comes in the result of an action, nowhere else.
+  await page.getByTestId('tab-memory').click();
+  await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'memory');
+  await expect(page.getByTestId('memory-file')).toHaveCount(2);
+  if (options.role === 'admin') {
+    // Paths and sizes only: no button of any kind.
+    await expect(page.getByTestId('memory-files')).toContainText('/notes/todo.md');
+    await expect(page.getByTestId('memory-open')).toHaveCount(0);
+    await expect(page.getByTestId('memory-new')).toHaveCount(0);
+    await expect(page.getByTestId('memory-delete')).toHaveCount(0);
+  } else {
+    await page.getByTestId('memory-open').first().click();
+    await expect(page.getByTestId('memory-textarea')).toHaveValue(/Check the open tickets/);
+  }
   // The approvals page of the organization by a client navigation too, for its Flight payload.
   await page.getByRole('link', { name: ORG_NAME }).first().click();
   await page.getByRole('link', { name: 'Pending approvals' }).click();
   await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Document loads: each page as HTML.
-  for (const path of [ORG_PATH, `${INBOX_A_PATH}?tab=events&status=done`, `${INBOX_A_PATH}?tab=runs`, `${INBOX_A_PATH}?tab=approvals`, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [ORG_PATH, `${INBOX_A_PATH}?tab=events&status=done`, `${INBOX_A_PATH}?tab=runs`, `${INBOX_A_PATH}?tab=approvals`, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }
@@ -86,7 +100,7 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
 test('an administrator gets no private text in any page, payload or action result', async ({ page, harness }) => {
   const seen = await walk(page, harness, { role: 'admin' });
 
-  const leaks = Object.values(SECRETS).flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
+  const leaks = [...Object.values(SECRETS), MEMORY_SECRET].flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
   expect(leaks).toEqual([]);
 
   // The admin pages say why. The event page still holds its public facts.
@@ -100,7 +114,7 @@ test('an administrator gets no private text in any page, payload or action resul
 // on: lib/operator-view.ts strips by access with its own rule. This test proves that second layer ALONE.
 test('a leaky host that sends private fields to an administrator: the console still sends none of them to the browser', async ({ page, harness }) => {
   const seen = await walk(page, harness, { role: 'admin', leaky: true });
-  const leaks = Object.values(SECRETS).flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
+  const leaks = [...Object.values(SECRETS), MEMORY_SECRET].flatMap((needle) => holding(seen, needle).map((response) => `${needle}: ${response.method} ${response.url}`));
   expect(leaks).toEqual([]);
   // The fake did send the fields: the host calls ran, and the admin page still says why it shows nothing.
   expect(harness.agents.operatorCalls.some((call) => call.method === 'GetInboxEvent')).toBe(true);
@@ -132,6 +146,33 @@ test('the same walk as the owner finds each secret: in HTML, in Flight, and a wo
   expect(subject.some((entry) => entry.variant !== SECRETS.subject)).toBe(true);
   // The progress action returns the status word of the newest run: a text in the result of an action.
   expect(holding(seen, PLANTED_STATUS).some(isAction), 'the planted word is not in an action result').toBe(true);
+  // The content of a memory file is in the result of the action that opened it, and in no page and no payload.
+  const memory = holdingBy(seen, MEMORY_SECRET);
+  expect(
+    memory.some((entry) => isAction(entry.response)),
+    'the memory text is not in an action result',
+  ).toBe(true);
+  expect(memory.filter((entry) => !isAction(entry.response)).map((entry) => entry.response.url)).toEqual([]);
+});
+
+// The real host sends no content to an administrator. If a host did, the view of the console must still take it out,
+// with its own rule, from the access. The owner has the Open button on a page that rendered before the role changed.
+test('a leaky host answers an owner who became an administrator: the opened file shows nothing and no response holds its text', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { role: 'owner', leaky: true } });
+  const scan = await startResponseScan(page, (url) => url.origin === harness.origin);
+  await signIn(page, harness, ORG_PATH);
+  await page.goto(harness.url(MEMORY_TAB_PATH));
+  await waitForHydration(page);
+  await expect(page.getByTestId('memory-open').first()).toBeEnabled();
+  ops.setRole('admin');
+  await page.getByTestId('memory-open').filter({ hasText: '/notes/todo.md' }).click();
+  await expect(page.getByTestId('memory-problem')).toHaveAttribute('data-problem', 'forbidden');
+  await expect(page.getByTestId('memory-textarea')).toHaveCount(0);
+  expect(harness.agents.operatorCalls.some((call) => call.method === 'GetMemoryFile')).toBe(true);
+  const { seen, quiesced } = await scan.finish();
+  expect(quiesced).toBe(true);
+  expect(holding(seen, MEMORY_SECRET).map((response) => `${response.method} ${response.url}`)).toEqual([]);
+  expect(await page.content()).not.toContain('Check the open tickets');
 });
 
 test('after a replay an administrator reads that a call waits for the owner, and has no link to the approvals and no private text', async ({ page, harness }) => {

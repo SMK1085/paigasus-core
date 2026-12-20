@@ -17,7 +17,17 @@
 //
 // No `server-only` import and no `lib/` import: the worker of Playwright has no vitest stub.
 import { Code } from '@connectrpc/connect';
-import { agentsError, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, type FakeAgentsHandlers } from '@paigasus/console-core/testing';
+import {
+  agentsError,
+  ApprovalState,
+  createFakeMemory,
+  EventDeadReason,
+  InboxAccess,
+  InboxEventStatus,
+  PendingApprovalHidden,
+  type FakeAgentsHandlers,
+  type FakeMemory,
+} from '@paigasus/console-core/testing';
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
 
 /** The two inboxes. Inbox A holds the dead event. Inbox B only holds an approval. */
@@ -57,6 +67,19 @@ export const SECRETS = {
   approvalArgs: `SECRET-ARGS-${'h8'}-<a>&'-é`,
 } as const;
 
+/**
+ * The private text of a memory file. It is NOT a member of `SECRETS`: the content of a file never goes into a page.
+ * It arrives only in the result of a Server Action, when the owner opens the file. The owner walk of the leak scan
+ * needs it in an action result. The admin walks need it nowhere.
+ */
+export const MEMORY_SECRET = `SECRET-MEMORY-${'j9'}-<m>&'-é`;
+
+/** The files of inbox A, when a test sets no `memory`. */
+export const MEMORY_FILES: readonly (readonly [path: string, content: string])[] = [
+  ['/notes/todo.md', `Check the open tickets. ${MEMORY_SECRET}\n`],
+  ['/profile.md', 'The customer prefers email.\n'],
+];
+
 export type OpsOptions = {
   /** `admin`: the caller administers the org and owns no inbox: no private field, no decision. Default `owner`. */
   readonly role?: 'owner' | 'admin';
@@ -91,6 +114,10 @@ export type OpsOptions = {
   readonly readDelayMs?: number;
   /** A text that is added to the subject, the last error and the approval prompt: the leak scan plants a needle with it. */
   readonly plant?: string;
+  /** The memory files of inbox A, as `[path, content]`. Default: `MEMORY_FILES`. */
+  readonly memory?: readonly (readonly [path: string, content: string])[];
+  /** A run of inbox A is active now: the list and each file say so. */
+  readonly runActive?: boolean;
 };
 
 export type OpsCall = { readonly method: string; readonly at: number; readonly detail?: string };
@@ -102,6 +129,14 @@ type ApprovalRecord = { readonly id: string; readonly inbox: 'A' | 'B'; state: '
 
 export type Ops = {
   readonly options: OpsOptions;
+  /** The files of inbox A, with the rules of the host (fake-memory.ts). A test reads `files()` to see what the host stored. */
+  readonly memory: FakeMemory;
+  /** A run changes a file: it creates or replaces it with a new version, and no rule applies. */
+  runEdit(path: string, content: string): void;
+  /** The caller becomes an administrator or the owner, from the next call on. The page that is open keeps the access it got. */
+  setRole(role: 'owner' | 'admin'): void;
+  /** While true, ListMemoryFiles answers `unavailable`. A test sets it to make a section error on the next render. */
+  memoryListFails: boolean;
   /** The handlers of this world: the OperatorService RPCs and the two pending-approval RPCs. */
   handlers: FakeAgentsHandlers;
   /** Every call of the operator side, in order, with the time of its arrival. */
@@ -114,7 +149,7 @@ export type Ops = {
   /** The status of the event now, and the number of replays so far. */
   readonly state: { status: InboxEventStatus; replays: number };
   /** Holds each call of this kind, from now on, until `release()`. `useWorld` releases it at the end of the test. */
-  hold(kind: 'replay' | 'decide' | 'read'): Gate;
+  hold(kind: 'replay' | 'decide' | 'read' | 'memory'): Gate;
   /** Every held call is released. */
   releaseAll(): void;
   calls(method: string): readonly OpsCall[];
@@ -128,10 +163,11 @@ const FAR = { seconds: 4_102_444_800n, nanos: 0 };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createOps(options: OpsOptions = {}): Ops {
-  const owner = options.role !== 'admin';
-  const access = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+  let owner = options.role !== 'admin';
+  let access = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
   // What the host puts into the private fields. The real host sends them to the owner only; `leaky` breaks that on purpose.
-  const sendsPrivate = owner || options.leaky === true;
+  let sendsPrivate = owner || options.leaky === true;
+  const memory = createFakeMemory(options.memory ?? MEMORY_FILES);
   const state = { status: InboxEventStatus.DEAD as InboxEventStatus, replays: 0 };
   let reads = 0;
   let active = 0;
@@ -141,6 +177,16 @@ export function createOps(options: OpsOptions = {}): Ops {
   const gates = new Map<string, { release(): void; promise: Promise<void>; arrive(): void; held: boolean }>();
   const ops: Ops = {
     options,
+    memory,
+    runEdit: (path, content) => {
+      memory.edit(path, content);
+    },
+    setRole: (role) => {
+      owner = role === 'owner';
+      access = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+      sendsPrivate = owner || options.leaky === true;
+    },
+    memoryListFails: false,
     handlers: {},
     log: [],
     maxConcurrentReads: 0,
@@ -176,7 +222,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   const note = (method: string, detail?: string): void => {
     ops.log.push({ method, at: Date.now(), ...(detail === undefined ? {} : { detail }) });
   };
-  const waitAtGate = async (kind: 'replay' | 'decide' | 'read'): Promise<void> => {
+  const waitAtGate = async (kind: 'replay' | 'decide' | 'read' | 'memory'): Promise<void> => {
     const gate = gates.get(kind);
     if (gate === undefined || !gate.held) return;
     gate.arrive();
@@ -280,6 +326,9 @@ export function createOps(options: OpsOptions = {}): Ops {
     if (adds && !died) approvals.push({ id: NEW_APPROVAL_ID, inbox: 'A', state: 'open' });
   };
 
+  const memoryInbox = (inboxPrn: string): void => {
+    if (inboxPrn !== INBOX_A_PRN) throw forbidden();
+  };
   const enter = (): void => {
     active += 1;
     ops.maxConcurrentReads = Math.max(ops.maxConcurrentReads, active);
@@ -350,6 +399,40 @@ export function createOps(options: OpsOptions = {}): Ops {
       state.replays += 1;
       reads = 0;
       return { event: event(), waitingOnApproval: options.waitingOnApproval === true };
+    },
+    // The memory of inbox A. The order of a write is the one of the host: the access, the archive, then the rules of
+    // the file (fake-memory.ts). A held write waits BEFORE the host acts.
+    listMemoryFiles: (req) => {
+      note('ListMemoryFiles');
+      memoryInbox(req.inboxPrn);
+      if (ops.memoryListFails) throw agentsError(Code.Unavailable, 'unavailable');
+      return { files: memory.list(), access, runActive: options.runActive === true, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+    },
+    getMemoryFile: (req) => {
+      note('GetMemoryFile');
+      memoryInbox(req.inboxPrn);
+      const file = memory.get(req.path);
+      const header = { access, runActive: options.runActive === true, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+      // The host sends no content and no version to an administrator. `leaky` breaks that on purpose.
+      return sendsPrivate ? { ...file, ...header } : { path: file.path, ...header };
+    },
+    putMemoryFile: async (req) => {
+      note('PutMemoryFile');
+      await waitAtGate('memory');
+      memoryInbox(req.inboxPrn);
+      if (!owner) throw forbidden();
+      if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      memory.put(req.path, req.content, req.expected);
+      return {};
+    },
+    deleteMemoryFile: async (req) => {
+      note('DeleteMemoryFile');
+      await waitAtGate('memory');
+      memoryInbox(req.inboxPrn);
+      if (!owner) throw forbidden();
+      if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      memory.delete(req.path, req.version);
+      return {};
     },
     decidePendingApproval: async (req) => {
       note('DecidePendingApproval', `${req.approvalId}:${String(req.decision)}`);

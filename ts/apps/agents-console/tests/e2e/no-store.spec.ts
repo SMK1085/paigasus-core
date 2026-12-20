@@ -8,7 +8,7 @@ import type { Response } from '@playwright/test';
 import { waitForHydration } from './support/hydration';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { EVENT_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
+import { EVENT_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
 
 const NO_STORE = 'no-store';
 
@@ -54,6 +54,15 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   expect(actionResponse.status()).toBe(200);
   expectNoStore(actionResponse.headers()['cache-control'], 'the Server Action POST');
   await expect(page.getByTestId('replay-progress')).toBeVisible();
+
+  // The Memory tab (its document) and one memory action: the open of a file.
+  const memoryPage = await page.goto(harness.url(MEMORY_TAB_PATH));
+  expectNoStore(memoryPage?.headers()['cache-control'], 'the Memory tab');
+  await waitForHydration(page);
+  const memoryAction = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
+  await page.getByTestId('memory-open').first().click();
+  expectNoStore((await memoryAction).headers()['cache-control'], 'the memory Server Action POST');
+  await expect(page.getByTestId('memory-textarea')).toBeVisible();
 
   // The 403 (an unknown agent) and the 404 (a path that is no UUID).
   const forbidden = await page.goto(harness.url(`${ORG_PATH}/agents/0190a1f0-0000-7000-8000-00000000ffff`));
