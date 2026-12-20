@@ -280,7 +280,9 @@ fn cut_on_border(text: &mut String, max: usize) {
 }
 
 /// The content of an event from the four private columns. A body that fits is written again as
-/// compact JSON. A cut body stays as the database wrote it.
+/// compact JSON. A cut body stays as the database wrote it. The write-again reads each number as an
+/// `f64`, as the worker does when it reads the event (`inbox_repository.rs`): the operator sees the
+/// number that the agent sees. A decimal with more digits than an `f64` holds can differ from the stored text.
 fn to_content(row: &QueryResult) -> Result<Option<EventContent>, RepositoryError> {
     let Some(subject) = get::<Option<String>>(row, "subject")? else {
         return Ok(None);
@@ -342,8 +344,8 @@ const REPLAY_OPEN_CALLS_SQL: &str = "SELECT EXISTS (SELECT 1 FROM pending_tool_c
 /// no park, no error and no death. The attempts start at 0. `thread_id` and `received_at` stay.
 fn replay_update_sql() -> String {
     format!(
-        "UPDATE inbox_event e SET status = 'pending', attempts = 0, not_before = now(), claimed_run_id = NULL, parked_on = NULL, \
-           last_error = NULL, dead_reason = NULL, replay_count = replay_count + 1, replayed_at = now(), replayed_by = $3 \
+        "UPDATE inbox_event e SET status = 'pending', attempts = 0, not_before = statement_timestamp(), claimed_run_id = NULL, parked_on = NULL, \
+           last_error = NULL, dead_reason = NULL, replay_count = replay_count + 1, replayed_at = statement_timestamp(), replayed_by = $3 \
          WHERE e.id = $1 AND e.inbox_id = $2 AND e.status = 'dead' RETURNING {EVENT_COLUMNS}"
     )
 }

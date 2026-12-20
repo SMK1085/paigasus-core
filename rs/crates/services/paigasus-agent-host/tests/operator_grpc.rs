@@ -197,19 +197,23 @@ async fn text(db: &DatabaseConnection, sql: &str) -> String {
     row.try_get::<String>("", "v").expect("column v")
 }
 
-/// What a cell wrote: the status of both events and the state of both approvals.
+/// What a cell wrote: the status of both events, the state of both approvals, and the replay facts
+/// (count, time set, caller set) of both events.
 async fn effects(db: &DatabaseConnection) -> String {
     text(
         db,
         "SELECT (SELECT string_agg(status, ',' ORDER BY id) FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) \
          || '+' || (SELECT count(*) FROM inbox_event WHERE id NOT IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002'))::text \
-         || '|' || (SELECT string_agg(state, ',' ORDER BY id) FROM pending_tool_call) AS v",
+         || '|' || (SELECT string_agg(state, ',' ORDER BY id) FROM pending_tool_call) \
+         || '|' || (SELECT string_agg(replay_count::text || (replayed_at IS NOT NULL)::text || (replayed_by IS NOT NULL)::text, ',' ORDER BY id) \
+                    FROM inbox_event WHERE id IN ('00000000-0000-0000-0000-000000005001', '00000000-0000-0000-0000-000000005002')) AS v",
     )
     .await
 }
 
-/// The statuses of the two seed events, the count of other events, and the states of the approvals.
-const UNTOUCHED: &str = "dead,dead+0|open,open";
+/// The statuses of the two seed events, the count of other events, the states of the approvals, and the
+/// replay facts of the two events ("0falsefalse": no replay).
+const UNTOUCHED: &str = "dead,dead+0|open,open|0falsefalse,0falsefalse";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Who {
@@ -222,11 +226,13 @@ enum Who {
     ApiKey,
     WrongClient,
     Marked,
+    /// The marker and no credential: the marker must be refused first, so the answer is not `Unauthenticated`.
+    MarkedAnonymous,
     OwnerOutside,
     NoCredential,
 }
 
-const ALL: [Who; 11] = [
+const ALL: [Who; 12] = [
     Who::Owner,
     Who::Admin,
     Who::OrgAdmin,
@@ -236,6 +242,7 @@ const ALL: [Who; 11] = [
     Who::ApiKey,
     Who::WrongClient,
     Who::Marked,
+    Who::MarkedAnonymous,
     Who::OwnerOutside,
     Who::NoCredential,
 ];
@@ -252,7 +259,7 @@ impl Who {
             Who::ApiKey => Some(OWNER_KEY),
             Who::WrongClient => Some(WRONG_CLIENT_TOKEN),
             Who::OwnerOutside => Some(OWNER_OUTSIDE_TOKEN),
-            Who::NoCredential => None,
+            Who::NoCredential | Who::MarkedAnonymous => None,
         }
     }
 }
@@ -446,7 +453,7 @@ fn req<T>(message: T, who: Who) -> Request<T> {
     if let Some(token) = who.token() {
         request.metadata_mut().insert("authorization", MetadataValue::try_from(format!("Bearer {token}")).unwrap());
     }
-    if who == Who::Marked {
+    if matches!(who, Who::Marked | Who::MarkedAnonymous) {
         request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::from_static("1"));
     }
     request
@@ -635,7 +642,7 @@ fn expected(rpc: Rpc, who: Who, t: &Target) -> Exp {
     match who {
         Who::NoCredential => return Err(UNAUTHENTICATED),
         // An API key and a marked request are never accepted.
-        Who::ApiKey | Who::Marked => return Err(refused),
+        Who::ApiKey | Who::Marked | Who::MarkedAnonymous => return Err(refused),
         _ => {}
     }
     let inbox = t.label;
@@ -722,6 +729,7 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
     let targets = [target(&I1), target(&I2), unknown_inbox(), unknown_event(), foreign_event()];
     let mut owner_bytes: Vec<u8> = Vec::new();
     let mut admin_bytes: Vec<u8> = Vec::new();
+    let mut wrong_client_bytes: Vec<u8> = Vec::new();
     let mut admin_logs = String::new();
     let mut cells = 0usize;
     let mut failures: Vec<String> = Vec::new();
@@ -753,9 +761,9 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 let wrote = effects(&f.db).await;
                 let ok = got.is_ok();
                 let want_effect = match (rpc, ok, t.label) {
-                    (Rpc::Replay, true, "I1") => "pending,dead+0|open,open",
-                    (Rpc::Replay, true, "I2") => "dead,pending+0|open,open",
-                    (Rpc::Decide, true, "I1") => "dead,dead+1|decided,open",
+                    (Rpc::Replay, true, "I1") => "pending,dead+0|open,open|1truetrue,0falsefalse",
+                    (Rpc::Replay, true, "I2") => "dead,pending+0|open,open|0falsefalse,1truetrue",
+                    (Rpc::Decide, true, "I1") => "dead,dead+1|decided,open|0falsefalse,0falsefalse",
                     _ => UNTOUCHED,
                 };
                 if wrote != want_effect {
@@ -778,6 +786,7 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 match who {
                     Who::Owner => owner_bytes.extend_from_slice(&bytes),
                     Who::Admin => admin_bytes.extend_from_slice(&bytes),
+                    Who::WrongClient => wrong_client_bytes.extend_from_slice(&bytes),
                     _ => {}
                 }
             }
@@ -790,6 +799,16 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
     for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
         let s = secret(kind, &I1);
         assert!(owner_text.contains(&s), "the scan must find {s} in the answers of the owner");
+    }
+    // An owner whose client is not an approver client sees the events and gets no approval content, at any RPC.
+    // The scan is not empty: the same bytes hold the event secrets of the owner (positive control).
+    let wrong_client_text = String::from_utf8_lossy(&wrong_client_bytes).into_owned();
+    assert!(wrong_client_text.contains(&secret("SUBJECT", &I1)), "the wrong-client scan must see the event secrets of the owner");
+    for seed in [&I1, &I2] {
+        for kind in APPROVAL_SECRETS {
+            let s = secret(kind, seed);
+            assert!(!wrong_client_text.contains(&s), "{s} reached a caller that is not an approver client");
+        }
     }
     // The admin sees no secret of a person's inbox, at any RPC.
     let admin_text = String::from_utf8_lossy(&admin_bytes).into_owned();
@@ -925,6 +944,33 @@ impl Fixture {
     }
 }
 
+/// One malformed id with a VALID inbox PRN. A refusal of the inbox PRN could hide that an id is not checked.
+#[tokio::test]
+async fn a_malformed_event_id_or_approval_id_is_refused_by_itself() {
+    let Some(mut f) = fixture().await else { return };
+    let good = target(&I1);
+    for (rpc, field) in [(Rpc::GetEvent, "event"), (Rpc::Replay, "event"), (Rpc::Decide, "approval")] {
+        let mut t = Target { label: "bad id", ..good.clone() };
+        match field {
+            "event" => t.event = "not-a-uuid".to_owned(),
+            _ => t.approval = "not-a-uuid".to_owned(),
+        }
+        // The owner of the inbox gets InvalidArgument: the id is the only fault.
+        let (seen, bytes) = f.call(rpc, Who::Owner, &t).await;
+        let (code, _) = seen.expect_err("a bad id is refused");
+        assert_eq!(code, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &t));
+        assert!(!String::from_utf8_lossy(&bytes).contains("not-a-uuid"), "the answer repeats the bad id");
+        // An API key is refused before the id is read.
+        let (seen, bytes) = f.call(rpc, Who::ApiKey, &t).await;
+        let refused = if rpc == Rpc::Decide { APPROVAL_FORBIDDEN } else { FORBIDDEN };
+        assert_eq!(seen, Err((refused.0, refused.1.to_owned())), "{}", describe(rpc, Who::ApiKey, &t));
+        assert!(!String::from_utf8_lossy(&bytes).contains("not-a-uuid"));
+    }
+    // The same cell with a good id works, so the faults above come from the ids.
+    let (seen, _) = f.call(Rpc::GetEvent, Who::Owner, &good).await;
+    assert!(seen.is_ok(), "{seen:?}");
+}
+
 /// Order of a call: the marker, then the credential, then the refusal of an API key, then the
 /// fields. A bad field must not answer before the caller is checked, and no error text holds a
 /// value of the caller. An API key gets `forbidden` and never a verdict on the fields.
@@ -953,7 +999,7 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         Rpc::Decide,
     ] {
         let refused = if rpc == Rpc::Decide { APPROVAL_FORBIDDEN } else { FORBIDDEN };
-        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused), (Who::ApiKey, refused)] {
+        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused), (Who::MarkedAnonymous, refused), (Who::ApiKey, refused)] {
             let (seen, bytes) = f.call(rpc, who, &bad).await;
             assert_eq!(seen, Err((want.0, want.1.to_owned())), "{}", describe(rpc, who, &bad));
             assert!(!leaks(&bytes), "the answer repeats a value of the caller");
@@ -966,7 +1012,12 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
     }
     // The other bad fields: the PRN of an org, the PRN of an agent, and a status number.
     for bad in [Bad::InboxesOrg, Bad::InboxesAgent, Bad::ApprovalsOrg, Bad::EventsStatus] {
-        for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, FORBIDDEN), (Who::ApiKey, FORBIDDEN)] {
+        for (who, want) in [
+            (Who::NoCredential, UNAUTHENTICATED),
+            (Who::Marked, FORBIDDEN),
+            (Who::MarkedAnonymous, FORBIDDEN),
+            (Who::ApiKey, FORBIDDEN),
+        ] {
             let (seen, bytes) = f.call_bad(bad, who).await;
             assert_eq!(seen, Err((want.0, want.1.to_owned())), "{bad:?} / {who:?}");
             assert!(!leaks(&bytes), "the answer repeats a value of the caller");

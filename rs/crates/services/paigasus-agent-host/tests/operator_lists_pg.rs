@@ -691,6 +691,12 @@ async fn a_service_account_inbox_shows_private_fields_to_an_admin_and_a_person_i
     // A caller who owns inbox P and is an admin too: owner of P, admin of the rest.
     let both = oidc(4, &[u(1)]);
     let (runs, _) = lists.list_runs(&both, agent(), 50, "").await.expect("owner and admin runs");
+    // Both runs must be on the page: a list with only one of them would pass the loop below.
+    assert_eq!(
+        runs.iter().map(|r| r.run.id).collect::<Vec<_>>(),
+        [u(0x502), u(0x501)],
+        "the run of the own inbox and the run of the service account"
+    );
     for r in &runs {
         let want = if r.run.inbox == service { Access::AdminServiceAccount } else { Access::Owner };
         assert_eq!((r.access, r.run.final_output.is_some()), (want, true), "{:?}", r.run.inbox);
@@ -707,6 +713,39 @@ async fn a_service_account_inbox_shows_private_fields_to_an_admin_and_a_person_i
     let (runs, _) = members.list_runs(&oidc(4, &[u(1)]), agent(), 50, "").await.expect("owner runs");
     assert_eq!(runs.iter().map(|r| r.run.id).collect::<Vec<_>>(), [u(0x501)]);
     assert_eq!(runs[0].access, Access::Owner);
+}
+
+#[tokio::test]
+async fn several_runs_of_one_service_account_inbox_on_one_page_make_one_kind_lookup() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    seed(&db, 1, 2, 3, 4).await;
+    seed(&db, 1, 5, 3, 6).await;
+    // Four runs of the service-account inbox and three of the person inbox, all on one page.
+    for n in 0..4_u128 {
+        run(&db, 5, 0x600 + n, T + i64::try_from(n).expect("small"), Some("SECRET_OUTPUT"), None, &[]).await;
+    }
+    for n in 0..3_u128 {
+        run(&db, 2, 0x700 + n, T + 10 + i64::try_from(n).expect("small"), Some("SECRET_OUTPUT"), None, &[]).await;
+    }
+    let kinds = Kinds::new(&[6]);
+    let lists = admin_lists_with_kinds(&db, u(1), &kinds);
+    let (runs, next) = lists.list_runs(&oidc(8, &[u(1)]), RunScope::Agent(AgentId::new(u(1), u(3))), 50, "").await.expect("one page");
+    assert_eq!(runs.len(), 7);
+    assert!(next.is_none());
+    let service = InboxId::new(u(1), u(5));
+    let of_service: Vec<_> = runs.iter().filter(|r| r.run.inbox == service).collect();
+    assert_eq!(of_service.len(), 4);
+    for r in of_service {
+        assert_eq!(
+            (r.access, r.run.final_output.as_deref()),
+            (Access::AdminServiceAccount, Some("SECRET_OUTPUT")),
+            "every run of the service account"
+        );
+    }
+    for r in runs.iter().filter(|r| r.run.inbox != service) {
+        assert_eq!((r.access, r.run.final_output.is_none()), (Access::Admin, true));
+    }
+    assert_eq!(kinds.calls(), 2, "one lookup for each of the two inboxes, not one for each run");
 }
 
 #[tokio::test]

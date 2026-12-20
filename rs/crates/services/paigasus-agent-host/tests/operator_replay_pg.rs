@@ -379,15 +379,22 @@ async fn an_admin_never_ends_an_open_approval_and_the_owner_needs_the_flag() {
     }
     assert_eq!(status_of(&db, 0x101).await, "dead");
     assert_eq!(replay_count(&db, 0x101).await, 0);
+    let approval = u(0x510);
+    let call_state = || async { text(&db, &format!("SELECT state AS v FROM pending_tool_call WHERE id = '{approval}'")).await };
+    assert_eq!(call_state().await, "open", "a refused admin replay leaves the approval open");
     // The owner without the flag: refused.
     let err = owner_of(&db).replay(&caller(OWNER), &inbox, u(0x101), false).await.expect_err("refused");
     assert_eq!(err, AdminError::ReplayEndsApproval);
     assert_eq!(status_of(&db, 0x101).await, "dead");
+    assert_eq!(call_state().await, "open", "a refused owner replay leaves the approval open");
     // The owner with the flag: replayed, as the owner, and `replayed_by` is the caller PRN.
     let view = owner_of(&db).replay(&caller(OWNER), &inbox, u(0x101), true).await.expect("replayed");
     assert_eq!(view.access, Access::Owner);
     assert_eq!(view.event.summary.replayed_by, Some(PrincipalId::from_uuid(u(OWNER)).as_prn().canonical()));
     assert_eq!(status_of(&db, 0x101).await, "pending");
+    // The replay does not write the approval row (it locks no pending call row). The run that takes the
+    // replayed event supersedes the approval in its commit, so the row is still open here.
+    assert_eq!(call_state().await, "open", "the replay leaves the row to the run that takes the event");
 }
 
 /// The principal check of the tests: 6 is a service account.
@@ -899,10 +906,18 @@ async fn a_replay_waits_for_the_thread_before_it_locks_the_event() {
             .execute_unprepared(&format!("UPDATE inbox_event SET status = 'dead', dead_reason = 'max_attempts' WHERE id = '{}'", u(0x101)))
             .await
             .expect("the claim moves the event to dead");
+        let died = text(&db, "SELECT clock_timestamp()::text AS v").await;
         claim_like.commit().await.expect("commit");
+        died
     };
-    let (result, ()) = tokio::time::timeout(WAIT, async { tokio::join!(replaying, driver) }).await.expect("no deadlock");
+    let (result, died) = tokio::time::timeout(WAIT, async { tokio::join!(replaying, driver) }).await.expect("no deadlock");
     assert!(is_replayed(&result.expect("replay")), "the replay sees the dead event after the wait");
+    // The replay started before the event died. Its time stamps are from the update, after the lock, so
+    // they cannot precede the death.
+    for column in ["replayed_at", "not_before"] {
+        let sql = format!("SELECT ({column} >= '{died}'::timestamptz)::text AS v FROM inbox_event WHERE id = '{}'", u(0x101));
+        assert_eq!(text(&db, &sql).await, "true", "{column} is not before the death");
+    }
 }
 
 #[tokio::test]
@@ -1001,7 +1016,8 @@ async fn link(txn: sea_orm::DatabaseTransaction, from: u128, to: u128) {
 async fn a_replay_starts_again_when_the_end_of_the_chain_moved() {
     let (_node, db) = db_or_skip!();
     thread(&db, 0x10, "").await;
-    thread(&db, 0x11, "").await;
+    // Only the NEW end of the chain has an open approval. A replay that kept the old end would not wait.
+    deferred_thread(&db, 0x11, "open").await;
     dead_event(&db, 0x101, Some(0x10), 60).await;
     let (txn, pid) = hold(&db, 0x10).await;
     let operator = store(&db);
@@ -1012,7 +1028,8 @@ async fn a_replay_starts_again_when_the_end_of_the_chain_moved() {
         link(txn, 0x10, 0x11).await;
     };
     let (result, ()) = tokio::time::timeout(WAIT, async { tokio::join!(replaying, driver) }).await.expect("the replay ends");
-    assert!(is_replayed(&result.expect("replay")));
+    let Ok(ReplayResult::Replayed { waiting_on_approval, .. }) = result else { panic!("not replayed") };
+    assert!(waiting_on_approval, "the second try used the new end of the chain, which has the open approval");
     assert_eq!(status_of(&db, 0x101).await, "pending");
     assert_eq!(replay_count(&db, 0x101).await, 1);
 }

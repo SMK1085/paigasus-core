@@ -403,10 +403,20 @@ async fn the_hidden_value_follows_the_access_of_each_row() {
 
     // An admin who owns nothing gets NOT_OWNER for each row.
     let page = f.client.list_pending_approvals(req(list(0, "", None), Some(OTHER_USER_TOKEN))).await.unwrap().into_inner();
-    let hidden: Vec<_> = page.approvals.iter().map(|a| (a.access(), a.hidden(), a.approval.is_some())).collect();
-    assert_eq!(hidden.len(), 2);
-    assert!(hidden.contains(&(InboxAccess::Admin, PendingApprovalHidden::NotOwner, false)));
-    assert!(hidden.contains(&(InboxAccess::Owner, PendingApprovalHidden::Unspecified, true)), "OTHER_USER owns inbox 2: {hidden:?}");
+    assert_eq!(page.approvals.len(), 2);
+    // Find each row by its inbox: the tuple of a row must not move to the other inbox.
+    let row_of = |n: u128| page.approvals.iter().find(|a| a.inbox_prn == inbox_prn_of(n)).unwrap_or_else(|| panic!("no row for inbox {n}"));
+    let (first, second) = (row_of(1), row_of(2));
+    assert_eq!(
+        (first.access(), first.hidden(), first.approval.is_some()),
+        (InboxAccess::Admin, PendingApprovalHidden::NotOwner, false),
+        "inbox 1 belongs to OWNER"
+    );
+    assert_eq!(
+        (second.access(), second.hidden(), second.approval.is_some()),
+        (InboxAccess::Owner, PendingApprovalHidden::Unspecified, true),
+        "OTHER_USER owns inbox 2"
+    );
 }
 
 struct Kinds(PrincipalKind);

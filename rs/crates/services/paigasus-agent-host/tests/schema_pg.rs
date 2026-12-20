@@ -1291,13 +1291,12 @@ async fn the_manual_rollback_of_m0014_in_the_readme_works() {
     let section = readme.split("#### m0014: the dead reason and the replay facts").nth(1).expect("the m0014 section");
     let section = section.split("\n#### ").next().expect("the end of the section");
     let block = section.split("```sql\n").nth(1).expect("the SQL block").split("```").next().expect("the end of the block");
+    // The operator runs the whole block, with its BEGIN and COMMIT. The simple query protocol runs the
+    // statements on one connection, in one transaction, so a statement that cannot run in a transaction fails here.
     let statements: Vec<&str> = block.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
     assert_eq!(statements.first().copied(), Some("BEGIN"));
     assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
-    for sql in &statements[1..statements.len() - 1] {
-        let done = db.execute_unprepared(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
-        assert!(!sql.contains("agent_host_migrations") || done.rows_affected() == 1, "{sql}");
-    }
+    db.execute_unprepared(block).await.unwrap_or_else(|e| panic!("the README block does not run as written: {e}"));
 
     let columns = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_event' AND column_name IN ('dead_reason', 'replay_count', 'replayed_at', 'replayed_by')";
     assert_eq!(support::scalar_i64(&db, columns).await, 0, "the four columns must be gone");
