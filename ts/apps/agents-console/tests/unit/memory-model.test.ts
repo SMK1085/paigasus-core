@@ -876,3 +876,25 @@ describe('the focus target is a pure choice', () => {
     expect(chooseFocus({ ...base, kind: 'file', phase: 'loading' })).toBe('none');
   });
 });
+
+describe('the decisions on a lost write (follow-up sweep)', () => {
+  it('a returned unknown-result leaves no open write: a late answer of that number cannot count', () => {
+    const lost = answerWrite(sendDraft(typed(loaded('old', 'v1'), 'B'), 7), { kind: 'unknown-result', correlationId: null }, 7);
+    expect(lost.inflight).toBeNull();
+    const unchanged = compared(load(lost), file('old', 'v1'));
+    expect(unchanged).toMatchObject({ notice: 'unchanged', problem: null, inflight: null });
+    // The action returned, so no answer for write 7 can come. A stray one changes nothing.
+    expect(answerWrite(unchanged, { kind: 'saved', file: file('B', 'v2') }, 7)).toEqual(unchanged);
+  });
+
+  it('a create whose read finds no file drops the open write, and a later create is guarded by `absent`', () => {
+    const fresh = typed(memoryReducer(run({ type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), 'mine');
+    const saving = sendDraft(fresh, 7);
+    const slow = memoryReducer(saving, { type: 'slow', openNumber: saving.openNumber, writeNumber: 7 });
+    const none = compared(load(slow), null);
+    expect(none).toMatchObject({ inflight: null, compare: { newer: null } });
+    // A write that lands late makes the next create a conflict. It never overwrites, so no text is lost.
+    const kept = memoryReducer(none, { type: 'kept' });
+    expect(saveRequest(kept, PRN, LIMIT)).toMatchObject({ path: '/n.md', content: 'mine', expected: { kind: 'absent' } });
+  });
+});
