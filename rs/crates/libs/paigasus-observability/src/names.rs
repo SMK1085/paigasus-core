@@ -270,6 +270,10 @@ pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
 /// Replays of a dead inbox event that reached the store (SMA-799). One count for each call. Label:
 /// `result` (see [`EventReplayResult`]). Primed at 0 for each result.
 pub const AGENT_HOST_EVENT_REPLAYS_TOTAL: &str = "agent_host_event_replays_total";
+/// Memory file writes of the operator API that passed the access check (SMA-799). One count for
+/// each write. Labels: `action` (see [`MemoryEditAction`]) and `result` (see [`MemoryEditResult`]).
+/// No label holds a path. Primed at 0 for each pair.
+pub const AGENT_HOST_MEMORY_EDITS_TOTAL: &str = "agent_host_memory_edits_total";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
 /// Objects under a memory scope that a read skipped or refused. Label: `reason` (`key`, `size`,
 /// `header` or `unparsable`). It counts events at each read, not distinct objects.
@@ -788,6 +792,78 @@ impl EventReplayResult {
     }
 }
 
+/// The `action` label of `AGENT_HOST_MEMORY_EDITS_TOTAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEditAction {
+    /// A create or an update of a file.
+    Put,
+    /// A delete of a file.
+    Delete,
+}
+
+impl MemoryEditAction {
+    /// Every value of the label.
+    pub const ALL: [Self; 2] = [Self::Put, Self::Delete];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Put => "put",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// The `result` label of `AGENT_HOST_MEMORY_EDITS_TOTAL`. A write that passed the access check
+/// counts exactly one result, so `ALL` lists every value and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryEditResult {
+    /// The store applied the change.
+    Done,
+    /// The file has another version than the client sent, or it does not exist.
+    Conflict,
+    /// The request is not valid: a missing field or a broken file rule.
+    Invalid,
+    /// A size limit refused the change.
+    Limit,
+    /// The agent is archived.
+    Archived,
+    /// The store failed.
+    Error,
+}
+
+impl MemoryEditResult {
+    /// Every value of the label.
+    pub const ALL: [Self; 6] = [Self::Done, Self::Conflict, Self::Invalid, Self::Limit, Self::Archived, Self::Error];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Conflict => "conflict",
+            Self::Invalid => "invalid",
+            Self::Limit => "limit",
+            Self::Archived => "archived",
+            Self::Error => "error",
+        }
+    }
+
+    /// Counts one write with this result.
+    pub fn count(self, action: MemoryEditAction) {
+        metrics::counter!(AGENT_HOST_MEMORY_EDITS_TOTAL, "action" => action.as_str(), "result" => self.as_str()).increment(1);
+    }
+
+    /// Sets the series of every action and result to 0 (12 series), so that the first write of
+    /// each kind is visible to `increase()`.
+    pub fn prime_all() {
+        for action in MemoryEditAction::ALL {
+            for result in Self::ALL {
+                metrics::counter!(AGENT_HOST_MEMORY_EDITS_TOTAL, "action" => action.as_str(), "result" => result.as_str()).increment(0);
+            }
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -833,6 +909,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_EVENT_REPLAYS_TOTAL,
+    AGENT_HOST_MEMORY_EDITS_TOTAL,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
     AGENT_HOST_MEMORY_REFUSALS_TOTAL,
@@ -1301,6 +1378,42 @@ mod tests {
             assert_eq!(replay_counter(&snap, result), Some(0), "{result}");
         }
         assert!(ALL.contains(&AGENT_HOST_EVENT_REPLAYS_TOTAL));
+    }
+
+    #[test]
+    fn memory_edit_prime_sets_twelve_series_to_zero() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(MemoryEditResult::prime_all);
+        let series: Vec<_> = snap.iter().filter(|(n, _, _)| n == AGENT_HOST_MEMORY_EDITS_TOTAL).collect();
+        assert_eq!(series.len(), 12);
+        for action in ["put", "delete"] {
+            for result in ["done", "conflict", "invalid", "limit", "archived", "error"] {
+                let want = [("action".to_owned(), action.to_owned()), ("result".to_owned(), result.to_owned())];
+                let hit = series.iter().find(|(_, l, _)| l.iter().all(|x| want.contains(x)) && l.len() == 2);
+                assert!(matches!(hit, Some((_, _, DebugValue::Counter(0)))), "{action} {result}: {series:?}");
+            }
+        }
+        assert!(ALL.contains(&AGENT_HOST_MEMORY_EDITS_TOTAL));
+    }
+
+    #[test]
+    fn a_memory_edit_count_adds_one_to_its_own_series_only() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(|| {
+            MemoryEditResult::prime_all();
+            MemoryEditResult::Conflict.count(MemoryEditAction::Delete);
+        });
+        let get = |action: &str, result: &str| {
+            snap.iter().find_map(|(n, l, v)| match v {
+                DebugValue::Counter(c) if n == AGENT_HOST_MEMORY_EDITS_TOTAL && l.contains(&("action".to_owned(), action.to_owned())) && l.contains(&("result".to_owned(), result.to_owned())) => {
+                    Some(*c)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(get("delete", "conflict"), Some(1));
+        assert_eq!(get("put", "conflict"), Some(0));
+        assert_eq!(get("delete", "done"), Some(0));
     }
 
     #[test]

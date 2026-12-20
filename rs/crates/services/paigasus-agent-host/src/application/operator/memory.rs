@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The reads of the memory of an inbox (SMA-799 PR 3). The owner reads the files of the agent in
-//! the scope of the inbox. An admin of a person's inbox lists paths and sizes only.
+//! The reads and writes of the memory of an inbox (SMA-799 PR 3). The owner reads and writes the
+//! files of the agent in the scope of the inbox. An admin of a person's inbox lists paths and sizes
+//! only. An admin of a service account may also read and write, in the scope of the inbox principal.
 //!
-//! The order of each method: refuse an API key, read the facts, decide the access, check the
-//! path, read the memory, and read `run_active` last. The scope comes from the facts of the inbox
+//! The order of a read: refuse an API key, read the facts, decide the access, check the path, read
+//! the memory, and read `run_active` last. The order of a write: refuse an API key, read the facts,
+//! decide the access, check the archive, check the expectation, check the path and the content,
+//! and apply. A write that passed the access check counts one result. The scope comes from the facts of the inbox
 //! (the agent and the principal of the inbox). It never comes from the caller or from the request.
 //!
 //! No path, content or version goes into an error, a log line or a `Debug` text.
@@ -12,8 +15,9 @@
 use std::sync::Arc;
 
 use paigasus_agent_host_core::ids::InboxId;
-use paigasus_agent_host_core::memory::{EditError, MemoryCaps, MemoryDir, MemoryPath, MemoryScope, MemoryVersion, checked_path};
-use paigasus_agent_host_core::ports::{MemoryStore, MemoryStoreError};
+use paigasus_agent_host_core::memory::{CapError, EditError, Expected, MemoryCaps, MemoryDir, MemoryPath, MemoryScope, MemoryVersion, checked_delete, checked_path, checked_put};
+use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, MemoryStoreError};
+use paigasus_observability::names::{MemoryEditAction, MemoryEditResult};
 
 use super::OperatorAdmin;
 use super::access::{Access, InboxFacts, refuse_api_key};
@@ -105,7 +109,116 @@ fn edit_error(error: EditError) -> AdminError {
     }
 }
 
+/// Why a write stops before the store. A refused caller counts nothing. An archived agent passed
+/// the access check, so it counts.
+enum WriteRefusal {
+    Uncounted(AdminError),
+    Counted(AdminError),
+}
+
+/// The answer for a failed apply. It unwraps `Partial` and matches on `CapError`. It never formats
+/// the error, because the error holds a path.
+fn apply_error(error: MemoryApplyError) -> AdminError {
+    match error {
+        MemoryApplyError::Conflict { .. } => AdminError::MemoryConflict,
+        MemoryApplyError::CapExceeded(CapError::File { .. }) => AdminError::MemoryLimit(MemoryLimit::FileBytes),
+        MemoryApplyError::CapExceeded(CapError::StoreBytes { .. }) => AdminError::MemoryLimit(MemoryLimit::StoreBytes),
+        MemoryApplyError::CapExceeded(CapError::StoreFiles { .. }) => AdminError::MemoryLimit(MemoryLimit::StoreFiles),
+        MemoryApplyError::Partial { cause, .. } => apply_error(*cause),
+        MemoryApplyError::Store(_) => {
+            log_store_failure();
+            AdminError::StoreUnavailable
+        }
+    }
+}
+
+/// The result label of a finished write.
+fn result_of(outcome: &Result<(), AdminError>) -> MemoryEditResult {
+    match outcome {
+        Ok(()) => MemoryEditResult::Done,
+        Err(AdminError::MemoryConflict) => MemoryEditResult::Conflict,
+        Err(AdminError::InvalidField(_) | AdminError::InvalidMemoryFile(_)) => MemoryEditResult::Invalid,
+        Err(AdminError::MemoryLimit(_)) => MemoryEditResult::Limit,
+        Err(AdminError::Archived) => MemoryEditResult::Archived,
+        Err(_) => MemoryEditResult::Error,
+    }
+}
+
 impl OperatorAdmin {
+    /// The facts and the memory scope of an inbox for a write. Only an access that sees private
+    /// data may write: a plain admin gets [`AdminError::Forbidden`] before any other check. An
+    /// archived agent refuses the write. An archive can land between this check and the write.
+    /// This race is accepted (D4 of the plan).
+    async fn write_scope(&self, caller: &Caller, inbox: &InboxId) -> Result<MemoryScope, WriteRefusal> {
+        refuse_api_key(caller).map_err(WriteRefusal::Uncounted)?;
+        let facts = self.store.inbox_facts(inbox).await.map_err(|e| WriteRefusal::Uncounted(e.into()))?;
+        let access = self.rule.inbox(caller, facts.as_ref()).await.map_err(WriteRefusal::Uncounted)?;
+        let facts = facts.ok_or(WriteRefusal::Uncounted(AdminError::Internal))?;
+        if !access.sees_private() {
+            return Err(WriteRefusal::Uncounted(AdminError::Forbidden));
+        }
+        if facts.agent_archived {
+            return Err(WriteRefusal::Counted(AdminError::Archived));
+        }
+        // The scope is the inbox principal, also when an admin of a service account writes.
+        Ok(scope_of(&facts))
+    }
+
+    /// Count one result and, on success, write the one INFO line of the write. The line holds the
+    /// action, the caller and the inbox, and a fixed text. It holds no path and no content.
+    fn finish_write(caller: &Caller, inbox: &InboxId, action: MemoryEditAction, outcome: Result<(), AdminError>) -> Result<(), AdminError> {
+        result_of(&outcome).count(action);
+        if outcome.is_ok() {
+            let (name, text) = match action {
+                MemoryEditAction::Put => ("PutMemoryFile", "a memory file was written"),
+                MemoryEditAction::Delete => ("DeleteMemoryFile", "a memory file was deleted"),
+            };
+            tracing::info!(action = name, principal = %caller.principal.as_prn().canonical(), inbox = %inbox.as_prn().canonical(), "{}", text);
+        }
+        outcome
+    }
+
+    /// Create or update one memory file in the scope of the inbox. `expected` is `None` when the
+    /// request has no valid expectation: the answer is `InvalidField("expected")`, after the
+    /// access and the archive checks. An empty version is not valid.
+    pub async fn put_memory(&self, caller: &Caller, inbox: &InboxId, path: &str, content: String, expected: Option<Expected>) -> Result<(), AdminError> {
+        let scope = match self.write_scope(caller, inbox).await {
+            Ok(scope) => scope,
+            Err(WriteRefusal::Uncounted(e)) => return Err(e),
+            Err(WriteRefusal::Counted(e)) => return Self::finish_write(caller, inbox, MemoryEditAction::Put, Err(e)),
+        };
+        let outcome = async {
+            let expected = match expected {
+                Some(Expected::Version(v)) if v.as_str().is_empty() => return Err(AdminError::InvalidField("expected")),
+                Some(expected) => expected,
+                None => return Err(AdminError::InvalidField("expected")),
+            };
+            let set = checked_put(self.memory.store.as_ref(), &scope, &self.memory.caps, path, content, expected).await.map_err(edit_error)?;
+            self.memory.store.apply(&set, &self.memory.caps).await.map_err(apply_error)
+        }
+        .await;
+        Self::finish_write(caller, inbox, MemoryEditAction::Put, outcome)
+    }
+
+    /// Delete one memory file in the scope of the inbox. An empty version is not valid. An unknown
+    /// version, and a missing file, give [`AdminError::MemoryConflict`].
+    pub async fn delete_memory(&self, caller: &Caller, inbox: &InboxId, path: &str, version: &str) -> Result<(), AdminError> {
+        let scope = match self.write_scope(caller, inbox).await {
+            Ok(scope) => scope,
+            Err(WriteRefusal::Uncounted(e)) => return Err(e),
+            Err(WriteRefusal::Counted(e)) => return Self::finish_write(caller, inbox, MemoryEditAction::Delete, Err(e)),
+        };
+        let outcome = async {
+            if version.is_empty() {
+                return Err(AdminError::InvalidField("version"));
+            }
+            let set = checked_delete(&scope, path, MemoryVersion::new(version)).map_err(edit_error)?;
+            self.memory.store.apply(&set, &self.memory.caps).await.map_err(apply_error)
+        }
+        .await;
+        Self::finish_write(caller, inbox, MemoryEditAction::Delete, outcome)
+    }
+
     /// The memory files of an inbox: path and size, in byte order of the path. An admin of a
     /// person's inbox may list. An archived agent permits the read.
     pub async fn list_memory(&self, caller: &Caller, inbox: &InboxId) -> Result<MemoryListView, AdminError> {
@@ -171,6 +284,49 @@ mod tests {
         assert_eq!(edit_error(EditError::FileTooLarge), AdminError::MemoryLimit(MemoryLimit::FileBytes));
         assert_eq!(edit_error(EditError::Store), AdminError::StoreUnavailable);
         assert_eq!(store_failed(&MemoryStoreError::Store("/secret/path".to_owned())), AdminError::StoreUnavailable);
+    }
+
+    #[test]
+    fn each_apply_error_maps_to_its_reason() {
+        use paigasus_agent_host_core::memory::CapError;
+        use paigasus_agent_host_core::ports::MemoryApplyError;
+        let path = MemoryPath::parse("/secret/path.md").unwrap();
+        let causes = [
+            (MemoryApplyError::Conflict { path: path.clone() }, AdminError::MemoryConflict),
+            (
+                MemoryApplyError::CapExceeded(CapError::File {
+                    path: path.clone(),
+                    size: 2,
+                    limit: 1,
+                }),
+                AdminError::MemoryLimit(MemoryLimit::FileBytes),
+            ),
+            (
+                MemoryApplyError::CapExceeded(CapError::StoreBytes { after: 2, limit: 1, now: 1 }),
+                AdminError::MemoryLimit(MemoryLimit::StoreBytes),
+            ),
+            (
+                MemoryApplyError::CapExceeded(CapError::StoreFiles { after: 2, limit: 1, now: 1 }),
+                AdminError::MemoryLimit(MemoryLimit::StoreFiles),
+            ),
+            (MemoryApplyError::Store("/secret/path.md".to_owned()), AdminError::StoreUnavailable),
+        ];
+        for (cause, want) in causes {
+            assert_eq!(apply_error(cause.clone()), want, "{cause:?}");
+            let partial = MemoryApplyError::Partial {
+                applied: 1,
+                failed_at: path.clone(),
+                cause: Box::new(cause.clone()),
+            };
+            assert_eq!(apply_error(partial.clone()), want, "{partial:?}");
+            // A Partial in a Partial gives the same answer.
+            let nested = MemoryApplyError::Partial {
+                applied: 2,
+                failed_at: path.clone(),
+                cause: Box::new(partial),
+            };
+            assert_eq!(apply_error(nested), want);
+        }
     }
 
     #[test]

@@ -257,6 +257,12 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_event_replays_total` | counter | `result` (`replayed`, `not_dead`, `archived`, `ends_approval`, `not_found`, `error`) | Replays of a dead inbox event that reached the store (SMA-799). A call counts one result. A refusal before the store (a bad caller, an unknown inbox) counts nothing. Each `result` starts at 0. |
 
+### 2.13 Write of a memory file
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_memory_edits_total` | counter | `action` (`put`, `delete`), `result` (`done`, `conflict`, `invalid`, `limit`, `archived`, `error`) | Memory file writes of the operator API that passed the access check (SMA-799). A write counts one result. A refused caller counts nothing. The label has no path. Each pair starts at 0. A rise of `conflict` means that a person and a run, or two people, changed the same file. A rise of `error` means a store fault: read the logs of the host. |
+
 ---
 
 ## 3. Run the local stack
