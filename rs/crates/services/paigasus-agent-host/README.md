@@ -1153,8 +1153,8 @@ only, with no REST mirror. It needs `[iam]`. The service `OperatorService` has t
 `page_token`. A token of a newest-first list holds a (time, id) pair and is bound to the inbox and
 the filter.
 
-**Who can call it.** Only an OIDC user can call each RPC. An API key gets `forbidden` before any
-IAM call and before any store read. A request with the header `paigasus-agent-egress` is refused.
+**Who can call it.** Only an OIDC user can call each RPC. An API key gets `forbidden` after the
+authentication, and before any authorization call and any store read. A request with the header `paigasus-agent-egress` is refused.
 No RPC of this service is in `AGENT_EGRESS_ALLOWED_METHODS`. A caller who is the principal of the
 inbox and a member of its org is the owner. A caller with `ManageAgents` on the org is an admin.
 The role `agent_admin` has this action. The role `org_admin` has `ReadAgents` only, so it sees no
@@ -1178,7 +1178,7 @@ the access level (`InboxAccess`), so the console can show "Only the owner can se
 **Inboxes of a service account.** No person owns such an inbox. An admin of it gets the access
 level `ADMIN_SERVICE_ACCOUNT` and sees the owner column of events and runs. An admin still never
 sees the approval tool, the prompt or the arguments, and never decides (`approval-forbidden`). This
-is stricter than the spec, and it is safe: no call defers for a service account today. The host
+is safe: no call defers for a service account today. The host
 learns the kind of a principal from IAM through the principal check that the worker pool builds
 (`tool_call_policy`). **Limit:** a host with `worker.enabled = false` has no principal check. It
 treats every principal as a person, and an admin of a service-account inbox sees the admin view
@@ -1190,8 +1190,8 @@ most 8 lookups at the same time.
 'dead'` and an agent that is not archived. It sets `status = 'pending'`, `attempts = 0` and
 `not_before = now()`. It clears `claimed_run_id`, `parked_on`, `last_error` and `dead_reason`. It
 keeps `thread_id`, and adds 1 to `replay_count`. It records `replayed_at` and `replayed_by`.
-The store takes the locks in the order of the claim: the agent `FOR SHARE`, the thread `FOR NO KEY
-UPDATE`, then the event `FOR UPDATE`. The normal claim takes the event next. So the screen runs
+The store takes the locks in the order of the commit and of the archive: the agent `FOR SHARE`, the
+thread `FOR NO KEY UPDATE`, then the event `FOR UPDATE`. The normal claim takes the event next. So the screen runs
 again, and each tool call gets the normal permission decision. A tool call that already ran can
 run again.
 
@@ -1208,8 +1208,12 @@ run again.
 **Accepted limits of a replay:**
 
 - An admin replay of an event that is bound to a deferred thread can close the thread. This
-  happens when the event fails five more claims, which is about 7.5 minutes of outage. The close
-  abandons the open approval. This cause existed before SMA-799.
+  happens when the runs of the event fail five more times, for example in an outage of the model
+  gateway. The close abandons the open approval. This cause existed before SMA-799. The time to
+  the close is about 15 minutes with the default settings. The five failed claims take 450 seconds
+  (delays of 30, 60, 120 and 240 seconds). The event becomes dead, and the thread closes, at the
+  next claim after a further 480 seconds. The jitter is 0.8 to 1.2. The time depends on
+  `retry.base_delay_secs`, `retry.max_delay_secs` and `claim.max_attempts`.
 - `waiting_on_approval` means that the next claim parks the event. It can be false for such an
   event.
 - `confirm_end_approval` names no approval id. A different approval that opened between the two

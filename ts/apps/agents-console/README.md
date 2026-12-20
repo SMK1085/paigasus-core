@@ -22,7 +22,7 @@ known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
 events and runs, and `agents.approvals` for the approvals. A host that does not answer is a different state from a
-host that lacks a capability. A host with only `agents.registry` (release 0.5.0) shows the agent pages, and no page
+host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
 
 ## Rules that the code depends on

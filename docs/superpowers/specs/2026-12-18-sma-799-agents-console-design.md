@@ -64,14 +64,16 @@ as it is today. The approval prompt (tool, prompt and arguments) of such an inbo
 from an admin: `ListPendingApprovals` gives every admin the reason `not_owner`. No call defers for a
 service account today, so no such row exists, and the stricter rule costs nothing. **Exception:** the
 INFO log line of an owner decision keeps the tool name, because SMA-795 requires it.
+
 When the host cannot learn the kind of the principal from IAM, it treats the principal as a person.
 **Limit:** the kind comes from the principal check that the worker pool builds. A host with
-`worker.enabled = false` has no such check, so it treats every principal as a person, and an admin of
-a service-account inbox sees the admin view only. The boot writes one info line for this.
+`worker.enabled = false` has no such check. It treats every principal as a person. An admin of a
+service-account inbox then sees the admin view only. The boot writes one info line for this.
 
 A caller who is both is an owner. Any other caller gets `Forbidden`. An admin of an inbox of a
-service account gets `NOT_OWNER` for its approvals, and `approval-forbidden` for a decision. An unknown inbox gives the same
-answer as a refused one (`deny_unknown`). An IAM outage gives `Unavailable`, and never a shorter list.
+service account gets `NOT_OWNER` for its approvals, and `approval-forbidden` for a decision.
+An unknown inbox gives the same answer as a refused one (`deny_unknown`). An IAM outage gives
+`Unavailable`, and never a shorter list.
 
 | Data or action | Owner | Admin **[S]** |
 |---|---|---|
@@ -175,7 +177,9 @@ shows the current state. An archived agent gives `agent-archived`.
 
 **A thread that waits for an approval now.** An event that names this thread supersedes it, and that
 ends the open calls of the owner. The transaction reads the thread first, under its row lock, in the
-lock order of the claim (the agent `FOR SHARE`, then the thread, then the event):
+lock order of the commit and of the archive (the agent `FOR SHARE`, then the thread, then the
+event). The claim has its own order (the lease, the deferred threads, then the events), with no agent
+lock:
 
 - The replay would supersede: an admin gets `replay-ends-approval`. The owner must confirm it with an
   explicit flag. Only the owner decides a call, so an admin must not end one. This follows from A1.
@@ -210,8 +214,11 @@ the results `replayed`, `not_dead`, `archived`, `ends_approval`, `not_found` and
 
 **Accepted limits of a replay:**
 
-- An admin replay of an event that is bound to a deferred thread can, after five more failed claims
-  (about 7.5 minutes of outage), close the thread and abandon its open approval. This cause existed
+- An admin replay of an event that is bound to a deferred thread can close the thread and abandon
+  its open approval. This happens when the runs of the event fail five more times, for example in an
+  outage. The time is about 15 minutes with the default settings: the five failed claims take 450
+  seconds (30, 60, 120 and 240 seconds of delay), and the event becomes dead at the next claim after
+  a further 480 seconds. The time depends on `retry.*` and `claim.max_attempts`. This cause existed
   before this issue.
 - `waiting_on_approval` means that the next claim parks the event. It can be false for such an event.
 - `confirm_end_approval` names no approval id, so a different approval that opened between the two
@@ -357,9 +364,9 @@ Support triage · inbox of ana@example.com                        You are the ow
 - **Chart:** `zones.agents` with `enabled: false`, base path `/agents`, and the console image. Its
   backend is the agent host of the chart. `paigasus.validate` refuses the zone unless the `iam` zone,
   `agentHost.enabled` and `agentHost.grpcPort` are set. `paigasus.serviceSlugs` gets `agents`.
-- **Version skew:** an older iam-console or gateway-console does not know the slug `agents`, and it
-  fails at the first request when the zone is on. The chart pins all console images, so the zone must
-  stay off until the pinned images know the slug. The README and the upgrade notes say this.
+- **Version skew:** an older iam-console or gateway-console does not know the slug `agents`. It fails
+  at the first request when the zone is on. The chart pins all console images. So the zone must stay
+  off until the pinned images know the slug. The README and the upgrade notes say this.
 - **First release:** the image does not exist before PR 1 merges. Use the `UNRELEASED_CHAINS`
   mechanism that the agent host used in SMA-911.
 - **Identity provider:** the shared client needs the redirect URI `/agents/auth/callback` and the

@@ -1033,11 +1033,21 @@ release does not start until a new agent host pod has applied m0014. Do the upgr
 2. Deploy the new egress sidecar after that, or together with the host.
 3. Do not deploy the new sidecar next to an old host. It waits with no time limit.
 
-The migration builds five indexes and adds a CHECK. For the time of the builds, it stops writes to
-`inbox_event`, `run` and `run_event`. Do the upgrade at a time of low load.
+The migration runs in one transaction. It adds columns, fills `dead_reason`, adds a CHECK and builds
+five indexes. `ALTER TABLE inbox_event` takes an `ACCESS EXCLUSIVE` lock, and the transaction holds
+the lock until the end of the backfill and the index builds. So the migration stops the reads AND
+the writes of `inbox_event`: the claims, the ingress dedup and the pages of the console. The index
+builds also lock `run` and `run_event` against writes. Do the upgrade at a time of low load.
 
-An old agent host pod keeps working after m0014, because the new columns are nullable or have a
-default. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
+Stop the old agent host pods before the new pod applies m0014. Use the `Recreate` strategy. The
+chart does this. An old worker that still runs locks `run` before `inbox_event`. The migration
+locks them in the opposite order. Postgres can then abort the migration with a deadlock. Or the
+commit of the old worker hits its `lock_timeout` of 5 seconds, and the event can run again with its
+tool calls. We derived this deadlock from the lock orders. We did not reproduce it.
+
+An old agent host pod that still runs keeps working with the new schema, because the new columns
+are nullable or have a default. This is true for the schema only. It does not make a rolling
+upgrade safe. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
 agent host, section "Rollback", `#### m0014`. Run the m0014 block before the m0013 block.
 
 #### Rollout order
@@ -1224,23 +1234,26 @@ The answer of a host with `grpc_addr` and with `[approvals]` holds
 follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
-- No `agents.approvals`: `[iam]` or `[approvals]` is not set. The console shows "Approvals are not
+- No `agents.approvals`: `[approvals]` is not set. The console shows "Approvals are not
   configured on this host".
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
 A capability shows only that the host has the listener and the config. It does not show that the
 Service sends the gRPC port to the pod, or that a user may read an inbox. IAM decides that for each
-call. `agents.operations` is also reported when `[iam]` is not set. `OperatorService` needs `[iam]`.
+call.
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5 gives the order for the migration m0014 and the sidecar.
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014", gives the order for
+the migration and the sidecar. Follow it.
 
 1. Deploy the new agent host. Its boot applies m0014. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
-3. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
+3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
+   table `agent_host_migrations` must hold the row `m0014_add_replay`. No pod may wait for it.
+4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
 
 #### Replay a dead event
@@ -1249,35 +1262,57 @@ An owner or an admin of the organization replays a dead event in the console. Th
 event to `pending` with `attempts = 0`. The normal claim then takes it. So the event screen runs
 again, and every tool call gets the normal permission decision. A replay does not skip a check.
 
+To replay a dead event, do these steps:
+
+1. Open the agents console. Open the inbox, then the tab "Events". Choose the filter "Dead".
+   Only the owner of the inbox and an admin of the organization can replay.
+2. Open the event. The page shows the dead reason: `max_attempts`, `screened` or "unknown". An
+   admin sees the reason word only. The owner also sees the last error text.
+3. If the page says that the agent is archived, do not replay. The host gives `agent-archived`,
+   and the event stays dead. A replay needs an agent that is not archived.
+4. Select "Replay". Read the text. Select "Replay" again. If a second dialog asks to end an open
+   approval request, only the owner can confirm it.
+5. Check the result. The event changes from `pending` to `done`. The counter
+   `agent_host_event_replays_total{result="replayed"}` rises by 1. If the event is `dead` again,
+   read the dead reason and the logs of the host before you replay again.
+
 - **A replay repeats work.** The host cannot know which effects of an earlier attempt happened. A
   tool call that already ran can run again. The screen checks a screened event again.
 - **Two replays at the same time:** one succeeds. The other gets `event-not-dead`.
 - **An archived agent** gives `agent-archived`. The event stays dead.
 - **The lock order** is: the agent row `FOR SHARE`, then the thread, then the event. This is the
-  order of the claim. Keep it in any manual SQL that changes these rows.
+  order of the commit and of the archive. The claim has another order (the lease, the deferred
+  threads, then the events), and it takes no agent lock. Keep the replay order in any manual SQL
+  that changes these rows.
 - **A thread that waits for an approval.** A replay of an event that names this thread ends the
   open approval of the owner. An admin gets `replay-ends-approval`. The owner must confirm the end.
   An event that the claim parks is accepted, and the answer says `waiting_on_approval`.
-- **The record.** `replay_count`, `replayed_at` and `replayed_by` show each replay. The host writes
-  one `info` line for each replay, with the caller PRN, the inbox and the event. The line has no
+- **The record.** `replay_count` shows the number of replays. `replayed_at` and `replayed_by` show
+  the last replay only. The host writes one `info` line for each replay, with the caller PRN, the inbox and the event. The line has no
   event content.
 
 Replays by result: `sum by (result) (increase(agent_host_event_replays_total[1h]))`. A rise of
 `not_dead` means that two operators replay the same event. A rise of `error` means a store fault:
 read the logs of the host.
 
-| Reason | HTTP | gRPC | Meaning |
-|---|---|---|---|
-| `event-not-dead` (931) | 409 | `FAILED_PRECONDITION` | The event is not `dead`. Read the state again. |
-| `replay-ends-approval` (932) | 409 | `FAILED_PRECONDITION` | The replay ends an approval, and the owner did not confirm it. |
+The operator API is gRPC only. It has no HTTP route.
 
-Neither reason is retryable.
+| Reason | gRPC status | Meaning and action |
+|---|---|---|
+| `event-not-dead` (931) | `FAILED_PRECONDITION` | The event is not `dead`. Reload the page. Replay again only if the event is `dead`. |
+| `replay-ends-approval` (932) | `FAILED_PRECONDITION` | The replay ends an approval, and the owner did not confirm it. The owner must confirm in the dialog. An admin must not replay this event. |
+
+Do not send the same request again without a change. Read the state first.
 
 **Limits that the project accepted:**
 
 - An admin replay of an event that is bound to a deferred thread can close the thread. This
-  happens when the event fails five more claims, which is about 7.5 minutes of outage. The close
-  abandons the open approval of that thread. This cause existed before SMA-799.
+  happens when the runs of the event fail five more times, for example in an outage of the model
+  gateway. The close abandons the open approval of that thread. This cause existed before SMA-799.
+  The time to the close is about 15 minutes with the default settings. The five failed claims take
+  450 seconds (retry delays of 30, 60, 120 and 240 seconds). The event becomes dead, and the thread
+  closes, at the next claim after a further 480 seconds. The jitter of the delays is 0.8 to 1.2.
+  The time depends on `retry.base_delay_secs`, `retry.max_delay_secs` and `claim.max_attempts`.
 - `waiting_on_approval` means that the next claim parks the event. It can be false for an event
   that an earlier claim bound to a deferred thread.
 - `confirm_end_approval` names no approval id. If another approval opens between the two dialogs
