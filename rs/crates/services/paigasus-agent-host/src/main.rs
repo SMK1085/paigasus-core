@@ -979,21 +979,23 @@ async fn boot(
     if iam.is_some() && principals.is_none() {
         tracing::info!("no worker pool runs; the operator API and the approval queue treat every principal as a person");
     }
-    let approvals = match (&iam, &approval_keys, &config.approvals) {
-        (Some(iam), Some(keys), Some(a)) => Some(Arc::new(
+    // One access rule for both: one cache of the principal kinds and one limit of lookups per host.
+    let access_rule = iam.as_ref().map(|iam| Arc::new(AccessRule::new(Arc::clone(iam), principals.clone())));
+    let approvals = match (&iam, &approval_keys, &config.approvals, &access_rule) {
+        (Some(iam), Some(keys), Some(a), Some(rule)) => Some(Arc::new(
             ApprovalDesk::new(
                 Arc::new(PgApprovalStore::new(db.clone())),
                 Arc::clone(keys),
                 Arc::clone(iam),
                 a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
             )
-            .with_access_rule(AccessRule::new(Arc::clone(iam), principals.clone())),
+            .with_access_rule(Arc::clone(rule)),
         )),
         _ => None,
     };
-    let operator = iam
+    let operator = access_rule
         .as_ref()
-        .map(|iam| Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), AccessRule::new(Arc::clone(iam), principals.clone()))));
+        .map(|rule| Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule))));
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
     }

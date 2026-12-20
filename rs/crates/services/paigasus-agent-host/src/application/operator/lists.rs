@@ -225,13 +225,13 @@ pub struct RunRef {
 /// The operator lists. One value serves all callers.
 pub struct OperatorAdmin {
     pub(super) store: Arc<dyn OperatorStore>,
-    pub(super) rule: AccessRule,
+    pub(super) rule: Arc<AccessRule>,
 }
 
 impl OperatorAdmin {
     #[must_use]
-    pub fn new(store: Arc<dyn OperatorStore>, rule: AccessRule) -> Self {
-        Self { store, rule }
+    pub fn new(store: Arc<dyn OperatorStore>, rule: impl Into<Arc<AccessRule>>) -> Self {
+        Self { store, rule: rule.into() }
     }
 
     /// The IAM link of the access rule.

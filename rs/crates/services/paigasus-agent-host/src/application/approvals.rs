@@ -297,7 +297,7 @@ pub struct ApprovalDesk {
     keys: Arc<TokenKeys>,
     iam: Arc<dyn Iam>,
     approvers: ApproverClients,
-    access: AccessRule,
+    access: Arc<AccessRule>,
     warnings: RefusalWarnings,
 }
 
@@ -360,15 +360,16 @@ impl ApprovalDesk {
             keys,
             iam,
             approvers,
-            access: AccessRule::new(iam_for_access, None),
+            access: Arc::new(AccessRule::new(iam_for_access, None)),
             warnings: RefusalWarnings::default(),
         }
     }
 
-    /// Use `access` for the queue. `new` makes a rule with no principal check.
+    /// Use `access` for the queue. `new` makes a rule with no principal check. Pass an `Arc` to
+    /// share one rule (one cache) with the operator API.
     #[must_use]
-    pub fn with_access_rule(mut self, access: AccessRule) -> Self {
-        self.access = access;
+    pub fn with_access_rule(mut self, access: impl Into<Arc<AccessRule>>) -> Self {
+        self.access = access.into();
         self
     }
 

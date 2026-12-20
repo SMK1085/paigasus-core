@@ -612,6 +612,51 @@ async fn a_replayed_event_runs_in_one_batch_with_the_newer_events_of_its_thread(
     assert_eq!(claim_ids(&claim), vec![u(0x101), u(0x102), u(0x103)], "one batch, in order of received_at");
 }
 
+/// H7. A screened event of a running batch is replayed while the rest of the batch still runs. The
+/// run then commits with a record that lists the claimed events. The replayed event belongs to no
+/// run any more (`claimed_run_id` is NULL), so the commit cannot move it to `done`. It stays
+/// `pending`.
+#[tokio::test]
+async fn a_replayed_screened_event_stays_pending_when_the_run_of_its_batch_commits() {
+    use paigasus_agent_host_core::ports::RunCommitter;
+    use paigasus_agent_host_core::run::{FlaggedEvent, ScreenOut, ScreenResult};
+    let (_node, db) = db_or_skip!();
+    support::lease::insert_pending_event(&db, u(INBOX), u(0x201), 20).await;
+    support::lease::insert_pending_event(&db, u(INBOX), u(0x202), 10).await;
+    let (store, mut handle) = lease(&db).await;
+    let claim = store.claim_events(&mut handle, &cfg()).await.expect("claim").expect("a claim");
+    assert_eq!(claim_ids(&claim), vec![u(0x201), u(0x202)]);
+    let committer = support::commit::committer(&db);
+
+    // The screen flags the first event. The run goes on with the second.
+    let out = ScreenOut {
+        run: claim.run.clone(),
+        token: claim.lease_token,
+        flagged: vec![FlaggedEvent {
+            event: claim.events[0].id,
+            detector: "injection".into(),
+            reason: "a marker".into(),
+        }],
+        all: false,
+    };
+    assert_eq!(committer.screen_out(&mut handle, out).await, Ok(ScreenResult::Continue));
+    assert_eq!(status_of(&db, 0x201).await, "dead");
+
+    // An operator replays the screened event while the run still runs.
+    assert!(is_replayed(&replay(&db, 0x201, false).await));
+    assert_eq!(status_of(&db, 0x201).await, "pending");
+    assert_eq!(text(&db, &format!("SELECT claimed_run_id::text AS v FROM inbox_event WHERE id = '{}'", u(0x201))).await, "NULL");
+
+    // The run commits. Its record lists every claimed event.
+    let scope = support::commit::inbox_scope(&db, &inbox_id()).await;
+    let record = support::commit::completed_record(&claim, scope);
+    committer.commit(&mut handle, record).await.expect("the commit");
+
+    assert_eq!(status_of(&db, 0x202).await, "done", "the event of the run is done");
+    assert_eq!(status_of(&db, 0x201).await, "pending", "the replayed event is not lost");
+    assert_eq!(support::scalar_i64(&db, &format!("SELECT attempts::bigint AS n FROM inbox_event WHERE id = '{}'", u(0x201))).await, 0);
+}
+
 // ---- the worker -----------------------------------------------------------------------------------
 
 const MODEL: &str = "scripted";

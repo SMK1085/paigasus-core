@@ -610,3 +610,23 @@ async fn a_row_that_the_batch_read_misses_is_an_error_and_not_a_shorter_page() {
     let e = desk.list_pending(&owner, ORG, None, 10, "").await.unwrap_err();
     assert_eq!(e, AdminError::Internal);
 }
+
+/// `main` builds one access rule for the desk and the operator API (one cache, one limit of lookups).
+/// Both must hold the same `Arc`, and not a copy.
+#[tokio::test]
+async fn the_desk_and_the_operator_api_share_one_access_rule() {
+    use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+    use paigasus_agent_host::application::operator::OperatorAdmin;
+    let (_fake, iam, _task) = fake_iam().await;
+    let rule = Arc::new(AccessRule::new(Arc::clone(&iam), None));
+    let _desk = ApprovalDesk::new(
+        Arc::new(MemoryApprovals::default()),
+        Arc::new(TokenKeys::from_bytes(KEY, None)),
+        iam,
+        support::approvals::approver_clients(),
+    )
+    .with_access_rule(Arc::clone(&rule));
+    let _admin = OperatorAdmin::new(Arc::new(PgOperatorStore::new(sea_orm::DatabaseConnection::default())), Arc::clone(&rule));
+    // The test, the desk and the operator API each hold one reference.
+    assert_eq!(Arc::strong_count(&rule), 3);
+}
