@@ -86,6 +86,16 @@ export async function replayEvent(deps: { readonly operator: OperatorServiceClie
   return { kind: 'failure', failure, correlationId: failure === 'unavailable' || failure === 'unknown-result' ? error.correlationId : null };
 }
 
+/** The gRPC codes of a read that may pass on the next try. Every other code, also one with no reason, is final. */
+const TRANSIENT_CODES: readonly string[] = ['Unavailable', 'DeadlineExceeded', 'ResourceExhausted'];
+
+/** A read that the host could not finish may pass on the next try. A refusal or a missing event will not. */
+function transientRead(error: PaigasusError): boolean {
+  if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
+  if (error.reason === ErrorReason.STORE_UNAVAILABLE) return true;
+  return error.transport.kind === 'grpc' && TRANSIENT_CODES.includes(error.transport.codeName);
+}
+
 const STATUS_WORD = /^[a-z][a-z_-]{0,31}$/;
 
 export async function eventProgress(deps: { readonly operator: OperatorServiceClient; readonly timeoutMs?: number }, inboxPrnValue: string, eventIdValue: string): Promise<EventProgress> {
@@ -96,8 +106,7 @@ export async function eventProgress(deps: { readonly operator: OperatorServiceCl
   const read = await callAgents('GetInboxEvent', () => deps.operator.getInboxEvent({ inboxPrn: inbox.prn, eventId }, { timeoutMs }));
   if (!read.ok) {
     const relogin = read.error.presentation === 'relogin';
-    // A read that the host could not finish may pass on the next try. A refusal or a missing event will not.
-    const retry = !relogin && read.error.presentation !== 'forbidden' && resultUnknown(read.error);
+    const retry = !relogin && transientRead(read.error);
     return retry ? { kind: 'failure', relogin, retry } : { kind: 'failure', relogin };
   }
   const event = read.value.event;

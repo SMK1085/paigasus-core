@@ -230,6 +230,26 @@ describe('eventProgressAction', () => {
     expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false });
   });
 
+  it('marks no retry for a bare NotFound or Internal with no reason code', async () => {
+    for (const code of [Code.NotFound, Code.Internal, Code.InvalidArgument]) {
+      env.agents.setHandlers({
+        getInboxEvent: () => {
+          throw new ConnectError('bare', code);
+        },
+      });
+      expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false });
+    }
+  });
+
+  it('marks retry for ResourceExhausted with no reason code', async () => {
+    env.agents.setHandlers({
+      getInboxEvent: () => {
+        throw new ConnectError('bare', Code.ResourceExhausted);
+      },
+    });
+    expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false, retry: true });
+  });
+
   it('answers failure with relogin for an unauthenticated answer and for no session', async () => {
     env.agents.setHandlers({
       getInboxEvent: () => {
