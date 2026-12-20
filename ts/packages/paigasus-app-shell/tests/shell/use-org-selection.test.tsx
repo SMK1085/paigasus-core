@@ -98,7 +98,7 @@ describe('useOrgSelection (SMA-975)', () => {
   });
 
   it('an entry with no orgsPath does not change', () => {
-    const { orgsPath: _drop, ...plain } = GATEWAY;
+    const plain: NavEntry = { zone: 'gateway', href: '/gateway/', label: 'AI Gateway', state: { state: 'available' } };
     expect(run({ remembered: A, consoles: [IAM, plain] }).hrefs()).toEqual(['/iam/orgs', '/gateway/']);
   });
 });
