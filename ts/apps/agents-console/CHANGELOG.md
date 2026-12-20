@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-20
 
 ### Added
 
@@ -22,6 +22,18 @@ A maintainer writes this file by hand. The version source is the `version` field
   `agents.memory` of the agent host, so it is absent for a host with `s3` memory or for an older
   host. The editor shows a file with a CR character, or over 131,072 bytes, as view only. A tab
   switch loses a text that is not saved.
+- The console remembers the last organization in the cookie `__Host-pgs_org`, so a switch from
+  another console opens the same organization (SMA-975, #670).
+
+### Changed
+
+- The breadcrumb is smaller, and cards have their own surface colour (SMA-975, #670).
+
+### Fixed
+
+- Two builds of one commit give the same chunk names. The client components get the Server
+  Actions as props and no longer import them. Before, the staged-tree parity check of the image
+  failed (SMA-976, #672).
 
 ## [0.4.0] - 2026-12-18
 
