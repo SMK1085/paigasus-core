@@ -7,8 +7,10 @@
 //! The order of a read: refuse an API key, read the facts, decide the access, check the path, read
 //! the memory, and read `run_active` last. The order of a write: refuse an API key, read the facts,
 //! decide the access, check the archive, check the expectation, check the path and the content,
-//! and apply. A write that passed the access check counts one result. The scope comes from the facts of the inbox
-//! (the agent and the principal of the inbox). It never comes from the caller or from the request.
+//! and apply. A write that passed the access check counts one result.
+//!
+//! The scope comes from the facts of the inbox (the agent and the principal of the inbox). It
+//! never comes from the caller or from the request.
 //!
 //! No path, content or version goes into an error, a log line or a `Debug` text.
 
@@ -140,6 +142,10 @@ fn result_of(outcome: &Result<(), AdminError>) -> MemoryEditResult {
         Err(AdminError::InvalidField(_) | AdminError::InvalidMemoryFile(_)) => MemoryEditResult::Invalid,
         Err(AdminError::MemoryLimit(_)) => MemoryEditResult::Limit,
         Err(AdminError::Archived) => MemoryEditResult::Archived,
+        Err(AdminError::StoreUnavailable) => MemoryEditResult::Error,
+        // `AdminError` has many variants. The write path reaches none of the others after the
+        // access check, so a list of them would only hide the six arms above. Count a new one as an
+        // error, so that it is visible.
         Err(_) => MemoryEditResult::Error,
     }
 }
@@ -181,6 +187,10 @@ impl OperatorAdmin {
     /// Create or update one memory file in the scope of the inbox. `expected` is `None` when the
     /// request has no valid expectation: the answer is `InvalidField("expected")`, after the
     /// access and the archive checks. An empty version is not valid.
+    ///
+    /// Accepted limit: the call does not spawn the write. When the client disconnects after the
+    /// store got the commit, the future can end with the write kept, and with no INFO line and no
+    /// count. The same holds for [`Self::delete_memory`].
     pub async fn put_memory(&self, caller: &Caller, inbox: &InboxId, path: &str, content: String, expected: Option<Expected>) -> Result<(), AdminError> {
         let scope = match self.write_scope(caller, inbox).await {
             Ok(scope) => scope,

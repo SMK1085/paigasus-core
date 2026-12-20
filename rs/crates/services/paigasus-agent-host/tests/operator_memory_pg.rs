@@ -295,7 +295,7 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use object_store::memory::InMemory;
 use paigasus_agent_host::adapters::memory_s3::S3MemoryStore;
 use paigasus_agent_host::adapters::memory_s3::keys::KeyPrefix;
-use paigasus_logging::test_support::capture_logs_at;
+use paigasus_logging::test_support::capture_logs;
 use std::time::Duration;
 
 const PATH: &str = "/notes/todo.md";
@@ -512,17 +512,52 @@ async fn a_delete_of_a_missing_file_conflicts() {
     assert_eq!(put(&ops, &owner, "/missing.md", "x", version).await, Err(AdminError::MemoryConflict));
 }
 
+/// A store that holds each `apply` at a barrier. Both creates then finish their checks before
+/// either one applies, so the overlap is certain.
+struct Gate {
+    inner: PgMemoryStore,
+    barrier: tokio::sync::Barrier,
+}
+
+#[async_trait]
+impl MemoryStore for Gate {
+    async fn get(&self, scope: &MemoryScope, path: &MemoryPath) -> Result<Option<MemoryFile>, MemoryStoreError> {
+        self.inner.get(scope, path).await
+    }
+    async fn list(&self, scope: &MemoryScope, dir: &MemoryDir) -> Result<Vec<MemoryEntry>, MemoryStoreError> {
+        self.inner.list(scope, dir).await
+    }
+    async fn usage(&self, scope: &MemoryScope) -> Result<MemoryUsage, MemoryStoreError> {
+        self.inner.usage(scope).await
+    }
+    async fn apply(&self, set: &MemoryCommitSet, caps: &MemoryCaps) -> Result<(), MemoryApplyError> {
+        self.barrier.wait().await;
+        self.inner.apply(set, caps).await
+    }
+    async fn delete_scope(&self, scope: &MemoryScope) -> Result<(), MemoryStoreError> {
+        self.inner.delete_scope(scope).await
+    }
+}
+
 #[tokio::test]
 async fn two_creates_at_the_same_time_give_one_conflict() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
-    let setup = Setup::new(&db);
-    let ops = setup.owner_ops(&db);
+    let gate = Arc::new(Gate {
+        inner: PgMemoryStore::new(db.clone()),
+        barrier: tokio::sync::Barrier::new(2),
+    });
+    let ops = admin_over(&db, gate, MemoryCaps::default(), StubIam::unprovisioned().allowing(false), None);
     let owner = oidc(4, &[u(1)]);
-    let (a, b) = tokio::join!(put(&ops, &owner, PATH, "a", Some(Expected::Absent)), put(&ops, &owner, PATH, "b", Some(Expected::Absent)));
-    let mut results = [a, b];
-    results.sort_by_key(Result::is_err);
-    assert_eq!(results, [Ok(()), Err(AdminError::MemoryConflict)]);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(put(&ops, &owner, PATH, "a", Some(Expected::Absent)), put(&ops, &owner, PATH, "b", Some(Expected::Absent)))
+    })
+    .await
+    .expect("both creates reach apply");
+    assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} {b:?}");
+    let (winner, loser, text) = if a.is_ok() { (a, b, "a") } else { (b, a, "b") };
+    assert_eq!((winner, loser), (Ok(()), Err(AdminError::MemoryConflict)));
+    assert_eq!(ops.get_memory(&owner, &inbox_id(2), PATH).await.expect("get").content, text, "the text of the winner stays");
 }
 
 #[tokio::test]
@@ -572,7 +607,7 @@ async fn an_over_full_store_can_still_shrink() {
     let version = version_of(&ops, &owner, "/b.md").await;
     ops.delete_memory(&owner, &inbox_id(2), "/b.md", version.as_str()).await.expect("a delete");
     // The store holds one file, and the limit is one file: a create is refused.
-    put(&ops, &owner, "/c.md", "0", Some(Expected::Absent)).await.expect_err("the file limit refuses a create");
+    assert_eq!(put(&ops, &owner, "/c.md", "0", Some(Expected::Absent)).await, Err(AdminError::MemoryLimit(MemoryLimit::StoreFiles)));
 }
 
 #[tokio::test]
@@ -604,14 +639,16 @@ async fn a_run_that_wrote_the_same_path_conflicts_at_its_commit() {
     let ops = setup.owner_ops(&db);
     let owner = oidc(4, &[u(1)]);
     let scope = scope_of_inbox(3, 4);
-    // The run reads the file and keeps its version.
-    let seen = setup.counting.get(&scope, &MemoryPath::parse("/a.md").unwrap()).await.expect("get").expect("file");
+    // The run reads the file and writes it through its workspace, as a run does.
+    let path = MemoryPath::parse("/a.md").unwrap();
+    let mut ws = MemoryWorkspace::new(setup.counting.clone(), scope, setup.caps);
+    assert_eq!(ws.read(&path).await.expect("run read").as_deref(), Some("start"));
+    ws.write(&path, "run text".to_owned()).await.expect("run write");
     // The owner saves.
-    put(&ops, &owner, "/a.md", "owner text", Some(Expected::Version(seen.version.clone()))).await.expect("owner save");
+    let seen = version_of(&ops, &owner, "/a.md").await;
+    put(&ops, &owner, "/a.md", "owner text", Some(Expected::Version(seen))).await.expect("owner save");
     // The commit of the run uses the old version.
-    let set = checked_put(setup.counting.as_ref(), &scope, &setup.caps, "/a.md", "run text".to_owned(), Expected::Version(seen.version))
-        .await
-        .expect("set");
+    let set = ws.take_changes();
     let store = PgMemoryStore::new(db.clone());
     let txn = db.begin().await.expect("begin");
     let result = store.apply_in(&txn, &set, &setup.caps).await;
@@ -709,10 +746,11 @@ async fn a_store_that_fails_gives_store_unavailable() {
     assert!(!format!("{err:?}").contains("secret"));
 }
 
-/// The lines of the host. The `sqlx::query` lines are INFO lines of the driver. They hold the SQL
-/// text with `$n` placeholders and no value, and the test checks them for the secrets too.
+/// The INFO and ERROR lines of the host. The capture is at TRACE, so it also holds the lines of the
+/// libraries (`sqlx::query` and others). The tests check all of them for the secrets, and count
+/// only these lines.
 fn host_lines(text: &str) -> Vec<&str> {
-    text.lines().filter(|l| !l.contains("sqlx::query")).collect()
+    text.lines().filter(|l| (l.contains(" INFO ") || l.contains(" ERROR ")) && !l.contains("sqlx::")).collect()
 }
 
 #[tokio::test]
@@ -724,7 +762,7 @@ async fn a_write_logs_one_line_with_no_path_and_no_content() {
     let owner = oidc(4, &[u(1)]);
     let secret_content = "TOPSECRET-CONTENT";
     // The success.
-    let (logs, guard) = capture_logs_at(tracing::Level::INFO);
+    let (logs, guard) = capture_logs();
     put(&ops, &owner, "/secret-dir/secret-file.md", secret_content, Some(Expected::Absent)).await.expect("create");
     let text = logs.text();
     drop(guard);
@@ -735,14 +773,14 @@ async fn a_write_logs_one_line_with_no_path_and_no_content() {
     assert!(lines[0].contains(&inbox_id(2).as_prn().canonical()), "{text}");
     // The delete logs its own action.
     let version = version_of(&ops, &owner, "/secret-dir/secret-file.md").await;
-    let (logs, guard) = capture_logs_at(tracing::Level::INFO);
+    let (logs, guard) = capture_logs();
     ops.delete_memory(&owner, &inbox_id(2), "/secret-dir/secret-file.md", version.as_str()).await.expect("delete");
     let delete = logs.text();
     drop(guard);
     assert_eq!(host_lines(&delete).len(), 1, "{delete}");
     assert!(delete.contains("DeleteMemoryFile"), "{delete}");
     // A conflict, a limit, a bad path and a store failure.
-    let (logs, guard) = capture_logs_at(tracing::Level::INFO);
+    let (logs, guard) = capture_logs();
     assert_eq!(
         put(&ops, &owner, "/secret-dir/secret-file.md", secret_content, Some(Expected::Version(MemoryVersion::new("x")))).await,
         Err(AdminError::MemoryConflict)
@@ -811,7 +849,7 @@ async fn each_write_counts_one_result() {
     let _ = setup.admin_ops(&db).delete_memory(&oidc(9, &[u(1)]), &inbox_id(2), PATH, "v").await;
     let _ = ops.delete_memory(&owner, &inbox_id(99), PATH, "v").await;
     assert!(edit_series(&recorder).values().all(|n| *n == 0), "a refused caller counts nothing");
-    // The ten results of an owner.
+    // One call for each result of an owner, and for each way to reach it.
     put(&ops, &owner, PATH, "one", Some(Expected::Absent)).await.expect("done"); // put done
     let _ = put(&ops, &owner, PATH, "two", Some(Expected::Absent)).await; // put conflict
     let _ = put(&ops, &owner, "bad path", "x", Some(Expected::Absent)).await; // put invalid
@@ -819,6 +857,10 @@ async fn each_write_counts_one_result() {
     let version = version_of(&ops, &owner, PATH).await;
     let _ = ops.delete_memory(&owner, &inbox_id(2), "/missing.md", "v").await; // delete conflict
     let _ = ops.delete_memory(&owner, &inbox_id(2), "bad path", "v").await; // delete invalid
+    let _ = put(&ops, &owner, PATH, "x", None).await; // put invalid: no expectation
+    let _ = put(&ops, &owner, PATH, "x", Some(Expected::Version(MemoryVersion::new("")))).await; // put invalid: empty version
+    let _ = ops.delete_memory(&owner, &inbox_id(2), PATH, "").await; // delete invalid: empty version
+    let _ = put(&failing_ops(&db, true, None), &owner, PATH, "x", Some(Expected::Absent)).await; // put error: a read fails
     let failing = failing_ops(&db, false, Some(MemoryApplyError::Store(SECRET.to_owned())));
     let _ = put(&failing, &owner, PATH, "x", Some(Expected::Absent)).await; // put error
     let _ = failing.delete_memory(&owner, &inbox_id(2), PATH, "v").await; // delete error
@@ -841,7 +883,17 @@ async fn each_write_counts_one_result() {
         ("delete", "error"),
     ]
     .into_iter()
-    .map(|(a, r)| ((a.to_owned(), r.to_owned()), 1))
+    .map(|(a, r)| {
+        (
+            (a.to_owned(), r.to_owned()),
+            match (a, r) {
+                ("put", "invalid") => 3,
+                ("put", "error") => 2,
+                ("delete", "invalid") => 2,
+                _ => 1,
+            },
+        )
+    })
     .chain([(("delete".to_owned(), "limit".to_owned()), 0)])
     .collect();
     assert_eq!(got, want);
