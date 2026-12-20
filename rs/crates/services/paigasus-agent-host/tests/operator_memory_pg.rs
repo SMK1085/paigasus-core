@@ -14,7 +14,7 @@ use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
 use paigasus_agent_host::application::agents::AdminError;
 use paigasus_agent_host::application::auth::{Caller, CallerKind, MANAGE_AGENTS_ACTION};
-use paigasus_agent_host::application::operator::{Access, AccessRule, OperatorAdmin, OperatorMemory};
+use paigasus_agent_host::application::operator::{Access, AccessRule, OperatorAdmin, OperatorMemory, OperatorStore};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, checked_put};
 use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryEntry, MemoryFile, MemoryStore, MemoryStoreError, MemoryUsage};
@@ -273,4 +273,16 @@ async fn two_inboxes_of_one_agent_do_not_share_memory() {
     assert_eq!(ops.get_memory(&six, &inbox_id(5), "/other.md").await.expect("six").content, "six");
     // Caller six cannot read inbox 2.
     assert_eq!(ops.get_memory(&six, &inbox_id(2), "/mine.md").await.map(|_| ()), Err(AdminError::Forbidden));
+}
+
+#[tokio::test]
+async fn run_active_binds_the_org_of_the_inbox() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    insert_inbox(&db, u(1), u(2), u(3), u(4)).await;
+    run_with(&db, 2, 0x20, "running").await;
+    let store = PgOperatorStore::new(db.clone());
+    assert!(store.run_active(&inbox_id(2)).await.expect("right org"));
+    // The same inbox id with another org must not see the running run.
+    let wrong_org = InboxId::new(u(99), u(2));
+    assert!(!store.run_active(&wrong_org).await.expect("wrong org"), "a wrong org must not see the run");
 }

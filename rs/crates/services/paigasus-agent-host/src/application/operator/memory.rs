@@ -77,26 +77,29 @@ impl std::fmt::Debug for MemoryFileView {
 
 /// The memory scope of an inbox. It comes from the facts of the inbox only.
 #[must_use]
-pub fn scope_of(facts: &InboxFacts) -> MemoryScope {
+fn scope_of(facts: &InboxFacts) -> MemoryScope {
     MemoryScope::new(facts.agent.clone(), facts.principal.clone())
 }
 
-/// The answer for a failed memory store. One ERROR line with a fixed text, and no cause, because
-/// a cause can hold a path.
-#[must_use]
-pub fn store_failed(_error: &MemoryStoreError) -> AdminError {
+/// The one ERROR line of a failed memory store. A fixed text and no cause, because a cause can
+/// hold a path.
+fn log_store_failure() {
     tracing::error!("the memory store failed");
+}
+
+/// The answer for a failed memory store. It logs one ERROR line and holds no cause.
+fn store_failed(_error: &MemoryStoreError) -> AdminError {
+    log_store_failure();
     AdminError::StoreUnavailable
 }
 
 /// The answer for a refusal of a checked change. It holds a rule or a limit, never a path.
-#[must_use]
-pub fn edit_error(error: EditError) -> AdminError {
+fn edit_error(error: EditError) -> AdminError {
     match error {
         EditError::Rule(rule) => AdminError::InvalidMemoryFile(rule),
         EditError::FileTooLarge => AdminError::MemoryLimit(MemoryLimit::FileBytes),
         EditError::Store => {
-            tracing::error!("the memory store failed");
+            log_store_failure();
             AdminError::StoreUnavailable
         }
     }
@@ -176,13 +179,31 @@ mod tests {
         let mut errors = vec![AdminError::MemoryConflict];
         errors.extend(FileRule::ALL.map(AdminError::InvalidMemoryFile));
         errors.extend(MemoryLimit::ALL.map(AdminError::MemoryLimit));
+        // A real bad path goes through `checked_path` and `edit_error`.
+        let bad = checked_path("/secret/../path").expect_err("a bad path");
+        errors.push(edit_error(bad));
         errors.push(edit_error(EditError::Store));
+        // A store error that holds a path goes through `store_failed`.
+        errors.push(store_failed(&MemoryStoreError::Store("/secret/path.md".to_owned())));
         for error in errors {
             let text = format!("{error:?}");
             let (_status, _code, message, metadata) = AgentApiError(error).parts();
             let all = format!("{text} {message} {metadata:?}");
-            assert!(!all.contains('/') && !all.contains("secret"), "{all}");
+            assert!(!all.contains('/') && !all.contains("secret") && !all.contains("path.md"), "{all}");
         }
+    }
+
+    #[test]
+    fn a_store_failure_logs_one_error_line_with_no_path() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let _ = store_failed(&MemoryStoreError::Store("/secret/path.md".to_owned()));
+        let _ = edit_error(EditError::Store);
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        for line in text.lines() {
+            assert!(line.contains("ERROR") && line.contains("the memory store failed"), "{line}");
+        }
+        assert!(!text.contains("secret") && !text.contains("path.md") && !text.contains('/'), "{text}");
     }
 
     #[test]
