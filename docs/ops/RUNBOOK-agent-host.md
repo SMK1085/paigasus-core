@@ -1341,8 +1341,11 @@ Do not send the same request again without a change. Read the state first.
 The owner of an inbox reads and changes the memory files of the agent in the agents console. The
 tab is "Memory" on the inbox page. An admin (a caller with `ManageAgents`, for example the role
 `agent_admin`) sees paths and sizes only. The role `org_admin` has no `ManageAgents`. An admin of a
-service-account inbox can read and write, in the scope of the inbox principal. The host needs the
-capability `agents.memory`. A run of the agent reads these files, so a change affects the next run.
+service-account inbox can read and write, in the scope of the inbox principal. This needs a host
+with `worker.enabled = true` and a successful lookup of the principal. Without them the host treats
+the principal as a person, and the admin sees paths and sizes only (see "Inboxes of a service
+account"). The host needs the capability `agents.memory`. A run of the agent reads these files, so a
+change affects the next run.
 
 To correct a file, do these steps:
 
