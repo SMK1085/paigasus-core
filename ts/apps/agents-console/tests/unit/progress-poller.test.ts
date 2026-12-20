@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The poller of the replay progress (SMA-799 Task 11), with fake timers and no DOM. The rules: one ask
-// every 3 seconds, at most 40 asks, one request at a time, a stop on a final answer, on a failure and
-// on stop(), no ask while the document is hidden, and no callback after stop().
+// every 3 seconds, at most 40 asks, one request at a time, a stop on a final answer, on a failure that
+// stays after the retries (a thrown ask, or a returned failure that is marked `retry`) and on stop(), no ask while the document is hidden, and no callback after stop().
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startPoller, type PollerEnv } from '../../app/_components/progress-poller';
 import type { EventProgress } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/state';
@@ -11,6 +11,7 @@ const PENDING: EventProgress = { kind: 'pending', waitingOnApproval: false, runS
 const DONE: EventProgress = { kind: 'done', waitingOnApproval: false, runStatus: 'deferred', openApprovals: 1 };
 const DEAD: EventProgress = { kind: 'dead', waitingOnApproval: false, runStatus: null, openApprovals: 0 };
 const FAILURE: EventProgress = { kind: 'failure', relogin: false };
+const RETRY_FAILURE: EventProgress = { kind: 'failure', relogin: false, retry: true };
 
 type Hub = { hidden: boolean; listeners: Set<() => void>; show(): void };
 function hubOf(): Hub {
@@ -57,6 +58,7 @@ function start(answer: (call: number) => Promise<EventProgress>): Harness {
       return answer(h.asks);
     },
     isFinal: (result) => result.kind !== 'pending',
+    isRetry: (result) => result.kind === 'failure' && result.retry === true,
     onResult: (result) => h.results.push(result),
     onFailure: () => {
       h.failures += 1;
@@ -137,6 +139,73 @@ describe('startPoller', () => {
     await vi.advanceTimersByTimeAsync(3_000 * 20);
     expect(h.asks).toBe(4);
     expect(h.results).toEqual([]);
+  });
+
+  it('tries a returned failure with retry again, and shows it only after the third retry', async () => {
+    const h = start(() => Promise.resolve(RETRY_FAILURE));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.asks).toBe(1);
+    expect(h.results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3_000); // retry 1 after 3 s
+    expect(h.asks).toBe(2);
+    await vi.advanceTimersByTimeAsync(6_000); // retry 2 after 6 s
+    expect(h.asks).toBe(3);
+    expect(h.results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(12_000); // retry 3 after 12 s
+    expect(h.asks).toBe(4);
+    expect(h.results).toEqual([RETRY_FAILURE]);
+    await vi.advanceTimersByTimeAsync(3_000 * 20);
+    expect(h.asks).toBe(4);
+  });
+
+  it('goes on after a returned failure with retry when the next ask answers', async () => {
+    const h = start((call) => Promise.resolve(call === 1 ? RETRY_FAILURE : call < 4 ? PENDING : DONE));
+    await vi.advanceTimersByTimeAsync(3_000 * 30);
+    expect(h.results).toEqual([PENDING, PENDING, DONE]);
+    expect(h.failures).toBe(0);
+  });
+
+  it('stops a returned failure without retry at once', async () => {
+    const h = start(() => Promise.resolve(FAILURE));
+    await vi.advanceTimersByTimeAsync(3_000 * 20);
+    expect(h.asks).toBe(1);
+  });
+
+  it('makes no ask after stop() during a backoff wait, and calls no callback', async () => {
+    const h = start(() => Promise.reject(new Error('network')));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.asks).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000); // inside the 3 s wait of retry 1
+    h.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.asks).toBe(1);
+    expect(h.failures).toBe(0);
+    expect(h.results).toEqual([]);
+  });
+
+  it('calls onFailure, not onLimit, when the last ask throws', async () => {
+    const hub = hubOf();
+    let asks = 0;
+    let failures = 0;
+    let limits = 0;
+    startPoller<EventProgress>({
+      ask: () => {
+        asks += 1;
+        return asks < 3 ? Promise.resolve(PENDING) : Promise.reject(new Error('network'));
+      },
+      isFinal: () => false,
+      onResult: () => undefined,
+      onFailure: () => {
+        failures += 1;
+      },
+      onLimit: () => {
+        limits += 1;
+      },
+      env: envOf(hub),
+      maxAsks: 3,
+    });
+    await vi.advanceTimersByTimeAsync(3_000 * 10);
+    expect({ asks, failures, limits }).toEqual({ asks: 3, failures: 1, limits: 0 });
   });
 
   it('goes on after a thrown ask when the next ask answers, and resets the retry count', async () => {

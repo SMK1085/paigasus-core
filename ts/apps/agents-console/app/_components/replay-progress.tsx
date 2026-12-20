@@ -77,10 +77,11 @@ export function ReplayProgress({
     const poller = startPoller<EventProgress>({
       ask: () => ask(inboxPrn, eventId),
       isFinal: (result) => result.kind !== 'pending',
+      isRetry: (result) => result.kind === 'failure' && result.retry === true,
       onResult: (progress) => {
         setView({ progress, limit: false });
       },
-      // A thrown action (a network error) is a failure, not an endless loop.
+      // A thrown action (a network error) is tried again. After the last retry it is a failure, not an endless loop.
       onFailure: () => {
         setView({ progress: { kind: 'failure', relogin: false }, limit: false });
       },

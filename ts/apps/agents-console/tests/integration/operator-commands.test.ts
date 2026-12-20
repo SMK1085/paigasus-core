@@ -219,6 +219,14 @@ describe('eventProgressAction', () => {
 
   it('answers a failure, not a throw, when the host fails', async () => {
     env.agents.setHandlers({ getInboxEvent: fail('store-unavailable', Code.Unavailable) });
+    // The host could not finish the read, so the poller may try again: `retry`.
+    expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false, retry: true });
+  });
+
+  it('marks no retry for a refusal or a missing event: those reads will not pass', async () => {
+    env.agents.setHandlers({ getInboxEvent: fail('forbidden', Code.PermissionDenied) });
+    expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false });
+    env.agents.setHandlers({ getInboxEvent: fail('not-found', Code.NotFound) });
     expect(await eventProgressAction(INBOX_PRN, EVENT)).toEqual({ kind: 'failure', relogin: false });
   });
 
@@ -256,7 +264,7 @@ describe('eventProgressAction', () => {
     const operator = createOperatorServiceClient({ baseUrl: env.agents.grpcUrl }, { bearer: 'tok-integration' });
     const started = Date.now();
     const result = await eventProgress({ operator, timeoutMs: 300 }, INBOX_PRN, EVENT);
-    expect(result).toEqual({ kind: 'failure', relogin: false });
+    expect(result).toEqual({ kind: 'failure', relogin: false, retry: true });
     expect(Date.now() - started).toBeLessThan(1_500);
     // The default deadline is short, so a hanging host holds a request for a few seconds only.
     expect(PROGRESS_TIMEOUT_MS).toBeLessThanOrEqual(5_000);

@@ -94,7 +94,12 @@ export async function eventProgress(deps: { readonly operator: OperatorServiceCl
   const eventId = eventIdValue.toLowerCase();
   const timeoutMs = deps.timeoutMs ?? PROGRESS_TIMEOUT_MS;
   const read = await callAgents('GetInboxEvent', () => deps.operator.getInboxEvent({ inboxPrn: inbox.prn, eventId }, { timeoutMs }));
-  if (!read.ok) return { kind: 'failure', relogin: read.error.presentation === 'relogin' };
+  if (!read.ok) {
+    const relogin = read.error.presentation === 'relogin';
+    // A read that the host could not finish may pass on the next try. A refusal or a missing event will not.
+    const retry = !relogin && read.error.presentation !== 'forbidden' && resultUnknown(read.error);
+    return retry ? { kind: 'failure', relogin, retry } : { kind: 'failure', relogin };
+  }
   const event = read.value.event;
   if (event === undefined || event.eventId.toLowerCase() !== eventId) return { kind: 'failure', relogin: false };
   const newest = read.value.runs

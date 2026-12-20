@@ -8,7 +8,8 @@
 //     to be visible again. After the last answer that is not final, `onLimit` runs.
 //   - A final answer and stop() end it. After stop() no callback runs, also for an answer that is still
 //     on its way.
-//   - A thrown ask (a network error) is tried again after a growing wait: the interval, then twice the
+//   - A thrown ask (a network error), and an answer that `isRetry` accepts (a read that the host could not
+//     finish), is tried again after a growing wait: the interval, then twice the
 //     interval, then four times. It counts as an ask. After `maxRetries` tries in a row, `onFailure`
 //     runs and the poller ends. Any answer resets the count.
 
@@ -28,6 +29,8 @@ export type PollerOptions<T> = {
   readonly ask: () => Promise<T>;
   /** True for an answer after which the poller stops: done, dead and failure. */
   readonly isFinal: (result: T) => boolean;
+  /** True for an answer that is a failure that may pass. The poller tries again, as for a thrown ask. */
+  readonly isRetry?: (result: T) => boolean;
   readonly onResult: (result: T) => void;
   /** The ask threw (a network error) more often in a row than `maxRetries` allows. */
   readonly onFailure: () => void;
@@ -43,6 +46,7 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
   const intervalMs = options.intervalMs ?? POLL_INTERVAL_MS;
   const maxAsks = options.maxAsks ?? POLL_MAX_ASKS;
   const maxRetries = options.maxRetries ?? POLL_MAX_RETRIES;
+  const isRetry = options.isRetry ?? ((): boolean => false);
   let retries = 0;
   let stopped = false;
   let asks = 0;
@@ -81,6 +85,12 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
       (result) => {
         inFlight = false;
         if (stopped) return;
+        if (isRetry(result) && retries < maxRetries && asks < maxAsks) {
+          // A failure that may pass: wait, then ask again. The page shows nothing of it yet.
+          schedule(intervalMs * 2 ** retries);
+          retries += 1;
+          return;
+        }
         retries = 0;
         onResult(result);
         if (isFinal(result)) {
@@ -95,12 +105,10 @@ export function startPoller<T>(options: PollerOptions<T>): { readonly stop: () =
       () => {
         inFlight = false;
         if (stopped) return;
-        if (retries >= maxRetries) {
+        // The last ask that throws is a failure too, as before: the page then says that the read failed.
+        if (retries >= maxRetries || asks >= maxAsks) {
           stop();
           onFailure();
-        } else if (asks >= maxAsks) {
-          stop();
-          onLimit();
         } else {
           schedule(intervalMs * 2 ** retries);
           retries += 1;

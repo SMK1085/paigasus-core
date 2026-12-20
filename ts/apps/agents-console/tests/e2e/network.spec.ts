@@ -41,7 +41,7 @@ const noErrorPage = async (page: Page): Promise<void> => {
   await expect(page.getByTestId('root-error')).toHaveCount(0);
 };
 
-test('a lost progress answer gives the failure text and not the error page', async ({ page, harness }) => {
+test('four lost progress answers in a row give the failure text and not the error page', async ({ page, harness }) => {
   const ops = harness.useWorld({ ops: { pendingReads: 1_000 } });
   await page.clock.install();
   await signIn(page, harness, EVENT_PATH);
