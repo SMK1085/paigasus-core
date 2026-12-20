@@ -1189,7 +1189,8 @@ the access level (`InboxAccess`), so the console can show "Only the owner can se
 **Inboxes of a service account.** No person owns such an inbox. An admin of it gets the access
 level `ADMIN_SERVICE_ACCOUNT` and sees the owner column of events and runs. An admin still never
 sees the approval tool, the prompt or the arguments, and never decides (`approval-forbidden`). This
-is safe: no call defers for a service account today. The host
+is safe: no call defers for a service account today. Such an admin can also read, write and delete
+the memory files of the inbox, in the scope of the inbox principal. The host
 learns the kind of a principal from IAM through the principal check that the worker pool builds
 (`tool_call_policy`). **Limit:** a host with `worker.enabled = false` has no principal check. It
 treats every principal as a person, and an admin of a service-account inbox sees the admin view

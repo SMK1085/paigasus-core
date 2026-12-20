@@ -1365,7 +1365,9 @@ To make a file, select "New file", type a path and a text, and save. To delete a
   `memory.caps.max_file_bytes` and 131,072 bytes. The default host limit is 65,536 bytes.
 - A tab switch loses a text that is not saved. The page shows a note under the editor.
 - A host with `memory.backend = "s3"` does not report `agents.memory`, so the inbox page has no
-  Memory tab. Change such a file with the memory tool of the agent.
+  Memory tab. No run uses S3 memory: the boot refuses `s3` with `worker.enabled = true`
+  (`WorkerNeedsPostgresMemory`), and a host with `worker.enabled = false` starts no run. The owner can
+  change such a file only with a direct call of the memory RPCs on `grpc_addr`.
 - A path is visible to an admin of the organization. Do not put private data in a path.
 - The memory of an archived agent is read only. A write gives `agent-archived`.
 
@@ -1400,7 +1402,8 @@ The line has no row id, because the only id of a file is its path, and a path ne
 
 No person owns an inbox whose principal is a service account. For such an inbox, an admin sees the
 fields of the owner: event bodies, run output and errors. An admin never sees the approval tool,
-prompt or arguments, and never decides an approval (`approval-forbidden`). The host learns the kind
+prompt or arguments, and never decides an approval (`approval-forbidden`). Such an admin can also
+list, read, write and delete the memory files of the inbox, in the scope of the inbox principal. The host learns the kind
 of the principal from IAM through the principal check of the worker pool. A host with
 `worker.enabled = false` has no principal check. The host then treats every principal as a person,
 and an admin of a service-account inbox sees the admin view only. The host writes one `info` line

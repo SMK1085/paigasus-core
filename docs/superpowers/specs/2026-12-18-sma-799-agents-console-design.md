@@ -89,7 +89,7 @@ An unknown inbox gives the same answer as a refused one (`deny_unknown`). An IAM
 | Approval: tool, prompt, arguments | yes | no |
 | Approval: decide | yes | **no** |
 | Memory: path, size | yes | yes |
-| Memory: content, create, edit, delete | yes | **no** |
+| Memory: content, create, edit, delete | yes | **no**, except for an inbox of a service account |
 
 Rules for every new RPC:
 
