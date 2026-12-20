@@ -174,6 +174,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',
+  [ErrorReason.EVENT_NOT_DEAD]: 'from-transport',
+  [ErrorReason.REPLAY_ENDS_APPROVAL]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',

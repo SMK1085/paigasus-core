@@ -86,6 +86,14 @@ describe('Breadcrumbs (spec § 8.4)', () => {
     expect(screen.getByText('Ada')).not.toHaveClass('text-muted-foreground');
   });
 
+  it('each item can shrink and wrap a long name with no space (a real browser proves it in the agents console e2e)', () => {
+    render(inZone(<Breadcrumbs items={TRAIL} />));
+    for (const item of screen.getAllByRole('listitem')) {
+      expect(item).toHaveClass('min-w-0');
+      expect(item).toHaveClass('[overflow-wrap:anywhere]');
+    }
+  });
+
   it('an empty list renders nothing', () => {
     const { container } = render(inZone(<Breadcrumbs items={[]} />));
     expect(container).toBeEmptyDOMElement();

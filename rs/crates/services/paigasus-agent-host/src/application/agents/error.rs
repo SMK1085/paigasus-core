@@ -5,6 +5,7 @@
 //! caller value (a model name, a tool name, a field name) goes only into the error metadata.
 
 use paigasus_agent_host_core::ids::InboxId;
+use paigasus_agent_host_core::ports::RepositoryError;
 use paigasus_agent_host_core::registry::RegistryError;
 
 use crate::application::auth::AuthError;
@@ -73,6 +74,11 @@ pub enum AdminError {
     VaultUnavailable,
     /// The agent lists `Bash`, and the host has no `[sandbox]` section.
     SandboxNotConfigured,
+    /// The event is not `dead`, so it cannot be replayed (SMA-799).
+    EventNotDead,
+    /// The replay would end an approval that waits in the thread, and the caller did not confirm
+    /// it (SMA-799).
+    ReplayEndsApproval,
 }
 
 impl From<AuthError> for AdminError {
@@ -82,6 +88,24 @@ impl From<AuthError> for AdminError {
             AuthError::Forbidden => AdminError::Forbidden,
             AuthError::IamUnavailable => AdminError::IamUnavailable,
             AuthError::Internal => AdminError::Internal,
+        }
+    }
+}
+
+impl From<RepositoryError> for AdminError {
+    fn from(err: RepositoryError) -> Self {
+        match err {
+            RepositoryError::Store(detail) => {
+                tracing::error!(error = %detail, "the operator store failed");
+                AdminError::StoreUnavailable
+            }
+            // Most reads of the operator store give `None` for a missing row. `inbox_counts` gives
+            // `NotFound` when the inbox vanished after the facts were read. The caller then gets
+            // `Internal`, and not `Forbidden` or `NotFound`, because the access was already decided.
+            RepositoryError::NotFound => {
+                tracing::error!("the operator store returned NotFound");
+                AdminError::Internal
+            }
         }
     }
 }

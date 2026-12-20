@@ -24,7 +24,7 @@ vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typ
 
 const { default: ApprovalPage } = await import('../../app/(approval)/approvals/[token]/page');
 const { default: ApprovalLayout } = await import('../../app/(approval)/layout');
-const { COPY } = await import('../../app/(approval)/approvals/[token]/state');
+const { APPROVAL_COPY: COPY } = await import('@paigasus/ui');
 const { approvalPath } = await import('../../lib/agents');
 
 const T = `v1.${'A'.repeat(43)}.${'b-_'.repeat(14)}c`;

@@ -267,6 +267,9 @@ pub const AGENT_HOST_ARCHIVED_PENDING_EVENTS: &str = "agent_host_archived_pendin
 pub const AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS: &str = "agent_host_inbox_sampler_last_success_timestamp_seconds";
 /// A histogram of the `attempts` of an event when it goes to `done` or `dead`. No label.
 pub const AGENT_HOST_EVENT_ATTEMPTS: &str = "agent_host_event_attempts";
+/// Replays of a dead inbox event that reached the store (SMA-799). One count for each call. Label:
+/// `result` (see [`EventReplayResult`]). Primed at 0 for each result.
+pub const AGENT_HOST_EVENT_REPLAYS_TOTAL: &str = "agent_host_event_replays_total";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
 /// Objects under a memory scope that a read skipped or refused. Label: `reason` (`key`, `size`,
 /// `header` or `unparsable`). It counts events at each read, not distinct objects.
@@ -738,6 +741,53 @@ impl InboxDeadReason {
     }
 }
 
+/// The `result` label of `AGENT_HOST_EVENT_REPLAYS_TOTAL`. A call that reaches the store counts
+/// exactly one result, so `ALL` lists every value and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventReplayResult {
+    /// The event went back to `pending`.
+    Replayed,
+    /// The event was not `dead`.
+    NotDead,
+    /// The agent of the inbox is archived.
+    Archived,
+    /// The replay would end an open approval, and the caller did not confirm it.
+    EndsApproval,
+    /// The inbox has no event with this id.
+    NotFound,
+    /// The store failed.
+    Error,
+}
+
+impl EventReplayResult {
+    /// Every value of the label.
+    pub const ALL: [Self; 6] = [Self::Replayed, Self::NotDead, Self::Archived, Self::EndsApproval, Self::NotFound, Self::Error];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replayed => "replayed",
+            Self::NotDead => "not_dead",
+            Self::Archived => "archived",
+            Self::EndsApproval => "ends_approval",
+            Self::NotFound => "not_found",
+            Self::Error => "error",
+        }
+    }
+
+    /// Counts one replay with this result.
+    pub fn count(self) {
+        metrics::counter!(AGENT_HOST_EVENT_REPLAYS_TOTAL, "result" => self.as_str()).increment(1);
+    }
+
+    /// Sets the series of every result to 0, so that the first replay of each is visible to `increase()`.
+    pub fn prime_all() {
+        for result in Self::ALL {
+            metrics::counter!(AGENT_HOST_EVENT_REPLAYS_TOTAL, "result" => result.as_str()).increment(0);
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -782,6 +832,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
     AGENT_HOST_INBOX_SAMPLER_LAST_SUCCESS_TIMESTAMP_SECONDS,
     AGENT_HOST_EVENT_ATTEMPTS,
+    AGENT_HOST_EVENT_REPLAYS_TOTAL,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
     AGENT_HOST_MEMORY_REFUSALS_TOTAL,
@@ -1232,6 +1283,34 @@ mod tests {
         let snap = dead_snapshot(|| InboxDeadReason::Screened.count(1));
         assert_eq!(reason_counter(&snap, "screened"), Some(1));
         assert!(snap.iter().all(|(n, _, _)| n != AGENT_HOST_INBOX_LAST_DEAD_TIMESTAMP_SECONDS));
+    }
+
+    fn replay_counter(snap: &[Sample], result: &str) -> Option<u64> {
+        use metrics_util::debugging::DebugValue;
+        snap.iter().find_map(|(n, l, v)| match v {
+            DebugValue::Counter(c) if n == AGENT_HOST_EVENT_REPLAYS_TOTAL && l == &[("result".to_owned(), result.to_owned())] => Some(*c),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn event_replay_prime_sets_all_six_series_to_zero() {
+        let snap = dead_snapshot(EventReplayResult::prime_all);
+        assert_eq!(snap.iter().filter(|(n, _, _)| n == AGENT_HOST_EVENT_REPLAYS_TOTAL).count(), 6);
+        for result in ["replayed", "not_dead", "archived", "ends_approval", "not_found", "error"] {
+            assert_eq!(replay_counter(&snap, result), Some(0), "{result}");
+        }
+        assert!(ALL.contains(&AGENT_HOST_EVENT_REPLAYS_TOTAL));
+    }
+
+    #[test]
+    fn an_event_replay_count_adds_one_to_its_own_result_only() {
+        let snap = dead_snapshot(|| {
+            EventReplayResult::prime_all();
+            EventReplayResult::EndsApproval.count();
+        });
+        assert_eq!(replay_counter(&snap, "ends_approval"), Some(1));
+        assert_eq!(replay_counter(&snap, "replayed"), Some(0));
     }
 
     #[test]

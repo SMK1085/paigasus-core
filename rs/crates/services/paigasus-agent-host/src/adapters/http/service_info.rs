@@ -30,12 +30,42 @@ pub async fn authenticate_middleware(State(ingress): State<Arc<Ingress>>, req: R
     next.run(req).await
 }
 
-/// The capabilities that this host reports. `agents.registry` means that `AgentService` is served
-/// over gRPC. `main` mounts that service exactly when `grpc_addr` is set. So a host with no gRPC
-/// listener reports no capability.
+/// Which gRPC services this host mounts. `run` in `main` makes it once from the config with
+/// [`Served::from_config`]. It uses the same value for the mounts and for the report, and it hands
+/// the value to `boot`, so the two cannot differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Served {
+    /// A gRPC listener runs. It serves `AgentService` and `OperatorService`.
+    pub grpc: bool,
+    /// The approval desk exists (`[iam]` and `[approvals]`), so `ApprovalService` is mounted.
+    pub approvals: bool,
+}
+
+impl Served {
+    /// The services of a config. The desk needs `[iam]` and `[approvals]`.
+    #[must_use]
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            grpc: config.grpc_addr.is_some(),
+            approvals: config.iam.is_some() && config.approvals.is_some(),
+        }
+    }
+}
+
+/// The capabilities that this host reports. `agents.registry` means that `AgentService` is
+/// served, and `agents.operations` means that `OperatorService` is served. Both need the gRPC
+/// listener. `agents.approvals` also needs the approval desk. A host with no gRPC listener
+/// reports nothing, also when it has a desk.
 #[must_use]
-pub fn enabled(grpc_listener: bool) -> Vec<Capability> {
-    if grpc_listener { vec![Capability::AgentsRegistry] } else { Vec::new() }
+pub fn enabled(served: Served) -> Vec<Capability> {
+    if !served.grpc {
+        return Vec::new();
+    }
+    let mut capabilities = vec![Capability::AgentsRegistry, Capability::AgentsOperations];
+    if served.approvals {
+        capabilities.push(Capability::AgentsApprovals);
+    }
+    capabilities
 }
 
 /// The descriptor of this service, with the capabilities that the boot code chose.
@@ -48,12 +78,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_host_with_a_grpc_listener_reports_the_registry() {
-        assert_eq!(enabled(true), vec![Capability::AgentsRegistry]);
+    fn a_host_with_no_grpc_listener_reports_nothing() {
+        assert!(enabled(Served { grpc: false, approvals: false }).is_empty());
+        assert!(enabled(Served { grpc: false, approvals: true }).is_empty());
     }
 
     #[test]
-    fn a_host_with_no_grpc_listener_reports_nothing() {
-        assert!(enabled(false).is_empty());
+    fn a_host_with_a_grpc_listener_reports_the_registry_and_the_operations() {
+        assert_eq!(enabled(Served { grpc: true, approvals: false }), vec![Capability::AgentsRegistry, Capability::AgentsOperations]);
+    }
+
+    #[test]
+    fn a_host_with_the_desk_also_reports_the_approvals() {
+        assert_eq!(
+            enabled(Served { grpc: true, approvals: true }),
+            vec![Capability::AgentsRegistry, Capability::AgentsOperations, Capability::AgentsApprovals]
+        );
     }
 }

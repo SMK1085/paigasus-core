@@ -7,6 +7,7 @@ pub mod agent_service;
 pub mod approval_service;
 pub mod credential_service;
 pub mod delivery_service;
+pub mod operator_service;
 pub mod slot;
 pub mod status;
 
@@ -14,5 +15,6 @@ pub use self::agent_service::AgentGrpcSlot;
 pub use self::approval_service::ApprovalGrpcSlot;
 pub use self::credential_service::CredentialGrpcSlot;
 pub use self::delivery_service::DeliveryGrpcSlot;
+pub use self::operator_service::OperatorGrpcSlot;
 pub use self::slot::GrpcSlot;
 pub use self::status::to_status;

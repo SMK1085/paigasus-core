@@ -54,6 +54,8 @@ describe('capability vocabulary', () => {
       'gateway.decision.trace',
       'agents.registry',
       'iam.invitations',
+      'agents.operations',
+      'agents.approvals',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());
   });

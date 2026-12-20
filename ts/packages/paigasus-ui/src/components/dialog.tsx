@@ -27,7 +27,15 @@ function DialogOverlay({ className, ...props }: ComponentPropsWithoutRef<typeof 
   );
 }
 
-export function DialogContent({ className, children, ...props }: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>): ReactElement {
+export function DialogContent({
+  className,
+  children,
+  closeDisabled = false,
+  ...props
+}: ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+  /** Disables the close button, for example while a submit runs. */
+  readonly closeDisabled?: boolean;
+}): ReactElement {
   return (
     <DialogPrimitive.Portal>
       <DialogOverlay />
@@ -39,7 +47,10 @@ export function DialogContent({ className, children, ...props }: ComponentPropsW
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className="ring-offset-background focus:ring-ring data-[state=open]:bg-muted absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
+        <DialogPrimitive.Close
+          disabled={closeDisabled}
+          className="ring-offset-background focus:ring-ring data-[state=open]:bg-muted absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none"
+        >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             viewBox="0 0 24 24"

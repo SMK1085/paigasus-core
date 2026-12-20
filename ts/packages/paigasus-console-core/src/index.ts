@@ -6,7 +6,7 @@
 import 'server-only';
 
 export { principalPrnOf } from './principal-prn';
-export { agentPrn, parseAgentPrn, type AgentRef } from './agent-prn';
+export { agentPrn, inboxPrn, parseAgentPrn, parseInboxPrn, type AgentRef, type InboxRef } from './agent-prn';
 export { ROOT_PRN, isUuid, organizationPrn, parsePrincipalPrn, parseTenancyPrn, principalPrn, projectPrn, teamPrn, type PrincipalRef, type TenancyKind, type TenancyRef } from './prn-tenancy';
 export { CORRELATION_HEADER, REQUEST_PATH_HEADER } from './correlation-header';
 export { createJsonLogger, logger, type AppEventFields, type AppEventName, type ConsoleLogger } from './logger';
@@ -51,3 +51,4 @@ export {
   type ToolGrantSubjectRef,
   type ToolGrantView,
 } from './tool-grants';
+export { approvalFailureOf, toApprovalView, type ApprovalFailure, type ApprovalViewData } from './approval-view';

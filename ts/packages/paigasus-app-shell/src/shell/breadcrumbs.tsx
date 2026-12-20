@@ -48,7 +48,9 @@ export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
             content = <span>{item.label}</span>;
           }
           return (
-            <li key={key} className="flex items-center gap-1">
+            // `min-w-0` and `overflow-wrap: anywhere` let a long name with no space wrap. Without them the item keeps its
+            // min-content width, and `<main>` scrolls sideways on a narrow screen (SMA-799).
+            <li key={key} className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
               {index > 0 ? (
                 <span aria-hidden="true" className="text-muted-foreground">
                   /

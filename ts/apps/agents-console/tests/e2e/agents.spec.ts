@@ -5,7 +5,7 @@
 // again. A lost or doubled prefix gives another URL.
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { AGENT_COUNT, agentId, agentName, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_NAME, ORG_PRN, PAGE_2_TOKEN } from './support/world';
+import { AGENT_COUNT, agentId, agentName, agentPrn, ORG_ID, ORG_NAME, ORG_PRN, PAGE_2_TOKEN } from './support/world';
 
 test('a user goes from the overview to the second page of agents, to one agent and its inbox', async ({ page, harness }) => {
   const callsBefore = harness.agents.registryCalls.length;
@@ -36,7 +36,8 @@ test('a user goes from the overview to the second page of agents, to one agent a
   await expect(page.getByRole('heading', { level: 1, name: agentName(AGENT_COUNT) })).toBeVisible();
   expect(page.url()).toBe(harness.url(`${orgPath}/agents/${last}`));
   await expect(page.getByTestId('agent-instructions')).toHaveText('Answer in short sentences.');
-  await expect(page.getByTestId('inbox-table').getByRole('cell', { name: INBOX_PRINCIPAL_PRN })).toBeVisible();
+  // The last agent has no inbox in the fake host: only the agents of inbox A and inbox B have one (ops-world.ts).
+  await expect(page.getByTestId('agent-inboxes').getByText('This agent has no inboxes.')).toBeVisible();
 
   await expect(page.locator('html')).toHaveAttribute('data-e2e-mark', 'kept');
 

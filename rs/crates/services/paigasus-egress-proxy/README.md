@@ -8,7 +8,7 @@ credential vault. The agent host never holds a key.
 The sidecar does these tasks:
 
 - It reads the key files and checks the key id.
-- It waits until the migration `m0013_create_pending_tool_call` is applied.
+- It waits until the migration `m0014_add_replay` is applied.
 - It serves the control socket. The agent host sends a secret there and gets a sealed blob back.
   The agent host also registers and unregisters runs there.
 - It makes a proxy socket and a CA for each registered run.

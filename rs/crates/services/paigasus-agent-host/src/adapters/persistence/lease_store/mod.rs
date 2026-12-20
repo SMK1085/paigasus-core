@@ -13,7 +13,7 @@ use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names::{self, InboxDeadReason, LeaseLostOperation};
+use paigasus_observability::names::{self, EventReplayResult, InboxDeadReason, LeaseLostOperation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
@@ -23,9 +23,10 @@ pub use take::TAKE_SQL;
 use take::{Taken, take, ttl_micros};
 
 /// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead
-/// event and the first lease takeover.
+/// event, the first replay of a dead event and the first lease takeover.
 pub fn prime_inbox_metrics() {
     InboxDeadReason::prime_all();
+    EventReplayResult::prime_all();
     metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(0);
 }
 
@@ -308,10 +309,14 @@ mod tests {
                 (k.key().name().to_owned(), k.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect(), n)
             })
             .collect();
-        assert_eq!(series.len(), 3, "{series:?}");
+        assert_eq!(series.len(), 9, "{series:?}");
         for reason in ["max_attempts", "screened"] {
             let label = vec![format!("reason={reason}")];
             assert!(series.contains(&(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL.to_owned(), label, 0)), "{reason}: {series:?}");
+        }
+        for result in ["replayed", "not_dead", "archived", "ends_approval", "not_found", "error"] {
+            let label = vec![format!("result={result}")];
+            assert!(series.contains(&(names::AGENT_HOST_EVENT_REPLAYS_TOTAL.to_owned(), label, 0)), "{result}: {series:?}");
         }
         assert!(series.contains(&(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL.to_owned(), vec![], 0)), "{series:?}");
     }

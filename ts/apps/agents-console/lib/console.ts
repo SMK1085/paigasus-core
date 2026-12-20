@@ -14,7 +14,7 @@ import { getRuntimeConfig } from './config';
 // `authRuntime: () => authRuntime()` is a fresh arrow, not the imported binding. This module and
 // ./auth import from each other, and both entry orders occur in production (see ./auth). The arrow
 // reads the binding at CALL time, so it is safe in both orders.
-export const { currentSession, iamClientsForToken, myScopes, discovery } = createConsoleRuntime({
+export const { currentSession, optionalSession, iamClientsForToken, myScopes, discovery } = createConsoleRuntime({
   config: () => getRuntimeConfig(),
   authRuntime: () => authRuntime(),
   logger,

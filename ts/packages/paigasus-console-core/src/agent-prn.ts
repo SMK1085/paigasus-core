@@ -41,3 +41,25 @@ export function parseAgentPrn(prn: string): AgentRef | null {
     return null;
   }
 }
+
+export type InboxRef = { readonly orgId: string; readonly inboxId: string };
+
+/** `prn:pgs:agents::<org uuid>:inbox/<inbox uuid>`. Throws a TypeError for an id that is not a UUID. */
+export function inboxPrn(orgId: string, inboxId: string): string {
+  return prnBuild('agents', '', requireUuid('orgId', orgId), 'inbox', requireUuid('inboxId', inboxId));
+}
+
+/** The inbox a PRN names, or null for any other resource and for an invalid PRN. Never throws. */
+export function parseInboxPrn(prn: string): InboxRef | null {
+  if (prn.length === 0 || prn.length > MAX_LEN) return null;
+  try {
+    const parsed = prnParse(prn);
+    if (!parsed.ok) return null;
+    if (parsed.service !== 'agents' || parsed.region !== '' || parsed.org === '' || parsed.resourceType !== 'inbox') return null;
+    if (!isUuid(parsed.org) || !isUuid(parsed.resourceId)) return null;
+    return { orgId: parsed.org, inboxId: parsed.resourceId };
+  } catch (error) {
+    logger.appEvent('prn.kernel_call_failed', { error: error instanceof Error ? error.name : 'unknown' });
+    return null;
+  }
+}

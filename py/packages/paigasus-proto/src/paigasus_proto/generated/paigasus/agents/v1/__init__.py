@@ -35,6 +35,8 @@ __all__ = (
     "DeadDelivery",
     "DecideApprovalRequest",
     "DecideApprovalResponse",
+    "DecidePendingApprovalRequest",
+    "DecidePendingApprovalResponse",
     "DeleteChannelRequest",
     "DeleteChannelResponse",
     "DeleteCredentialRequest",
@@ -42,6 +44,7 @@ __all__ = (
     "DeliverySettings",
     "DeliverySettingsServiceStub",
     "EgressDomains",
+    "EventDeadReason",
     "GetAgentRequest",
     "GetAgentResponse",
     "GetApprovalRequest",
@@ -50,23 +53,44 @@ __all__ = (
     "GetCredentialResponse",
     "GetDeliverySettingsRequest",
     "GetDeliverySettingsResponse",
+    "GetInboxEventRequest",
+    "GetInboxEventResponse",
     "GetInboxRequest",
     "GetInboxResponse",
+    "GetOperatedInboxRequest",
+    "GetOperatedInboxResponse",
     "HeaderFormat",
     "HostPattern",
     "Inbox",
+    "InboxAccess",
+    "InboxEventContent",
+    "InboxEventStatus",
+    "InboxEventSummary",
     "ListAgentsRequest",
     "ListAgentsResponse",
     "ListCredentialsRequest",
     "ListCredentialsResponse",
     "ListDeadDeliveriesRequest",
     "ListDeadDeliveriesResponse",
+    "ListInboxEventsRequest",
+    "ListInboxEventsResponse",
     "ListInboxesRequest",
     "ListInboxesResponse",
+    "ListOperatedInboxesRequest",
+    "ListOperatedInboxesResponse",
+    "ListPendingApprovalsRequest",
+    "ListPendingApprovalsResponse",
+    "ListRunsRequest",
+    "ListRunsResponse",
     "OAuthClientCredentialsKind",
     "OAuthRefreshKind",
+    "OperatedInbox",
+    "OperatorRun",
+    "OperatorServiceStub",
     "OutboxItem",
     "OutboxMessage",
+    "PendingApproval",
+    "PendingApprovalHidden",
     "PromptCache",
     "PutChannelRequest",
     "PutChannelResponse",
@@ -77,6 +101,8 @@ __all__ = (
     "RedriveDeliveryResponse",
     "ReplaceCredentialSecretRequest",
     "ReplaceCredentialSecretResponse",
+    "ReplayInboxEventRequest",
+    "ReplayInboxEventResponse",
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
     "StaticHeaderKind",
@@ -286,6 +312,34 @@ class CredentialState(betterproto2.Enum):
         }
 
 
+class EventDeadReason(betterproto2.Enum):
+    """
+    Why an event is dead. UNSPECIFIED on a dead event means "unknown".
+    """
+
+    UNSPECIFIED = 0
+
+    MAX_ATTEMPTS = 1
+
+    SCREENED = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "EVENT_DEAD_REASON_UNSPECIFIED",
+            1: "EVENT_DEAD_REASON_MAX_ATTEMPTS",
+            2: "EVENT_DEAD_REASON_SCREENED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "EVENT_DEAD_REASON_UNSPECIFIED": 0,
+            "EVENT_DEAD_REASON_MAX_ATTEMPTS": 1,
+            "EVENT_DEAD_REASON_SCREENED": 2,
+        }
+
+
 class HeaderFormat(betterproto2.Enum):
     UNSPECIFIED = 0
 
@@ -307,6 +361,114 @@ class HeaderFormat(betterproto2.Enum):
             "HEADER_FORMAT_UNSPECIFIED": 0,
             "HEADER_FORMAT_BEARER": 1,
             "HEADER_FORMAT_RAW": 2,
+        }
+
+
+class InboxAccess(betterproto2.Enum):
+    """
+    How the caller relates to an inbox (SMA-799).
+    """
+
+    UNSPECIFIED = 0
+
+    OWNER = 1
+    """
+    The caller owns the inbox. The private fields are present.
+    """
+
+    ADMIN = 2
+    """
+    The caller is an admin of the organization. The private fields are absent.
+    """
+
+    ADMIN_SERVICE_ACCOUNT = 3
+    """
+    The principal of the inbox is a service account, so the private fields are present, except
+    the approval: its tool, prompt and arguments stay absent. No decision is allowed.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "INBOX_ACCESS_UNSPECIFIED",
+            1: "INBOX_ACCESS_OWNER",
+            2: "INBOX_ACCESS_ADMIN",
+            3: "INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "INBOX_ACCESS_UNSPECIFIED": 0,
+            "INBOX_ACCESS_OWNER": 1,
+            "INBOX_ACCESS_ADMIN": 2,
+            "INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT": 3,
+        }
+
+
+class InboxEventStatus(betterproto2.Enum):
+    """
+    The state of an inbox event.
+    """
+
+    UNSPECIFIED = 0
+
+    PENDING = 1
+
+    DONE = 2
+
+    DEAD = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "INBOX_EVENT_STATUS_UNSPECIFIED",
+            1: "INBOX_EVENT_STATUS_PENDING",
+            2: "INBOX_EVENT_STATUS_DONE",
+            3: "INBOX_EVENT_STATUS_DEAD",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "INBOX_EVENT_STATUS_UNSPECIFIED": 0,
+            "INBOX_EVENT_STATUS_PENDING": 1,
+            "INBOX_EVENT_STATUS_DONE": 2,
+            "INBOX_EVENT_STATUS_DEAD": 3,
+        }
+
+
+class PendingApprovalHidden(betterproto2.Enum):
+    """
+    Why the approval content is hidden in a PendingApproval.
+    """
+
+    UNSPECIFIED = 0
+
+    NOT_OWNER = 1
+    """
+    The caller does not own the inbox.
+    """
+
+    APPROVER_CLIENT_REQUIRED = 2
+    """
+    The caller owns the inbox, but the token does not come from an approver client.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "PENDING_APPROVAL_HIDDEN_UNSPECIFIED",
+            1: "PENDING_APPROVAL_HIDDEN_NOT_OWNER",
+            2: "PENDING_APPROVAL_HIDDEN_APPROVER_CLIENT_REQUIRED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "PENDING_APPROVAL_HIDDEN_UNSPECIFIED": 0,
+            "PENDING_APPROVAL_HIDDEN_NOT_OWNER": 1,
+            "PENDING_APPROVAL_HIDDEN_APPROVER_CLIENT_REQUIRED": 2,
         }
 
 
@@ -1024,6 +1186,34 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class DecidePendingApprovalRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    approval_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    decision: "ApprovalDecisionKind" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalDecisionKind(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DecidePendingApprovalRequest", DecidePendingApprovalRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class DecidePendingApprovalResponse(betterproto2.Message):
+    approval: "Approval | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "DecidePendingApprovalResponse", DecidePendingApprovalResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class DeleteChannelRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1217,6 +1407,48 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class GetInboxEventRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    event_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetInboxEventRequest", GetInboxEventRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetInboxEventResponse(betterproto2.Message):
+    event: "InboxEventSummary | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    content: "InboxEventContent | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Private. Absent for INBOX_ACCESS_ADMIN.
+    """
+
+    runs: "list[OperatorRun]" = betterproto2.field(
+        4, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The fields `final_output` and `error` of each run are private.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetInboxEventResponse", GetInboxEventResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class GetInboxRequest(betterproto2.Message):
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1235,6 +1467,28 @@ class GetInboxResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetInboxResponse", GetInboxResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetOperatedInboxRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetOperatedInboxRequest", GetOperatedInboxRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetOperatedInboxResponse(betterproto2.Message):
+    inbox: "OperatedInbox | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetOperatedInboxResponse", GetOperatedInboxResponse
 )
 
 
@@ -1279,6 +1533,77 @@ class Inbox(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "Inbox", Inbox)
+
+
+@dataclass(eq=False, repr=False)
+class InboxEventContent(betterproto2.Message):
+    """
+    The body of an event. Private. Absent for INBOX_ACCESS_ADMIN.
+    """
+
+    subject: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    data_json: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    data_truncated: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+
+    last_error: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "InboxEventContent", InboxEventContent
+)
+
+
+@dataclass(eq=False, repr=False)
+class InboxEventSummary(betterproto2.Message):
+    """
+    One event in an inbox. It holds no event body. All fields are safe for an admin.
+    """
+
+    event_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    type: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    source: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    received_at: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    status: "InboxEventStatus" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: InboxEventStatus(0)
+    )
+
+    attempts: "int" = betterproto2.field(6, betterproto2.TYPE_UINT32)
+
+    dead_reason: "EventDeadReason" = betterproto2.field(
+        7, betterproto2.TYPE_ENUM, default_factory=lambda: EventDeadReason(0)
+    )
+
+    waiting_on_approval: "bool" = betterproto2.field(8, betterproto2.TYPE_BOOL)
+    """
+    The event waits for an approval in its thread.
+    """
+
+    replay_count: "int" = betterproto2.field(9, betterproto2.TYPE_UINT32)
+
+    replayed_at: "datetime.datetime | None" = betterproto2.field(
+        10,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    replayed_by: "str" = betterproto2.field(11, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "InboxEventSummary", InboxEventSummary
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -1402,6 +1727,152 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListInboxEventsRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    status: "InboxEventStatus" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxEventStatus(0)
+    )
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListInboxEventsRequest", ListInboxEventsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListInboxEventsResponse(betterproto2.Message):
+    events: "list[InboxEventSummary]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    access: "InboxAccess" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListInboxEventsResponse", ListInboxEventsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListOperatedInboxesRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    agent_prn: "str | None" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, optional=True
+    )
+
+    needs_attention: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+    """
+    Only the inboxes with a dead event or an open approval.
+    """
+
+    page_size: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListOperatedInboxesRequest", ListOperatedInboxesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListOperatedInboxesResponse(betterproto2.Message):
+    inboxes: "list[OperatedInbox]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListOperatedInboxesResponse", ListOperatedInboxesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListPendingApprovalsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    inbox_prn: "str | None" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, optional=True
+    )
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListPendingApprovalsRequest", ListPendingApprovalsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListPendingApprovalsResponse(betterproto2.Message):
+    approvals: "list[PendingApproval]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListPendingApprovalsResponse", ListPendingApprovalsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListRunsRequest(betterproto2.Message):
+    """
+
+
+    Oneofs:
+        - scope:
+    """
+
+    inbox_prn: "str | None" = betterproto2.field(
+        1, betterproto2.TYPE_STRING, optional=True, group="scope"
+    )
+
+    agent_prn: "str | None" = betterproto2.field(
+        2, betterproto2.TYPE_STRING, optional=True, group="scope"
+    )
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListRunsRequest", ListRunsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListRunsResponse(betterproto2.Message):
+    runs: "list[OperatorRun]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListRunsResponse", ListRunsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class OAuthClientCredentialsKind(betterproto2.Message):
     token_url: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -1439,6 +1910,96 @@ class OAuthRefreshKind(betterproto2.Message):
 default_message_pool.register_message(
     "paigasus.agents.v1", "OAuthRefreshKind", OAuthRefreshKind
 )
+
+
+@dataclass(eq=False, repr=False)
+class OperatedInbox(betterproto2.Message):
+    """
+    One inbox, seen by an operator. All fields are safe for an admin.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    agent_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    agent_name: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    principal_prn: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    access: "InboxAccess" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    dead_events: "int" = betterproto2.field(6, betterproto2.TYPE_UINT64)
+
+    open_approvals: "int" = betterproto2.field(7, betterproto2.TYPE_UINT64)
+
+    agent_archived: "bool" = betterproto2.field(8, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "OperatedInbox", OperatedInbox
+)
+
+
+@dataclass(eq=False, repr=False)
+class OperatorRun(betterproto2.Message):
+    """
+    One run of an agent. The fields `final_output` and `error` are private.
+    """
+
+    run_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    inbox_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    status: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    report: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    error_class: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    started_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    finished_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    input_tokens: "int | None" = betterproto2.field(
+        8, betterproto2.TYPE_UINT64, optional=True
+    )
+
+    output_tokens: "int | None" = betterproto2.field(
+        9, betterproto2.TYPE_UINT64, optional=True
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        10, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    final_output: "str | None" = betterproto2.field(
+        11, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    Private. Absent for INBOX_ACCESS_ADMIN.
+    """
+
+    error: "str | None" = betterproto2.field(
+        12, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    Private. Absent for INBOX_ACCESS_ADMIN.
+    """
+
+
+default_message_pool.register_message("paigasus.agents.v1", "OperatorRun", OperatorRun)
 
 
 @dataclass(eq=False, repr=False)
@@ -1511,6 +2072,57 @@ class OutboxMessage(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "OutboxMessage", OutboxMessage
+)
+
+
+@dataclass(eq=False, repr=False)
+class PendingApproval(betterproto2.Message):
+    """
+    One approval that waits for a decision.
+    """
+
+    approval_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    inbox_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    agent_name: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    expires_at: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+    hidden: "PendingApprovalHidden" = betterproto2.field(
+        7, betterproto2.TYPE_ENUM, default_factory=lambda: PendingApprovalHidden(0)
+    )
+    """
+    Set when `approval` is absent.
+    """
+
+    approval: "Approval | None" = betterproto2.field(
+        8, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Private. Present only for the owner with an approver client. It is absent for every admin,
+    also for INBOX_ACCESS_ADMIN_SERVICE_ACCOUNT.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PendingApproval", PendingApproval
 )
 
 
@@ -1681,6 +2293,37 @@ default_message_pool.register_message(
     "paigasus.agents.v1",
     "ReplaceCredentialSecretResponse",
     ReplaceCredentialSecretResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ReplayInboxEventRequest(betterproto2.Message):
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    event_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    confirm_end_approval: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
+    """
+    The caller accepts that the replay ends the approval that waits in the thread.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ReplayInboxEventRequest", ReplayInboxEventRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ReplayInboxEventResponse(betterproto2.Message):
+    event: "InboxEventSummary | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    waiting_on_approval: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ReplayInboxEventResponse", ReplayInboxEventResponse
 )
 
 
@@ -2064,6 +2707,54 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
             metadata=metadata,
         )
 
+    async def list_pending_approvals(
+        self,
+        message: "ListPendingApprovalsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListPendingApprovalsResponse":
+        """
+        Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
+        an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
+        refused. The owner of an inbox sees the approval. An admin sees the row. The field
+        `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
+        the prompt and the arguments are private.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ApprovalService/ListPendingApprovals",
+            message,
+            ListPendingApprovalsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def decide_pending_approval(
+        self,
+        message: "DecidePendingApprovalRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "DecidePendingApprovalResponse":
+        """
+        Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
+        call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
+        service-account inbox.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ApprovalService/DecidePendingApproval",
+            message,
+            DecidePendingApprovalResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
 
 class CredentialServiceStub(betterproto2_grpclib.ServiceStub):
     """
@@ -2310,6 +3001,143 @@ class DeliverySettingsServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.DeliverySettingsService/RedriveDelivery",
             message,
             RedriveDeliveryResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
+    API key and a request with the header `paigasus-agent-egress` are refused before any store read.
+    An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
+    give the same answer. The private fields of the messages above are absent for an admin.
+    """
+
+    async def list_operated_inboxes(
+        self,
+        message: "ListOperatedInboxesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListOperatedInboxesResponse":
+        """
+        Lists the inboxes of an organization with their counts. No private field.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ListOperatedInboxes",
+            message,
+            ListOperatedInboxesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_operated_inbox(
+        self,
+        message: "GetOperatedInboxRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetOperatedInboxResponse":
+        """
+        Reads one inbox with its counts. No private field.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/GetOperatedInbox",
+            message,
+            GetOperatedInboxResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_inbox_events(
+        self,
+        message: "ListInboxEventsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListInboxEventsResponse":
+        """
+        Lists the events of an inbox. No private field.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ListInboxEvents",
+            message,
+            ListInboxEventsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_inbox_event(
+        self,
+        message: "GetInboxEventRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetInboxEventResponse":
+        """
+        Reads one event. The field `content` and the run fields `final_output` and `error` are private.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/GetInboxEvent",
+            message,
+            GetInboxEventResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def replay_inbox_event(
+        self,
+        message: "ReplayInboxEventRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ReplayInboxEventResponse":
+        """
+        Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+        may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+        refusals.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ReplayInboxEvent",
+            message,
+            ReplayInboxEventResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_runs(
+        self,
+        message: "ListRunsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListRunsResponse":
+        """
+        Lists the runs of an inbox or of an agent. The fields `final_output` and `error` are private.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ListRuns",
+            message,
+            ListRunsResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

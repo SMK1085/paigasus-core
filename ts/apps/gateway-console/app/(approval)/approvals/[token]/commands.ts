@@ -9,8 +9,8 @@ import { z } from 'zod';
 import { ApprovalDecisionKind, type ApprovalClient } from '@paigasus/sdk/agents';
 import { ErrorReason } from '@paigasus/sdk/errors';
 import { callAgents, isApprovalTokenShape } from '../../../../lib/agents';
-import type { DecideState } from './state';
-import { failureOf, toApprovalView } from './view';
+import { approvalFailureOf, toApprovalView } from '@paigasus/console-core';
+import type { DecideState } from '@paigasus/ui';
 
 export const decideForm = z.object({
   token: z.string().refine(isApprovalTokenShape),
@@ -38,5 +38,5 @@ export async function decideApproval(deps: { readonly client: ApprovalClient }, 
     const row = read.ok ? read.value.approval : undefined;
     return { kind: 'closed', approval: row === undefined ? null : toApprovalView(row) };
   }
-  return { kind: 'failure', failure: failureOf(result.error), correlationId: result.error.correlationId };
+  return { kind: 'failure', failure: approvalFailureOf(result.error), correlationId: result.error.correlationId };
 }

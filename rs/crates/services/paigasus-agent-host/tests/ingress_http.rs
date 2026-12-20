@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use paigasus_agent_host::adapters::http::service_info::enabled;
+use paigasus_agent_host::adapters::http::service_info::{Served, enabled};
 use paigasus_agent_host::adapters::http::{AppState, Ingress, app_router};
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
@@ -50,7 +50,7 @@ fn inbox() -> Inbox {
 }
 
 fn router(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>) -> Router {
-    router_with(repo, iam, enabled(true))
+    router_with(repo, iam, enabled(Served { grpc: true, approvals: false }))
 }
 
 fn router_with(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>, capabilities: Vec<Capability>) -> Router {
@@ -420,17 +420,30 @@ async fn service_info_needs_a_credential() {
 async fn service_info_accepts_an_unprovisioned_identity() {
     let repo = Arc::new(FakeInbox::with(inbox()));
     let iam = Arc::new(StubIam::unprovisioned());
-    let (status, body) = get_info(&router_with(&repo, &iam, enabled(false)), Some(TOKEN)).await;
+    let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc: false, approvals: false })), Some(TOKEN)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": []}));
 }
 
+/// Each combination of `Served` and the body of `/v1/service-info` that it gives.
 #[tokio::test]
-async fn service_info_reports_the_registry_with_a_grpc_listener() {
-    let (repo, iam) = owner_setup();
-    let (status, body) = get_info(&router_with(&repo, &iam, enabled(true)), Some(TOKEN)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": ["agents.registry"]}));
+async fn service_info_reports_each_combination_of_served() {
+    let cases = [
+        (false, false, json!([])),
+        (false, true, json!([])),
+        (true, false, json!(["agents.registry", "agents.operations"])),
+        (true, true, json!(["agents.registry", "agents.operations", "agents.approvals"])),
+    ];
+    for (grpc, approvals, want) in cases {
+        let (repo, iam) = owner_setup();
+        let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc, approvals })), Some(TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            as_json(&body),
+            json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": want}),
+            "grpc {grpc}, approvals {approvals}"
+        );
+    }
 }
 
 #[tokio::test]

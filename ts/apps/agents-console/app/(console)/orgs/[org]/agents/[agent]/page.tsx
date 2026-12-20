@@ -7,7 +7,6 @@
 // the page shows no text of it. That answer is for a caller who can read both organizations. A caller
 // without rights in the other organization gets PermissionDenied from the host, and sees the 403
 // page. When ListInboxes fails, the definition still shows and the inbox section shows the error.
-// Runs arrive with a later change.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -60,7 +59,11 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
         </h2>
         {inboxes.ok ? (
           <>
-            {inboxes.value.inboxes.length === 0 ? <EmptyState title="This agent has no inboxes." /> : <InboxTable inboxes={inboxes.value.inboxes} />}
+            {inboxes.value.inboxes.length === 0 ? (
+              <EmptyState title="This agent has no inboxes." />
+            ) : (
+              <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})} />
+            )}
             <Pager label="Inboxes pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, inboxes.value.nextPageToken)} prefetch={false} />
           </>
         ) : inboxes.error.rawReason === 'invalid-cursor' ? (

@@ -66,7 +66,7 @@ mod tests {
     /// Every registered capability. Deliberately explicit: prost generates no
     /// variant iterator. `adding_a_capability_forces_updating_these_tests`
     /// below is what stops this list going stale.
-    const ALL: [Capability; 10] = [
+    const ALL: [Capability; 12] = [
         Capability::IamAuthzCedar,
         Capability::IamApikeys,
         Capability::IamAudit,
@@ -77,6 +77,8 @@ mod tests {
         Capability::GatewayDecisionTrace,
         Capability::AgentsRegistry,
         Capability::IamInvitations,
+        Capability::AgentsOperations,
+        Capability::AgentsApprovals,
     ];
 
     #[test]
@@ -107,6 +109,9 @@ mod tests {
         assert_eq!(Capability::AgentsRegistry.as_wire_key().unwrap(), "agents.registry");
         // SMA-930. Pins the two-segment spelling.
         assert_eq!(Capability::IamInvitations.as_wire_key().unwrap(), "iam.invitations");
+        // SMA-799. Pin the spelling of the two agent console capabilities.
+        assert_eq!(Capability::AgentsOperations.as_wire_key().unwrap(), "agents.operations");
+        assert_eq!(Capability::AgentsApprovals.as_wire_key().unwrap(), "agents.approvals");
     }
 
     #[test]
@@ -172,8 +177,8 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=10. Registering an eleventh value fails here,
+        // ALL covers discriminants 1..=12. Registering a thirteenth value fails here,
         // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(11).is_err());
+        assert!(Capability::try_from(13).is_err());
     }
 }

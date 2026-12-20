@@ -521,7 +521,7 @@ async fn screen_out_of_some_events_keeps_the_run_running() {
     assert_eq!(
         n(
             &s.db,
-            &format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{e1}' AND status = 'dead' AND last_error = 'screened: pii: an email'")
+            &format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{e1}' AND status = 'dead' AND last_error = 'screened: pii: an email' AND dead_reason = 'screened'")
         )
         .await,
         1

@@ -15,6 +15,12 @@ import type { ServiceState } from '@paigasus/discovery/types';
  */
 export const AGENTS_BASE_PATH = '/agents';
 
+/** The full paths of the pages of this zone, as the ingress sees them. The ids are lower-case UUIDs. */
+export const orgPath = (orgId: string): string => `${AGENTS_BASE_PATH}/orgs/${orgId}`;
+export const inboxPath = (orgId: string, inboxId: string): string => `${orgPath(orgId)}/inboxes/${inboxId}`;
+export const eventPath = (orgId: string, inboxId: string, eventId: string): string => `${inboxPath(orgId, inboxId)}/events/${eventId}`;
+export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
+
 const overviewEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
 
 /** The primary nav lists the pages of this console only. */

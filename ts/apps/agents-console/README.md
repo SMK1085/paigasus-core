@@ -5,15 +5,36 @@ standalone server, beside the other zones of a multi-zone deployment. People use
 always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
-Today it has the sign-in, the console shell, the overview, the agent list of an organization and the
-page of one agent with its inboxes. The overview shows the state of the agent host and a link for each of your organizations.
+Today it has the sign-in, the console shell, the overview, the page of an organization (your inboxes, with the
+filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs and
+Approvals), the page of one event and the list of pending approvals of an organization.
+The overview shows the state of the agent host and a link for each of your organizations.
+
+The filter `?inboxes=` has the default `attention`. If the host refuses `ListAgents` (a caller with no role),
+the default is `all`, and the section is titled "Your inboxes".
+
+Two actions write. The owner or an admin replays a dead event on the event page. The replay asks for a
+confirmation. A second dialog follows when the replay ends an open approval, and only the owner can confirm it.
+After a replay, the page asks the host for the progress every 3 seconds, at most 40 times, with one request at a
+time. Then it shows a Reload link. The owner approves or denies a pending call in the queue or on the approvals tab.
+An admin sees the row and never the prompt, and has no button. The text of a lost answer says "The result is not
+known. Reload to see the state." It never says that nothing happened.
+
+A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
+events and runs, and `agents.approvals` for the approvals. A host that does not answer is a different state from a
+host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
+calls `OperatorService` on it.
 
 ## Rules that the code depends on
 
 - Every file in `lib/` starts with `import 'server-only'`. A client component that imports one fails the build.
 - The browser never gets an access token or the address of the agent host.
 - Use `callAgents` (`lib/agents.ts`) for every call to the agent host. It logs the event `agents.call_failed`. The log line holds no path and no text of an agent.
-- Show the text of an agent as plain text only.
+- Show the text of an agent as plain text only. This holds for an event body, a prompt, arguments, an output and an error. Each such text is isolated against bidirectional control characters (`<bdi>`, or `unicode-bidi: isolate` for a block).
+- A page file exports only its default function. Put a text constant in a component file.
+- A list of runs cuts a run output and a run error at 20 000 characters on the server. The event page shows all of it.
+- The server removes the private fields for an admin. A page reads them only through `lib/operator-view.ts`, and only when the ACCESS value of the answer allows it. For an admin the page shows "Only the owner can see this". It never decides from an empty value.
+- The operator pages (inbox, event, approvals, and the inbox section of the organization page) pass plain views to a component, never a whole proto message. A view holds the fields that the page shows. The agent list and the agent detail still pass `Agent` and `Inbox` messages to server components. These two messages hold no private field.
 - `lib/console.ts` holds the only `createConsoleRuntime()` call. It exports only the accessors that the app uses.
 - `proxy.ts` imports only `@paigasus/auth/middleware` and `next/server`.
 - Relative imports have no file extension (Turbopack, see `ts/CLAUDE.md`).
@@ -63,6 +84,7 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 ## Known limits
 
 - An organization link on the overview opens `/agents/orgs/<org>`, the agent list. A row links to `/agents/orgs/<org>/agents/<agent>`.
+- Each list pages with an opaque token. The inbox list of an organization uses `inboxPageToken`, so it does not clash with the agent list.
 - The agent list pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.
