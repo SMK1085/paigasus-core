@@ -875,7 +875,7 @@ message PutMemoryFileRequest {
   string inbox_prn = 1;
   string path = 2;
   string content = 3;
-  // Required. `must_not_exist` must be true.
+  // Exactly one of the two is required. `must_not_exist`, when set, must be true.
   oneof expected {
     bool must_not_exist = 4;
     string version = 5;
@@ -896,6 +896,8 @@ message DeleteMemoryFileResponse {}
 // API key and a request with the header `paigasus-agent-egress` are refused before any store read.
 // An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
 // give the same answer. The private fields of the messages above are absent for an admin.
+// GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+// only remove fields.
 service OperatorService {
   // Lists the inboxes of an organization with their counts. No private field.
   rpc ListOperatedInboxes(ListOperatedInboxesRequest) returns (ListOperatedInboxesResponse);

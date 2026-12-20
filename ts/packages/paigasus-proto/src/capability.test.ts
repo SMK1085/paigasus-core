@@ -35,7 +35,7 @@ describe('capabilityWireKey', () => {
 
   it('covers exactly the registered capabilities', () => {
     // Guards against a fourteenth capability being registered without a
-    // corresponding assertion above. Thirteen members: UNSPECIFIED plus thirteen keys.
+    // corresponding assertion above. Fourteen members: UNSPECIFIED plus thirteen keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
     expect(members).toHaveLength(14);
   });

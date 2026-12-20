@@ -226,7 +226,8 @@ export enum Capability {
 
   /**
    * "agents.memory" — the agent host reads and writes the memory files of an inbox through
-   * OperatorService (SMA-799). Present only when the memory backend is Postgres.
+   * OperatorService (SMA-799). Present only when the gRPC listener is served and the memory backend
+   * is Postgres.
    *
    * @generated from enum value: CAPABILITY_AGENTS_MEMORY = 13;
    */

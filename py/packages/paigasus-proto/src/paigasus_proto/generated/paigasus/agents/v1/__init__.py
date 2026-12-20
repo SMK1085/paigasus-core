@@ -2352,7 +2352,7 @@ class PutMemoryFileRequest(betterproto2.Message):
 
 
     Oneofs:
-        - expected: Required. `must_not_exist` must be true.
+        - expected: Exactly one of the two is required. `must_not_exist`, when set, must be true.
     """
 
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
@@ -3184,6 +3184,8 @@ class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
     API key and a request with the header `paigasus-agent-egress` are refused before any store read.
     An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
     give the same answer. The private fields of the messages above are absent for an admin.
+    GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+    only remove fields.
     """
 
     async def list_operated_inboxes(

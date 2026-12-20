@@ -2954,6 +2954,8 @@ pub mod operator_service_client {
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.
+ GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+ only remove fields.
 */
     #[derive(Debug, Clone)]
     pub struct OperatorServiceClient<T> {
@@ -3428,6 +3430,8 @@ pub mod operator_service_server {
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.
+ GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
+ only remove fields.
 */
     #[derive(Debug)]
     pub struct OperatorServiceServer<T> {
