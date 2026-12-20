@@ -7,5 +7,6 @@
 //! The decide statement does not use it: it must use the clock of its own transaction.
 
 /// A row of `pending_tool_call` that can still get a decision. The time is the clock of the
-/// statement. Open rows have no decision, because the state `decided` comes with the decision.
+/// statement. The only statement that sets `decision` also sets the state `decided`, so an open
+/// row has no decision. The schema does not enforce this.
 pub(crate) const OPEN_APPROVAL: &str = "p.state = 'open' AND p.expires_at > statement_timestamp()";

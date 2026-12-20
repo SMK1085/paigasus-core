@@ -2950,7 +2950,7 @@ pub mod operator_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    /** The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
+    /** The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.
@@ -3426,7 +3426,7 @@ pub mod operator_service_server {
             tonic::Status,
         >;
     }
-    /** The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
+    /** The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
  API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  give the same answer. The private fields of the messages above are absent for an admin.

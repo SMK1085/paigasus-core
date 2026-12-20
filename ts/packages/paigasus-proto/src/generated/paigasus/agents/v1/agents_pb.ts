@@ -2405,7 +2405,7 @@ export type ListOperatedInboxesRequest = Message<"paigasus.agents.v1.ListOperate
   needsAttention: boolean;
 
   /**
-   * The most inboxes in one page. 0 gives the default. A larger value than the host limit is refused.
+   * The most inboxes in one page. 0 gives the default. A value over the host limit is refused.
    *
    * @generated from field: uint32 page_size = 4;
    */
@@ -2514,7 +2514,7 @@ export type ListInboxEventsRequest = Message<"paigasus.agents.v1.ListInboxEvents
   status: InboxEventStatus;
 
   /**
-   * The most events in one page. 0 gives the default. A larger value than the host limit is refused.
+   * The most events in one page. 0 gives the default. A value over the host limit is refused.
    *
    * @generated from field: uint32 page_size = 3;
    */
@@ -2725,7 +2725,7 @@ export type ListRunsRequest = Message<"paigasus.agents.v1.ListRunsRequest"> & {
   } | { case: undefined; value?: undefined };
 
   /**
-   * The most runs in one page. 0 gives the default. A larger value than the host limit is refused.
+   * The most runs in one page. 0 gives the default. A value over the host limit is refused.
    *
    * @generated from field: uint32 page_size = 3;
    */
@@ -3130,7 +3130,7 @@ export type ListPendingApprovalsRequest = Message<"paigasus.agents.v1.ListPendin
   inboxPrn?: string | undefined;
 
   /**
-   * The most approvals in one page. 0 gives the default. A larger value than the host limit is refused.
+   * The most approvals in one page. 0 gives the default. A value over the host limit is refused.
    *
    * @generated from field: uint32 page_size = 3;
    */
@@ -3551,7 +3551,7 @@ export const ApprovalStateSchema: GenEnum<ApprovalState> = /*@__PURE__*/
   enumDesc(file_paigasus_agents_v1_agents, 9);
 
 /**
- * How the caller relates to an inbox.
+ * How the caller relates to an inbox (SMA-799).
  *
  * @generated from enum paigasus.agents.v1.InboxAccess
  */
@@ -3913,7 +3913,7 @@ export const ApprovalService: GenService<{
     output: typeof DecideApprovalResponseSchema;
   },
   /**
-   * Lists the approvals that wait for a decision in the inboxes of an organization. Only
+   * Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
    * an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
    * refused. The owner of an inbox sees the approval. An admin sees the row. The field
    * `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
@@ -3927,7 +3927,7 @@ export const ApprovalService: GenService<{
     output: typeof ListPendingApprovalsResponseSchema;
   },
   /**
-   * Decides an approval through the console. Only the OIDC user that owns the inbox may
+   * Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
    * call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
    * service-account inbox.
    *
@@ -3942,7 +3942,7 @@ export const ApprovalService: GenService<{
   serviceDesc(file_paigasus_agents_v1_agents, 3);
 
 /**
- * The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
+ * The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
  * API key and a request with the header `paigasus-agent-egress` are refused before any store read.
  * An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
  * give the same answer. The private fields of the messages above are absent for an admin.

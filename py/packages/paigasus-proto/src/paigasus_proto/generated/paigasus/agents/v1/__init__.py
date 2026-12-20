@@ -375,7 +375,7 @@ class HeaderFormat(betterproto2.Enum):
 
 class InboxAccess(betterproto2.Enum):
     """
-    How the caller relates to an inbox.
+    How the caller relates to an inbox (SMA-799).
     """
 
     UNSPECIFIED = 0
@@ -1890,7 +1890,7 @@ class ListInboxEventsRequest(betterproto2.Message):
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
     """
-    The most events in one page. 0 gives the default. A larger value than the host limit is refused.
+    The most events in one page. 0 gives the default. A value over the host limit is refused.
     """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
@@ -2004,7 +2004,7 @@ class ListOperatedInboxesRequest(betterproto2.Message):
 
     page_size: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
     """
-    The most inboxes in one page. 0 gives the default. A larger value than the host limit is refused.
+    The most inboxes in one page. 0 gives the default. A value over the host limit is refused.
     """
 
     page_token: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
@@ -2060,7 +2060,7 @@ class ListPendingApprovalsRequest(betterproto2.Message):
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
     """
-    The most approvals in one page. 0 gives the default. A larger value than the host limit is refused.
+    The most approvals in one page. 0 gives the default. A value over the host limit is refused.
     """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
@@ -2115,7 +2115,7 @@ class ListRunsRequest(betterproto2.Message):
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
     """
-    The most runs in one page. 0 gives the default. A larger value than the host limit is refused.
+    The most runs in one page. 0 gives the default. A value over the host limit is refused.
     """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
@@ -3086,7 +3086,7 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
         metadata: "MetadataLike | None" = None,
     ) -> "ListPendingApprovalsResponse":
         """
-        Lists the approvals that wait for a decision in the inboxes of an organization. Only
+        Lists the approvals that wait for a decision in the inboxes of an organization (SMA-799). Only
         an OIDC user may call it. An API key and a request with the header `paigasus-agent-egress` are
         refused. The owner of an inbox sees the approval. An admin sees the row. The field
         `approval` is absent for every admin, also for an admin of a service-account inbox: the tool,
@@ -3111,7 +3111,7 @@ class ApprovalServiceStub(betterproto2_grpclib.ServiceStub):
         metadata: "MetadataLike | None" = None,
     ) -> "DecidePendingApprovalResponse":
         """
-        Decides an approval through the console. Only the OIDC user that owns the inbox may
+        Decides an approval through the console (SMA-799). Only the OIDC user that owns the inbox may
         call it, and the user needs an approver client. An admin gets `approval-forbidden`, also for a
         service-account inbox.
         """
@@ -3379,7 +3379,7 @@ class DeliverySettingsServiceStub(betterproto2_grpclib.ServiceStub):
 
 class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
     """
-    The operator view of inboxes, events and runs. Only an OIDC user may call each RPC. An
+    The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
     API key and a request with the header `paigasus-agent-egress` are refused before any store read.
     An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
     give the same answer. The private fields of the messages above are absent for an admin.
