@@ -9,7 +9,7 @@
 // Rename and archive of the project stay in the IAM zone (D10).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../../../_components/gateway-state-line';
@@ -44,8 +44,10 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   const path = `${orgPath}/projects/${data.projectId}`;
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: data.orgId, teamId: data.team.id, projectId: data.projectId });
   return (
-    <div className="flex flex-col gap-8 p-6" data-testid="project-settings">
-      <Breadcrumbs items={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organizationName ?? data.orgId, href: orgPath }, { label: data.project.name }]} />
+    <ConsolePage
+      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organizationName ?? data.orgId, href: orgPath }, { label: data.project.name }]}
+      data-testid="project-settings"
+    >
       <SettingsHeader
         name={data.project.name}
         status={statusColumnLabel(data.project.lifecycle)}
@@ -59,6 +61,6 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
       />
       <GatewayStateLine view={gatewayView(gateway)} />
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'project', ownerPrn: data.projectPrn, path })}
-    </div>
+    </ConsolePage>
   );
 }

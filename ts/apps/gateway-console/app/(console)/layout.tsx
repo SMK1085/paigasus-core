@@ -14,7 +14,9 @@
 // React cache(), so in a Next request the /overview page and this layout share ONE call. OrgSwitcherShell
 // is a client component: it gets plain data only, and reads the [org] segment with useParams().
 import type { ReactElement, ReactNode } from 'react';
+import { cookies } from 'next/headers';
 import { connection } from 'next/server';
+import { ORG_COOKIE, parseOrgCookie } from '@paigasus/app-shell';
 import { toSessionView } from '@paigasus/auth/server';
 import { buildConsoleEntries, buildNavEntries, GATEWAY_BASE_PATH } from '../../lib/nav';
 import { getPublicConfig } from '../../lib/config';
@@ -40,7 +42,13 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
   const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>
-      <OrgSwitcherShell brand={{ label: 'AI Gateway', href: `${GATEWAY_BASE_PATH}/overview` }} nav={nav} consoles={consoles} orgs={switcherOrgs(scopes)}>
+      <OrgSwitcherShell
+        brand={{ label: 'AI Gateway', href: `${GATEWAY_BASE_PATH}/overview` }}
+        nav={nav}
+        consoles={consoles}
+        orgs={switcherOrgs(scopes)}
+        rememberedOrg={parseOrgCookie((await cookies()).get(ORG_COOKIE)?.value)}
+      >
         {children}
       </OrgSwitcherShell>
     </Providers>

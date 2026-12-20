@@ -28,7 +28,7 @@ export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
 
   return (
     <nav aria-label="Breadcrumb">
-      <ol className="flex flex-wrap items-center gap-1 text-sm">
+      <ol className="flex flex-wrap items-center gap-1 text-xs">
         {items.map((item, index) => {
           const last = index === items.length - 1;
           const key = `${item.label}|${item.href ?? ''}`;

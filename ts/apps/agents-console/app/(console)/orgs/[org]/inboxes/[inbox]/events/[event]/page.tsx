@@ -13,7 +13,7 @@
 // JSON shows as the host sent it.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../../../_components/agents-unavailable';
@@ -51,10 +51,9 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
   ];
   if (data.kind === 'unavailable' || data.kind === 'no-operations') {
     return (
-      <div className="flex flex-col gap-4 p-8" data-testid="event-page">
-        <Breadcrumbs items={[...base, { label: 'Event' }]} />
+      <ConsolePage crumbs={[...base, { label: 'Event' }]} className="gap-4" data-testid="event-page">
         {data.kind === 'unavailable' ? <AgentsUnavailable /> : <OperationsNotConfigured />}
-      </div>
+      </ConsolePage>
     );
   }
 
@@ -62,8 +61,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
   // An owner (or an admin of a service account) with no content in the answer: the value is not available, which is not "None".
   const state = access.privateState === 'visible' && content === null ? 'unknown' : access.privateState;
   return (
-    <div className="flex flex-col gap-6 p-8" data-testid="event-page">
-      <Breadcrumbs items={[...base, { label: data.agentName, href: inboxPath(orgId, inboxId) }, { label: 'Event' }]} />
+    <ConsolePage crumbs={[...base, { label: data.agentName, href: inboxPath(orgId, inboxId) }, { label: 'Event' }]} className="gap-6" data-testid="event-page">
       <h1 className="break-words text-2xl font-semibold">Event</h1>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="event-facts">
         <dt className="font-medium">Agent</dt>
@@ -178,7 +176,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             ) : null}
             <ul className="flex flex-col gap-4">
               {runs.map((run) => (
-                <li key={run.runId} className="flex flex-col gap-2 rounded border p-4" data-testid="event-run">
+                <li key={run.runId} className="bg-card flex flex-col gap-2 rounded border p-4" data-testid="event-run">
                   <RunFacts run={run} />
                   <RunPrivateFields run={run} />
                 </li>
@@ -192,6 +190,6 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           Back to the inbox
         </Link>
       </p>
-    </div>
+    </ConsolePage>
   );
 }

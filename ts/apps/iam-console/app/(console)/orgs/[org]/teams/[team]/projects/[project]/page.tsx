@@ -4,7 +4,7 @@
 // action, so this page always asks IAM; mayI() only hides a row. It reads no query string.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../../../../_components/page-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../../lib/console';
 import { NodeHeader } from '../../../../../node-header';
@@ -25,10 +25,9 @@ export default async function ProjectPage({ params }: Props): Promise<ReactEleme
   const teamPath = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: 'Team', href: teamPath }, { label: node.name }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: 'Team', href: teamPath }, { label: node.name }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <OverviewRows label="Project settings" base={`${teamPath}/projects/${node.projectId}`} data={data} childList={null} />
-    </div>
+    </ConsolePage>
   );
 }

@@ -7,7 +7,7 @@
 // The panel `key` is the stable subject, never the revision. An accepted write gives a new revision, and a
 // revision key would mount a new panel and drop "Tools saved.".
 import type { ReactElement } from 'react';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import type { ToolGrantView } from '@paigasus/console-core';
 import { SectionError } from '../../../_components/section-error';
 import { inheritToolGrantAction, saveToolGrantAction } from './actions';
@@ -38,10 +38,9 @@ function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly nou
 
 export function ToolsPage({ view, noun, breadcrumbs, header }: ToolsPageProps): ReactElement {
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[...breadcrumbs]} />
+    <ConsolePage crumbs={breadcrumbs}>
       {header}
       {renderBody({ view, noun })}
-    </div>
+    </ConsolePage>
   );
 }

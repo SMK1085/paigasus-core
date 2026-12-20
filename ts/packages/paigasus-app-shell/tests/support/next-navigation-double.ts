@@ -13,3 +13,14 @@ export function setPathname(pathname: string): void {
 export function usePathname(): string {
   return current;
 }
+
+let params: Record<string, string | string[]> = {};
+
+/** Set what useParams() returns. Call it before render. */
+export function setParams(next: Record<string, string | string[]>): void {
+  params = next;
+}
+
+export function useParams(): Record<string, string | string[]> {
+  return params;
+}

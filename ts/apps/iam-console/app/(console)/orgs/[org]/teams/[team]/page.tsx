@@ -5,7 +5,7 @@
 // organization: a user with a team role only can have no access to GetOrganization (spec § 5.2).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { Breadcrumbs } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../../_components/page-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../../../lib/console';
 import { NodeHeader } from '../../../node-header';
@@ -25,10 +25,9 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
   const data = await loadTeamOverview({ tenancy: clients.tenancy, authz: clients.authz, iam, mayI: may }, node);
 
   return (
-    <div className="flex flex-col gap-8 p-6">
-      <Breadcrumbs items={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name }]} />
+    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name }]}>
       <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
       <OverviewRows label="Team settings" base={`/iam/orgs/${node.orgId}/teams/${node.teamId}`} data={data} childList={{ title: 'Projects', description: 'Projects in this team' }} />
-    </div>
+    </ConsolePage>
   );
 }

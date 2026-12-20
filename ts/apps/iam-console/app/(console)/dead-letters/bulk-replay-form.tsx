@@ -89,7 +89,7 @@ export function BulkReplayForm({ scope, ceiling }: { readonly scope: BulkReplayS
   }
 
   return (
-    <section aria-labelledby="dead-letters-bulk-heading" className="rounded-pgs flex flex-col gap-2 border p-4">
+    <section aria-labelledby="dead-letters-bulk-heading" className="bg-card rounded-pgs flex flex-col gap-2 border p-4">
       <h2 id="dead-letters-bulk-heading" className="text-lg font-semibold">
         Bulk replay
       </h2>
