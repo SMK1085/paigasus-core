@@ -294,7 +294,7 @@ function listAnswered(state: EditorState, result: MemoryListResult): EditorState
   const settled: EditorState = { ...state, reading: false, readProblem: null };
   if (result.kind !== 'ok') return { ...settled, readProblem: problemOf(result, 'compare') };
   if (result.list.files.some((entry) => entry.path === state.path)) return { ...settled, ...NO_FLOW, notice: 'delete-not-done' };
-  return afterDelete(state, state.deleteSent ?? state.inflight?.sent ?? null);
+  return afterDelete(state, state.deleteSent);
 }
 
 function chose(state: EditorState, take: 'draft' | 'newer'): EditorState {
