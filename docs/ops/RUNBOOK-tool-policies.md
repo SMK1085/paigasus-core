@@ -72,8 +72,9 @@ The gateway refuses to start in these cases.
 
 `tool_policy.refresh_secs` (default 30) and `tool_policy.max_stale_secs` (default 300) set the
 refresh timer and the age limit of a loaded set. The NATS subscription (`[iam_events.nats]`; the
-deprecated alias is `[tool_policy.nats]`, SMA-986) makes the gateway fetch a changed set at once. The event only tells the gateway to fetch again. The
-gateway never takes mode values from the event.
+deprecated alias is `[tool_policy.nats]`, SMA-986) makes the gateway fetch a changed set at
+once. The event only tells the gateway to fetch again. The gateway never takes mode values from
+the event.
 
 The IAM setting `[tool_policies] max_mcp_servers` (default 50) limits the MCP servers of an
 organization. See "The MCP server registry" in section 9.

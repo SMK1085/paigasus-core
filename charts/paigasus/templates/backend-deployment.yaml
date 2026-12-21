@@ -62,8 +62,9 @@ spec:
         checksum/postgres-secret: {{ $root.Values.postgres.secretVersion | sha256sum }}
         checksum/pepper-secret: {{ $z.backend.apiKeysSecretVersion | sha256sum }}
 {{- if and (eq $id "iam") (dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap) }}
-        # iam.modelCredentials.secretVersion: IAM reads the public key once at boot. Bump the
-        # version after an in-place rotation of the Secret, so the pod rolls.
+        # iam.modelCredentials.secretVersion: IAM reads the public key again on each seal, and the
+        # kubelet updates the mount (no subPath) after a delay. Bump the version after an in-place
+        # rotation of the Secret to roll the pod, so IAM uses the new key at once.
         checksum/model-recipient-secret: {{ dig "iam" "modelCredentials" "secretVersion" "" $root.Values.AsMap | toString | sha256sum }}
 {{- end }}
 {{- if and (eq $id "iam") (include "paigasus.idpCaVersion" $root) }}

@@ -33,9 +33,10 @@
 # [iam]
 # grpc_addr = "https://127.0.0.1:9090"   # default shown
 # SMA-775: the file that holds the gateway service credential, an IAM API key with the
-# tool_policy_reader role. SMA-986: REQUIRED at all times (the model routes call IAM with it too). The gateway sends it
-# on the two policy fetch calls only, and reads the file again on every fetch, so a rotation needs
-# no restart. A trailing newline in the file is ignored. The value is never logged.
+# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on three IAM calls
+# only: GetModelRoutes (always), and GetCompiledFloorPolicies and GetCompiledToolPolicies (with
+# tool_policy.source kind = "iam"). It reads the file again on every fetch, so a rotation needs no
+# restart. A trailing newline in the file is ignored. The value is never logged.
 # service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
 # The time limit of one IAM call of the authentication and authorization path, in milliseconds.
 # Range 100 to 30000. One timer covers the whole call. A call that exceeds it gives a 503
@@ -254,9 +255,12 @@
 # mode. See rs/crates/libs/paigasus-gateway-core/tests/fixtures/request_rewrite/README.md.
 #
 # SMA-986: the HPKE private keys that open the sealed model credentials of IAM. REQUIRED.
-# Each file holds one raw 32-byte X25519 private key (an absolute path). During a rotation, list the
-# new key and keep the old key until IAM has re-sealed the credentials. The gateway loads the files
-# at boot and logs the key ids. It never logs the key bytes.
+# Each file holds one raw 32-byte X25519 private key (an absolute path). The gateway loads the files
+# at boot and logs the key ids. It never logs the key bytes. During a rotation, list the new key and
+# keep the old key until no sealed credential uses it. IAM cannot seal an old credential again, and
+# the re-seal command of the gateway is a follow-up. Until it exists, keep the old key for an
+# unlimited time, or ask the organization admins to enter each vendor key again
+# (ReplaceModelCredentialSecret). See docs/ops/RUNBOOK-model-credentials.md section 5.
 # [model_credentials]
 # private_key_files = ["/run/secrets/model-key-1"]   # env GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/a","/b"]'
 #

@@ -34,6 +34,10 @@ the cached routes at once, when the gateway has `[iam_events.nats]`.
 The gateway key is an X25519 key pair. The private key is for the gateways. The public key is for
 IAM. Use OpenSSL 3 or later.
 
+On macOS, `/usr/bin/openssl` is LibreSSL. It has no X25519 and fails with
+`Algorithm X25519 not found`. `tail -c 32` then writes an empty file. Use the Homebrew `openssl`
+(OpenSSL 3 or later), or run the commands in a container, for example `alpine/openssl`.
+
 ```bash
 # 1. Make the key pair in PEM form.
 openssl genpkey -algorithm X25519 -out k.pem
@@ -41,9 +45,12 @@ openssl genpkey -algorithm X25519 -out k.pem
 openssl pkey -in k.pem -outform DER | tail -c 32 > model-key-1
 # 3. Write the public key: the last 32 bytes of the DER form.
 openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > public-key
-# 4. Delete the PEM file. Keep model-key-1 only in the gateway Secret.
+# 4. Delete the PEM file.
 rm k.pem
 ```
+
+When the two Secrets of section 3 exist, delete the local `model-key-1`. Keep the private key only
+in the gateway Secret.
 
 Check the result:
 
@@ -62,16 +69,23 @@ Do not write a key file into a config file, a ConfigMap, a log or a ticket.
 
 ### 3.1 IAM: the public key
 
-- Make a Secret with the key `public-key`. The value is the 32 bytes of `public-key`.
+- Make a Secret with the key `public-key`. The value is the 32 bytes of `public-key`. Do not
+  write the value into a `stringData` YAML: the bytes are binary. Use `--from-file`:
+
+  ```bash
+  kubectl -n <namespace> create secret generic paigasus-model-recipient \
+    --from-file=public-key=./public-key
+  ```
 - Set the Helm value `iam.modelCredentials.recipientPublicKeySecret` to the name of the Secret.
 - The chart mounts the Secret at `/run/secrets/paigasus/model-recipient/public-key`. It sets
   `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
 - Outside the chart, set `[model_credentials] recipient_public_key_file` in `iam.toml`, or the
   environment variable `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE`.
 
-IAM reads the file again on each seal. Kubernetes updates a mounted Secret only after a delay.
-To use a new public key at once, change `iam.modelCredentials.secretVersion`. The IAM pod then
-restarts.
+IAM reads the file again on each seal, so a new key needs no restart. The chart mounts the Secret
+with no `subPath`, so the kubelet updates the file after an in-place change of the Secret. This
+update can take some time. To use a new public key at once, change
+`iam.modelCredentials.secretVersion`. The IAM pod then restarts.
 
 When IAM has no public key, IAM does not offer the capability `iam.models`. Each write of a
 vendor key then fails with `internal`, and IAM logs an error.
@@ -80,6 +94,11 @@ vendor key then fails with `internal`, and IAM logs an error.
 
 - Make a Secret that holds `model-key-1`. Only the gateway pods mount this Secret (spec § 8).
   A stolen private key and a copy of the IAM database together disclose all vendor keys.
+
+  ```bash
+  kubectl -n <namespace> create secret generic paigasus-gateway-model-key \
+    --from-file=model-key-1=./model-key-1
+  ```
 - Mount the file read-only, for example at `/run/secrets/model-key-1`.
 - Set `[model_credentials] private_key_files = ["/run/secrets/model-key-1"]` in `gateway.toml`.
   Or set `GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/run/secrets/model-key-1"]'`.
@@ -314,7 +333,7 @@ vendor key or a blob.
 | `the gateway ignores this variable; vendor keys come from IAM` | `var` | Boot: a removed key variable is set. |
 | `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
 | `the model routes could not be loaded` | `org`, `kind` (`unavailable`, `decode`, `timeout`) | IAM did not answer, the answer was not valid, or the call took too long. |
-| `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open, or IAM sent no blob (`missing`). |
+| `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open (`unknown_key_id`, `aad_mismatch`, `format`, `internal`), IAM sent no blob (`missing`), or the gateway has no key resolver (`no_resolver`). |
 | `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`) | The address rules refused the base URL (section 6). |
 
 A `decode` kind after an upgrade can mean that IAM is older than the gateway (section 4).

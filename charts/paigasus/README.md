@@ -436,7 +436,9 @@ IAM needs the matching public key to seal a new vendor key.
   It sets `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
 - The value is optional. When it is empty, the chart mounts nothing, and IAM does not offer
   `iam.models`.
-- IAM reads the file one time at boot. After an in-place change of the Secret, change
+- IAM reads the file again on each seal, so a new key needs no restart. The mount has no
+  `subPath`, so the kubelet updates the file after an in-place change of the Secret. This
+  update can take some time. To use the new key at once, change
   `iam.modelCredentials.secretVersion`. The IAM pod then restarts.
 
 The agent host gets its models from IAM (ModelService). `agentHost.configToml` must not hold
