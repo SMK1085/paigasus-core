@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (tonic, axum, SeaORM, Cedar, `aws-lc-sys` HPKE, `paigasus-net-guard`), Postgres, NATS, buf, Helm.
 
-**Spec:** `docs/superpowers/specs/2026-12-21-byok-org-models-design.md`. Read it before each task. "§" in this plan is a section of the spec. Do not reopen the decisions of § 3.1 (Q1-Q12) and § 3.2 (C1-C23).
+**Spec:** `docs/superpowers/specs/2026-12-21-sma-986-byok-org-models-design.md`. Read it before each task. "§" in this plan is a section of the spec. Do not reopen the decisions of § 3.1 (Q1-Q12) and § 3.2 (C1-C23).
 
 ## Global Constraints
 
