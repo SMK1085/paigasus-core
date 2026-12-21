@@ -252,14 +252,11 @@ oidc:
                               # It must equal oidc.audience (the render fails otherwise). A change
                               # restarts every console, not IAM. Quote the value in a values file.
                               # See RUNBOOK-chart.md § 6.
-  assumeEmailVerified: false   # NOT required (SMA-930). Set true only when your IdP never sends
-                               # the email_verified claim in the access token AND a person cannot
-                               # choose their own email there. IAM then treats a token with no
-                               # claim as verified, and a first login can accept an invite. A token
-                               # with the claim set to false is still not verified. Default false:
-                               # a token with no claim is unknown, and an invite fails with
-                               # email_verification_unknown. A change restarts IAM. It must be true
-                               # or false, not a string. See RUNBOOK-chart.md § 6.
+  assumeEmailVerified: false   # DEPRECATED (SMA-974). It has no effect since IAM 0.8.0. A first
+                               # login no longer applies an invite, and an invite link replaces
+                               # that flow. IAM logs one warn line at boot when the setting is
+                               # on. A later release removes the value. It must be true or false,
+                               # not a string. A change restarts IAM. See RUNBOOK-chart.md § 6.
   existingSecret: ""     # REQUIRED. Must hold keys: oidc-client-secret, session-redis-url.
   secretVersion: ""      # NOT required. The chart does not own existingSecret and cannot observe
                          # its contents, so it cannot detect a rotation on its own. Bump this
