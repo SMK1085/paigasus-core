@@ -84,6 +84,7 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
+use crate::application::invitation_links::LinkIssuer;
 use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
 use crate::application::organizations::{OrganizationService, OrganizationServiceDeps};
@@ -849,7 +850,7 @@ impl AppState {
             grants: role_grant_store.clone(),
             authorize: authorize.clone(),
             nodes: tenancy_nodes.clone(),
-            hasher: api_key_hasher,
+            hasher: api_key_hasher.clone(),
             entropy: OsRngKeyEntropy,
             cache: api_key_cache,
             uow: api_key_uow,
@@ -979,9 +980,9 @@ impl AppState {
             clock: Arc::new(SystemClock),
         });
 
-        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create and the cancel
-        // with their audit record on the shared `audit_log` handle. `available` is true when at
-        // least one issuer can accept invites (spec 8.1).
+        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create, the renew and
+        // the cancel with their audit record on the shared `audit_log` handle. SMA-974: the link
+        // token uses the entropy and the keyed hasher of the API keys, with its own hash prefix.
         let invitations = InvitationService::new(InvitationDeps {
             authorize: authorize.clone(),
             nodes: tenancy_nodes,
@@ -990,7 +991,7 @@ impl AppState {
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
             clock: Arc::new(SystemClock),
-            available: true,
+            links: LinkIssuer::new(Arc::new(OsRngKeyEntropy), Arc::new(api_key_hasher.clone())),
         });
 
         if !authz_cfg.enforce_tenancy {

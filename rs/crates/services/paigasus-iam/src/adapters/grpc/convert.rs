@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::policy_kind_str;
 use paigasus_iam_core::{
-    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, InvitationFailure, InvitationState, InvitationView, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization,
-    OrganizationId, PolicyDocument, PrincipalContext, PrincipalId, Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
+    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, Invitation, InvitationState, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization, OrganizationId, PolicyDocument,
+    PrincipalContext, PrincipalId, Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use paigasus_observability::{Retryable, current_ids};
@@ -409,26 +409,13 @@ pub fn to_proto_membership(r: &MembershipRecord) -> Membership {
     }
 }
 
-/// The wire failure of a core failure (SMA-930).
-fn to_proto_invitation_failure(failure: InvitationFailure) -> ProtoInvitationFailure {
-    match failure {
-        InvitationFailure::EmailNotVerified => ProtoInvitationFailure::EmailNotVerified,
-        InvitationFailure::EmailVerificationUnknown => ProtoInvitationFailure::EmailVerificationUnknown,
-        InvitationFailure::NodeArchived => ProtoInvitationFailure::NodeArchived,
-        InvitationFailure::InviterNotPermitted => ProtoInvitationFailure::InviterNotPermitted,
-        InvitationFailure::Internal => ProtoInvitationFailure::Internal,
-        InvitationFailure::UserExists => ProtoInvitationFailure::UserExists,
-    }
-}
-
-/// Projects an invitation into its wire message (SMA-930). The caller passes one `now` for the
-/// whole response, so the states of a list agree. `failure` is set only for the state `FAILED`.
-pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoInvitation {
-    let inv = &view.invitation;
-    let (state, failure) = match inv.state(view.user_exists, now) {
-        InvitationState::Pending => (ProtoInvitationState::Pending, ProtoInvitationFailure::Unspecified),
-        InvitationState::Expired => (ProtoInvitationState::Expired, ProtoInvitationFailure::Unspecified),
-        InvitationState::Failed(f) => (ProtoInvitationState::Failed, to_proto_invitation_failure(f)),
+/// Projects an invitation into its wire message (SMA-930, SMA-974). The caller passes one `now`
+/// for the whole response, so the states of a list agree. `failure` is always `UNSPECIFIED`: the
+/// field stays on the wire for old readers, and no invitation fails any more.
+pub fn to_proto_invitation(inv: &Invitation, now: DateTime<Utc>) -> ProtoInvitation {
+    let state = match inv.state(now) {
+        InvitationState::Pending => ProtoInvitationState::Pending,
+        InvitationState::Expired => ProtoInvitationState::Expired,
     };
     ProtoInvitation {
         id: inv.id.to_string(),
@@ -439,10 +426,9 @@ pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoIn
         created_at: Some(ts(inv.created_at)),
         expires_at: Some(ts(inv.expires_at)),
         state: state as i32,
-        failure: failure as i32,
-        // SMA-974: Task 6 projects the link columns.
-        has_link: false,
-        link_created_at: None,
+        failure: ProtoInvitationFailure::Unspecified as i32,
+        has_link: inv.link.is_some(),
+        link_created_at: inv.link.as_ref().map(|l| ts(l.created_at)),
     }
 }
 

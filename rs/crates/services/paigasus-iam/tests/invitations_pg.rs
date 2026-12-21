@@ -8,11 +8,9 @@ mod support;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use paigasus_iam::adapters::id::KernelIdGenerator;
-use paigasus_iam::adapters::persistence::pg_invitations::{USER_EXISTS_JOIN_SQL, USER_HAS_EMAIL_SQL};
 use paigasus_iam::adapters::persistence::{Migrator, PgInvitationStore, SeaOrmUnitOfWork};
 use paigasus_iam_core::{
-    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationFailure, InvitationLink, InvitationStore, LinkHash, NodeStatus, PrincipalId, ProjectId, RepositoryError,
-    TenancyNodeRef, UnitOfWork,
+    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationLink, InvitationStore, LinkHash, NodeStatus, PrincipalId, ProjectId, RepositoryError, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
@@ -101,29 +99,22 @@ fn invitation(email: &str, node: &TenancyNodeRef, role_key: &str, created_at: Da
         invited_by: inviter(),
         created_at,
         expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
-        failure: None,
         link: None,
     }
 }
 
-/// Writes a `failure` key with SQL. The store has no method for it since SMA-974.
-async fn set_failure(db: &DatabaseConnection, id: Uuid, failure: InvitationFailure) {
-    raw(db, format!("UPDATE invitation SET failure = '{}' WHERE id = '{id}'", failure.as_str())).await.unwrap();
+/// Writes a `failure` key with SQL, as version 0.7.0 did. The domain has no failure since SMA-974.
+async fn set_failure(db: &DatabaseConnection, id: Uuid, failure: &str) {
+    raw(db, format!("UPDATE invitation SET failure = '{failure}' WHERE id = '{id}'")).await.unwrap();
 }
 
-/// Inserts the rows in one committed transaction. A row with a `failure` gets it by `set_failure`.
+/// Inserts the rows in one committed transaction.
 async fn put(db: &DatabaseConnection, store: &PgInvitationStore, rows: &[Invitation]) {
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     for row in rows {
-        // `insert_in` never writes a failure.
         store.insert_in(&*tx, row).await.unwrap();
     }
     tx.commit().await.unwrap();
-    for row in rows {
-        if let Some(failure) = row.failure {
-            set_failure(db, row.id, failure).await;
-        }
-    }
 }
 
 async fn seed_user(db: &DatabaseConnection, email: &str) {
@@ -247,13 +238,13 @@ async fn m0022_refuses_a_valid_index_with_another_definition() {
 async fn a_row_round_trips_through_insert_and_find() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let mut row = invitation("Anna@X.io", &tree.team, "team_member", Utc::now());
-    row.failure = Some(InvitationFailure::NodeArchived);
+    row.link = Some(link(4, row.created_at));
     put(&db, &store, std::slice::from_ref(&row)).await;
     let found = store.find(row.id).await.unwrap().expect("the row exists");
     // `timestamptz` keeps microseconds; compare the rest exactly.
     assert_eq!(
-        (found.id, &found.email, &found.node, &found.role_key, &found.invited_by, found.failure),
-        (row.id, &row.email, &row.node, &row.role_key, &row.invited_by, row.failure)
+        (found.id, &found.email, &found.node, &found.role_key, &found.invited_by, found.link.as_ref().map(|l| &l.hash)),
+        (row.id, &row.email, &row.node, &row.role_key, &row.invited_by, row.link.as_ref().map(|l| &l.hash))
     );
     assert_eq!(found.email.as_str(), "Anna@X.io", "the email keeps its letter case");
     assert_eq!(found.created_at.timestamp_micros(), row.created_at.timestamp_micros());
@@ -269,6 +260,7 @@ async fn a_non_ascii_email_keeps_its_non_ascii_letters_in_the_key() {
     let row = invitation("ÄNNA@X.io", &tree.org, "org_member", Utc::now());
     put(&db, &store, std::slice::from_ref(&row)).await;
     assert!(scalar_bool(&db, "SELECT email = 'ÄNNA@X.io' AND email_key = 'Änna@x.io' AS v FROM invitation").await);
+    assert_eq!(row.email.match_key(), "Änna@x.io", "Rust and Postgres build the same key");
     assert!(
         !scalar_bool(&db, "SELECT email_key = 'änna@x.io' AS v FROM invitation").await,
         "the key does not lower a non-ASCII letter"
@@ -342,38 +334,16 @@ async fn list_returns_only_the_exact_node_in_created_order() {
     let org_row = invitation("org@x.io", &tree.org, "org_member", t0);
     let project_row = invitation("project@x.io", &tree.project, "project_member", t0);
     put(&db, &store, &[late.clone(), early.clone(), org_row.clone(), project_row]).await;
-    let ids = |views: Vec<paigasus_iam_core::InvitationView>| views.into_iter().map(|v| v.invitation.id).collect::<Vec<_>>();
+    let ids = |found: Vec<Invitation>| found.into_iter().map(|i| i.id).collect::<Vec<_>>();
     assert_eq!(ids(store.list(&tree.team, t0, 10, 0).await.unwrap()), vec![early.id, late.id]);
     assert_eq!(ids(store.list(&tree.org, t0, 10, 0).await.unwrap()), vec![org_row.id], "a team invite is not in the org list");
     assert_eq!(ids(store.list(&tree.team, t0, 1, 1).await.unwrap()), vec![late.id], "limit and offset page the list");
 }
 
+/// The list pages by `(created_at, id)`. A user with the same email changes nothing about a row.
 #[tokio::test]
-async fn list_reports_user_exists_for_a_different_letter_case() {
+async fn list_pages_in_created_order() {
     let Some((_node, db, store, tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    put(
-        &db,
-        &store,
-        &[
-            invitation("anna@x.io", &tree.org, "org_member", Utc::now()),
-            invitation("bob@x.io", &tree.org, "org_member", Utc::now()),
-        ],
-    )
-    .await;
-    let views = store.list(&tree.org, Utc::now(), 10, 0).await.unwrap();
-    let flag = |email: &str| views.iter().find(|v| v.invitation.email.as_str() == email).unwrap().user_exists;
-    assert!(flag("anna@x.io"));
-    assert!(!flag("bob@x.io"));
-}
-
-/// Two users whose emails differ only in letter case both match the key of one invite. The list
-/// must return that invite one time, with and without paging (the LATERAL join has `LIMIT 1`).
-#[tokio::test]
-async fn list_returns_an_invite_one_time_when_two_users_match_its_key() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    seed_user(&db, "ANNA@x.io").await;
     let first = Utc::now() - TimeDelta::seconds(10);
     put(
         &db,
@@ -384,10 +354,9 @@ async fn list_returns_an_invite_one_time_when_two_users_match_its_key() {
         ],
     )
     .await;
-    let emails = |views: &[paigasus_iam_core::InvitationView]| views.iter().map(|v| v.invitation.email.as_str().to_string()).collect::<Vec<_>>();
+    let emails = |found: &[Invitation]| found.iter().map(|i| i.email.as_str().to_string()).collect::<Vec<_>>();
     let all = store.list(&tree.org, Utc::now(), 10, 0).await.unwrap();
     assert_eq!(emails(&all), ["anna@x.io", "bob@x.io"]);
-    assert!(all[0].user_exists);
     assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 0).await.unwrap()), ["anna@x.io"]);
     assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 1).await.unwrap()), ["bob@x.io"]);
     assert!(store.list(&tree.org, Utc::now(), 10, 2).await.unwrap().is_empty());
@@ -403,7 +372,7 @@ async fn list_and_purge_drop_rows_past_the_retention() {
     let edge = invitation("edge@x.io", &tree.org, "org_member", now - ttl - TimeDelta::days(30));
     let kept = invitation("kept@x.io", &tree.org, "org_member", now - ttl - TimeDelta::days(29));
     put(&db, &store, &[gone.clone(), edge.clone(), kept.clone()]).await;
-    let listed: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|v| v.invitation.id).collect();
+    let listed: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|i| i.id).collect();
     assert!(!listed.contains(&gone.id), "past the retention");
     assert!(listed.contains(&edge.id) && listed.contains(&kept.id));
     assert_eq!(count(&db).await, 3, "a read deletes nothing");
@@ -445,14 +414,15 @@ async fn purge_skips_a_row_that_another_transaction_locks() {
 }
 
 #[tokio::test]
-async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
+async fn delete_dead_in_deletes_only_an_expired_row_of_this_node() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
     let live = invitation("a@x.io", &tree.org, "org_member", now);
     let expired = invitation("a@x.io", &tree.team, "team_member", now - TimeDelta::days(20));
-    let mut failed = invitation("a@x.io", &tree.project, "project_member", now);
-    failed.failure = Some(InvitationFailure::EmailNotVerified);
+    // A row of version 0.7.0 that failed at a login, and has not expired, is not dead.
+    let failed = invitation("a@x.io", &tree.project, "project_member", now);
     put(&db, &store, &[live.clone(), expired.clone(), failed.clone()]).await;
+    set_failure(&db, failed.id, "email_not_verified").await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     for node in [&tree.org, &tree.team, &tree.project] {
         store.delete_dead_in(&*tx, "a@x.io", node, now).await.unwrap();
@@ -460,7 +430,7 @@ async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
     tx.commit().await.unwrap();
     assert!(store.find(live.id).await.unwrap().is_some(), "a live row stays");
     assert!(store.find(expired.id).await.unwrap().is_none());
-    assert!(store.find(failed.id).await.unwrap().is_none());
+    assert!(store.find(failed.id).await.unwrap().is_some(), "an unexpired row stays, whatever its old failure key");
 }
 
 #[tokio::test]
@@ -473,34 +443,6 @@ async fn delete_in_reports_false_for_a_missing_row() {
     assert!(!store.delete_in(&*tx, row.id).await.unwrap());
     assert!(!store.delete_in(&*tx, new_id()).await.unwrap());
     tx.commit().await.unwrap();
-}
-
-#[tokio::test]
-async fn user_has_email_in_compares_the_lower_case_key() {
-    let Some((_node, db, store, _tree)) = setup().await else { return };
-    seed_user(&db, "Anna@X.io").await;
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.user_has_email_in(&*tx, "anna@x.io").await.unwrap());
-    assert!(!store.user_has_email_in(&*tx, "bob@x.io").await.unwrap());
-    assert!(
-        !store.user_has_email_in(&*tx, "Anna@X.io").await.unwrap(),
-        "the key is already lower case; a mixed-case key does not match"
-    );
-}
-
-#[tokio::test]
-async fn lock_email_in_blocks_a_second_transaction_until_the_first_ends() {
-    let Some((_node, db, store, _tree)) = setup().await else { return };
-    let first = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    store.lock_email_in(&*first, "a@x.io").await.unwrap();
-    let second = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    // Another key does not wait.
-    tokio::time::timeout(std::time::Duration::from_secs(10), store.lock_email_in(&*second, "b@x.io"))
-        .await
-        .expect("another key must not wait")
-        .unwrap();
-    let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), store.lock_email_in(&*second, "a@x.io")).await;
-    assert!(waiting.is_err(), "the same key must wait for the first transaction");
 }
 
 #[tokio::test]
@@ -578,38 +520,6 @@ async fn deleting_a_node_or_a_role_deletes_its_invites() {
 }
 
 #[tokio::test]
-async fn the_email_lookup_uses_the_expression_index() {
-    let Some((_node, db, _store, _tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    // `enable_seqscan` is a session setting, so the plan runs on one transaction.
-    let txn = db.begin().await.unwrap();
-    txn.execute_raw(Statement::from_string(DbBackend::Postgres, "SET LOCAL enable_seqscan = off".to_string()))
-        .await
-        .unwrap();
-    let plan = txn
-        .query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres, format!("EXPLAIN {USER_HAS_EMAIL_SQL}"), ["anna@x.io".into()]))
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.try_get_by_index::<String>(0).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(plan.contains("ix_user_email_lower"), "the plan must name the expression index:\n{plan}");
-    let list_plan = txn
-        .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
-            format!("EXPLAIN SELECT (ux.present IS NOT NULL) FROM invitation i {USER_EXISTS_JOIN_SQL}"),
-        ))
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.try_get_by_index::<String>(0).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(list_plan.contains("ix_user_email_lower"), "the list statement must use the expression index:\n{list_plan}");
-}
-
-#[tokio::test]
 async fn list_breaks_a_created_at_tie_by_id() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
@@ -618,7 +528,7 @@ async fn list_breaks_a_created_at_tie_by_id() {
     rows.sort_by_key(|r| std::cmp::Reverse(r.id));
     put(&db, &store, &rows).await;
     rows.sort_by_key(|r| r.id);
-    let got: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|v| v.invitation.id).collect();
+    let got: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|i| i.id).collect();
     assert_eq!(got, rows.iter().map(|r| r.id).collect::<Vec<_>>());
 }
 
@@ -716,8 +626,7 @@ async fn purge_then_delete_dead_deadlocks_two_creates() {
     assert!(r1.is_err() || r2.is_err(), "the reversed order must make Postgres abort one create");
 }
 
-/// Two `CreateInvitation` calls for one email and node at once: the email lock and the unique index
-/// give one invite. The loser gets `invitation-already-exists`, never a backend error.
+/// Two `CreateInvitation` calls for one email and node at once: the unique index gives one invite. The loser gets `invitation-already-exists`, never a backend error.
 #[tokio::test]
 async fn two_creates_at_once_give_one_invite() {
     use paigasus_iam::adapters::http::AppState;
@@ -845,18 +754,18 @@ async fn set_link_in_reports_false_for_a_missing_row() {
 }
 
 #[tokio::test]
-async fn set_link_in_moves_expires_at_and_clears_failure() {
+async fn set_link_in_moves_expires_at_and_clears_the_old_failure_key() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
     let row = invitation("a@x.io", &tree.org, "org_member", now);
     put(&db, &store, std::slice::from_ref(&row)).await;
-    set_failure(&db, row.id, InvitationFailure::Internal).await;
+    set_failure(&db, row.id, "internal").await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     let later = now + TimeDelta::days(30);
     assert!(store.set_link_in(&*tx, row.id, &link(3, now), later).await.unwrap());
     tx.commit().await.unwrap();
     let got = store.find(row.id).await.unwrap().unwrap();
-    assert_eq!(got.failure, None);
+    assert_eq!(text(&db, "SELECT failure AS v FROM invitation").await, None);
     assert_eq!(got.expires_at.timestamp_micros(), later.timestamp_micros());
     assert_eq!(got.link.map(|l| l.hash), Some(link(3, now).hash));
 }
@@ -910,23 +819,28 @@ async fn is_member_and_has_grant_see_exactly_one_node() {
     assert!(!store.has_grant_in(&*tx, &principal, "team_member", &tree.org).await.unwrap());
 }
 
-/// SMA-974: a first login applies no invite. The person signs in with a verified email that has an
-/// open invite. The login creates the user. It writes no membership and no grant, and the invite
-/// stays pending with the same link.
+/// SMA-974: a first login applies no invite. The inviter holds every right to give the role, so
+/// the first login of version 0.7.0 would have applied the invite. The person signs in with a
+/// verified email that has an open invite. The login creates the user. It writes no membership and
+/// no grant, and the invite stays pending with the same link.
 #[tokio::test]
 async fn an_open_invite_does_nothing_at_the_first_login() {
     use paigasus_iam::adapters::http::AppState;
     use paigasus_iam::application::authenticate_token::Provisioning;
+    use paigasus_iam::application::pagination::Page;
     use paigasus_iam_core::InvitationState;
 
     // No `setup()`: `AppState::new` seeds the starter roles itself.
     let Some((_node, db)) = support::start_migrated_postgres().await else { return };
     let idp = support::start_mock_idp().await;
     let state = AppState::new(db.clone(), &support::test_config(&idp)).await.expect("AppState::new");
-    let tree = seed_tree(&db).await;
+    let admin_token = idp.bearer("invite-admin", Some("invite-admin@example.com"), "paigasus", 3600);
+    let admin = Prn::parse(&support::provision_platform_admin(&state, &admin_token).await).unwrap();
+    let org = support::seed_org_ref(&db).await;
     let store = PgInvitationStore::new(db.clone());
     let now = Utc::now();
-    let mut row = invitation("first@example.com", &tree.org, "org_member", now);
+    let mut row = invitation("first@example.com", &org, "org_member", now);
+    row.invited_by = PrincipalId::from_prn(admin.clone());
     row.link = Some(link(7, now));
     put(&db, &store, std::slice::from_ref(&row)).await;
 
@@ -946,8 +860,9 @@ async fn an_open_invite_does_nothing_at_the_first_login() {
     }
     let after = store.find(row.id).await.unwrap().expect("the invite stays");
     assert_eq!(after.link, row.link, "the link is unchanged");
-    assert_eq!(after.failure, None, "the login did not fail the invite");
-    // The person's user now exists, so the list shows the invite as `UserExists`. Without that,
-    // the invite is pending: the first login changed no other state of the row.
-    assert_eq!(after.state(false, Utc::now()), InvitationState::Pending);
+    // At list level the invite is pending: the login did not fail it, and a user with the email
+    // does not change its state.
+    let listed = state.invitations.list(&admin, &org.canonical(), Page::new(None, None).unwrap()).await.unwrap();
+    let listed = listed.iter().find(|i| i.id == row.id).expect("the list holds the invite");
+    assert_eq!(listed.state(Utc::now()), InvitationState::Pending);
 }

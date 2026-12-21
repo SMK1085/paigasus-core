@@ -23,8 +23,8 @@ use paigasus_iam_core::{
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{
-    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, InvitationView, Issuer, LinkHash, UserBatchQuery, UserDirectory,
-    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
+    UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use std::any::Any;
@@ -1854,7 +1854,7 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
-/// A clock and the time that it takes at the next `lock_email_in`.
+/// A clock and the time that it takes at the next `lock_node_in`.
 type ClockStep = (FixedClock, DateTime<Utc>);
 
 /// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
@@ -1864,10 +1864,9 @@ type ClockStep = (FixedClock, DateTime<Utc>);
 pub struct InMemoryInvitations {
     pub store: TenancyStore,
     rows: Arc<Mutex<Vec<Invitation>>>,
-    user_keys: Arc<Mutex<Vec<String>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     lose_next_delete: Arc<AtomicBool>,
-    arrivals: Arc<Mutex<VecDeque<Invitation>>>,
+    lose_next_set_link: Arc<AtomicBool>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
     member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
     grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
@@ -1898,24 +1897,19 @@ impl InMemoryInvitations {
         self.rows.lock().unwrap().clone()
     }
 
-    /// Makes `user_has_email_in` and `list` see a user with this email.
-    pub fn seed_user_email(&self, email: &str) {
-        self.user_keys.lock().unwrap().push(email.to_ascii_lowercase());
-    }
-
     /// The next `delete_in` removes no row and answers `false`, as when a login or another admin
     /// took the row between the service's read and its delete.
     pub fn lose_next_delete(&self) {
         self.lose_next_delete.store(true, Ordering::SeqCst);
     }
 
-    /// Queues a row for one later `lock_email_in`, as when another admin commits an invite while
-    /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
-    pub fn arrive_at_lock(&self, invitation: Invitation) {
-        self.arrivals.lock().unwrap().push_back(invitation);
+    /// The next `set_link_in` removes the row and answers `false`, as when another admin cancelled
+    /// the invite between the service's read and its update.
+    pub fn lose_next_set_link(&self) {
+        self.lose_next_set_link.store(true, Ordering::SeqCst);
     }
 
-    /// The next `lock_email_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    /// The next `lock_node_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
     pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
         *self.lock_clock.lock().unwrap() = Some((clock, later));
     }
@@ -1929,10 +1923,6 @@ impl InMemoryInvitations {
     pub fn record(&self, name: &'static str) {
         self.calls.lock().unwrap().push(name);
     }
-
-    fn user_exists(&self, key: &str) -> bool {
-        self.user_keys.lock().unwrap().iter().any(|k| k == key)
-    }
 }
 
 #[async_trait]
@@ -1941,7 +1931,7 @@ impl InvitationStore for InMemoryInvitations {
         Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
     }
 
-    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError> {
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<Invitation>, RepositoryError> {
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         let mut rows: Vec<Invitation> = self.rows.lock().unwrap().iter().filter(|i| i.node == *node && i.expires_at >= cutoff).cloned().collect();
         rows.sort_by_key(|i| (i.created_at, i.id));
@@ -1949,30 +1939,14 @@ impl InvitationStore for InMemoryInvitations {
             .into_iter()
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .map(|invitation| {
-                let user_exists = self.user_exists(&invitation.email.match_key());
-                InvitationView { invitation, user_exists }
-            })
             .collect())
-    }
-
-    async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
-        self.record("lock_email_in");
-        let arrived = self.arrivals.lock().unwrap().pop_front();
-        self.rows.lock().unwrap().extend(arrived);
-        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
-            clock.set(later);
-        }
-        Ok(())
-    }
-
-    async fn user_has_email_in(&self, _tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
-        self.record("user_has_email_in");
-        Ok(self.user_exists(email_key))
     }
 
     async fn lock_node_in(&self, _tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError> {
         self.record("lock_node_in");
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
         Ok(match node {
             TenancyNodeRef::Organization(id) => InMemoryOrgs(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
             TenancyNodeRef::Team(id) => InMemoryTeams(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
@@ -1986,18 +1960,13 @@ impl InvitationStore for InMemoryInvitations {
         if rows.iter().any(|i| i.node == invitation.node && i.email.match_key() == invitation.email.match_key()) {
             return Err(RepositoryError::Conflict(ConflictKind::InvitationExists));
         }
-        let mut row = invitation.clone();
-        row.failure = None;
-        rows.push(row);
+        rows.push(invitation.clone());
         Ok(())
     }
 
     async fn delete_dead_in(&self, _tx: &dyn Transaction, email_key: &str, node: &TenancyNodeRef, now: DateTime<Utc>) -> Result<(), RepositoryError> {
         self.record("delete_dead_in");
-        self.rows
-            .lock()
-            .unwrap()
-            .retain(|i| !(i.node == *node && i.email.match_key() == email_key && (i.failure.is_some() || i.expires_at <= now)));
+        self.rows.lock().unwrap().retain(|i| !(i.node == *node && i.email.match_key() == email_key && i.expires_at <= now));
         Ok(())
     }
 
@@ -2032,10 +2001,13 @@ impl InvitationStore for InMemoryInvitations {
     async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError> {
         self.record("set_link_in");
         let mut rows = self.rows.lock().unwrap();
+        if self.lose_next_set_link.swap(false, Ordering::SeqCst) {
+            rows.retain(|i| i.id != id);
+            return Ok(false);
+        }
         let Some(row) = rows.iter_mut().find(|i| i.id == id) else { return Ok(false) };
         row.link = Some(link.clone());
         row.expires_at = expires_at;
-        row.failure = None;
         Ok(true)
     }
 

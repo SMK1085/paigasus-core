@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end HTTP coverage for `POST/GET /v1/invitations` and `DELETE /v1/invitations/{id}`
-//! (SMA-930). `tests/grpc_invitations.rs` is the twin. The router is the real
+//! End-to-end HTTP coverage for `POST/GET /v1/invitations`, `DELETE /v1/invitations/{id}` and
+//! `POST /v1/invitations/{id}/link`
+//! (SMA-930, SMA-974). `tests/grpc_invitations.rs` is the twin. The router is the real
 //! `router(AppState::new(db, &cfg))`, driven with `tower::ServiceExt::oneshot`, against an
 //! ephemeral Postgres (Docker; see `tests/support/mod.rs`).
 
@@ -65,6 +66,10 @@ impl Harness {
         send(&self.app, "GET", &format!("/v1/invitations?node_prn={}", self.org_prn), None, token).await
     }
 
+    async fn renew(&self, id: &str, token: Option<&str>) -> (StatusCode, Value) {
+        send(&self.app, "POST", &format!("/v1/invitations/{id}/link"), None, token).await
+    }
+
     async fn cancel(&self, id: &str, token: Option<&str>) -> (StatusCode, Value) {
         send(&self.app, "DELETE", &format!("/v1/invitations/{id}"), None, token).await
     }
@@ -78,7 +83,7 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn create_list_cancel_round_trip() {
+async fn create_renew_list_cancel_round_trip() {
     let Some(h) = harness().await else { return };
     let (status, created) = h.create("Anna@Example.com", Some(&h.admin)).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -87,6 +92,10 @@ async fn create_list_cancel_round_trip() {
     assert_eq!(created["role_key"], "org_member");
     assert_eq!(created["state"], "pending");
     assert!(created.get("failure").is_none(), "{created}");
+    assert_eq!(created["has_link"], true);
+    assert!(created["link_created_at"].is_string(), "{created}");
+    let token = created["link_token"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 43, "{created}");
     let id = created["id"].as_str().unwrap().to_string();
 
     let (status, listed) = h.list(Some(&h.admin)).await;
@@ -94,6 +103,15 @@ async fn create_list_cancel_round_trip() {
     assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
     assert_eq!(listed[0]["id"], id);
     assert_eq!(listed[0]["state"], "pending");
+    assert_eq!(listed[0]["has_link"], true);
+    assert!(listed[0].get("link_token").is_none(), "a list never holds a token: {listed}");
+
+    let (status, renewed) = h.renew(&id, Some(&h.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    assert_eq!(renewed["id"], id);
+    assert_eq!(renewed["link_token"].as_str().unwrap().len(), 43, "{renewed}");
+    assert_ne!(renewed["link_token"], created["link_token"], "a renew gives a new token");
+    assert_eq!(renewed["state"], "pending");
 
     let (status, body) = h.cancel(&id, Some(&h.admin)).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -112,6 +130,18 @@ async fn no_bearer_is_unauthenticated() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn renew_needs_a_bearer_and_the_rights() {
+    let Some(h) = harness().await else { return };
+    let (_, created) = h.create("someone@example.com", Some(&h.admin)).await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let (status, _) = h.renew(&id, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let plain = h.plain_token().await;
+    let (status, body) = h.renew(&id, Some(&plain)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
 async fn each_missing_permission_is_forbidden(enforce_tenancy: bool) {
     let Some(h) = harness_with(enforce_tenancy).await else { return };
     let (status, created) = h.create("someone@example.com", Some(&h.admin)).await;
@@ -125,6 +155,8 @@ async fn each_missing_permission_is_forbidden(enforce_tenancy: bool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "list, enforce_tenancy={enforce_tenancy}: {body}");
     let (status, body) = h.cancel(&id, Some(&plain)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "cancel, enforce_tenancy={enforce_tenancy}: {body}");
+    let (status, body) = h.renew(&id, Some(&plain)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "renew, enforce_tenancy={enforce_tenancy}: {body}");
 
     // Nothing changed.
     let (_, listed) = h.list(Some(&h.admin)).await;
@@ -161,32 +193,30 @@ async fn an_unknown_invite_is_not_found() {
     let Some(h) = harness().await else { return };
     let (status, body) = h.cancel(&Uuid::from_u128(0xabc).to_string(), Some(&h.admin)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = h.renew(&Uuid::from_u128(0xabc).to_string(), Some(&h.admin)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = h.cancel("not-a-uuid", Some(&h.admin)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = h.renew("not-a-uuid", Some(&h.admin)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+/// A person who already has an account gets an invite too: a create answers the same for every email.
 #[tokio::test]
-async fn a_failed_invite_carries_its_failure() {
+async fn a_known_email_gets_an_invite() {
     let Some(h) = harness().await else { return };
-    let (status, _) = h.create("later-user@example.com", Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::CREATED);
-    // An operator creates the user after the invite: the invite can no longer give access.
-    let (status, body) = send(&h.app, "POST", "/v1/users", Some(json!({"email": "LATER-user@example.com", "display_name": "Later"})), Some(&h.admin)).await;
+    let (status, body) = send(&h.app, "POST", "/v1/users", Some(json!({"email": "taken@example.com", "display_name": "Taken"})), Some(&h.admin)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = h.create("TAKEN@example.com", Some(&h.admin)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["link_token"].as_str().unwrap().len(), 43, "{body}");
     let (_, listed) = h.list(Some(&h.admin)).await;
-    assert_eq!(listed[0]["state"], "failed", "{listed}");
-    assert_eq!(listed[0]["failure"], "user_exists", "{listed}");
+    assert_eq!(listed[0]["state"], "pending", "an account with the email does not change the state: {listed}");
 }
 
 #[tokio::test]
 async fn the_error_reasons_are_on_the_wire() {
     let Some(h) = harness().await else { return };
-    let (status, body) = send(&h.app, "POST", "/v1/users", Some(json!({"email": "taken@example.com", "display_name": "Taken"})), Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (status, body) = h.create("TAKEN@example.com", Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "user-already-exists");
-
     let (status, _) = h.create("twice@example.com", Some(&h.admin)).await;
     assert_eq!(status, StatusCode::CREATED);
     let (status, body) = h.create("Twice@example.com", Some(&h.admin)).await;

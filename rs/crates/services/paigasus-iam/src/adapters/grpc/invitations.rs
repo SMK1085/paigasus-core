@@ -46,12 +46,11 @@ impl InvitationService for InvitationGrpc {
         let result: Result<Response<CreateInvitationResponse>, Status> = async {
             let actor = actor_context(&request)?.principal_id.prn().clone();
             let req = request.into_inner();
-            let view = self.state.invitations.create(&actor, &req.node_prn, &req.email, &req.role_key).await.map_err(convert::status_to_grpc)?;
+            let issued = self.state.invitations.create(&actor, &req.node_prn, &req.email, &req.role_key).await.map_err(convert::status_to_grpc)?;
             let now = self.state.invitations.now();
             Ok(Response::new(CreateInvitationResponse {
-                invitation: Some(convert::to_proto_invitation(&view, now)),
-                // SMA-974: Task 6 makes the link token.
-                link_token: String::new(),
+                invitation: Some(convert::to_proto_invitation(&issued.invitation, now)),
+                link_token: issued.token.as_str().to_string(),
             }))
         }
         .await;
@@ -65,10 +64,10 @@ impl InvitationService for InvitationGrpc {
             let actor = actor_context(&request)?.principal_id.prn().clone();
             let req = request.into_inner();
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let views = self.state.invitations.list(&actor, &req.node_prn, page).await.map_err(convert::status_to_grpc)?;
+            let found = self.state.invitations.list(&actor, &req.node_prn, page).await.map_err(convert::status_to_grpc)?;
             let now = self.state.invitations.now();
             Ok(Response::new(ListInvitationsResponse {
-                invitations: views.iter().map(|v| convert::to_proto_invitation(v, now)).collect(),
+                invitations: found.iter().map(|inv| convert::to_proto_invitation(inv, now)).collect(),
             }))
         }
         .await;
@@ -90,8 +89,22 @@ impl InvitationService for InvitationGrpc {
         result
     }
 
-    async fn renew_invitation_link(&self, _request: Request<RenewInvitationLinkRequest>) -> Result<Response<RenewInvitationLinkResponse>, Status> {
-        Err(Status::unimplemented("SMA-974"))
+    async fn renew_invitation_link(&self, request: Request<RenewInvitationLinkRequest>) -> Result<Response<RenewInvitationLinkResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<RenewInvitationLinkResponse>, Status> = async {
+            let actor = actor_context(&request)?.principal_id.prn().clone();
+            let req = request.into_inner();
+            let id = Uuid::parse_str(&req.id).map_err(|_| convert::status_to_grpc(TenancyError::InvalidUuid("invitation_id")))?;
+            let issued = self.state.invitations.renew(&actor, id).await.map_err(convert::status_to_grpc)?;
+            let now = self.state.invitations.now();
+            Ok(Response::new(RenewInvitationLinkResponse {
+                invitation: Some(convert::to_proto_invitation(&issued.invitation, now)),
+                link_token: issued.token.as_str().to_string(),
+            }))
+        }
+        .await;
+        record_grpc("Invitation", "RenewInvitationLink", started, &result);
+        result
     }
 
     async fn preview_invitation(&self, _request: Request<PreviewInvitationRequest>) -> Result<Response<PreviewInvitationResponse>, Status> {

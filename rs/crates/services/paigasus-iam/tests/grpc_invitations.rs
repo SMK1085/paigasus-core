@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end gRPC coverage for `InvitationService` (SMA-930). `tests/http_invitations.rs` is the
+//! End-to-end gRPC coverage for `InvitationService` (SMA-930, SMA-974). `tests/http_invitations.rs` is the
 //! twin. Drives the real `grpc::router(AppState::new(db, &cfg), ..)` over an ephemeral
 //! `TcpListener` against an ephemeral Postgres (Docker; see `tests/support/mod.rs`).
 
@@ -16,7 +16,8 @@ use paigasus_proto::paigasus::iam::v1::invitation_service_client::InvitationServ
 use paigasus_proto::paigasus::iam::v1::tenancy_service_client::TenancyServiceClient;
 use paigasus_proto::paigasus::iam::v1::user_service_client::UserServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
-    ArchiveOrganizationRequest, CancelInvitationRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest, Invitation, InvitationFailure, InvitationState, ListInvitationsRequest,
+    ArchiveOrganizationRequest, CancelInvitationRequest, CreateInvitationRequest, CreateInvitationResponse, CreateOrganizationRequest, CreateUserRequest, Invitation, InvitationFailure,
+    InvitationState, ListInvitationsRequest, RenewInvitationLinkRequest, RenewInvitationLinkResponse,
 };
 use support::{provision, provision_platform_admin, reason_of, wire};
 use tokio::net::TcpListener;
@@ -97,13 +98,21 @@ async fn harness(enforce_tenancy: bool) -> Option<Harness> {
 }
 
 impl Harness {
-    async fn create(&mut self, email: &str, token: &str) -> Result<Invitation, tonic::Status> {
+    async fn create_full(&mut self, email: &str, token: &str) -> Result<CreateInvitationResponse, tonic::Status> {
         let req = CreateInvitationRequest {
             node_prn: self.org_prn.clone(),
             email: email.to_string(),
             role_key: "org_member".to_string(),
         };
-        Ok(self.client.create_invitation(authed(req, token)).await?.into_inner().invitation.unwrap())
+        Ok(self.client.create_invitation(authed(req, token)).await?.into_inner())
+    }
+
+    async fn create(&mut self, email: &str, token: &str) -> Result<Invitation, tonic::Status> {
+        Ok(self.create_full(email, token).await?.invitation.unwrap())
+    }
+
+    async fn renew(&mut self, id: &str, token: &str) -> Result<RenewInvitationLinkResponse, tonic::Status> {
+        Ok(self.client.renew_invitation_link(authed(RenewInvitationLinkRequest { id: id.to_string() }, token)).await?.into_inner())
     }
 
     async fn list(&mut self, token: &str) -> Result<Vec<Invitation>, tonic::Status> {
@@ -127,21 +136,36 @@ impl Harness {
 }
 
 #[tokio::test]
-async fn create_list_cancel_round_trip() {
+async fn create_renew_list_cancel_round_trip() {
     let Some(mut h) = harness(true).await else { return };
     let admin = h.admin.clone();
-    let created = h.create("Anna@Example.com", &admin).await.unwrap();
-    assert_eq!(created.email, "Anna@Example.com");
-    assert_eq!(created.node_prn, h.org_prn);
-    assert_eq!(created.role_key, "org_member");
-    assert_eq!(created.state(), InvitationState::Pending);
-    assert_eq!(created.failure(), InvitationFailure::Unspecified);
+    let created = h.create_full("Anna@Example.com", &admin).await.unwrap();
+    assert_eq!(created.link_token.len(), 43);
+    let invitation = created.invitation.unwrap();
+    assert_eq!(invitation.email, "Anna@Example.com");
+    assert_eq!(invitation.node_prn, h.org_prn);
+    assert_eq!(invitation.role_key, "org_member");
+    assert_eq!(invitation.state(), InvitationState::Pending);
+    assert_eq!(invitation.failure(), InvitationFailure::Unspecified);
+    assert!(invitation.has_link);
+    assert!(invitation.link_created_at.is_some());
 
     let listed = h.list(&admin).await.unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, created.id);
+    assert_eq!(listed[0].id, invitation.id);
+    assert_eq!(listed[0].state(), InvitationState::Pending);
+    assert!(listed[0].has_link);
+    assert!(listed[0].link_created_at.is_some());
 
-    h.cancel(&created.id, &admin).await.unwrap();
+    let renewed = h.renew(&invitation.id, &admin).await.unwrap();
+    assert_eq!(renewed.link_token.len(), 43);
+    assert_ne!(renewed.link_token, created.link_token, "a renew gives a new token");
+    let renewed_inv = renewed.invitation.unwrap();
+    assert_eq!(renewed_inv.id, invitation.id);
+    assert!(renewed_inv.has_link);
+    assert_eq!(renewed_inv.state(), InvitationState::Pending);
+
+    h.cancel(&invitation.id, &admin).await.unwrap();
     assert!(h.list(&admin).await.unwrap().is_empty());
 }
 
@@ -173,6 +197,21 @@ async fn no_bearer_is_unauthenticated() {
     assert_eq!(cancel.code(), Code::Unauthenticated);
 }
 
+#[tokio::test]
+async fn renew_needs_a_bearer_and_the_rights() {
+    let Some(mut h) = harness(true).await else { return };
+    let admin = h.admin.clone();
+    let created = h.create("someone@example.com", &admin).await.unwrap();
+    let no_bearer = h
+        .client
+        .renew_invitation_link(tonic::Request::new(RenewInvitationLinkRequest { id: created.id.clone() }))
+        .await
+        .unwrap_err();
+    assert_eq!(no_bearer.code(), Code::Unauthenticated);
+    let plain = h.plain_token().await;
+    assert_eq!(h.renew(&created.id, &plain).await.unwrap_err().code(), Code::PermissionDenied);
+}
+
 async fn each_missing_permission_is_forbidden(enforce_tenancy: bool) {
     let Some(mut h) = harness(enforce_tenancy).await else { return };
     let admin = h.admin.clone();
@@ -182,6 +221,7 @@ async fn each_missing_permission_is_forbidden(enforce_tenancy: bool) {
         h.create("other@example.com", &plain).await.unwrap_err(),
         h.list(&plain).await.unwrap_err(),
         h.cancel(&created.id, &plain).await.unwrap_err(),
+        h.renew(&created.id, &plain).await.unwrap_err(),
     ] {
         assert_eq!(err.code(), Code::PermissionDenied, "enforce_tenancy={enforce_tenancy}: {err:?}");
     }
@@ -215,34 +255,17 @@ async fn an_unknown_invite_is_not_found() {
     let admin = h.admin.clone();
     let err = h.cancel(&uuid::Uuid::from_u128(0xabc).to_string(), &admin).await.unwrap_err();
     assert_eq!(err.code(), Code::NotFound);
+    let err = h.renew(&uuid::Uuid::from_u128(0xabc).to_string(), &admin).await.unwrap_err();
+    assert_eq!(err.code(), Code::NotFound);
     let err = h.cancel("not-a-uuid", &admin).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    let err = h.renew("not-a-uuid", &admin).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
 }
 
+/// A person who already has an account gets an invite too: a create answers the same for every email.
 #[tokio::test]
-async fn a_failed_invite_carries_its_failure() {
-    let Some(mut h) = harness(true).await else { return };
-    let admin = h.admin.clone();
-    h.create("later-user@example.com", &admin).await.unwrap();
-    h.users
-        .create_user(authed(
-            CreateUserRequest {
-                email: "LATER-user@example.com".to_string(),
-                display_name: "Later".to_string(),
-                locale: String::new(),
-                timezone: String::new(),
-            },
-            &admin,
-        ))
-        .await
-        .unwrap();
-    let listed = h.list(&admin).await.unwrap();
-    assert_eq!(listed[0].state(), InvitationState::Failed);
-    assert_eq!(listed[0].failure(), InvitationFailure::UserExists);
-}
-
-#[tokio::test]
-async fn the_error_reasons_are_on_the_wire() {
+async fn a_known_email_gets_an_invite() {
     let Some(mut h) = harness(true).await else { return };
     let admin = h.admin.clone();
     h.users
@@ -257,10 +280,17 @@ async fn the_error_reasons_are_on_the_wire() {
         ))
         .await
         .unwrap();
-    let err = h.create("TAKEN@example.com", &admin).await.unwrap_err();
-    assert_eq!(err.code(), Code::AlreadyExists);
-    assert_eq!(reason_of(&err), wire(ErrorReason::UserAlreadyExists));
+    let created = h.create_full("TAKEN@example.com", &admin).await.unwrap();
+    assert_eq!(created.link_token.len(), 43);
+    let listed = h.list(&admin).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].state(), InvitationState::Pending, "an account with the email does not change the state");
+}
 
+#[tokio::test]
+async fn the_error_reasons_are_on_the_wire() {
+    let Some(mut h) = harness(true).await else { return };
+    let admin = h.admin.clone();
     h.create("twice@example.com", &admin).await.unwrap();
     let err = h.create("Twice@example.com", &admin).await.unwrap_err();
     assert_eq!(err.code(), Code::AlreadyExists);

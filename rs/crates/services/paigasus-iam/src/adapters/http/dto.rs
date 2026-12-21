@@ -5,6 +5,7 @@
 //! domain value into the stable JSON shape (status fields as strings via `as_str`,
 //! timestamps as RFC3339 via chrono's serde feature, PRNs as canonical strings).
 
+use crate::application::invitations::IssuedLink;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::{
@@ -12,7 +13,7 @@ use paigasus_iam_core::{
     RoleGrant, RoleGrantRef, ServiceAccountRecord, Team,
 };
 use paigasus_iam_core::{ExternalIdentity, UserSummary, UserWithIdentities};
-use paigasus_iam_core::{InvitationState, InvitationView};
+use paigasus_iam_core::{Invitation, InvitationState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -220,8 +221,8 @@ pub struct InvitationQuery {
     pub offset: Option<i64>,
 }
 
-/// An invitation on the HTTP wire (SMA-930). `state` and `failure` are the lower-case keys.
-/// `failure` is absent unless the state is `failed`.
+/// An invitation on the HTTP wire (SMA-930, SMA-974). `state` is `pending` or `expired`.
+/// `link_created_at` is absent when the invitation has no link (a row of version 0.7.0).
 #[derive(Debug, Clone, Serialize)]
 pub struct InvitationDto {
     pub id: Uuid,
@@ -232,18 +233,17 @@ pub struct InvitationDto {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub state: &'static str,
+    pub has_link: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<&'static str>,
+    pub link_created_at: Option<DateTime<Utc>>,
 }
 
 impl InvitationDto {
     /// One `now` for the whole response, so the states of a list agree.
-    pub fn from_view(view: &InvitationView, now: DateTime<Utc>) -> Self {
-        let inv = &view.invitation;
-        let (state, failure) = match inv.state(view.user_exists, now) {
-            InvitationState::Pending => ("pending", None),
-            InvitationState::Expired => ("expired", None),
-            InvitationState::Failed(f) => ("failed", Some(f.as_str())),
+    pub fn from_invitation(inv: &Invitation, now: DateTime<Utc>) -> Self {
+        let state = match inv.state(now) {
+            InvitationState::Pending => "pending",
+            InvitationState::Expired => "expired",
         };
         InvitationDto {
             id: inv.id,
@@ -254,7 +254,26 @@ impl InvitationDto {
             created_at: inv.created_at,
             expires_at: inv.expires_at,
             state,
-            failure,
+            has_link: inv.link.is_some(),
+            link_created_at: inv.link.as_ref().map(|l| l.created_at),
+        }
+    }
+}
+
+/// The answer of a create and of a renew (D6): the invitation, and the token of its new link.
+/// The token is in the body once. Nothing else holds it.
+#[derive(Serialize)]
+pub struct IssuedLinkDto {
+    #[serde(flatten)]
+    pub invitation: InvitationDto,
+    pub link_token: String,
+}
+
+impl IssuedLinkDto {
+    pub fn from_issued(issued: &IssuedLink, now: DateTime<Utc>) -> Self {
+        IssuedLinkDto {
+            invitation: InvitationDto::from_invitation(&issued.invitation, now),
+            link_token: issued.token.as_str().to_string(),
         }
     }
 }

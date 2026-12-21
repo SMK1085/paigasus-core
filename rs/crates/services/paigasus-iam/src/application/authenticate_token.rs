@@ -341,10 +341,11 @@ where
     /// `ProvisioningFailed(MissingEmail)`); `display_name` is the `name` claim, falling back
     /// to the email's local part; `locale`/`zoneinfo` pass through untouched. One call to
     /// `ExternalIdentityRepository::provision` spans principal + user + external_identity in a
-    /// single transaction (D9). A first login applies no invite (SMA-974). A lost race re-reads the winner's row
-    /// and proceeds with it — no orphan principal/user. The race has two forms:
+    /// single transaction (D9). A first login applies no invite (SMA-974). A lost race re-reads
+    /// the winner's row and proceeds with it — no orphan principal/user. The race has two forms:
     /// `Conflict(ExternalIdentityExists)`, and `Conflict(EmailTaken)` with the identity present at
-    /// the re-read (SMA-698 D1). No auto-linking by email (D5): an email conflict with the identity absent fails provisioning.
+    /// the re-read (SMA-698 D1). No auto-linking by email (D5): an email conflict with the
+    /// identity absent fails provisioning.
     async fn jit_provision(&self, claims: &ValidatedClaims) -> Result<PrincipalId, AuthnError> {
         // The `Email::parse` error is dropped here on purpose: `DomainError::InvalidEmail` holds
         // the raw claim, and the helper must never see it (SMA-698 spec 4.3).

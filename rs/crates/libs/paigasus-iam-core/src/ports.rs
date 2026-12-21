@@ -8,7 +8,7 @@ use crate::audit::{AuditEntry, AuditFilter};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
-use crate::invitation::{Invitation, InvitationLink, InvitationView, LinkHash};
+use crate::invitation::{Invitation, InvitationLink, LinkHash};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -709,22 +709,19 @@ pub enum PublishError {
 /// fail, except `insert_in`, because a failed statement aborts a Postgres transaction and the
 /// callers use no savepoint.
 ///
-/// **Order of a create.** The caller takes `lock_email_in`, then runs `delete_dead_in`, then
+/// **Order of a create.** The caller takes `lock_node_in`, then runs `delete_dead_in`, then
 /// `purge_in`. Never the other way. See `delete_dead_in` and `purge_in`.
 #[async_trait]
 pub trait InvitationStore: Send + Sync {
     async fn find(&self, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
     /// Every state, exactly this node, `(created_at, id)` order, without rows past the retention.
-    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError>;
-    /// The advisory lock. Its own statement, the first one of the transaction.
-    async fn lock_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<(), RepositoryError>;
-    async fn user_has_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError>;
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<Invitation>, RepositoryError>;
     /// Locks the node and its parents FOR SHARE, parent first. `None` when the node is gone. Else the effective status.
     async fn lock_node_in(&self, tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError>;
-    /// Writes `failure = NULL` and ignores `invitation.failure`. On `Conflict(InvitationExists)`
-    /// the transaction is aborted. The caller must roll back and write nothing more on it.
+    /// On `Conflict(InvitationExists)` the transaction is aborted. The caller must roll back and
+    /// write nothing more on it.
     async fn insert_in(&self, tx: &dyn Transaction, invitation: &Invitation) -> Result<(), RepositoryError>;
-    /// Deletes the row of this email and node when it is expired or failed. It waits for a row
+    /// Deletes the row of this email and node when it is expired. It waits for a row
     /// that another transaction locks, and it also matches rows past the retention. The caller
     /// MUST run it BEFORE `purge_in`. If `purge_in` ran first, two creates could each hold a
     /// row that the other needs here, and Postgres would abort one of them.
