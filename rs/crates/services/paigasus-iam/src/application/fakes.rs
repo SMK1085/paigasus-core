@@ -11,6 +11,7 @@ use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
+use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, Grantee, ModelRegistryRepository, ModelRow, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet};
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
     StoredTool, ToolEntry, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
@@ -3163,6 +3164,218 @@ impl McpServerRepository for InMemoryMcpServers {
     async fn delete_in(&self, _tx: &dyn Transaction, org: Uuid, label_key: &str) -> Result<bool, RepositoryError> {
         self.calls.lock().unwrap().push("delete_in");
         Ok(self.rows.lock().unwrap().get_mut(&org).is_some_and(|m| m.remove(label_key).is_some()))
+    }
+}
+
+/// In-memory `ModelRegistryRepository`. It ignores `tx` and the lock. It keeps no archived
+/// scope, and `set_project_team` states the parent team of a project for `route_set`.
+#[derive(Clone, Default)]
+pub struct InMemoryModelRegistry {
+    state: Arc<Mutex<ModelRegistryState>>,
+}
+
+#[derive(Default)]
+struct ModelRegistryState {
+    credentials: Vec<CredentialRow>,
+    models: Vec<ModelRow>,
+    grants: Vec<GrantRow>,
+    project_teams: HashMap<Uuid, Uuid>,
+}
+
+impl InMemoryModelRegistry {
+    pub fn set_project_team(&self, project: Uuid, team: Uuid) {
+        self.state.lock().unwrap().project_teams.insert(project, team);
+    }
+}
+
+#[async_trait]
+impl ModelRegistryRepository for InMemoryModelRegistry {
+    async fn lock_org(&self, _tx: &dyn Transaction, _org: Uuid) -> Result<(), RepositoryError> {
+        Ok(())
+    }
+
+    async fn credentials_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+        self.credentials(org, owner).await
+    }
+
+    async fn credentials(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+        let mut rows: Vec<CredentialRow> = self.state.lock().unwrap().credentials.iter().filter(|c| c.org == org && c.owner == owner).cloned().collect();
+        rows.sort_by_key(|c| c.name.to_ascii_lowercase());
+        Ok(rows)
+    }
+
+    async fn credential_by_id_in(&self, _tx: &dyn Transaction, org: Uuid, id: Uuid) -> Result<Option<CredentialRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().credentials.iter().find(|c| c.id == id && c.org == org).cloned())
+    }
+
+    async fn upsert_credential_in(&self, _tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let clash = st
+            .credentials
+            .iter()
+            .any(|c| c.id != row.id && c.org == row.org && c.owner == row.owner && c.name.eq_ignore_ascii_case(&row.name));
+        if clash {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        match st.credentials.iter_mut().find(|c| c.id == row.id) {
+            Some(old) => {
+                *old = CredentialRow {
+                    org: old.org,
+                    owner: old.owner,
+                    created_at: old.created_at,
+                    created_by: old.created_by.clone(),
+                    ..row.clone()
+                }
+            }
+            None => st.credentials.push(row.clone()),
+        }
+        Ok(())
+    }
+
+    async fn delete_credential_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        if st.models.iter().any(|m| m.credential_id == id) {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        let before = st.credentials.len();
+        st.credentials.retain(|c| c.id != id);
+        Ok(st.credentials.len() < before)
+    }
+
+    async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        self.models(org, owner).await
+    }
+
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        let mut rows: Vec<ModelRow> = self.state.lock().unwrap().models.iter().filter(|m| m.org == org && m.owner == owner).cloned().collect();
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(rows)
+    }
+
+    async fn models_using_credential_in(&self, _tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
+        let mut names: Vec<String> = self.state.lock().unwrap().models.iter().filter(|m| m.credential_id == credential_id).map(|m| m.name.clone()).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().models.iter().find(|m| m.id == id).cloned())
+    }
+
+    async fn upsert_model_in(&self, _tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let clash = st.models.iter().any(|m| m.id != row.id && m.org == row.org && m.owner == row.owner && m.name == row.name);
+        if clash {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        match st.models.iter_mut().find(|m| m.id == row.id) {
+            Some(old) => {
+                *old = ModelRow {
+                    org: old.org,
+                    owner: old.owner,
+                    created_at: old.created_at,
+                    created_by: old.created_by.clone(),
+                    ..row.clone()
+                }
+            }
+            None => st.models.push(row.clone()),
+        }
+        Ok(())
+    }
+
+    async fn delete_model_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.models.len();
+        st.models.retain(|m| m.id != id);
+        st.grants.retain(|g| g.model_id != id);
+        Ok(st.models.len() < before)
+    }
+
+    async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.model_id == model_id).cloned().collect())
+    }
+
+    async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.grantee == grantee).cloned().collect())
+    }
+
+    async fn grant_count_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {
+        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.org == org).count())
+    }
+
+    async fn insert_grant_in(&self, _tx: &dyn Transaction, row: &GrantRow) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        if st.grants.iter().any(|g| g.model_id == row.model_id && g.grantee == row.grantee) {
+            return Ok(false);
+        }
+        st.grants.push(row.clone());
+        Ok(true)
+    }
+
+    async fn delete_grant_in(&self, _tx: &dyn Transaction, model_id: Uuid, grantee: Grantee) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.grants.len();
+        st.grants.retain(|g| !(g.model_id == model_id && g.grantee == grantee));
+        Ok(st.grants.len() < before)
+    }
+
+    async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let credentials: Vec<RouteCredential> = st
+            .credentials
+            .iter()
+            .filter(|c| c.org == org)
+            .map(|c| RouteCredential {
+                id: c.id,
+                owner: c.owner,
+                provider: c.provider,
+                base_url: c.base_url.clone(),
+                state: c.state,
+                generation: c.generation,
+            })
+            .collect();
+        let blobs: HashMap<Uuid, Vec<u8>> = st
+            .credentials
+            .iter()
+            .filter(|c| c.org == org && c.state == RecordState::Active)
+            .filter_map(|c| c.sealed.clone().map(|b| (c.id, b)))
+            .collect();
+        let models: Vec<RouteModel> = st
+            .models
+            .iter()
+            .filter(|m| m.org == org)
+            .map(|m| RouteModel {
+                id: m.id,
+                owner: m.owner,
+                name: m.name.clone(),
+                vendor_model: m.vendor_model.clone(),
+                credential_id: m.credential_id,
+                state: m.state,
+                max_output_tokens: m.max_output_tokens,
+                context_window_tokens: m.context_window_tokens,
+                prices: m.prices.clone(),
+                created_at: m.created_at,
+            })
+            .collect();
+        let grants: Vec<RouteGrant> = st
+            .grants
+            .iter()
+            .filter(|g| g.org == org)
+            .map(|g| RouteGrant {
+                model_id: g.model_id,
+                grantee: g.grantee,
+            })
+            .collect();
+        Ok((
+            RouteSet {
+                org,
+                credentials,
+                models,
+                grants,
+                project_teams: st.project_teams.clone(),
+            },
+            blobs,
+        ))
     }
 }
 

@@ -9,9 +9,11 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+pub mod ports;
 pub mod resolve;
 pub mod validate;
 
+pub use ports::{CredentialRow, GrantRow, ModelRegistryRepository, ModelRow};
 pub use resolve::{Resolved, resolve};
 pub use validate::{LimitError, NameError, PriceError, parse_price, validate_credential_name, validate_model_name, validate_token_limits, validate_vendor_model};
 
@@ -39,6 +41,16 @@ impl ModelProvider {
             Self::OpenAiCompatible => "openai_compatible",
         }
     }
+
+    /// The inverse of [`ModelProvider::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "anthropic" => Some(Self::Anthropic),
+            "openai" => Some(Self::OpenAi),
+            "openai_compatible" => Some(Self::OpenAiCompatible),
+            _ => None,
+        }
+    }
 }
 
 /// The state of a credential.
@@ -46,6 +58,24 @@ impl ModelProvider {
 pub enum RecordState {
     Active,
     Disabled,
+}
+
+impl RecordState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// The inverse of [`RecordState::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
 }
 
 /// Where the secret of a credential comes from.
@@ -58,6 +88,14 @@ impl SourceKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Sealed => "sealed",
+        }
+    }
+
+    /// The inverse of [`SourceKind::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "sealed" => Some(Self::Sealed),
+            _ => None,
         }
     }
 }

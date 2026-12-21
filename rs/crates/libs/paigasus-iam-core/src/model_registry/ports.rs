@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The repository port of the model registry (spec section 5.1a). Rows here are the stored
+//! form of the domain types. A write method takes the open transaction `tx`; a read method
+//! without `_in` runs on its own.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use crate::{RepositoryError, Transaction};
+
+/// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CredentialRow {
+    pub id: Uuid,
+    pub org: Uuid,
+    pub owner: OwnerScope,
+    pub name: String,
+    pub provider: ModelProvider,
+    pub base_url: Option<String>,
+    pub state: RecordState,
+    pub source_kind: SourceKind,
+    pub sealed: Option<Vec<u8>>,
+    pub secret_hint: Option<String>,
+    pub generation: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub created_by: String,
+    pub updated_by: String,
+}
+
+impl fmt::Debug for CredentialRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sealed = self.sealed.as_ref().map(|b| format!("<sealed {} bytes>", b.len()));
+        f.debug_struct("CredentialRow")
+            .field("id", &self.id)
+            .field("org", &self.org)
+            .field("owner", &self.owner)
+            .field("name", &self.name)
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("state", &self.state)
+            .field("source_kind", &self.source_kind)
+            .field("sealed", &format_args!("{}", sealed.as_deref().unwrap_or("None")))
+            .field("secret_hint", &self.secret_hint)
+            .field("generation", &self.generation)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("created_by", &self.created_by)
+            .field("updated_by", &self.updated_by)
+            .finish()
+    }
+}
+
+/// A stored model.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModelRow {
+    pub id: Uuid,
+    pub org: Uuid,
+    pub owner: OwnerScope,
+    pub name: String,
+    pub credential_id: Uuid,
+    pub vendor_model: String,
+    pub state: RecordState,
+    pub max_output_tokens: u32,
+    pub context_window_tokens: u32,
+    pub prices: Prices,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub created_by: String,
+    pub updated_by: String,
+}
+
+/// A stored grant of a model.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GrantRow {
+    pub id: Uuid,
+    pub org: Uuid,
+    pub model_id: Uuid,
+    pub grantee: Grantee,
+    pub created_at: DateTime<Utc>,
+    pub created_by: String,
+}
+
+/// Storage of credentials, models and grants.
+#[async_trait]
+pub trait ModelRegistryRepository: Send + Sync {
+    /// Takes the registry lock of one organization for the rest of `tx`. A writer calls it
+    /// first, so two writers run one after the other and both cannot pass a count limit.
+    async fn lock_org(&self, tx: &dyn Transaction, org: Uuid) -> Result<(), RepositoryError>;
+    /// The credentials of one owner scope. It locks the rows. Call `lock_org` first.
+    async fn credentials_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError>;
+    async fn credentials(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError>;
+    async fn credential_by_id_in(&self, tx: &dyn Transaction, org: Uuid, id: Uuid) -> Result<Option<CredentialRow>, RepositoryError>;
+    /// Inserts a credential, or updates the one with the same id. The org, the owner and the
+    /// creation stamp of an existing row do not change.
+    async fn upsert_credential_in(&self, tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError>;
+    async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
+    /// The models of one owner scope, in every state. It locks the rows.
+    async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
+    /// The names of the models that use one credential.
+    async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError>;
+    async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;
+    async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError>;
+    async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
+    async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError>;
+    async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError>;
+    async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError>;
+    /// Returns false when the grant exists.
+    async fn insert_grant_in(&self, tx: &dyn Transaction, row: &GrantRow) -> Result<bool, RepositoryError>;
+    async fn delete_grant_in(&self, tx: &dyn Transaction, model_id: Uuid, grantee: Grantee) -> Result<bool, RepositoryError>;
+    /// Everything the resolver needs for one organization, and the sealed blob of each active
+    /// credential. A model of any state is in the set, so that a disabled model shadows the
+    /// lower levels. A scope that is archived, or has an archived parent, is left out.
+    async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+}
