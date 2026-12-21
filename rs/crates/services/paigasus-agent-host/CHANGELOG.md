@@ -10,6 +10,13 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
+### Added
+
+- `GetOperatedInbox` sets the new field `caller_can_approve`. It is true only when the caller owns
+  the inbox and the OIDC token comes from a client in `approvals.approver_clients`. It is false for
+  an admin, also of a service-account inbox, and on a host with no `[approvals]`. The agents console
+  uses it to show the link to the approvals only to a caller who can decide.
+
 ### Changed
 
 - `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No

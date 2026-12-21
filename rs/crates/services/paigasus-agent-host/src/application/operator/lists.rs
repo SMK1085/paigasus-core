@@ -21,6 +21,7 @@ use super::memory::OperatorMemory;
 use crate::adapters::iam::Iam;
 use crate::adapters::persistence::time::to_micros;
 use crate::application::agents::{AdminError, page_size_of};
+use crate::application::approver_clients::ApproverClients;
 use crate::application::auth::{Caller, may_act_in_org};
 
 /// The most bytes of `data_json` of one event. A longer body is cut on a character border.
@@ -228,12 +229,35 @@ pub struct OperatorAdmin {
     pub(super) store: Arc<dyn OperatorStore>,
     pub(super) rule: Arc<AccessRule>,
     pub(super) memory: OperatorMemory,
+    /// The approver clients of the approval desk. `None`: the host decides no approval.
+    approvers: Option<ApproverClients>,
 }
 
 impl OperatorAdmin {
     #[must_use]
     pub fn new(store: Arc<dyn OperatorStore>, rule: impl Into<Arc<AccessRule>>, memory: OperatorMemory) -> Self {
-        Self { store, rule: rule.into(), memory }
+        Self {
+            store,
+            rule: rule.into(),
+            memory,
+            approvers: None,
+        }
+    }
+
+    /// Use the approver clients of the approval desk for [`Self::caller_can_approve`]. Without
+    /// them, no caller can approve.
+    #[must_use]
+    pub fn with_approver_clients(mut self, approvers: ApproverClients) -> Self {
+        self.approvers = Some(approvers);
+        self
+    }
+
+    /// Whether the caller can decide the approvals of an inbox to which the caller has `access`.
+    /// The rule of the desk: only the owner, and only with a token of an approver client. An
+    /// admin never can, also an admin of a service-account inbox.
+    #[must_use]
+    pub fn caller_can_approve(&self, caller: &Caller, access: Access) -> bool {
+        access == Access::Owner && self.approvers.as_ref().is_some_and(|approvers| approvers.admits(caller))
     }
 
     /// The IAM link of the access rule.

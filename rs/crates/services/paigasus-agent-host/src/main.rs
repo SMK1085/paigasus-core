@@ -999,7 +999,13 @@ async fn boot(
             store: memory.store(),
             caps: config.memory.caps.to_caps(),
         };
-        Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule), memory))
+        let admin = OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule), memory);
+        // The console asks the operator API whether the caller can decide an approval. The answer
+        // uses the list of the desk, so the two cannot disagree. No desk: nobody can approve.
+        Arc::new(match &approvals {
+            Some(desk) => admin.with_approver_clients(desk.approver_clients().clone()),
+            None => admin,
+        })
     });
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;

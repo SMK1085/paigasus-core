@@ -596,10 +596,14 @@ impl ApprovalDesk {
 
     /// Is the token of `caller` from an approver client? An API key never is.
     fn caller_has_approver_client(&self, caller: &Caller) -> bool {
-        match &caller.kind {
-            CallerKind::Oidc { issuer, authorized_party, .. } => self.is_approver_client(issuer, authorized_party.as_deref()),
-            CallerKind::ApiKey { .. } => false,
-        }
+        self.approvers.admits(caller)
+    }
+
+    /// The approver clients of the desk. The operator API uses the same list to tell the console
+    /// whether the caller can decide an approval.
+    #[must_use]
+    pub fn approver_clients(&self) -> &ApproverClients {
+        &self.approvers
     }
 
     /// Is `client` of `issuer` an approver client? Steps 2a and the queue use this one rule.
