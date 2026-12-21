@@ -240,4 +240,8 @@ impl Iam for StubIam {
     async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
         Ok(self.email.clone())
     }
+
+    async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<paigasus_agent_host::adapters::iam::AvailableModel>, IamError> {
+        Ok(Vec::new())
+    }
 }

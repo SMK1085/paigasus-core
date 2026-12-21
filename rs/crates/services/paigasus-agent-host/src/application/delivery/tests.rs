@@ -124,6 +124,10 @@ impl Iam for FakeIam {
         self.email_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.email.clone())
     }
+
+    async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+        Ok(Vec::new())
+    }
 }
 
 type Key = (Uuid, Uuid);
