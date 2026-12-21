@@ -362,8 +362,17 @@ impl Rig {
     /// database, so that the script can read it.
     pub async fn start(options: RigOptions, make_script: impl FnOnce(&DatabaseConnection) -> Script) -> Option<Self> {
         let (node, _url, db) = migrated_postgres().await?;
-        let sim = CacheSim::start(CacheSimConfig::default(), make_script(&db)).await;
-        let (models, probe, dir) = register_on(sim.addr, 30_000);
+        let sim = CacheSim::start(
+            // The catalog model sends its org name `claude` as the model id, so the table of model ids does not
+            // apply. 512 tokens is the minimum of the model that the table lists for `claude-sonnet-5-5`.
+            CacheSimConfig {
+                min_cacheable_tokens: Some(512),
+                ..CacheSimConfig::default()
+            },
+            make_script(&db),
+        )
+        .await;
+        let (models, probe, dir) = register_on(sim.addr, 30_000).await;
         let models = Arc::new(models);
 
         let (org, inbox, agent, principal, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

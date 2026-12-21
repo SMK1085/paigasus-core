@@ -126,21 +126,11 @@ impl PermissionsStack {
     }
 
     /// Writes the key files into `dir` and returns the TOML of `[iam]`, `[nats]` and
-    /// `[permissions]`, and of `[gateway]` with one model when `with_gateway` is true. A test that
-    /// has its own `[gateway]` passes false. The `[iam]` address is a placeholder: a test that
-    /// uses a fake IAM sets `AGENT_HOST_IAM__GRPC_ADDR`, which replaces it.
+    /// `[permissions]`, and of `[gateway]` when `with_gateway` is true. The models come from the
+    /// live catalog: the fake IAM of the test lists them (SMA-986). A test that has its own
+    /// `[gateway]` passes false. The `[iam]` address is a placeholder: a test that uses a fake IAM
+    /// sets `AGENT_HOST_IAM__GRPC_ADDR`, which replaces it.
     pub fn toml(&self, dir: &Path, with_gateway: bool) -> String {
-        self.toml_with(dir, with_gateway, true)
-    }
-
-    /// As [`Self::toml`] with the gateway, but with no `[[models]]` entry: the live model catalog
-    /// reads the models from IAM (SMA-986).
-    pub fn write_catalog_config(&self, dir: &Path, extra: &str) {
-        let text = format!("{}{extra}", self.toml_with(dir, true, false));
-        std::fs::write(dir.join("agent-host.toml"), text).expect("write agent-host.toml");
-    }
-
-    fn toml_with(&self, dir: &Path, with_gateway: bool, with_models: bool) -> String {
         let file = |name: &str, text: &str| {
             let path = dir.join(name);
             std::fs::write(&path, text).expect("write a key file");
@@ -159,9 +149,6 @@ impl PermissionsStack {
         if with_gateway {
             let gateway_key = file("gateway.key", "sk-gw-test-0123456789abcdef");
             out.push_str(&format!("[gateway]\nbase_url = \"http://{screen}\"\napi_key_file = \"{gateway_key}\"\n\n", screen = self.screen_addr));
-            if with_models {
-                out.push_str("[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n");
-            }
         }
         out
     }

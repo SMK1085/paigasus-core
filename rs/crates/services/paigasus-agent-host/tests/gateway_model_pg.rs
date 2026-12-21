@@ -80,7 +80,7 @@ async fn rig_with(replies: Vec<Reply>, read_timeout_ms: u64) -> Option<Rig> {
     insert_inbox(&db, f.org, f.inbox, f.agent, f.principal).await;
     insert_pending_event(&db, f.inbox, f.event, 5).await;
     let fake = FakeGateway::start(replies).await;
-    let (models, _probe, dir) = register_on(fake.addr, read_timeout_ms);
+    let (models, _probe, dir) = register_on(fake.addr, read_timeout_ms).await;
     Some(Rig {
         db,
         f,
@@ -273,7 +273,7 @@ async fn the_request_has_the_key_the_version_the_model_and_the_limit() {
     assert_eq!(first.headers.get("x-api-key").expect("x-api-key"), KEY);
     assert!(first.headers.get("anthropic-version").is_some(), "no anthropic-version header");
     assert!(first.headers.get("authorization").is_none(), "an authorization header was sent");
-    assert_eq!(first.body["model"], "claude-sonnet-5-5");
+    assert_eq!(first.body["model"], "claude");
     assert_eq!(first.body["max_tokens"], 16000);
     // The default policy (5m) on a fresh thread: the system prompt and the last message.
     assert_eq!(first.body.to_string().matches("cache_control").count(), 2, "{}", first.body);
@@ -520,7 +520,7 @@ async fn the_probe_does_not_follow_a_redirect() {
         },
     )
     .await;
-    let (_models, probe, _dir) = register_on(fake.addr, 1000);
+    let (_models, probe, _dir) = register_on(fake.addr, 1000).await;
     assert_eq!(probe.run().await, ProbeOutcome::Unreachable);
     assert_eq!(fake.models_requests().len(), 1, "the probe did not reach the fake gateway");
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "the probe followed the redirect");

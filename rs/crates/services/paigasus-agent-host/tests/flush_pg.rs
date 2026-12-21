@@ -58,7 +58,7 @@ async fn rig(replies: Vec<Reply>) -> Option<Rig> {
     let (node, _url, db) = migrated_postgres().await?;
     let fx = fixture(&db).await;
     let fake = FakeGateway::start(replies).await;
-    let (models, _probe, dir) = register_on(fake.addr, 1000);
+    let (models, _probe, dir) = register_on(fake.addr, 1000).await;
     Some(Rig {
         db,
         recorder: Arc::new(MemoryRecorder::new()),

@@ -49,7 +49,7 @@ async fn rig() -> Option<Rig> {
     let (node, _url, db) = migrated_postgres().await?;
     let fx = fixture(&db).await;
     let fake = FakeGateway::start(vec![Reply::Sse(TEXT_STREAM.to_owned())]).await;
-    let (models, _probe, dir) = register_on(fake.addr, 1000);
+    let (models, _probe, dir) = register_on(fake.addr, 1000).await;
     Some(Rig {
         db,
         fx,

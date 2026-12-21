@@ -62,12 +62,12 @@ pub struct AgentAdmin {
     egress: Option<Vec<HostPattern>>,
     /// `true` when the host has a `[sandbox]` section. Only the config counts, not the probe.
     sandbox_configured: bool,
-    /// The live model catalog (SMA-986). `None` for a host with a static model list.
+    /// The live model catalog (SMA-986). `None` for a host with no `[gateway]`: only the fixed test model exists.
     catalog: Option<Arc<ModelCatalog>>,
 }
 
 impl AgentAdmin {
-    /// `gateway` holds the names of `[[models]]` (SMA-851 D3). It is empty when the host has no
+    /// `gateway` holds the catalog model names (SMA-851 D3, SMA-986). It is empty when the host has no
     /// gateway, and then no write checks the one-organization rule.
     #[must_use]
     pub fn new(registry: Arc<dyn AgentRegistry>, capabilities: Arc<dyn RunCapabilities>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, gateway: GatewayModels) -> Self {

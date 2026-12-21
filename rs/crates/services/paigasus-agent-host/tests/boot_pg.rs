@@ -363,7 +363,7 @@ async fn an_active_agent_with_an_unknown_model_logs_a_warning_and_boots() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_agent(&db, org, agent, "gpt-x", "Sort the request.", &[]).await;
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
@@ -430,7 +430,7 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
@@ -488,7 +488,7 @@ async fn a_denied_inbox_principal_ends_the_run_in_the_real_binary() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, principal, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, principal, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
@@ -776,7 +776,7 @@ async fn a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules()
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, principal) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, principal) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
     let (thread, run, call) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     for sql in [
@@ -982,7 +982,7 @@ async fn nothing_is_taken_while_the_host_org_is_unknown() {
     assert_eq!(lease.inbox().uuid(), inbox);
 }
 
-/// SMA-986 C13 at the binary level: `[gateway]` and `[iam]` with no `[[models]]` start the live
+/// SMA-986 C13 at the binary level: `[gateway]` and `[iam]` start the live
 /// model catalog. The boot reads the list of the fake IAM, the poll starts, and the worker takes
 /// the inbox of a host-org agent on the listed model. The agent of another org on the same model
 /// name gets no run.
@@ -1003,7 +1003,7 @@ async fn the_catalog_boot_path_serves_a_listed_model_of_the_host_org() {
     };
     let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).expect("create the config dir");
-    stack.write_catalog_config(&dir, "");
+    stack.write_config(&dir, true, "");
     let iam = FakeIam::new("catalog-boot-token", uuid::Uuid::new_v4());
     iam.set_available_models(&[("fast", ModelProvider::Anthropic), ("gpt-4o", ModelProvider::Openai)]);
     let (iam_addr, _iam_server) = serve_grpc(iam).await;

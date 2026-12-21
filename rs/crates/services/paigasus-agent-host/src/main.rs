@@ -4,12 +4,12 @@
 //!
 //! 1. load and validate the configuration, 2. build the trace export of `[telemetry.traces]` (no
 //!    exporter means no trace layer) and start logging with its layer, 3. build the model registry (the
-//!    gateway models of `[[models]]` when `[gateway]` is set, SMA-851; the agents live in the
-//!    database, SMA-852), 4. install the metrics recorder,
+//!    test model and the gateway probe; the models come from the live catalog of IAM, SMA-986, and
+//!    the agents live in the database, SMA-852), 4. install the metrics recorder,
 //! 5. connect to the database (and, when the worker pool starts, the lease pool), 6. bind the HTTP
 //!    listener (and the metrics and gRPC listeners), 7. serve the boot router, 8. start the Prometheus
-//!    upkeep task, 9. migrate under the advisory lock, refuse two organizations on the gateway
-//!    models (SMA-851 D3) and warn about each active agent whose model this host does not serve, 10. when `[nats]` is set, check each
+//!    upkeep task, 9. migrate under the advisory lock, log an error for each active agent of another
+//!    org than the gateway key (SMA-986) and warn about each active agent whose model this host does not serve, 10. when `[nats]` is set, check each
 //!    channel inbox and the durable (spec §9.1), 11. install the application router in the boot
 //!    slot, 12. start the NATS source, the scheduler loop (when `timers.enabled` is true), the
 //!    outbox dispatcher (when `outbox.enabled` is true) and, when the pool starts, the worker
@@ -533,13 +533,14 @@ async fn connect(url: &str, max_connections: u32) -> Result<DatabaseConnection, 
     Database::connect(options).await
 }
 
-/// The model registry. With `[gateway]` set, it holds each `[[models]]` entry (SMA-851), also when
-/// `worker.enabled` is false. The `test-model` feature adds the file-scripted `scripted` model. The
-/// probe is `None` without a gateway.
+/// The model registry. It is empty at first: the live model catalog fills it from IAM (SMA-986).
+/// The `test-model` feature adds the file-scripted `scripted` model. The probe is `None` without a
+/// gateway.
 fn model_registry(config: &Config) -> anyhow::Result<(ModelRegistry, Option<GatewayProbe>)> {
+    #[cfg_attr(not(feature = "test-model"), allow(unused_mut, reason = "only the test model registers a fixed model"))]
     let mut models = ModelRegistry::default();
     let probe = match &config.gateway {
-        Some(gateway) => Some(gateway_model::register(&mut models, gateway, &config.models)?),
+        Some(gateway) => Some(GatewayProbe::new(gateway)?),
         None => None,
     };
     #[cfg(feature = "test-model")]
@@ -757,7 +758,7 @@ fn run_committer(
 /// The tool-call policy of the worker (SMA-793 spec §5.6, §5.7) and its policy source. The
 /// worker needs `[permissions]`, `[iam]` and `[gateway]` (`Config::validate`); a missing section
 /// stops the boot, so no worker runs a tool with no permission check (A7).
-async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>, registry: &PgAgentRegistry) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>, Arc<dyn PrincipalCheck>)> {
+async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>) -> anyhow::Result<(Arc<ToolCallPolicy>, Arc<CachedAgentPolicySource>, Arc<dyn PrincipalCheck>)> {
     use anyhow::Context;
     let permissions = config.permissions.as_ref().context("the worker needs a [permissions] section")?;
     let iam = iam.context("the worker needs an [iam] section")?;
@@ -778,16 +779,6 @@ async fn tool_call_policy(config: &Config, iam: Option<&Arc<dyn Iam>>, registry:
     // must be of the org of the IAM key: the gateway screens with the settings of its key's org.
     let identity = probe_permissions(&**iam, &credential, gateway_key.as_str(), &screen, &recorder).await?;
     tracing::info!(principal = %identity.principal_prn, org = %identity.org, "the permission probe passed");
-    // The `agent_host` grant is at one org. A run of an agent of another org fails closed at
-    // its first check, so the boot goes on and the log says why. The read is advice, not a check.
-    match registry.active_models().await {
-        Ok(agents) => {
-            for agent in agents_outside_org(&agents, identity.org) {
-                tracing::error!(agent = %agent.as_prn().canonical(), agent_org = %agent.org(), host_org = %identity.org, "an active agent is in another org than the host key; its runs are denied");
-            }
-        }
-        Err(e) => tracing::warn!(error = %e, "the check of the agent orgs against the host key failed"),
-    }
     let decider = observed_decider(Arc::clone(&source) as _, Arc::new(screen), Arc::new(recorder));
     let policy = ToolCallPolicy::new(Arc::new(decider), Duration::from_millis(permissions.decision_timeout_ms));
     Ok((Arc::new(policy), source, principals))
@@ -835,6 +826,25 @@ fn warn_if_no_dispatcher(pool_starts: bool, dispatcher_enabled: bool) {
     }
 }
 
+/// One error for each active agent of another org than the org of the gateway key (SMA-986 C13).
+/// The `agent_host` grant is at one org, and the take serves one org, so a run of such an agent
+/// does not start or fails closed at its first check. The boot goes on, and the log says why. The
+/// read is advice, not a check: a failed read, or an org that is not known yet, logs a warning.
+async fn log_agents_outside_host_org(registry: &PgAgentRegistry, catalog: &ModelCatalog) {
+    let Some(host_org) = catalog.host_org() else {
+        tracing::warn!("the org of the gateway key is not known yet; the agent orgs were not checked");
+        return;
+    };
+    match registry.active_models().await {
+        Ok(agents) => {
+            for agent in agents_outside_org(&agents, host_org) {
+                tracing::error!(agent = %agent.as_prn().canonical(), agent_org = %agent.org(), host_org = %host_org, "an active agent is in another org than the host key; its runs are denied");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "the check of the agent orgs against the host key failed"),
+    }
+}
+
 /// The active agents whose org is not `org`.
 fn agents_outside_org(agents: &[(AgentId, String)], org: uuid::Uuid) -> impl Iterator<Item = &AgentId> {
     agents.iter().map(|(id, _)| id).filter(move |id| id.org() != org)
@@ -862,18 +872,17 @@ async fn boot(
         "database migrations complete"
     );
     let registry = PgAgentRegistry::new(db.clone());
-    // SMA-851 D3: every active agent on a gateway model has the same organization, because one
-    // gateway key serves them all. The agents live in the database (SMA-852), so the rule runs
-    // here, after the migration. A failed read stops the boot too: the rule is a check.
-    if !config.models.is_empty() {
-        config.check_gateway_agents_org(&registry.active_models().await?)?;
-    }
     // One IAM link for the ingress, the agent API, the agent policy source and the model catalog.
     let iam: Option<Arc<dyn Iam>> = match &config.iam {
         Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
         None => None,
     };
     let catalog = model_catalog(config, iam.as_ref(), &models).await?;
+    // SMA-986 C13: the host serves the agents of the org of its gateway key only. One error for
+    // each active agent of another org. The boot goes on, also when the read fails.
+    if let Some(catalog) = &catalog {
+        log_agents_outside_host_org(&registry, catalog).await;
+    }
     // SMA-852 spec §6.7: one warning for each active agent whose model this host does not serve.
     // The boot goes on, also when the read fails: the warning is advice, not a check.
     if let Err(e) = warn_unknown_models(&registry, &HelikonCapabilities::new(Arc::clone(&models))).await {
@@ -934,7 +943,7 @@ async fn boot(
                 // live catalog, the rule reads the catalog models at each write (SMA-986).
                 match &catalog {
                     Some(catalog) => GatewayModels::from_served(Arc::clone(catalog) as Arc<dyn ServedModels>),
-                    None => GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
+                    None => GatewayModels::default(),
                 },
             );
             let admin = match &catalog {
@@ -995,7 +1004,7 @@ async fn boot(
     // `serve` sets `lease_db` only when the pool starts: `worker.enabled` is true.
     let (workers, sampler, invalidation, principals) = match lease_db {
         Some(lease_db) => {
-            let (policy, source, principals) = tool_call_policy(config, iam.as_ref(), &registry).await?;
+            let (policy, source, principals) = tool_call_policy(config, iam.as_ref()).await?;
             let sandbox = sandbox_provider(config, db, sandbox_roots);
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
@@ -1079,11 +1088,11 @@ async fn boot(
     })
 }
 
-/// The live model catalog (SMA-986 spec §5.6, C13): only with `[gateway]` and `[iam]`, and only
-/// when `[[models]]` is empty. The boot reads the list once. A failure logs a warning, and the
+/// The live model catalog (SMA-986 spec §5.6, C13): only with `[gateway]` and `[iam]`. The boot
+/// reads the list once. A failure logs a warning, and the
 /// host starts with an empty list; the poll that `run` starts retries.
 async fn model_catalog(config: &Config, iam: Option<&Arc<dyn Iam>>, models: &Arc<ModelRegistry>) -> anyhow::Result<Option<Arc<ModelCatalog>>> {
-    let (Some(gateway), Some(iam), true) = (&config.gateway, iam, config.models.is_empty()) else {
+    let (Some(gateway), Some(iam)) = (&config.gateway, iam) else {
         return Ok(None);
     };
     let catalog = Arc::new(ModelCatalog::new(Arc::clone(iam), Arc::clone(models), gateway)?);

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The model registry (spec §6.2). In production it holds the models of the live model catalog
-//! (SMA-986, `model_catalog.rs`), or of the static `[[models]]` list, which
-//! `gateway_model::register` adds (SMA-851). A test registers a scripted model. A model
+//! (SMA-986, `model_catalog.rs`). A test registers a scripted model. A model
 //! can have token limits. `build_agent` sets the output limit as the `max_output_tokens` setting.
 
 use std::collections::HashMap;
@@ -56,8 +55,8 @@ struct Entry {
 /// half-applied catalog.
 #[derive(Clone, Default)]
 struct Snapshot {
-    /// The models that `register` and `register_with_limits` add: the test model and the static
-    /// `[[models]]` list. A catalog refresh keeps them.
+    /// The models that `register` and `register_with_limits` add: the test model. A catalog
+    /// refresh keeps them.
     fixed: HashMap<String, Entry>,
     /// The models of the live catalog (SMA-986). Each `replace` swaps the whole map.
     catalog: HashMap<String, Entry>,
