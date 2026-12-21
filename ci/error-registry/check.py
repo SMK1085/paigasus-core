@@ -181,6 +181,10 @@ MANIFEST = (
     ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
      "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
      "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-model-seal/src/blob.rs", "excluded", None,
+     "OpenError::as_reason() maps a model credential open failure to a METRIC LABEL "
+     "(gateway_model_credential_open_failures_total{reason}, SMA-986). Its \"internal\" collides "
+     "with the registry's reason by spelling only. It is not an API error code."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.
