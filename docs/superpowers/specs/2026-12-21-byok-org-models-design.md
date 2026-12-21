@@ -568,3 +568,4 @@ staged start. This setting must not be a fallback to an operator key (A3).
 - Secret sources: HashiCorp Vault, AWS Secrets Manager (one ticket each).
 - `paigasus-gateway model-credentials reseal` and `ResealModelCredential` (§ 5.4).
 - A "test this key" endpoint in the gateway for the console (N5).
+- An OpenAI adapter for the agent host, so that agents can use `openai` and `openai_compatible` models (Q10).
