@@ -177,3 +177,213 @@ impl FakeModelIam {
         self.state.calls.lock().unwrap().len()
     }
 }
+
+// ---- An in-process route source and key resolver for the proxy tests (SMA-986 Task 19) ----------
+
+use async_trait::async_trait;
+use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
+use paigasus_gateway::domain::limits::SystemClock;
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
+use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet};
+
+/// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
+/// the body that reaches the mock upstream is the body that the test sent.
+pub const OPENAI_MODELS: &[&str] = &["gpt-4o-mini", "gpt-6", "gpt-4o", "m"];
+/// The Anthropic model names that the proxy tests send, with the same rule.
+pub const ANTHROPIC_MODELS: &[&str] = &["claude-x", "claude-y", "claude-sonnet-5-5", "claude-sonnet-4-6"];
+
+/// A route source that answers for any org. Each scope in `scopes` (the org itself, and each team
+/// and project) owns one `openai` and one `anthropic` credential with no base URL (the operator
+/// clients of the test), and one model of each name in [`OPENAI_MODELS`] and
+/// [`ANTHROPIC_MODELS`]. A test may add models with another vendor id.
+#[derive(Clone, Default)]
+pub struct StaticRoutes {
+    /// The teams that own models, besides the org.
+    pub teams: Vec<Uuid>,
+    /// The projects that own models, besides the org.
+    pub projects: Vec<Uuid>,
+    /// Extra org models: `(name, vendor id, provider)`.
+    pub extra: Vec<(String, String, ModelProvider)>,
+}
+
+fn route_id(org: Uuid, n: u128) -> Uuid {
+    Uuid::from_u128(org.as_u128() ^ n)
+}
+
+impl StaticRoutes {
+    /// The routes of `org`.
+    pub fn set(&self, org: Uuid) -> RouteSet {
+        let mut owners = vec![OwnerScope::Org];
+        owners.extend(self.teams.iter().map(|t| OwnerScope::Team(*t)));
+        owners.extend(self.projects.iter().map(|p| OwnerScope::Project(*p)));
+        let mut credentials = Vec::new();
+        let mut models = Vec::new();
+        let mut n: u128 = 1;
+        for (i, owner) in owners.into_iter().enumerate() {
+            let openai = route_id(org, 0x1000 + i as u128);
+            let anthropic = route_id(org, 0x2000 + i as u128);
+            for (id, provider) in [(openai, ModelProvider::OpenAi), (anthropic, ModelProvider::Anthropic)] {
+                credentials.push(RouteCredential {
+                    id,
+                    owner,
+                    provider,
+                    base_url: None,
+                    state: RecordState::Active,
+                    generation: 1,
+                });
+            }
+            let mut add = |name: &str, vendor: &str, credential_id: Uuid| {
+                n += 1;
+                models.push(RouteModel {
+                    id: route_id(org, 0x9000_0000 + n),
+                    owner,
+                    name: name.to_owned(),
+                    vendor_model: vendor.to_owned(),
+                    credential_id,
+                    state: RecordState::Active,
+                    max_output_tokens: 4096,
+                    context_window_tokens: 200_000,
+                    prices: Prices::default(),
+                    created_at: chrono::DateTime::UNIX_EPOCH,
+                });
+            };
+            for name in OPENAI_MODELS {
+                add(name, name, openai);
+            }
+            for name in ANTHROPIC_MODELS {
+                add(name, name, anthropic);
+            }
+            if owner == OwnerScope::Org {
+                for (name, vendor, provider) in &self.extra {
+                    add(name, vendor, if *provider == ModelProvider::Anthropic { anthropic } else { openai });
+                }
+            }
+        }
+        RouteSet {
+            org,
+            credentials,
+            models,
+            grants: Vec::new(),
+            project_teams: HashMap::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl ModelRouteSource for StaticRoutes {
+    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        let set = self.set(org);
+        // A placeholder blob for each credential: the fake resolver does not open it, and a real
+        // resolver fails to open it (`format`). A log check can search for it.
+        let sealed = set.credentials.iter().map(|c| (c.id, SealedSecret::new(TEST_BLOB.to_vec()))).collect();
+        Ok(OrgRoutes { set, sealed })
+    }
+}
+
+/// The placeholder blob of every [`StaticRoutes`] credential.
+pub const TEST_BLOB: &[u8] = b"sealed-blob-marker-7f3a";
+
+/// A key resolver that gives one fixed key for every route, or fails when `key` is `None`.
+pub struct FixedKey {
+    pub key: Option<String>,
+}
+
+#[async_trait]
+impl SecretResolver for FixedKey {
+    async fn resolve(&self, _org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+        match &self.key {
+            Some(k) => Ok(UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))),
+            None => Err(ResolveError::Missing),
+        }
+    }
+    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+}
+
+/// The route cache over `routes`.
+pub fn route_cache(routes: StaticRoutes) -> Arc<ModelRouteCache> {
+    ModelRouteCache::new(Arc::new(routes), ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))
+}
+
+/// A key resolver that gives the key of the caller's org, and fails for an org with no key. A
+/// test of two orgs uses it to show that each call gets the key of its own org (A2).
+pub struct OrgKeys(pub HashMap<Uuid, String>);
+
+#[async_trait]
+impl SecretResolver for OrgKeys {
+    async fn resolve(&self, org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+        self.0.get(&org).map(|k| UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))).ok_or(ResolveError::Missing)
+    }
+    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+}
+
+/// The routes of [`StaticRoutes`], with the base URL of each credential set for each org. An org
+/// with no base URL here has no routes.
+pub struct OrgBaseUrls {
+    pub routes: StaticRoutes,
+    pub base_urls: HashMap<Uuid, String>,
+}
+
+#[async_trait]
+impl ModelRouteSource for OrgBaseUrls {
+    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        let Some(base) = self.base_urls.get(&org) else {
+            return Ok(OrgRoutes {
+                set: RouteSet {
+                    org,
+                    credentials: Vec::new(),
+                    models: Vec::new(),
+                    grants: Vec::new(),
+                    project_teams: HashMap::new(),
+                },
+                sealed: HashMap::new(),
+            });
+        };
+        let mut r = self.routes.routes(org).await?;
+        for c in &mut r.set.credentials {
+            c.base_url = Some(base.clone());
+        }
+        Ok(r)
+    }
+}
+
+/// The team and the project that the proxy tests use in their key scopes (`TEAM_IN_A`,
+/// `PROJECT_IN_A`). The fake routes give them models in every org.
+pub const TEST_TEAM: Uuid = Uuid::from_u128(0x0190a1b2_0000_7000_8000_0000000000c3);
+pub const TEST_PROJECT: Uuid = Uuid::from_u128(0x0190a1c3_0000_7000_8000_0000000000d4);
+
+impl StaticRoutes {
+    /// The routes of the proxy tests: the org, [`TEST_TEAM`] and [`TEST_PROJECT`] each own the
+    /// models.
+    pub fn for_tests() -> Self {
+        Self {
+            teams: vec![TEST_TEAM],
+            projects: vec![TEST_PROJECT],
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// The `model_routes` field of a test `AppState`: [`StaticRoutes::for_tests`], for any org.
+pub fn test_routes() -> Option<Arc<ModelRouteCache>> {
+    Some(route_cache(StaticRoutes::for_tests()))
+}
+
+/// The `secrets` field of a test `AppState`: the vendor key `key` for every route.
+pub fn test_key(key: &str) -> Option<Arc<dyn SecretResolver>> {
+    Some(Arc::new(FixedKey { key: Some(key.to_owned()) }))
+}
+
+/// A vendor error body that repeats `key`, in three chunks: the key is split in its middle, so a
+/// scrub that works chunk by chunk misses it (SMA-986 A1).
+#[must_use]
+pub fn key_echo_chunks(key: &str) -> Vec<String> {
+    let mid = key.len() / 2;
+    vec![
+        r#"{"error":{"message":"Incorrect API key provided: "#.to_owned(),
+        key[..mid].to_owned(),
+        format!(r#"{}","type":"invalid_request_error"}}}}"#, &key[mid..]),
+    ]
+}
+
+/// The text the scrubbed body of [`key_echo_chunks`] has in place of the key.
+pub const KEY_ECHO_SCRUBBED: &str = r#"{"error":{"message":"Incorrect API key provided: [redacted]","type":"invalid_request_error"}}"#;

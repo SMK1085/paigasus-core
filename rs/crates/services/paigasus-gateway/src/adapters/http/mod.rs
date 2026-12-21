@@ -22,8 +22,10 @@ pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
 pub mod interception;
+pub mod key_scrub;
 pub mod mcp;
 pub mod messages;
+pub mod model_rewrite;
 pub mod path;
 pub mod pipeline;
 pub(crate) mod relay;
@@ -424,7 +426,6 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use paigasus_proto::paigasus::iam::v1::IntrospectApiKeyResponse;
-    use secrecy::SecretString;
     use std::time::Duration;
     use tonic::Status;
     use tower::ServiceExt; // for `oneshot`
@@ -580,7 +581,6 @@ mod tests {
     fn unused_openai() -> ModelClients {
         let cfg = OpenAiConfig {
             base_url: "http://127.0.0.1:1".to_string(),
-            api_key: SecretString::from("sk-unused".to_string()),
             extra_ca_bundle_path: None,
         };
         ModelClients::operator(

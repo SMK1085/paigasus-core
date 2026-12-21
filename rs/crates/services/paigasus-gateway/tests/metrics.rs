@@ -19,7 +19,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use secrecy::SecretString;
 use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
@@ -33,7 +32,8 @@ use tonic::Status;
 
 const CALLER_KEY: &str = "sk-caller-secret";
 const CALLER_SA: &str = "prn:paigasus:iam:default:sa/gw-caller";
-const CALLER_SCOPE: &str = "prn:paigasus:iam:default:scope/team-a";
+/// SMA-986: an org key, so the caller has the org models of the fake routes.
+const CALLER_SCOPE: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000b2";
 const CALLER_KEY_ID: &str = "key-abc123";
 
 const NON_STREAM_BODY: &str = r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#;
@@ -122,7 +122,6 @@ impl Iam for AllowedIam {
 fn unused_openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
     ModelClients::operator(
@@ -142,8 +141,8 @@ fn unused_state() -> AppState {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(UnusedIam),
         clients: Arc::new(unused_openai()),
@@ -200,7 +199,6 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
     let openai = ModelClients::operator(
@@ -219,8 +217,8 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         clients: Arc::new(openai),
@@ -313,7 +311,6 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
     let openai = ModelClients::operator(
@@ -331,8 +328,8 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(UserIam),
         clients: Arc::new(openai),
@@ -386,7 +383,6 @@ async fn the_upstream_counter_carries_the_endpoint() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
     let openai = ModelClients::operator(
@@ -404,8 +400,8 @@ async fn the_upstream_counter_carries_the_endpoint() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         clients: Arc::new(openai),

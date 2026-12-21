@@ -144,7 +144,6 @@ mod tests {
                 upstream: UpstreamConfig {
                     openai: OpenAiConfig {
                         base_url: "https://api.openai.com".to_string(),
-                        api_key: secrecy::SecretString::from("sk-test".to_string()),
                         extra_ca_bundle_path: None,
                     },
                     anthropic: None,

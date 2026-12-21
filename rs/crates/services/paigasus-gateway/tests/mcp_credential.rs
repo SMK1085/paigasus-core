@@ -269,8 +269,8 @@ async fn harness() -> Harness {
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
         agent_screen: None,

@@ -104,6 +104,10 @@ pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_s
 /// Sealed model credentials that the gateway could not open (SMA-986). `reason` = `unknown_key_id` |
 /// `aad_mismatch` | `format` | `internal`. No label carries an org, a key or a blob. Primed at 0 for all four.
 pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_credential_open_failures_total";
+/// Model route lookups of the gateway calls (SMA-986). `outcome` = `hit` | `not_configured` | `disabled` |
+/// `protocol_mismatch` | `registry_unavailable`. No label carries an org, a model name or a key. Primed at 0
+/// for all five.
+pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -992,6 +996,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
+    GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1260,6 +1265,7 @@ mod tests {
     #[test]
     fn the_gateway_model_credential_family_is_registered() {
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
     }
 
     #[test]

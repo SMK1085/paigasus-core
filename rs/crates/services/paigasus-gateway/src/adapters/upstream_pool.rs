@@ -2,7 +2,8 @@
 
 //! The upstream model clients and their pool (SMA-986 spec § 5.5 steps 8 and 9).
 //!
-//! A client holds no key: each request brings its [`UpstreamKey`], and the pool never holds one.
+//! A client holds no key: each request brings its
+//! [`UpstreamKey`](crate::application::model_routes::UpstreamKey), and the pool never holds one.
 //! The pool keeps one [`ProviderClient`] for each `(base_url, provider, address class, scheme)`.
 //! The address class is [`AddressClass::Global`] for an org with no `[[models.private_target]]`
 //! and [`AddressClass::PrivateTarget`] for an org with one (plan decision 4). So a client that may
@@ -38,15 +39,12 @@ use paigasus_iam_core::model_registry::ModelProvider;
 use paigasus_net_guard::{Lookup, literal_ip};
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderValue};
-use secrecy::ExposeSecret;
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 use crate::adapters::anthropic::{AnthropicClient, Forward};
 use crate::adapters::egress_guard::{EgressGuard, GuardedClients, SchemeRefused};
 use crate::adapters::openai::OpenAiClient;
 use crate::adapters::upstream::{Provider, UpstreamError, build_client, build_configured_client};
-use crate::application::model_routes::UpstreamKey;
 use crate::config::{AnthropicConfig, GatewayConfig, OpenAiConfig, PrivateTarget};
 
 /// The most clients the pool holds.
@@ -131,21 +129,12 @@ struct AnthropicSettings {
     non_stream_timeout: Duration,
 }
 
-/// The keys of `upstream.openai.api_key` and `upstream.anthropic.api_key`. TRANSITIONAL: the
-/// pipeline sends them until the routes of IAM give the key of each call (SMA-986 Task 19 removes
-/// them with the config fields). They are not in the pool.
-struct OperatorKeys {
-    openai: UpstreamKey,
-    anthropic: Option<UpstreamKey>,
-}
-
 type PoolKey = (String, ModelProvider, AddressClass, Scheme);
 
 /// The upstream model clients (SMA-986). Build once at boot.
 pub struct ModelClients {
     openai_default: Arc<ProviderClient>,
     anthropic_default: Arc<ProviderClient>,
-    operator: OperatorKeys,
     openai: GuardedClients,
     anthropic: GuardedClients,
     anthropic_settings: AnthropicSettings,
@@ -239,14 +228,9 @@ impl ModelClients {
             build_configured_client(Provider::Anthropic, anthropic_ca, timeouts.connect, |b| options(b.read_timeout(anthropic_read)))
         })?;
 
-        let operator = OperatorKeys {
-            openai: operator_key(openai.api_key.expose_secret()),
-            anthropic: anthropic.map(|a| operator_key(a.api_key.expose_secret())),
-        };
         Ok(ModelClients {
             openai_default,
             anthropic_default,
-            operator,
             openai: openai_set,
             anthropic: anthropic_set,
             anthropic_settings,
@@ -320,16 +304,6 @@ impl ModelClients {
         Forward::pick(headers, query, &self.anthropic_settings.default_version)
     }
 
-    /// TRANSITIONAL (SMA-986 Task 19 removes it): the configured `upstream.*.api_key` of the
-    /// provider. `None` for Anthropic when the Anthropic client is off.
-    #[must_use]
-    pub fn operator_key(&self, provider: ModelProvider) -> Option<&UpstreamKey> {
-        match provider {
-            ModelProvider::Anthropic => self.operator.anthropic.as_ref(),
-            ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => Some(&self.operator.openai),
-        }
-    }
-
     /// The number of clients in the pool.
     #[must_use]
     pub fn pooled(&self) -> usize {
@@ -337,17 +311,11 @@ impl ModelClients {
     }
 }
 
-fn operator_key(secret: &str) -> UpstreamKey {
-    UpstreamKey::new(Zeroizing::new(secret.to_owned()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use std::net::SocketAddr;
-
-    use secrecy::SecretString;
 
     use crate::config::{OpenAiConfig, PrivateTarget};
 
@@ -366,7 +334,6 @@ mod tests {
     fn clients() -> ModelClients {
         let openai = OpenAiConfig {
             base_url: "https://api.openai.com".to_owned(),
-            api_key: SecretString::from("sk-operator".to_owned()),
             extra_ca_bundle_path: None,
         };
         let targets = vec![PrivateTarget {
@@ -461,7 +428,6 @@ mod tests {
     fn a_dependency_address_is_refused_also_inside_a_private_target() {
         let openai = OpenAiConfig {
             base_url: "https://api.openai.com".to_owned(),
-            api_key: SecretString::from("sk-operator".to_owned()),
             extra_ca_bundle_path: None,
         };
         let targets = vec![PrivateTarget {
@@ -565,7 +531,6 @@ mod tests {
     fn loopback_clients() -> ModelClients {
         let openai = OpenAiConfig {
             base_url: "https://api.openai.com".to_owned(),
-            api_key: SecretString::from("sk-operator".to_owned()),
             extra_ca_bundle_path: None,
         };
         let targets = vec![PrivateTarget {
@@ -583,7 +548,7 @@ mod tests {
 
     async fn chat(client: &ProviderClient) -> Result<crate::adapters::upstream::UpstreamResponse, crate::adapters::upstream::UpstreamError> {
         let ProviderClient::OpenAi(c) = client else { panic!("an OpenAI client") };
-        let key = UpstreamKey::new(Zeroizing::new("sk-x".to_owned()));
+        let key = crate::application::model_routes::UpstreamKey::new(zeroize::Zeroizing::new("sk-x".to_owned()));
         c.send(
             crate::adapters::openai::UpstreamRoute::ChatCompletions,
             &key,

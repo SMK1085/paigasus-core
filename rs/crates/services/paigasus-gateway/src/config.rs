@@ -28,9 +28,7 @@ use crate::domain::parse_org_uuid;
 /// M0 walking-skeleton config (see the module doc): one HTTP port, an IAM gRPC client
 /// endpoint (G4 dials it), and the single OpenAI upstream (G6 calls out to it). No database,
 /// no gRPC server of its own — mirrors `paigasus-iam::config::IamConfig`'s figment pattern
-/// but is deliberately much smaller. Does NOT derive `PartialEq`: `upstream` transitively
-/// carries `OpenAiConfig::api_key: SecretString`, which `secrecy` does not implement
-/// `PartialEq` for (see `OpenAiConfig`'s doc).
+/// but is deliberately much smaller. Does NOT derive `PartialEq`: most sub-configs do not.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GatewayConfig {
     pub http_addr: SocketAddr,
@@ -248,17 +246,13 @@ const fn default_anthropic_non_stream_timeout_secs() -> u64 {
 /// The longest `messages.max_hold_secs` (24 hours).
 const MAX_MESSAGES_HOLD_SECS: u64 = 86_400;
 
-/// `[upstream.anthropic]` (SMA-750 D3): the Anthropic egress target. Every key has a default
-/// except `api_key`, which has none. A misspelt key fails extraction.
+/// `[upstream.anthropic]` (SMA-750 D3): the Anthropic egress target. Every key has a default. A
+/// misspelt key fails extraction. SMA-986: the table holds no key; vendor keys come from IAM.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnthropicConfig {
     #[serde(default = "default_anthropic_base_url")]
     pub base_url: String,
-    /// Read only from `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY`, never from `gateway.toml`. It is
-    /// never serialized, and `SecretString` redacts it on `Debug`.
-    #[serde(skip_serializing)]
-    pub api_key: SecretString,
     /// Extra trust anchors, as a path to a PEM bundle. This ADDS to the trust store. The rule is
     /// the same as `upstream.openai.extra_ca_bundle_path`.
     #[serde(default)]
@@ -330,15 +324,6 @@ impl MessagesConfig {
 
 impl AnthropicConfig {
     fn validate(&self) -> Result<(), String> {
-        if self.api_key.expose_secret().is_empty() {
-            return Err("upstream.anthropic.api_key must not be empty (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
-        }
-        // The key becomes the `x-api-key` header value. A value that is not a valid header value
-        // (for example a trailing newline) would fail on every request. The key is not trimmed
-        // and never appears in the message.
-        if axum::http::HeaderValue::from_str(self.api_key.expose_secret()).is_err() {
-            return Err("upstream.anthropic.api_key has an invalid character (a header value cannot hold a newline or a control character; remove it from the secret)".to_string());
-        }
         // The client builds every URL as `base_url + route path`: it needs an absolute URL with a
         // scheme and a host. Without one, every request fails at run time.
         match reqwest::Url::parse(&self.base_url) {
@@ -370,18 +355,11 @@ impl AnthropicConfig {
     }
 }
 
-/// The OpenAI egress target (G6 consumes this to build the outbound client).
+/// The OpenAI egress target (G6 consumes this to build the outbound client). SMA-986: it holds
+/// no key; vendor keys come from IAM, for each organization.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OpenAiConfig {
     pub base_url: String,
-    /// Sourced from `GATEWAY_UPSTREAM__OPENAI__API_KEY`, never from `gateway.toml` (see
-    /// `gateway.toml.example`). `#[serde(skip_serializing)]` so a config log/`readyz` dump
-    /// (`GatewayConfig` derives `Serialize`) never emits it; `SecretString`'s own `Debug`
-    /// already redacts it for the derived `Debug` path — mirrors iam's `RawPepper` redaction
-    /// posture, but `secrecy`'s `serde` feature already supplies `Deserialize` for
-    /// `SecretString`, so no hand-rolled newtype is needed here.
-    #[serde(skip_serializing)]
-    pub api_key: SecretString,
     /// Extra trust anchors for the outbound upstream calls, as a path to a PEM bundle.
     ///
     /// **This ADDS to the trust store, it does not replace it** — the client trusts the
@@ -430,7 +408,7 @@ pub struct LimitsConfig {
     pub backend: LimitsBackend,
     /// D17: required for `backend = "redis"`, rejected for `memory`. It can carry a password, so
     /// it is skipped on `Serialize`, and `SecretString` redacts it on `Debug` — the same pattern
-    /// as `upstream.openai.api_key` (Q15). Set it through `GATEWAY_LIMITS__REDIS_URL`.
+    /// as the former `upstream.openai.api_key` (Q15). Set it through `GATEWAY_LIMITS__REDIS_URL`.
     #[serde(skip_serializing)]
     pub redis_url: Option<SecretString>,
     pub principal_requests_per_minute: Option<u64>,
@@ -822,17 +800,10 @@ struct UpstreamDefaults {
 // Mirrors `OpenAiConfig` minus `extra_ca_bundle_path` — the second such omission in this
 // codebase (see iam's `AuthnDefaults`, the first): it is an `Option` carrying
 // `#[serde(default)]`, which already resolves to `None` without a defaults-layer entry; adding
-// one would serialize a null into the layer for no gain. Also EXCEPT `api_key`'s TYPE: this
-// struct only ever feeds figment's default LAYER (`Serialized::defaults`), never gets
-// logged/dumped itself, so a plain (unredacted) `String` is fine here — figment still
-// deserializes the eventual merged value into `OpenAiConfig.api_key: SecretString` regardless of
-// which layer (default/toml/env) supplied it. The default is the empty string, deliberately
-// INVALID (an empty key can never authenticate to OpenAI) — caught by `GatewayConfig::validate`
-// rather than at figment extraction, mirroring iam's `ApiKeyDefaults`/`RawPepper` pattern exactly.
+// one would serialize a null into the layer for no gain.
 #[derive(Serialize)]
 struct OpenAiDefaults {
     base_url: String,
-    api_key: String,
 }
 
 impl Default for Defaults {
@@ -857,7 +828,6 @@ impl Default for OpenAiDefaults {
     fn default() -> Self {
         OpenAiDefaults {
             base_url: "https://api.openai.com".to_string(),
-            api_key: String::new(),
         }
     }
 }
@@ -894,15 +864,18 @@ fn is_loopback_host(grpc_addr: &str) -> bool {
 }
 
 impl GatewayConfig {
-    // `.split("__")` maps a DOUBLE-underscore in a `GATEWAY_*` env var to struct nesting, so
-    // the OpenAI key can be injected without a config file: `GATEWAY_UPSTREAM__OPENAI__API_KEY`
-    // -> `upstream.openai.api_key` (mirrors `paigasus-iam::config::IamConfig::figment`'s exact
-    // rationale/split choice).
+    // `.split("__")` maps a DOUBLE-underscore in a `GATEWAY_*` env var to struct nesting:
+    // `GATEWAY_LIMITS__REDIS_URL` -> `limits.redis_url` (mirrors
+    // `paigasus-iam::config::IamConfig::figment`'s exact rationale/split choice).
+    //
+    // SMA-986: the two removed key settings are left out of the `Env` layer and the file layer, so
+    // a deployment that still sets them loads (`[upstream.anthropic]` denies unknown fields).
+    // `main` warns about them with [`removed_key_vars`] and [`removed_key_settings`].
     #[must_use]
     pub fn figment() -> Figment {
         Figment::from(Serialized::defaults(Defaults::default()))
-            .merge(Toml::file("gateway.toml"))
-            .merge(Env::prefixed("GATEWAY_").split("__"))
+            .merge(WithoutRemovedKeys(Toml::file(CONFIG_FILE)))
+            .merge(Env::prefixed("GATEWAY_").split("__").ignore(&REMOVED_KEY_PATHS))
     }
 
     // `figment::Error` is a large enum (~208B); allow the size lint narrowly rather than
@@ -953,10 +926,6 @@ impl GatewayConfig {
             return Err("max_response_bytes must be at least 1".to_string());
         }
 
-        if self.upstream.openai.api_key.expose_secret().is_empty() {
-            return Err("upstream.openai.api_key must not be empty (an empty key is a misconfiguration)".to_string());
-        }
-
         // Empty and padded are the same operator mistake, and both would otherwise reach
         // `std::fs::read`. Mirrors iam's rule on `authn.extra_ca_bundle_path`.
         if let Some(path) = self.upstream.openai.extra_ca_bundle_path.as_deref() {
@@ -992,9 +961,6 @@ impl GatewayConfig {
         self.messages.validate()?;
         if let Some(anthropic) = &self.upstream.anthropic {
             anthropic.validate()?;
-        }
-        if self.messages.enabled && self.upstream.anthropic.is_none() {
-            return Err("messages.enabled = true requires the [upstream.anthropic] table (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
         }
         self.tool_policy.validate(&self.tool_interception)?;
         // SMA-856: the provider table is validated even when the detectors are off.
@@ -1953,6 +1919,70 @@ impl DetectorsConfig {
     }
 }
 
+/// The config paths of the removed vendor key variables (SMA-986), as the `Env` layer names them.
+const REMOVED_KEY_PATHS: [&str; 2] = ["upstream.openai.api_key", "upstream.anthropic.api_key"];
+
+/// The config file of the gateway.
+const CONFIG_FILE: &str = "gateway.toml";
+
+/// A provider with the removed key settings ([`REMOVED_KEY_PATHS`]) taken out of its data
+/// (SMA-986). The value is dropped and never read.
+struct WithoutRemovedKeys<P>(P);
+
+impl<P: figment::Provider> figment::Provider for WithoutRemovedKeys<P> {
+    fn metadata(&self) -> figment::Metadata {
+        self.0.metadata()
+    }
+
+    fn data(&self) -> Result<figment::value::Map<figment::Profile, figment::value::Dict>, FigmentError> {
+        let mut data = self.0.data()?;
+        for dict in data.values_mut() {
+            strip_removed_keys(dict);
+        }
+        Ok(data)
+    }
+
+    fn profile(&self) -> Option<figment::Profile> {
+        self.0.profile()
+    }
+}
+
+/// Remove the removed key settings from `dict`. Returns the path of each setting it removed.
+fn strip_removed_keys(dict: &mut figment::value::Dict) -> Vec<&'static str> {
+    let mut removed = Vec::new();
+    if let Some(figment::value::Value::Dict(_, upstream)) = dict.get_mut("upstream") {
+        for (table, path) in [("openai", REMOVED_KEY_PATHS[0]), ("anthropic", REMOVED_KEY_PATHS[1])] {
+            if let Some(figment::value::Value::Dict(_, t)) = upstream.get_mut(table)
+                && t.remove("api_key").is_some()
+            {
+                removed.push(path);
+            }
+        }
+    }
+    removed
+}
+
+/// The removed key settings that `gateway.toml` holds (SMA-986). The gateway ignores them and
+/// `main` logs a warning for each. A file that cannot be read gives none (the load reports it).
+#[must_use]
+pub fn removed_key_settings() -> Vec<&'static str> {
+    use figment::Provider;
+    let Ok(data) = Toml::file(CONFIG_FILE).data() else {
+        return Vec::new();
+    };
+    // A file that is not nested has one profile.
+    data.into_values().flat_map(|mut dict| strip_removed_keys(&mut dict)).collect()
+}
+
+/// The removed vendor key variables (SMA-986). The gateway ignores them: vendor keys come from IAM.
+pub const REMOVED_KEY_VARS: [&str; 2] = ["GATEWAY_UPSTREAM__OPENAI__API_KEY", "GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"];
+
+/// The removed vendor key variables that `env` sets. `main` logs a warning for each. The value is
+/// never read into a log or an error.
+pub fn removed_key_vars(env: &dyn EnvReader) -> Vec<&'static str> {
+    REMOVED_KEY_VARS.into_iter().filter(|name| env.var(name).is_some()).collect()
+}
+
 /// Reads environment variables. Tests inject a map, so they need no `set_var`.
 pub trait EnvReader {
     fn var(&self, name: &str) -> Option<String>;
@@ -2563,7 +2593,6 @@ mod tests {
     fn valid_toml() -> &'static str {
         r#"
             [upstream.openai]
-            api_key = "sk-test-key"
 
             [model_credentials]
             private_key_files = ["/run/secrets/model-key-1"]
@@ -2577,7 +2606,6 @@ mod tests {
     fn no_iam_toml() -> &'static str {
         r#"
             [upstream.openai]
-            api_key = "sk-test-key"
 
             [model_credentials]
             private_key_files = ["/run/secrets/model-key-1"]
@@ -2642,7 +2670,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_land_with_a_valid_api_key() {
+    fn defaults_land() {
         figment::Jail::expect_with(|jail| {
             jail.create_file("gateway.toml", valid_toml())?;
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
@@ -2662,35 +2690,43 @@ mod tests {
                 }
             );
             assert_eq!(cfg.upstream.openai.base_url, "https://api.openai.com");
-            assert_eq!(cfg.upstream.openai.api_key.expose_secret(), "sk-test-key");
             assert!(cfg.stream_enabled, "stream_enabled must default to true");
             assert!(cfg.validate().is_ok(), "a valid config should pass validation");
             Ok(())
         });
     }
 
+    /// SMA-986: a deployment that still sets the removed key variables loads and validates, and
+    /// the warning list names each variable. `[upstream.anthropic]` denies unknown fields, so the
+    /// Anthropic variable must not reach it.
     #[test]
-    fn missing_api_key_loads_fine_but_fails_validate() {
+    fn an_api_key_env_var_is_ignored_and_does_not_fail_the_load() {
         figment::Jail::expect_with(|jail| {
             jail.clear_env();
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            assert!(cfg.upstream.openai.api_key.expose_secret().is_empty());
-            assert!(cfg.validate().is_err(), "an unset api key must fail validate(), not figment extraction");
+            jail.set_env("GATEWAY_UPSTREAM__OPENAI__API_KEY", "sk-x");
+            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/run/secrets/gateway-iam-key");
+            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/run/secrets/model-key-1\"]");
+            let cfg = GatewayConfig::load()?;
+            assert!(cfg.validate().is_ok());
+            assert_eq!(removed_key_vars(&ProcessEnv), vec!["GATEWAY_UPSTREAM__OPENAI__API_KEY"]);
+            assert!(!serde_json::to_string(&cfg).expect("serializes").contains("sk-x"));
+
+            jail.set_env("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY", "sk-ant-x");
+            jail.set_env("GATEWAY_MESSAGES__ENABLED", "true");
+            let cfg = GatewayConfig::load()?;
+            assert!(cfg.upstream.anthropic.is_none(), "the variable alone makes no [upstream.anthropic] table");
+            assert!(cfg.validate().is_ok(), "messages on needs no [upstream.anthropic] table and no key");
+            assert_eq!(removed_key_vars(&ProcessEnv), REMOVED_KEY_VARS.to_vec());
             Ok(())
         });
     }
 
     #[test]
-    fn api_key_from_env() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("GATEWAY_UPSTREAM__OPENAI__API_KEY", "sk-env-key");
-            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/run/secrets/gateway-iam-key");
-            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/run/secrets/model-key-1\"]");
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            assert_eq!(cfg.upstream.openai.api_key.expose_secret(), "sk-env-key");
-            assert!(cfg.validate().is_ok());
-            Ok(())
-        });
+    fn removed_key_vars_reads_the_injected_env_only() {
+        let none: HashMap<String, String> = HashMap::new();
+        assert!(removed_key_vars(&none).is_empty());
+        let one: HashMap<String, String> = [("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY".to_owned(), "k".to_owned())].into_iter().collect();
+        assert_eq!(removed_key_vars(&one), vec!["GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"]);
     }
 
     #[test]
@@ -2770,7 +2806,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
                     extra_ca_bundle_path = ""
                 "#,
             )?;
@@ -2790,7 +2825,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
                     extra_ca_bundle_path = "/etc/paigasus/corp-ca.pem\n"
                 "#,
             )?;
@@ -2808,7 +2842,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
 
                     [iam]
                     grpc_addr = "https://iam.internal.example.com:9090"
@@ -2830,7 +2863,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
 
                     [model_credentials]
                     private_key_files = ["/k1"]
@@ -2856,7 +2888,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
 
                     [model_credentials]
                     private_key_files = ["/k1"]
@@ -2915,15 +2946,12 @@ mod tests {
     }
 
     #[test]
-    fn api_key_is_never_in_serialized_output() {
+    fn no_api_key_field_is_in_the_serialized_output() {
         figment::Jail::expect_with(|jail| {
             jail.create_file("gateway.toml", valid_toml())?;
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
             let dumped = serde_json::to_string(&cfg).expect("serialize");
-            assert!(!dumped.contains("sk-test-key"), "the configured API key must never appear in Serialize output: {dumped}");
-            assert!(!dumped.contains("api_key"), "the api_key field itself must be entirely absent from Serialize output: {dumped}");
-            let debugged = format!("{cfg:?}");
-            assert!(!debugged.contains("sk-test-key"), "the configured API key must never appear in Debug output: {debugged}");
+            assert!(!dumped.contains("\"api_key\""), "SMA-986: the config holds no vendor key: {dumped}");
             Ok(())
         });
     }
@@ -4321,7 +4349,7 @@ mod tests {
     // --- SMA-750 `[upstream.anthropic]` and `[messages]` ----------------------------------------
 
     fn anthropic_toml(extra: &str) -> String {
-        format!("{}\n[upstream.anthropic]\napi_key = \"sk-ant-test\"\n{extra}\n", valid_toml())
+        format!("{}\n[upstream.anthropic]\n{extra}\n", valid_toml())
     }
 
     #[test]
@@ -4348,42 +4376,29 @@ mod tests {
         assert!(bare.validate().is_ok());
     }
 
+    /// SMA-986: the table holds no key. A key in `gateway.toml` is an unknown field, so the
+    /// operator sees at boot that it has no effect.
     #[test]
-    fn the_anthropic_key_loads_from_the_environment_only() {
+    fn an_api_key_in_an_upstream_table_is_ignored_with_a_warning() {
+        let toml = format!(
+            "{}\n[upstream.anthropic]\napi_key = \"sk-ant-secret-body\"\n",
+            valid_toml().replace("[upstream.openai]\n", "[upstream.openai]\napi_key = \"sk-secret-body\"\n")
+        );
+        assert!(toml.contains("sk-secret-body"), "the openai key is in the file");
         figment::Jail::expect_with(|jail| {
-            jail.set_env("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY", "sk-ant-env");
-            jail.create_file("gateway.toml", valid_toml())?;
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            let a = cfg.upstream.anthropic.as_ref().expect("the env key makes the table");
-            assert_eq!(a.api_key.expose_secret(), "sk-ant-env");
-            assert_eq!(a.base_url, "https://api.anthropic.com");
+            jail.create_file("gateway.toml", &toml)?;
+            let cfg = GatewayConfig::load()?;
             assert!(cfg.validate().is_ok());
-            let json = serde_json::to_string(&cfg).expect("serializes");
-            assert!(!json.contains("sk-ant-env"), "the key must not be serialized");
-            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
-            assert!(v["upstream"]["anthropic"].get("api_key").is_none());
+            assert!(cfg.upstream.anthropic.is_some(), "the rest of the table stays");
+            assert!(!serde_json::to_string(&cfg).expect("serializes").contains("secret-body"));
+            assert_eq!(removed_key_settings(), REMOVED_KEY_PATHS.to_vec());
+            jail.create_file("gateway.toml", valid_toml())?;
+            assert!(removed_key_settings().is_empty());
             Ok(())
         });
-    }
-
-    #[test]
-    fn an_empty_anthropic_key_fails() {
-        let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", "")).expect("loads");
-        let err = cfg.validate().expect_err("empty key");
-        assert!(err.contains("upstream.anthropic.api_key"), "{err}");
-    }
-
-    #[test]
-    fn an_anthropic_key_that_is_not_a_header_value_fails_without_printing_it() {
-        // A trailing newline (a Kubernetes secret made from a file) is the usual cause. The key
-        // is not trimmed: trimming would hide a fault in the secret store.
-        for bad in ["sk-ant-secret-body\\n", "sk-ant-secret-body\\r", "sk-ant-\\u0001-secret-body"] {
-            let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", bad)).expect("loads");
-            let err = cfg.validate().expect_err("invalid header value");
-            assert!(err.contains("upstream.anthropic.api_key"), "{err}");
-            assert!(err.contains("invalid character"), "{err}");
-            assert!(!err.contains("secret-body"), "the key must not appear in the error: {err}");
-        }
+        // Another unknown key of the table still fails the load.
+        let err = tp_load(&anthropic_toml("api_kee = \"x\"")).expect_err("an unknown field");
+        assert!(err.contains("api_kee"), "{err}");
     }
 
     #[test]
@@ -4418,10 +4433,11 @@ mod tests {
     }
 
     #[test]
-    fn messages_without_the_anthropic_upstream_fails() {
+    fn messages_without_the_anthropic_upstream_uses_the_defaults() {
+        // SMA-986: the table holds no key, so `[messages]` does not need it; the client uses the
+        // defaults of `[upstream.anthropic]`.
         let cfg = tp_load(&format!("{}\n[messages]\nenabled = true\n", valid_toml())).expect("loads");
-        let err = cfg.validate().expect_err("no upstream");
-        assert!(err.contains("upstream.anthropic"), "{err}");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
         let ok = tp_load(&format!("{}\n[messages]\nenabled = true\n", anthropic_toml(""))).expect("loads");
         assert!(ok.validate().is_ok(), "{:?}", ok.validate());
     }
@@ -4471,7 +4487,7 @@ mod tests {
         let cfg = tp_load(&tp_enabled_toml("")).expect("loads");
         assert_eq!(cfg.default_detector_scan_bytes(), 16_777_216);
         assert_eq!(cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes()).max_scan_bytes, 16_777_216);
-        let on = tp_load(&format!("{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n", tp_enabled_toml(""))).expect("loads");
+        let on = tp_load(&format!("{}\n[upstream.anthropic]\n[messages]\nenabled = true\n", tp_enabled_toml(""))).expect("loads");
         assert_eq!(on.default_detector_scan_bytes(), 33_554_432);
         assert_eq!(on.tool_policy.detector_settings(on.default_detector_scan_bytes()).max_scan_bytes, 33_554_432);
         // `[messages]` off does not count its cap, even with a larger value.
@@ -4479,7 +4495,7 @@ mod tests {
         assert_eq!(off.default_detector_scan_bytes(), 16_777_216);
         // An explicit value wins.
         let explicit = tp_load(&format!(
-            "{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n[tool_policy.detectors]\nmax_scan_bytes = 100000\n",
+            "{}\n[upstream.anthropic]\n[messages]\nenabled = true\n[tool_policy.detectors]\nmax_scan_bytes = 100000\n",
             tp_enabled_toml("")
         ))
         .expect("loads");
@@ -4727,7 +4743,6 @@ mod tests {
     fn an_empty_private_key_list_is_refused() {
         let toml = r#"
             [upstream.openai]
-            api_key = "sk-test-key"
             [iam]
             service_credential_file = "/k"
         "#;
@@ -4886,7 +4901,6 @@ mod tests {
             [model_credentials]
             private_key_files = ["/k1"]
             [upstream.anthropic]
-            api_key = "k"
             base_url = "https://api.anthropic.com"
             [limits]
             backend = "redis"
@@ -4908,7 +4922,7 @@ mod tests {
             model = "m"
             api_key_env = "JUDGE_API_KEY"
         "#;
-        let cfg = tp_load(&format!("[upstream.openai]\napi_key = \"sk-test-key\"\n{toml}")).expect("loads");
+        let cfg = tp_load(&format!("[upstream.openai]\n{toml}")).expect("loads");
         let want: Vec<(String, u16)> = [
             ("::1", 6379),
             ("api.anthropic.com", 443),
@@ -4971,7 +4985,7 @@ mod tests {
     /// I4: a comma in a path or a query does not split a URL.
     #[test]
     fn a_comma_in_a_url_path_does_not_split_it() {
-        let toml = "[upstream.anthropic]\napi_key = \"sk-ant-test\"\nbase_url = \"https://proxy.example/anthropic,tenant?a=1,2\"\n";
+        let toml = "[upstream.anthropic]\nbase_url = \"https://proxy.example/anthropic,tenant?a=1,2\"\n";
         let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
         let hosts = pairs(&cfg.dependency_hosts().expect("a comma in a path does not stop the boot"));
         assert!(hosts.iter().any(|(h, p)| h == "proxy.example" && *p == 443), "{hosts:?}");

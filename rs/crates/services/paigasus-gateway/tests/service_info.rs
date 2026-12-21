@@ -23,7 +23,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use secrecy::SecretString;
 use serde_json::Value;
 use tonic::Status;
 use tonic_types::{ErrorDetails, StatusExt};
@@ -161,7 +160,6 @@ impl Iam for FakeIam {
 fn unused_openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
     ModelClients::operator(

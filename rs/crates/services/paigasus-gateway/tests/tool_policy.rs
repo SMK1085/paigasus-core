@@ -199,8 +199,8 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
         clients: support::limits::clients(base_url, Duration::from_secs(30)),
@@ -3097,7 +3097,6 @@ mod detectors {
             let mock = MockOpenAi::spawn_raw_sse(messages_sse(calls)).await;
             let cfg = AnthropicConfig {
                 base_url: mock.base_url.clone(),
-                api_key: secrecy::SecretString::from("operator-anthropic-test-key".to_owned()),
                 extra_ca_bundle_path: None,
                 default_version: "2023-06-01".to_owned(),
                 non_stream_timeout_secs: 600,
@@ -3106,8 +3105,8 @@ mod detectors {
                 decision_trace: None,
                 agent_export: None,
                 mcp: None,
-                model_routes: None,
-                secrets: None,
+                model_routes: support::model_iam::test_routes(),
+                secrets: support::model_iam::test_key("operator-anthropic-test-key"),
                 agent_screen: None,
                 iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
                 clients: support::limits::clients_with(&mock.base_url, Duration::from_secs(30), Duration::from_secs(300), Some(cfg)),
@@ -3664,7 +3663,6 @@ async fn the_anthropic_route_applies_the_request_policy() {
     let mock = MockOpenAi::spawn_raw_sse(records).await;
     let cfg = AnthropicConfig {
         base_url: mock.base_url.clone(),
-        api_key: secrecy::SecretString::from("operator-anthropic-test-key".to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
@@ -3673,8 +3671,8 @@ async fn the_anthropic_route_applies_the_request_policy() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         clients: support::limits::clients_with(&mock.base_url, Duration::from_secs(30), Duration::from_secs(300), Some(cfg)),

@@ -101,6 +101,14 @@ async fn serve() -> anyhow::Result<()> {
     for warning in &warnings {
         tracing::warn!("{warning}");
     }
+    // SMA-986: the operator vendor key is gone. A deployment that still sets the variables boots,
+    // with one warning for each. The value is never read into the log.
+    for var in paigasus_gateway::config::removed_key_vars(&paigasus_gateway::config::ProcessEnv) {
+        tracing::warn!(var, "the gateway ignores this variable; vendor keys come from IAM");
+    }
+    for setting in paigasus_gateway::config::removed_key_settings() {
+        tracing::warn!(setting, "the gateway ignores this setting of gateway.toml; vendor keys come from IAM");
+    }
     // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot. The
     // ring lives in the secret resolver only (ruling F13).
     let model_keys = paigasus_model_seal::KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| anyhow::anyhow!("model_credentials.private_key_files: {e}"))?;
@@ -120,6 +128,7 @@ async fn serve() -> anyhow::Result<()> {
     if metrics_handle.is_some() {
         describe_gateway_metrics();
         paigasus_gateway::application::model_routes::prime_open_failure_metrics();
+        paigasus_gateway::application::model_routes::prime_route_lookup_metrics();
     }
 
     // SMA-677 D17 "Order": after `paigasus_observability::init`, so `prime_metrics` and the Redis
@@ -441,6 +450,10 @@ fn describe_gateway_metrics() {
     describe_counter!(
         names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
         "Sealed model credentials that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-986)."
+    );
+    describe_counter!(
+        names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
+        "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, registry_unavailable) (SMA-986)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

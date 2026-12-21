@@ -22,7 +22,6 @@ use paigasus_gateway::application::decision_source::DecisionSource;
 use paigasus_gateway::application::decision_trace::{DecisionTraceExport, ExportLimits};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, Membership};
-use secrecy::SecretString;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -132,7 +131,6 @@ fn empty_read() -> Read {
 fn openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
     ModelClients::operator(

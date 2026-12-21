@@ -25,7 +25,6 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, Sent, limits, rules};
@@ -112,7 +111,6 @@ fn settings() -> MessagesSettings {
 fn anthropic(base_url: &str) -> AnthropicConfig {
     AnthropicConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from(OPERATOR_KEY.to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
@@ -152,8 +150,8 @@ fn app(base_url: &str, o: Opts) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key(OPERATOR_KEY),
         agent_screen: None,
         iam: o.iam,
         clients: support::limits::clients_with(base_url, Duration::from_secs(30), o.idle, o.messages.map(|_| anthropic(base_url))),
@@ -926,4 +924,18 @@ async fn the_record_and_hold_caps_are_the_messages_limits() {
     // With no call held, the over-cap record is dropped and the other records pass unchanged.
     let without_big: String = records.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, r)| r.as_str()).collect();
     assert_eq!(narrow.text(), without_big, "only the over-cap record is dropped");
+}
+
+/// A1: a vendor error body that repeats the key reaches the caller with `[redacted]` in place of
+/// the key, buffered and streamed, with the key split across two chunks.
+#[tokio::test]
+async fn a_vendor_error_body_never_shows_the_key_to_the_caller() {
+    use support::model_iam::{KEY_ECHO_SCRUBBED, key_echo_chunks};
+
+    for body in [NON_STREAM, STREAM] {
+        let mock = MockOpenAi::spawn_split_json(StatusCode::UNAUTHORIZED, key_echo_chunks(OPERATOR_KEY)).await;
+        let sent = message(&app(&mock.base_url, Opts::default()), body).await;
+        assert_eq!(sent.status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(std::str::from_utf8(&sent.body).unwrap(), KEY_ECHO_SCRUBBED, "{body}");
+    }
 }

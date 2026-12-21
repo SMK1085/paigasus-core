@@ -25,7 +25,6 @@ use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, BlockCode, DecideFuture, DecidedCall, Decision, DecisionContext, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCall, ToolCallDecider, ToolTurn};
 use paigasus_observability::names;
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, ScopedIam, Sent};
@@ -73,7 +72,6 @@ fn settings() -> MessagesSettings {
 fn anthropic(base_url: &str) -> AnthropicConfig {
     AnthropicConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from("operator-anthropic-test-key".to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
@@ -98,8 +96,8 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         clients: support::limits::clients_with(base_url, Duration::from_secs(30), Duration::from_secs(300), Some(anthropic(base_url))),

@@ -30,13 +30,13 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use bytes::Bytes;
 use futures::StreamExt; // for `bytes_stream().next()`
-use secrecy::SecretString;
 use tonic::Status;
 use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
+use paigasus_gateway::application::model_routes::{ModelRouteCache, SealedResolver, SecretResolver};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_logging::test_support::capture_logs_at;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, Membership};
@@ -47,7 +47,8 @@ const REAL_KEY: &str = "sk-real-openai-server-key-77aa";
 /// The caller's own paigasus bearer — what the upstream must NEVER see.
 const CALLER_KEY: &str = "sk-caller-secret";
 const CALLER_SA: &str = "prn:paigasus:iam:default:sa/gw-caller";
-const CALLER_SCOPE: &str = "prn:paigasus:iam:default:scope/team-a";
+/// SMA-986: an org key, so the caller has the org models of the fake routes.
+const CALLER_SCOPE: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000b2";
 const CALLER_KEY_ID: &str = "key-abc123";
 
 const USER_TOKEN: &str = "user-oidc-access-token";
@@ -170,11 +171,23 @@ fn app_for(fake: FakeIam, base_url: String, max_request_bytes: usize) -> Router 
 /// As [`app_for`], but with `stream_enabled` set explicitly — used by the streaming-rejection
 /// test (SMA-505 AC 3) to build a router with streaming disabled.
 fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: usize, stream_enabled: bool) -> Router {
-    let cfg = OpenAiConfig {
+    app_full(
+        fake,
         base_url,
-        api_key: SecretString::from(REAL_KEY.to_string()),
-        extra_ca_bundle_path: None,
-    };
+        max_request_bytes,
+        stream_enabled,
+        support::model_iam::test_routes(),
+        support::model_iam::test_key(REAL_KEY),
+    )
+}
+
+/// As [`app_for`], with the model routes and the key resolver of the test (SMA-986).
+fn app_byok(fake: FakeIam, base_url: String, routes: Option<Arc<ModelRouteCache>>, secrets: Option<Arc<dyn SecretResolver>>) -> Router {
+    app_full(fake, base_url, ONE_MIB, true, routes, secrets)
+}
+
+fn app_full(fake: FakeIam, base_url: String, max_request_bytes: usize, stream_enabled: bool, model_routes: Option<Arc<ModelRouteCache>>, secrets: Option<Arc<dyn SecretResolver>>) -> Router {
+    let cfg = OpenAiConfig { base_url, extra_ca_bundle_path: None };
     let openai = ModelClients::operator(
         &cfg,
         None,
@@ -189,8 +202,8 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes,
+        secrets,
         agent_screen: None,
         iam: Arc::new(fake),
         clients: Arc::new(openai),
@@ -728,7 +741,6 @@ async fn one_dpop_request_end_to_end() {
     let calls = iam.calls.clone();
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from(REAL_KEY.to_string()),
         extra_ca_bundle_path: None,
     };
     let openai = ModelClients::operator(
@@ -745,8 +757,8 @@ async fn one_dpop_request_end_to_end() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_routes: None,
-        secrets: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key(REAL_KEY),
         agent_screen: None,
         iam: Arc::new(iam),
         clients: Arc::new(openai),
@@ -793,4 +805,229 @@ async fn the_chunked_mock_sends_count_chunks_without_a_length() {
     let body = resp.bytes().await.unwrap();
     assert_eq!(body.len(), 300);
     assert_eq!(mock.bytes_written(), 300);
+}
+
+// ---- SMA-986: the model route of each call ---------------------------------------------------
+
+/// POST `body` through `app` with the authorized caller key. Returns the status and the JSON body.
+async fn post(app: Router, body: &str) -> (StatusCode, serde_json::Value) {
+    let resp = app.oneshot(chat_request(body, Some(CALLER_KEY))).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+}
+
+/// A model whose vendor id differs from its name: the upstream gets the vendor id, and every other
+/// byte of the body is the same. The key is the route's key.
+#[tokio::test]
+async fn the_vendor_model_id_replaces_the_name_and_the_route_key_is_sent() {
+    use paigasus_iam_core::model_registry::ModelProvider;
+    use support::model_iam::{StaticRoutes, route_cache, test_key};
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let mut routes = StaticRoutes::for_tests();
+    routes.extra.push(("fast".to_owned(), "gpt-4o-2024-08-06".to_owned(), ModelProvider::OpenAi));
+    let app = app_byok(FakeIam::allowed(), mock.base_url.clone(), Some(route_cache(routes)), test_key("sk-byok-org-key"));
+    let body = r#"{"messages":[{"role":"user","content":"say \"model\": fast"}], "model":"fast","stream":false}"#;
+    let (status, _) = post(app, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let rec = mock.recorded().expect("the upstream got the request");
+    assert_eq!(
+        std::str::from_utf8(&rec.body).unwrap(),
+        r#"{"messages":[{"role":"user","content":"say \"model\": fast"}], "model":"gpt-4o-2024-08-06","stream":false}"#
+    );
+    assert_eq!(rec.header("authorization"), Some("Bearer sk-byok-org-key"));
+}
+
+/// Each refusal of the route comes before the upstream: the status, the code, and no request.
+#[tokio::test]
+async fn the_route_refusals_make_no_upstream_call() {
+    use support::model_iam::{FixedKey, test_key, test_routes};
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let url = mock.base_url.clone();
+    // An unknown model: 404, and the message names it.
+    let (status, body) = post(app_byok(FakeIam::allowed(), url.clone(), test_routes(), test_key(REAL_KEY)), r#"{"model":"nope","messages":[]}"#).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("model-not-configured")));
+    assert!(body["error"]["message"].as_str().unwrap().contains("nope"), "{body}");
+    // An Anthropic model on the chat route: 400.
+    let (status, body) = post(app_byok(FakeIam::allowed(), url.clone(), test_routes(), test_key(REAL_KEY)), r#"{"model":"claude-x","messages":[]}"#).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("model-protocol-mismatch")));
+    // No route cache: fail closed with 503.
+    let (status, body) = post(app_byok(FakeIam::allowed(), url.clone(), None, test_key(REAL_KEY)), NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("model-registry-unavailable")));
+    // No resolver, and a resolver that fails: 503.
+    let (status, body) = post(app_byok(FakeIam::allowed(), url.clone(), test_routes(), None), NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")));
+    let failing: Option<Arc<dyn SecretResolver>> = Some(Arc::new(FixedKey { key: None }));
+    let (status, body) = post(app_byok(FakeIam::allowed(), url.clone(), test_routes(), failing), NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")));
+    assert_eq!(mock.request_count(), 0, "no refused call reaches the upstream");
+}
+
+/// A base URL that the address rules refuse (plain `http` to a public host, for an org with no
+/// private target) is 503 `model-credential-unavailable`, with no upstream call.
+#[tokio::test]
+async fn a_refused_base_url_is_model_credential_unavailable() {
+    use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SourceError};
+    use support::model_iam::{StaticRoutes, test_key};
+
+    struct HttpBase(StaticRoutes);
+    #[async_trait::async_trait]
+    impl ModelRouteSource for HttpBase {
+        async fn routes(&self, org: uuid::Uuid) -> Result<OrgRoutes, SourceError> {
+            let mut r = self.0.routes(org).await?;
+            for c in &mut r.set.credentials {
+                c.base_url = Some("http://api.example.com/v1".to_owned());
+            }
+            Ok(r)
+        }
+    }
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let cache = paigasus_gateway::application::model_routes::ModelRouteCache::new(
+        Arc::new(HttpBase(StaticRoutes::for_tests())),
+        paigasus_gateway::application::model_routes::ModelRouteSettings::default(),
+        Arc::new(paigasus_gateway::domain::limits::SystemClock),
+        Arc::new(paigasus_gateway::application::model_routes::NoopObserver),
+    );
+    let (status, body) = post(app_byok(FakeIam::allowed(), mock.base_url.clone(), Some(cache), test_key(REAL_KEY)), NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")));
+    assert_eq!(mock.request_count(), 0);
+}
+
+/// A1: no log line holds the vendor key, the sealed blob, or a vendor error body that echoes the
+/// key, on a served call, a vendor error and a blob that does not open. The request line names the
+/// credential id and generation.
+#[tokio::test]
+async fn no_log_line_holds_the_key_or_the_blob() {
+    use support::model_iam::{TEST_BLOB, test_key, test_routes};
+
+    let (logs, _guard) = capture_logs_at(tracing::Level::TRACE);
+    let echo = format!(r#"{{"error":{{"message":"Incorrect API key provided: {REAL_KEY}","type":"invalid_request_error"}}}}"#);
+    let ok = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let (status, _) = post(app_byok(FakeIam::allowed(), ok.base_url.clone(), test_routes(), test_key(REAL_KEY)), NON_STREAM_BODY).await;
+    assert_eq!(status, StatusCode::OK);
+    let bad = MockOpenAi::spawn_json(StatusCode::UNAUTHORIZED, echo).await;
+    let (status, _) = post(app_byok(FakeIam::allowed(), bad.base_url.clone(), test_routes(), test_key(REAL_KEY)), NON_STREAM_BODY).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the vendor answer passes through to the caller");
+    // A real resolver: the placeholder blob does not open.
+    let ring = Arc::new(paigasus_model_seal::KeyRing::new(vec![zeroize::Zeroizing::new([7u8; 32])]).expect("a ring"));
+    let sealed: Option<Arc<dyn SecretResolver>> = Some(Arc::new(SealedResolver::new(ring)));
+    let (status, body) = post(app_byok(FakeIam::allowed(), ok.base_url.clone(), test_routes(), sealed), NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")));
+
+    let text = logs.text();
+    assert!(text.contains("model_credential_id="), "the request line names the credential:\n{text}");
+    assert!(text.contains("credential_generation=1"), "{text}");
+    assert!(text.contains("the model credential could not be resolved"), "the open failure is logged:\n{text}");
+    let blob = std::str::from_utf8(TEST_BLOB).unwrap();
+    for (what, needle) in [("the key", REAL_KEY), ("the blob", blob), ("a blob Debug", "<sealed"), ("the blob bytes", "115, 101, 97")] {
+        assert!(!text.contains(needle), "{what} is in the logs:\n{text}");
+    }
+}
+
+/// A1: a vendor error body that repeats the key reaches the caller with `[redacted]` in place of
+/// the key: buffered, streamed, and with the key split across two chunks.
+#[tokio::test]
+async fn a_vendor_error_body_never_shows_the_key_to_the_caller() {
+    use support::model_iam::{KEY_ECHO_SCRUBBED, key_echo_chunks, test_key, test_routes};
+
+    for body in [NON_STREAM_BODY, STREAM_BODY] {
+        let mock = MockOpenAi::spawn_split_json(StatusCode::UNAUTHORIZED, key_echo_chunks(REAL_KEY)).await;
+        let resp = app_byok(FakeIam::allowed(), mock.base_url.clone(), test_routes(), test_key(REAL_KEY))
+            .oneshot(chat_request(body, Some(CALLER_KEY)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{body}");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), KEY_ECHO_SCRUBBED, "{body}");
+    }
+}
+
+/// A2: two orgs use the same model name with their own key and base URL. The calls share one route
+/// cache, one resolver and one client pool. Each call reaches only the upstream of its own org,
+/// with the key of its own org.
+#[tokio::test]
+async fn two_orgs_with_the_same_model_name_reach_only_their_own_upstream_and_key() {
+    use paigasus_gateway::config::PrivateTarget;
+    use support::limits::{ORG_A, ORG_A_PRN, PRINCIPAL_1, PRINCIPAL_2, ScopedIam};
+    use support::model_iam::{OrgBaseUrls, OrgKeys, StaticRoutes};
+
+    const ORG_B: &str = "0190a100-0000-7000-8000-0000000000b2";
+    let org_a = uuid::Uuid::parse_str(ORG_A).unwrap();
+    let org_b = uuid::Uuid::parse_str(ORG_B).unwrap();
+    let mock_a = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let mock_b = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let source = OrgBaseUrls {
+        routes: StaticRoutes::default(),
+        base_urls: [(org_a, mock_a.base_url.clone()), (org_b, mock_b.base_url.clone())].into_iter().collect(),
+    };
+    let cache = ModelRouteCache::new(
+        Arc::new(source),
+        paigasus_gateway::application::model_routes::ModelRouteSettings::default(),
+        Arc::new(paigasus_gateway::domain::limits::SystemClock),
+        Arc::new(paigasus_gateway::application::model_routes::NoopObserver),
+    );
+    let secrets: Arc<dyn SecretResolver> = Arc::new(OrgKeys([(org_a, "sk-org-a".to_owned()), (org_b, "sk-org-b".to_owned())].into_iter().collect()));
+    // The mocks are on loopback over `http`, so each org has a private target for them.
+    let targets: Vec<PrivateTarget> = [org_a, org_b]
+        .map(|org| PrivateTarget {
+            org,
+            cidrs: vec!["127.0.0.1/32".to_owned()],
+        })
+        .to_vec();
+    let clients = Arc::new(
+        ModelClients::from_parts(
+            &OpenAiConfig {
+                base_url: "https://operator.invalid".to_owned(),
+                extra_ca_bundle_path: None,
+            },
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(10),
+                first_byte: Duration::from_secs(30),
+                stream_idle: Duration::from_secs(300),
+            },
+            &targets,
+            Vec::new(),
+            Arc::new(paigasus_net_guard::SystemLookup),
+        )
+        .expect("clients build"),
+    );
+    let app = |iam: Arc<dyn Iam>| {
+        router(AppState {
+            decision_trace: None,
+            agent_export: None,
+            mcp: None,
+            model_routes: Some(Arc::clone(&cache)),
+            secrets: Some(Arc::clone(&secrets)),
+            agent_screen: None,
+            iam,
+            clients: Arc::clone(&clients),
+            max_request_bytes: ONE_MIB,
+            max_response_bytes: 33_554_432,
+            capabilities: paigasus_gateway::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
+            limits: None,
+            dpop_enabled: false,
+            tool_interception: None,
+            tool_policy: None,
+            responses: None,
+            messages: None,
+        })
+    };
+    let org_b_prn = format!("prn:pgs:iam:::organization/{ORG_B}");
+    for (iam, round) in [
+        (ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), 1),
+        (ScopedIam::arc(PRINCIPAL_2, &org_b_prn), 1),
+        (ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN), 2),
+    ] {
+        let (status, body) = post(app(iam), NON_STREAM_BODY).await;
+        assert_eq!(status, StatusCode::OK, "round {round}: {body}");
+    }
+    assert_eq!((mock_a.request_count(), mock_b.request_count()), (2, 1), "each call reaches its own org's upstream");
+    assert_eq!(mock_a.recorded().expect("org A").header("authorization"), Some("Bearer sk-org-a"));
+    assert_eq!(mock_b.recorded().expect("org B").header("authorization"), Some("Bearer sk-org-b"));
 }

@@ -5,11 +5,13 @@
 
 mod cache;
 mod secrets;
+mod select;
 
 use std::sync::Arc;
 
 pub use cache::{ModelRouteCache, ModelRouteObserver, ModelRouteSettings, NoopObserver, OrgView, ResolvedRoute};
 pub use secrets::{ResolveError, SealedResolver, SecretResolver, UpstreamKey, prime_open_failure_metrics};
+pub use select::{EndpointFamily, Selected, prime_route_lookup_metrics, select_route};
 
 use crate::application::tool_policy::Invalidate;
 

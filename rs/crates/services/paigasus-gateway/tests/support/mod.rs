@@ -80,6 +80,9 @@ enum MockResponse {
     Redirect { status: StatusCode, location: String },
     /// Chunked transfer with no `content-length`: `count` copies of `chunk` (`None` = endless).
     Chunked { status: StatusCode, chunk: Bytes, count: Option<usize> },
+    /// A JSON answer with `status`, sent as the given chunks with a pause between them, so the
+    /// gateway reads each chunk on its own (SMA-986: a key split across two chunks).
+    SplitJson { status: StatusCode, chunks: Vec<String> },
 }
 
 /// A Drop guard carried inside the abortable-stream response body: dropping it (which hyper does
@@ -166,6 +169,12 @@ impl MockOpenAi {
     /// copies of `chunk`, or an endless stream when `count` is `None` (SMA-759).
     pub async fn spawn_chunked(status: StatusCode, chunk: Bytes, count: Option<usize>) -> Self {
         Self::spawn(MockResponse::Chunked { status, chunk, count }).await
+    }
+
+    /// Start a mock that answers with `status` and a JSON body sent as `chunks`, with a pause of
+    /// 50 ms between two chunks.
+    pub async fn spawn_split_json(status: StatusCode, chunks: Vec<String>) -> Self {
+        Self::spawn(MockResponse::SplitJson { status, chunks }).await
     }
 
     /// Body bytes the chunked mock has yielded into its response body so far.
@@ -271,6 +280,20 @@ async fn handle(State(state): State<Arc<MockState>>, method: axum::http::Method,
                 None => Body::from_stream(counted),
             };
             Response::builder().status(*status).body(body).expect("build chunked response")
+        }
+        MockResponse::SplitJson { status, chunks } => {
+            use futures::StreamExt;
+            let stream = futures::stream::iter(chunks.clone().into_iter().enumerate()).then(|(i, c)| async move {
+                if i > 0 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Ok::<Bytes, std::convert::Infallible>(Bytes::from(c))
+            });
+            Response::builder()
+                .status(*status)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(Body::from_stream(stream))
+                .expect("build split response")
         }
         MockResponse::Json { status, body } => (*status, [(axum::http::header::CONTENT_TYPE, "application/json")], body.clone()).into_response(),
         MockResponse::Sse { events } => {

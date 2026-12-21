@@ -13,7 +13,6 @@ use std::time::{Duration, SystemTime};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use secrecy::SecretString;
 use tonic::Status;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -212,12 +211,11 @@ pub fn clients(base_url: &str, first_byte: Duration) -> Arc<ModelClients> {
     clients_with(base_url, first_byte, Duration::from_secs(300), None)
 }
 
-/// The upstream clients: OpenAI at `base_url` with the key `sk-real-openai-key`, and Anthropic
+/// The upstream clients: OpenAI at `base_url`, and Anthropic
 /// from `anthropic` when it is `Some`. Connect timeout 10 s; `idle` between bytes.
 pub fn clients_with(base_url: &str, first_byte: Duration, idle: Duration, anthropic: Option<AnthropicConfig>) -> Arc<ModelClients> {
     let cfg = OpenAiConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from("sk-real-openai-key".to_owned()),
         extra_ca_bundle_path: None,
     };
     let timeouts = UpstreamTimeouts {
@@ -256,8 +254,8 @@ fn build(
     tool_policy: Option<Arc<RequestToolPolicy>>,
 ) -> Router {
     router(AppState {
-        model_routes: None,
-        secrets: None,
+        model_routes: crate::support::model_iam::test_routes(),
+        secrets: crate::support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
         mcp: None,

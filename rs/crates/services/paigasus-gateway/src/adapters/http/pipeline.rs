@@ -41,6 +41,8 @@ use super::AppState;
 use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
+use super::key_scrub::{scrub_body, scrub_stream};
+use super::model_rewrite::{has_duplicate_model, rewrite_model};
 use super::relay::terminal_sse_error_stream;
 use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
@@ -48,10 +50,9 @@ use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
 use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
 use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
-use crate::application::model_routes::UpstreamKey;
+use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
-use paigasus_iam_core::model_registry::ModelProvider;
 
 /// What the pipeline needs from a parsed request.
 pub struct RequestFacts {
@@ -126,12 +127,28 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         return GatewayError::StreamingDisabled.into_response();
     }
 
-    // SMA-750 § 5: the client of the endpoint's upstream, and (SMA-986) the key of the request.
-    // Until the routes of IAM give the key of each call, it is the configured `upstream.*.api_key`
-    // and the operator base URL. An Anthropic endpoint with no Anthropic key is an internal fault
-    // (boot validation makes it unreachable), refused before the limits so it uses no quota.
-    let Some((client, key)) = upstream_client(&state, &caller, endpoint.upstream) else {
-        return GatewayError::Internal.into_response();
+    // SMA-986: the route is chosen by the `model` that the parse read. A parse keeps the last of
+    // two top-level `model` keys, and a vendor may read the first, so such a body is refused.
+    if has_duplicate_model(&body) {
+        return GatewayError::BadRequestBody.into_response();
+    }
+    // SMA-986 § 5.5 steps 1-5: the route of the model name in the caller's resolved set. Every
+    // refusal comes before the tool policy and the limits, so it uses no quota.
+    let family = match endpoint.upstream {
+        Upstream::OpenAi(_) => EndpointFamily::OpenAi,
+        Upstream::Anthropic(_) => EndpointFamily::Anthropic,
+    };
+    let selected = match select(&state, &caller, &model, family).await {
+        Ok(selected) => selected,
+        Err(e) => return e.into_response(),
+    };
+    // Steps 8-9: the client of the route's base URL, under the address rules of the org. The
+    // client holds no key.
+    let client = match route_client(&state, &selected).map(|c| endpoint_client(endpoint.upstream, &c)) {
+        Ok(Some(client)) => client,
+        // The family check of `select` makes another provider unreachable.
+        Ok(None) => return GatewayError::Internal.into_response(),
+        Err(e) => return e.into_response(),
     };
     // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
     // fault, refused before the limits so it uses no quota.
@@ -165,7 +182,10 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             Credential::ApiKey { key_id } => Some(key_id.clone()),
             _ => None,
         };
-        let mut ctx = DecisionContext::new(caller.principal_prn.clone(), caller.scope_prn.clone(), request_id).with_request(api_key_id, paigasus_gateway_core::ingress(endpoint.format), model.clone());
+        // SMA-986: the context keeps the model name that the client sent, and gets the route.
+        let mut ctx = DecisionContext::new(caller.principal_prn.clone(), caller.scope_prn.clone(), request_id)
+            .with_request(api_key_id, paigasus_gateway_core::ingress(endpoint.format), model.clone())
+            .with_model_route(selected.route.model.vendor_model.clone(), selected.route.credential.id, selected.route.credential.generation);
         if let Some(tp) = &state.tool_policy {
             match tp.apply(&ctx, &model, endpoint.format, &turn, body).await {
                 Ok(outcome) => {
@@ -193,6 +213,30 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     } else {
         None
     };
+
+    // SMA-986 § 5.5 step 6: the vendor key of the route, after the tool policy (C15) and before the
+    // limits, so a call with no usable key uses no quota.
+    let key = match route_key(&state, &selected).await {
+        Ok(key) => key,
+        Err(e) => {
+            let mut resp = e.into_response();
+            add_request_report(&mut resp, &request_entries);
+            return resp;
+        }
+    };
+    // Step 7 (C6): the vendor model id goes into the body that the tool policy left. Every other
+    // byte stays the same.
+    if selected.route.model.vendor_model != model {
+        match rewrite_model(&body, &selected.route.model.vendor_model) {
+            Ok(rewritten) => body = rewritten,
+            Err(e) => {
+                tracing::warn!(endpoint = endpoint.name, reason = %e, "the model of the request body could not be rewritten");
+                let mut resp = GatewayError::from(e).into_response();
+                add_request_report(&mut resp, &request_entries);
+                return resp;
+            }
+        }
+    }
 
     // SMA-677 D9: the limits run after the body and streaming checks and just before egress, so a
     // refused body never uses quota. `None` (no `[limits]` table) skips them entirely (A6).
@@ -280,6 +324,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 }
                 interception::BodyOutcome::Forward { rewritten, report } => {
                     let out = rewritten.unwrap_or(upstream_body);
+                    // SMA-986 A1: a vendor error body can repeat the key of the organization.
+                    let out = if status.is_success() { out } else { scrub_body(out, &key) };
                     // Forward the upstream status + body VERBATIM (or rewritten by a block),
                     // including a non-2xx provider error envelope with its own content type.
                     let content_type = if status.is_success() {
@@ -345,6 +391,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 if let Some(guard) = guard.as_mut() {
                     guard.mark_no_charge();
                 }
+                // SMA-986 A1: the key is scrubbed from the error body, also across two chunks.
+                let upstream = scrub_stream(upstream, key.clone());
                 let mut resp = (status, [(header::CONTENT_TYPE, error_content_type(&head))], Body::from_stream(upstream)).into_response();
                 head.apply(resp.headers_mut());
                 add_request_report(&mut resp, &request_entries);
@@ -435,6 +483,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             auth = "api_key",
             key_id = %key_id,
             endpoint = endpoint.name,
+            model_credential_id = %selected.route.credential.id,
+            credential_generation = selected.route.credential.generation,
             anthropic_beta = anthropic_beta.as_deref(),
             "chat completion proxied"
         ),
@@ -447,6 +497,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             scope = %caller.scope_prn,
             auth = "oidc",
             endpoint = endpoint.name,
+            model_credential_id = %selected.route.credential.id,
+            credential_generation = selected.route.credential.generation,
             anthropic_beta = anthropic_beta.as_deref(),
             "chat completion proxied"
         ),
@@ -464,34 +516,48 @@ enum Client {
     Anthropic(AnthropicClient, AnthropicRoute),
 }
 
-/// The client and the key of `upstream`, or `None` when the gateway cannot send there (no
-/// Anthropic key, a refused client, or a client of the other provider). A refusal is logged with
-/// its reason class only.
-///
-/// TRANSITIONAL (SMA-986): the key is the configured `upstream.*.api_key` and the client is the
-/// operator client (no base URL, `AddressClass::Global`). Task 19 selects the route of the call
-/// and maps a [`ClientRefused`](crate::adapters::upstream_pool::ClientRefused) to 503
-/// `model-credential-unavailable`.
-fn upstream_client(state: &AppState, caller: &CallerContext, upstream: Upstream) -> Option<(Client, UpstreamKey)> {
-    let provider = match upstream {
-        Upstream::OpenAi(_) => ModelProvider::OpenAi,
-        Upstream::Anthropic(_) => ModelProvider::Anthropic,
+/// Steps 1-5 of SMA-986 § 5.5 for one call. No route cache (`None`) fails closed with 503
+/// `model-registry-unavailable`.
+pub(crate) async fn select(state: &AppState, caller: &CallerContext, model: &str, family: EndpointFamily) -> Result<Selected, GatewayError> {
+    let Some(cache) = &state.model_routes else {
+        tracing::warn!("the gateway has no model route cache");
+        return Err(GatewayError::ModelRegistryUnavailable);
     };
-    let key = state.clients.operator_key(provider)?.clone();
-    let org = crate::domain::org_of(&caller.scope_prn).unwrap_or(uuid::Uuid::nil());
-    let client = match state.clients.client_for(org, provider, None) {
-        Ok(client) => client,
-        Err(refused) => {
-            tracing::warn!(org = %org, provider = provider.as_str(), reason = refused.as_reason(), "the model client was refused");
-            return None;
-        }
+    select_route(cache, caller, model, family).await
+}
+
+/// Step 6: the clear vendor key of the route. A failure is 503 `model-credential-unavailable`.
+/// The resolver logs the org, the credential id and the reason class, never the blob or the key.
+pub(crate) async fn route_key(state: &AppState, selected: &Selected) -> Result<UpstreamKey, GatewayError> {
+    let Some(secrets) = &state.secrets else {
+        tracing::warn!(org = %selected.org, credential_id = %selected.route.credential.id, reason = "no_resolver", "the model credential could not be resolved");
+        return Err(GatewayError::ModelCredentialUnavailable);
     };
-    let client = match (upstream, client.as_ref()) {
-        (Upstream::OpenAi(route), ProviderClient::OpenAi(c)) => Client::OpenAi(c.clone(), route),
-        (Upstream::Anthropic(route), ProviderClient::Anthropic(c)) => Client::Anthropic(c.clone(), route),
-        _ => return None,
-    };
-    Some((client, key))
+    secrets
+        .resolve(selected.org, &selected.route, selected.sealed.as_ref())
+        .await
+        .map_err(|_| GatewayError::ModelCredentialUnavailable)
+}
+
+/// Steps 8-9: the pooled client of the route's provider and base URL for the org. With no base
+/// URL, the operator client of the provider. A refusal by the address rules is 503
+/// `model-credential-unavailable`, logged with its reason class.
+pub(crate) fn route_client(state: &AppState, selected: &Selected) -> Result<Arc<ProviderClient>, GatewayError> {
+    let credential = &selected.route.credential;
+    state.clients.client_for(selected.org, credential.provider, credential.base_url.as_deref()).map_err(|refused| {
+        tracing::warn!(org = %selected.org, credential_id = %credential.id, provider = credential.provider.as_str(), reason = refused.as_reason(), "the model client was refused");
+        GatewayError::ModelCredentialUnavailable
+    })
+}
+
+/// The client of `upstream` from the pooled client, or `None` when the provider is of the other
+/// family. A copy of the pooled client (a `reqwest::Client` handle and the base URL).
+fn endpoint_client(upstream: Upstream, client: &ProviderClient) -> Option<Client> {
+    match (upstream, client) {
+        (Upstream::OpenAi(route), ProviderClient::OpenAi(c)) => Some(Client::OpenAi(c.clone(), route)),
+        (Upstream::Anthropic(route), ProviderClient::Anthropic(c)) => Some(Client::Anthropic(c.clone(), route)),
+        _ => None,
+    }
 }
 
 /// The `content-type` of a forwarded non-2xx answer: the upstream's own, or `application/json`

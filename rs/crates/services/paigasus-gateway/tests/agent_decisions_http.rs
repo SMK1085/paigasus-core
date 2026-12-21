@@ -26,7 +26,6 @@ use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use prost::Message;
-use secrecy::SecretString;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -143,7 +142,6 @@ impl DecisionSource for OrgSource {
 fn openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
     ModelClients::operator(

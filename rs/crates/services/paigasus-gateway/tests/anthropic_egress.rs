@@ -11,7 +11,6 @@ use bytes::Bytes;
 use futures::StreamExt;
 use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderValue};
-use secrecy::SecretString;
 use support::MockOpenAi;
 use zeroize::Zeroizing;
 
@@ -328,12 +327,10 @@ async fn a_key_that_is_not_a_header_value_is_an_error_not_an_empty_header() {
 fn a_version_that_is_not_a_header_value_is_an_error() {
     let openai = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-x".to_string()),
         extra_ca_bundle_path: None,
     };
     let anthropic = AnthropicConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from(KEY.to_string()),
         extra_ca_bundle_path: None,
         default_version: "2023\n06".to_string(),
         non_stream_timeout_secs: 600,
