@@ -70,7 +70,7 @@ The work has three projects, in this order (decided 2026-12-21):
 - N7. The judge model (SMA-857). It keeps its own platform key from `judge.api_key_env`. The judge is
   a platform function, and its cost stays with the operator.
 - N8. Helm chart wiring for the gateway backend. The chart does not deploy the gateway
-  (`charts/paigasus/values.yaml:105-118`). The IAM part of the chart is in scope (§ 9).
+  (`charts/paigasus/values.yaml:105-120`). The IAM part of the chart is in scope (§ 9).
 - N9. More than one organization for each agent host. The SMA-851 rule "one gateway key, one org for
   each host" (`check_gateway_agents_org`) stays.
 
@@ -113,7 +113,7 @@ The work has three projects, in this order (decided 2026-12-21):
 | C3 | The invalidation event is `iam.policy.models.changed`. | The gateway already subscribes to `iam.policy.>`, and IAM's publish grant `iam.>` covers it. No NATS permission changes. |
 | C4 | IAM seals the key when it receives it, and then drops the clear key. | A seal in the browser or the console means that every API client must implement HPKE. The clear key is in IAM memory only for the request. § 5.3 limits this exposure. |
 | C5 | HPKE (RFC 9180) through a small safe wrapper over `aws-lc-sys` `EVP_HPKE_*`. | `aws-lc-rs` 1.20 has no HPKE API. `aws-lc-sys` 0.48 has the HPKE functions on all targets. ADR-0029 allows only one crypto provider, so we do not add the `hpke` crate. |
-| C6 | The client sends the organization's model **name**. If the name is different from the vendor model id, the gateway replaces the `model` field in the body. | The tool-policy path already returns a changed body (`pipeline.rs:152`). This is the only body change. If the name and the vendor id are equal, the bytes go upstream unchanged. |
+| C6 | The client sends the organization's model **name**. If the name is different from the vendor model id, the gateway replaces the `model` field in the body. | The tool-policy path already returns a changed body (`pipeline.rs:168-170`). This is the only body change. If the name and the vendor id are equal, the bytes go upstream unchanged. |
 | C7 | The gateway answers `GET /v1/models` itself from the organization's list. | With BYOK, no single upstream key can list the organization's models. |
 | C8 | IAM stores the last 4 characters of a key as a hint. | The console must show which key is in use. OpenAI and others show the same hint. |
 | C9 | A base URL obeys the SSRF rules of SMA-756 § 5.8, with an operator list of private targets for each organization. | An organization admin controls the base URL (A4). On-premise vLLM or Ollama needs a private address, so the operator can allow it for named organizations. |
@@ -401,7 +401,7 @@ cidrs = ["10.20.0.0/16"]
   each call.
 - Later kinds add a resolver and a config block. They do not change the cache or the pipeline.
 
-**Each call** (plug-in points: `adapters/http/pipeline.rs:129-133` and `:239-241`):
+**Each call** (plug-in points: `adapters/http/pipeline.rs:129-134` and `:237-242`):
 
 1. Auth gives the caller and the org, as today (`auth.rs`, `key_scope_of`).
 2. Read `model` from the parsed copy of the body (`RequestFacts.model`).
