@@ -162,6 +162,9 @@ mod tests {
                 tool_history: None,
                 agent_screen: crate::config::AgentScreenConfig::default(),
                 mcp: crate::config::McpConfig::default(),
+                model_credentials: crate::config::ModelCredentialsConfig::default(),
+                models: crate::config::ModelsConfig::default(),
+                iam_events: crate::config::IamEventsConfig::default(),
             }
         }
 

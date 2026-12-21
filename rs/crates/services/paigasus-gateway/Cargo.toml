@@ -90,6 +90,9 @@ paigasus-tls = { workspace = true }
 # policy evaluates Cedar here, also through gateway-core. paigasus-iam-core stays out: the gateway
 # needs none of its IAM model.
 paigasus-kernel = { workspace = true, features = ["tool-policy"] }
+# SMA-986: `main.rs` loads the HPKE private keys of the model credentials (`KeyRing::load`). `{ workspace = true }`,
+# so `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-model-seal = { workspace = true }
 # SMA-749: the sans-IO tool-call interception core. `{ workspace = true }`, so `moon.yml`
 # hand-declares the `dependsOn` edge (ci/CLAUDE.md).
 paigasus-gateway-core = { workspace = true }

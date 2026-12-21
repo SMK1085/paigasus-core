@@ -83,7 +83,7 @@ impl Iam for FakeIam {
 #[allow(clippy::result_large_err)]
 fn config(dir: &tempfile::TempDir, judge_url: &str) -> GatewayConfig {
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
          [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
          [tool_policy.detectors]\nenabled = true\ntimeout_ms = 500\n\
          [tool_policy.detectors.judge]\nbase_url = \"{judge_url}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n\

@@ -3811,6 +3811,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-net-guard",
  "paigasus-observability",

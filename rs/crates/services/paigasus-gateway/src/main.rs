@@ -96,8 +96,15 @@ fn healthcheck(path: &str) -> std::process::ExitCode {
 #[tokio::main]
 async fn serve() -> anyhow::Result<()> {
     let config = GatewayConfig::load()?;
-    config.validate().map_err(anyhow::Error::msg)?;
+    let warnings = config.validate().map_err(anyhow::Error::msg)?;
     paigasus_logging::init("paigasus-gateway", &config.log_level);
+    for warning in &warnings {
+        tracing::warn!("{warning}");
+    }
+    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot.
+    // Task 17 hands the ring to the model route cache; until then it only proves the files load.
+    let model_keys = paigasus_model_seal::KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| anyhow::anyhow!("model_credentials.private_key_files: {e}"))?;
+    tracing::info!(key_ids = ?model_keys.ids(), "model credential keys loaded");
     tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // Metrics (SMA-446 Unit 2): install the global Prometheus recorder only when `[metrics]` is

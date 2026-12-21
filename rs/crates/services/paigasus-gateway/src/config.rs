@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -88,6 +89,42 @@ pub struct GatewayConfig {
     /// SMA-756: the MCP proxy. Off by default (§ 5.12). The `Defaults` layer has no entry on purpose.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// SMA-986: the X25519 private keys that open the sealed model credentials of IAM. Required: the
+    /// list must hold at least one absolute path. The gateway reads the files at boot.
+    #[serde(default)]
+    pub model_credentials: ModelCredentialsConfig,
+    /// SMA-986: the model routes. The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub models: ModelsConfig,
+    /// SMA-986: the IAM event subscription. The `[iam_events.nats]` table replaces the deprecated
+    /// `[tool_policy.nats]` table. Read it through [`GatewayConfig::iam_events_nats`].
+    #[serde(default)]
+    pub iam_events: IamEventsConfig,
+}
+
+/// `[model_credentials]` (SMA-986): where the gateway finds its HPKE private keys.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelCredentialsConfig {
+    /// Each file holds one raw 32-byte X25519 private key. A rotation adds the new key and keeps
+    /// the old keys until IAM re-seals the credentials.
+    pub private_key_files: Vec<PathBuf>,
+}
+
+/// `[models]` (SMA-986): the settings of the model routes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// TOML only (figment's environment provider cannot express an array of tables). The private
+    /// address ranges that one org may reach with a model `base_url`.
+    pub private_target: Vec<PrivateTarget>,
+}
+
+/// `[iam_events]` (SMA-986): the NATS subscription for the events of IAM.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IamEventsConfig {
+    pub nats: Option<IamEventsNatsConfig>,
 }
 
 /// `[agent_screen]` (SMA-793 § 5.4): the settings of the screen route for agent tool calls.
@@ -897,7 +934,7 @@ impl GatewayConfig {
     /// request at runtime), and — D8 — an `iam.tls = loopback_insecure` opt-out is only valid
     /// when `iam.grpc_addr` is a loopback host (the introspect link otherwise carries raw
     /// caller-presented API keys in the clear).
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<Vec<String>, String> {
         for (name, secs) in [
             ("connect_timeout_secs", self.connect_timeout_secs),
             ("first_byte_timeout_secs", self.first_byte_timeout_secs),
@@ -974,20 +1011,42 @@ impl GatewayConfig {
         if !IAM_CALL_TIMEOUT_MS_RANGE.contains(&self.iam.call_timeout_ms) {
             return Err(format!("iam.call_timeout_ms must be between 100 and 30000 (got {})", self.iam.call_timeout_ms));
         }
-        // SMA-775: the cross-table rule that `ToolPolicyConfig::validate` cannot see (it has no `iam`).
-        // A blank or padded path is refused at all times (as a blank `tool_policy.nats.creds_file` is).
-        // Only "the file is required" waits for `enabled`.
+        // SMA-986 (C16): the gateway always calls IAM with its service credential (the model routes and the
+        // policy fetches), so the file is required at all times. A blank or padded path is refused.
         match self.iam.service_credential_file.as_deref() {
-            Some(p) if p.trim().is_empty() => return Err("iam.service_credential_file must not be empty (omit the key to use none)".to_string()),
+            None => return Err("iam.service_credential_file is required (the path of the file that holds the gateway service credential)".to_string()),
+            Some(p) if p.trim().is_empty() => return Err("iam.service_credential_file must not be empty".to_string()),
             Some(p) if p != p.trim() => return Err("iam.service_credential_file has leading or trailing whitespace, which is never valid config".to_string()),
-            _ => {}
+            Some(_) => {}
         }
-        if self.tool_policy.enabled && matches!(self.tool_policy.source, Some(PolicySourceConfig::Iam {})) && self.iam.service_credential_file.is_none() {
-            return Err("iam.service_credential_file is required when tool_policy.source kind = \"iam\"".to_string());
+        // SMA-986: the HPKE private keys. The files are read at boot, not here.
+        if self.model_credentials.private_key_files.is_empty() {
+            return Err("model_credentials.private_key_files must list at least one key file".to_string());
+        }
+        for path in &self.model_credentials.private_key_files {
+            if !path.is_absolute() {
+                return Err(format!("model_credentials.private_key_files: {} is not an absolute path", path.display()));
+            }
+        }
+        validate_private_targets(&self.models.private_target, "models.private_target")?;
+        let mut warnings = Vec::new();
+        if let Some(nats) = &self.iam_events.nats {
+            if self.tool_policy.nats.is_some() {
+                return Err("[iam_events.nats] and [tool_policy.nats] are both set: remove the deprecated [tool_policy.nats] table".to_string());
+            }
+            validate_events_nats(nats, "iam_events.nats")?;
+        } else if self.tool_policy.nats.is_some() {
+            warnings.push("[tool_policy.nats] is deprecated; use [iam_events.nats]".to_string());
         }
         // SMA-756: the MCP table is validated even when it is off (a typo in a CIDR must not wait for the switch).
         self.mcp.validate(&self.tool_policy)?;
-        Ok(())
+        Ok(warnings)
+    }
+
+    /// SMA-986: the IAM events subscription. `[iam_events.nats]`, else the deprecated `[tool_policy.nats]`.
+    #[must_use]
+    pub fn iam_events_nats(&self) -> Option<&IamEventsNatsConfig> {
+        self.iam_events.nats.as_ref().or(self.tool_policy.nats.as_ref())
     }
 
     /// SMA-756 § 5.8, P-6: the `(host, port)` of every dependency of the gateway that the config names: IAM, every NATS
@@ -1024,7 +1083,8 @@ impl GatewayConfig {
         if let Some(history) = &self.tool_history {
             urls.extend(history.redis_url.iter().map(|u| ("tool_history.redis_url", u.expose_secret().to_string(), redis)));
         }
-        urls.extend(self.tool_policy.nats.iter().map(|n| ("tool_policy.nats.url", n.url.expose_secret().to_string(), nats)));
+        let events_key = if self.iam_events.nats.is_some() { "iam_events.nats.url" } else { "tool_policy.nats.url" };
+        urls.extend(self.iam_events_nats().iter().map(|n| (events_key, n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.redis_url.iter().map(|u| ("decision_log.redis_url", u.expose_secret().to_string(), redis)));
         urls.extend(self.decision_log.nats.iter().map(|n| ("decision_log.nats.url", n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
@@ -1189,6 +1249,26 @@ fn serialize_org_uuid<S: serde::Serializer>(org: &Uuid, s: S) -> Result<S::Ok, S
     s.serialize_str(&org.hyphenated().to_string())
 }
 
+/// The rules of a `private_target` list: an org appears once, and each CIDR parses. `key` is the table
+/// name, for the message.
+fn validate_private_targets(targets: &[PrivateTarget], key: &str) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for t in targets {
+        if !seen.insert(t.org) {
+            return Err(format!("{key}: org {} appears twice (list all its cidrs in one entry)", t.org));
+        }
+        if t.cidrs.is_empty() {
+            return Err(format!("{key}[{}].cidrs must not be empty", t.org));
+        }
+        for c in &t.cidrs {
+            if let Err(e) = c.parse::<paigasus_net_guard::Cidr>() {
+                return Err(format!("{key}[{}].cidrs: {c:?} is not valid: {e}", t.org));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl McpConfig {
     /// Every rule of § 5.12. The numeric and CIDR rules hold also when `enabled = false`. The IAM source rule waits for `enabled`.
     ///
@@ -1220,20 +1300,7 @@ impl McpConfig {
                 return Err(format!("mcp.extra_ca_bundle_path has leading/trailing whitespace, which is never valid config: {path:?}"));
             }
         }
-        let mut seen = HashSet::new();
-        for t in &self.private_target {
-            if !seen.insert(t.org) {
-                return Err(format!("mcp.private_target: org {} appears twice (list all its cidrs in one entry)", t.org));
-            }
-            if t.cidrs.is_empty() {
-                return Err(format!("mcp.private_target[{}].cidrs must not be empty", t.org));
-            }
-            for c in &t.cidrs {
-                if let Err(e) = c.parse::<paigasus_net_guard::Cidr>() {
-                    return Err(format!("mcp.private_target[{}].cidrs: {c:?} is not valid: {e}", t.org));
-                }
-            }
-        }
+        validate_private_targets(&self.private_target, "mcp.private_target")?;
         if self.enabled && !(tp.enabled && matches!(tp.source, Some(PolicySourceConfig::Iam {}))) {
             return Err("mcp.enabled = true requires tool_policy.enabled = true with tool_policy.source kind = \"iam\" (the MCP server registry comes from IAM)".to_string());
         }
@@ -1963,15 +2030,43 @@ pub enum PolicySourceConfig {
     Iam {},
 }
 
-/// `[tool_policy.nats]`: the invalidation subscription.
+/// `[iam_events.nats]`: the subscription for the invalidation events of IAM. The deprecated
+/// `[tool_policy.nats]` table has the same keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolPolicyNatsConfig {
+pub struct IamEventsNatsConfig {
     /// The URL can hold credentials, so it is skipped on `Serialize`, and `SecretString` redacts it on `Debug` (the `limits.redis_url` pattern).
     #[serde(skip_serializing)]
     pub url: SecretString,
     pub creds_file: Option<String>,
     pub ca_file: Option<String>,
+}
+
+/// The old name of [`IamEventsNatsConfig`], from the time that only the tool policy used the subscription.
+pub type ToolPolicyNatsConfig = IamEventsNatsConfig;
+
+/// The rules of one NATS subscription table. `key` is the table name, for the message.
+fn validate_events_nats(nats: &IamEventsNatsConfig, key: &str) -> Result<(), String> {
+    if nats.url.expose_secret().trim().is_empty() {
+        return Err(format!("{key}.url must not be empty (omit the [{key}] table to run without invalidation events)"));
+    }
+    for (field, v) in [("creds_file", &nats.creds_file), ("ca_file", &nats.ca_file)] {
+        if v.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err(format!("{key}.{field} must not be empty (omit the key to use none)"));
+        }
+    }
+    // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file
+    // with a plain `nats://` url fails at every connect. Refuse it at boot.
+    if nats.ca_file.is_some() {
+        let url = nats.url.expose_secret().trim();
+        let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
+        if !scheme_is_tls {
+            return Err(format!(
+                "{key}.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `[decision_log]` (SMA-755 § 5.12). Off by default: with `enabled = false` the gateway only writes the tracing line.
@@ -2282,23 +2377,7 @@ impl ToolPolicyConfig {
             return Err("[[tool_policy.org]] entries are not allowed with tool_policy.source kind = \"iam\": IAM holds the mode and the fail mode of each org (remove the entries)".to_string());
         }
         if let Some(nats) = &self.nats {
-            if nats.url.expose_secret().trim().is_empty() {
-                return Err("tool_policy.nats.url must not be empty (omit the [tool_policy.nats] table to run without invalidation events)".to_string());
-            }
-            for (key, v) in [("tool_policy.nats.creds_file", &nats.creds_file), ("tool_policy.nats.ca_file", &nats.ca_file)] {
-                if v.as_deref().is_some_and(|p| p.trim().is_empty()) {
-                    return Err(format!("{key} must not be empty (omit the key to use none)"));
-                }
-            }
-            // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file
-            // with a plain `nats://` url fails at every connect. Refuse it at boot.
-            if nats.ca_file.is_some() {
-                let url = nats.url.expose_secret().trim();
-                let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
-                if !scheme_is_tls {
-                    return Err("tool_policy.nats.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url".to_string());
-                }
-            }
+            validate_events_nats(nats, "tool_policy.nats")?;
         }
         if self.enabled {
             if self.on_policy_unavailable.is_none() {
@@ -2459,10 +2538,28 @@ impl ToolPolicySettings {
 mod tests {
     use super::*;
 
+    /// A config that validates: the OpenAI key, the model key file and (SMA-986) the IAM service credential file.
     fn valid_toml() -> &'static str {
         r#"
             [upstream.openai]
             api_key = "sk-test-key"
+
+            [model_credentials]
+            private_key_files = ["/run/secrets/model-key-1"]
+
+            [iam]
+            service_credential_file = "/run/secrets/gateway-iam-key"
+        "#
+    }
+
+    /// The same, with no `[iam]` table: the test adds its own.
+    fn no_iam_toml() -> &'static str {
+        r#"
+            [upstream.openai]
+            api_key = "sk-test-key"
+
+            [model_credentials]
+            private_key_files = ["/run/secrets/model-key-1"]
         "#
     }
 
@@ -2566,6 +2663,8 @@ mod tests {
     fn api_key_from_env() {
         figment::Jail::expect_with(|jail| {
             jail.set_env("GATEWAY_UPSTREAM__OPENAI__API_KEY", "sk-env-key");
+            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/run/secrets/gateway-iam-key");
+            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/run/secrets/model-key-1\"]");
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
             assert_eq!(cfg.upstream.openai.api_key.expose_secret(), "sk-env-key");
             assert!(cfg.validate().is_ok());
@@ -2712,8 +2811,12 @@ mod tests {
                     [upstream.openai]
                     api_key = "sk-test-key"
 
+                    [model_credentials]
+                    private_key_files = ["/k1"]
+
                     [iam]
                     grpc_addr = "http://127.0.0.1:9090"
+                    service_credential_file = "/k"
 
                     [iam.tls]
                     mode = "loopback_insecure"
@@ -2734,8 +2837,12 @@ mod tests {
                     [upstream.openai]
                     api_key = "sk-test-key"
 
+                    [model_credentials]
+                    private_key_files = ["/k1"]
+
                     [iam]
                     grpc_addr = "http://localhost:9090"
+                    service_credential_file = "/k"
 
                     [iam.tls]
                     mode = "loopback_insecure"
@@ -3411,7 +3518,7 @@ mod tests {
     fn tp_iam_toml(iam: &str, extra: &str) -> String {
         format!(
             "{}\n[iam]\n{iam}\n[tool_interception]\nenabled = true\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n{extra}\n",
-            valid_toml()
+            no_iam_toml()
         )
     }
 
@@ -3429,7 +3536,7 @@ mod tests {
             let cfg = tp_load(&tp_iam_toml(&format!("service_credential_file = \"/k\"\ncall_timeout_ms = {value}"), "")).expect("loads");
             assert_eq!(cfg.iam.call_timeout_ms, value);
             match (ok, cfg.validate()) {
-                (true, Ok(())) => {}
+                (true, Ok(_)) => {}
                 (false, Err(err)) => assert!(err.contains("iam.call_timeout_ms") && err.contains(&value.to_string()), "{err}"),
                 (ok, other) => panic!("value {value}: expected ok = {ok}, got {other:?}"),
             }
@@ -3481,12 +3588,10 @@ mod tests {
     #[test]
     fn a_blank_or_padded_credential_file_fails_also_when_disabled() {
         for bad in ["service_credential_file = \"  \"", "service_credential_file = \" /k\""] {
-            let toml = format!("{}\n[iam]\n{bad}\n", valid_toml());
+            let toml = format!("{}\n[iam]\n{bad}\n", no_iam_toml());
             let err = tp_load(&toml).expect("loads").validate().expect_err("bad path");
             assert!(err.contains("iam.service_credential_file"), "{err}");
         }
-        // "Required" still waits for `enabled`.
-        assert!(tp_load(valid_toml()).expect("loads").validate().is_ok());
     }
 
     #[test]
@@ -4375,7 +4480,7 @@ mod tests {
     }
 
     fn dl_validate(body: &str) -> Result<(), String> {
-        tp_load(&dl_toml(body))?.validate()
+        tp_load(&dl_toml(body))?.validate().map(drop)
     }
 
     #[test]
@@ -4536,7 +4641,7 @@ mod tests {
     // --- SMA-756 `[mcp]` ----------------------------------------------------------------------------
 
     const MCP_ORG_A: &str = "6f1c0000-0000-4000-8000-00000000000a";
-    const MCP_IAM_TP: &str = "[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"iam\" }\n[iam]\nservice_credential_file = \"/c\"\n";
+    const MCP_IAM_TP: &str = "[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"iam\" }\n";
 
     fn mcp_load(extra: &str) -> GatewayConfig {
         tp_load(&format!("{}\n{extra}\n", valid_toml())).expect("loads")
@@ -4585,6 +4690,101 @@ mod tests {
     fn mcp_rejects_an_unknown_key() {
         let err = tp_load(&format!("{}\n[mcp]\ntypo = 1\n", valid_toml())).expect_err("deny_unknown_fields");
         assert!(err.contains("typo"), "{err}");
+    }
+
+    // --- SMA-986 Task 14: the BYOK keys ---------------------------------------------------------------
+
+    #[test]
+    fn the_service_credential_file_is_required_without_tool_policies() {
+        // No `[iam]` table, the tool policy off (the default): the file is still required (C16).
+        let err = tp_load(no_iam_toml()).expect("loads").validate().expect_err("needs a file");
+        assert!(err.contains("iam.service_credential_file") && err.contains("required"), "{err}");
+        assert!(tp_load(valid_toml()).expect("loads").validate().is_ok());
+    }
+
+    #[test]
+    fn an_empty_private_key_list_is_refused() {
+        let toml = r#"
+            [upstream.openai]
+            api_key = "sk-test-key"
+            [iam]
+            service_credential_file = "/k"
+        "#;
+        let err = tp_load(toml).expect("loads").validate().expect_err("no keys");
+        assert!(err.contains("model_credentials.private_key_files"), "{err}");
+        let listed_none = format!("{toml}\n[model_credentials]\nprivate_key_files = []\n");
+        let err = tp_load(&listed_none).expect("loads").validate().expect_err("empty list");
+        assert!(err.contains("model_credentials.private_key_files"), "{err}");
+    }
+
+    #[test]
+    fn a_relative_key_path_is_refused() {
+        let toml = valid_toml().replace("\"/run/secrets/model-key-1\"", "\"keys/model-key-1\"");
+        let err = tp_load(&toml).expect("loads").validate().expect_err("relative path");
+        assert!(err.contains("model_credentials.private_key_files") && err.contains("keys/model-key-1"), "{err}");
+    }
+
+    #[test]
+    fn the_private_key_files_come_from_the_environment_as_a_list() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("{}\n", no_iam_toml().split("[model_credentials]").next().unwrap_or_default()))?;
+            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/k");
+            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/keys/a\", \"/keys/b\"]");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.model_credentials.private_key_files, vec![PathBuf::from("/keys/a"), PathBuf::from("/keys/b")]);
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
+    }
+
+    const EVENTS_NATS: &str = "[iam_events.nats]\nurl = \"nats://new:4222\"\n";
+    const DEPRECATED_NATS: &str = "[tool_policy.nats]\nurl = \"nats://old:4222\"\n";
+
+    #[test]
+    fn tool_policy_nats_alone_still_works_and_warns() {
+        let cfg = tp_load(&format!("{}\n{DEPRECATED_NATS}", valid_toml())).expect("loads");
+        let warnings = cfg.validate().expect("the deprecated table alone is valid");
+        assert_eq!(warnings, vec!["[tool_policy.nats] is deprecated; use [iam_events.nats]".to_string()]);
+        assert_eq!(cfg.iam_events_nats().expect("the old table is read").url.expose_secret(), "nats://old:4222");
+    }
+
+    #[test]
+    fn iam_events_nats_alone_works_with_no_warning() {
+        let cfg = tp_load(&format!("{}\n{EVENTS_NATS}", valid_toml())).expect("loads");
+        assert!(cfg.validate().expect("valid").is_empty());
+        assert_eq!(cfg.iam_events_nats().expect("the new table is read").url.expose_secret(), "nats://new:4222");
+        // The new table gets the same rules as the old one, under its own name.
+        let bad = tp_load(&format!("{}\n[iam_events.nats]\nurl = \"nats://x:4222\"\nca_file = \"/ca\"\n", valid_toml())).expect("loads");
+        assert!(bad.validate().expect_err("ca_file needs tls").contains("iam_events.nats.ca_file requires a tls:// url"));
+    }
+
+    #[test]
+    fn both_nats_blocks_are_refused() {
+        let cfg = tp_load(&format!("{}\n{EVENTS_NATS}{DEPRECATED_NATS}", valid_toml())).expect("loads");
+        let err = cfg.validate().expect_err("both tables");
+        assert!(err.contains("[iam_events.nats]") && err.contains("[tool_policy.nats]"), "{err}");
+    }
+
+    #[test]
+    fn a_duplicate_model_private_target_org_is_refused() {
+        let toml = format!(
+            "{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"10.0.0.0/8\"]\n[[models.private_target]]\norg = \"{}\"\ncidrs = [\"10.1.0.0/16\"]\n",
+            valid_toml(),
+            MCP_ORG_A.to_uppercase()
+        );
+        let err = tp_load(&toml).expect("loads").validate().expect_err("same org twice");
+        assert!(err.contains("models.private_target") && err.contains("appears twice"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_model_private_target_cidr_is_refused() {
+        for bad in ["10.0.0.1/8", "10.0.0.0/33", "nonsense"] {
+            let toml = format!("{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"{bad}\"]\n", valid_toml());
+            let err = tp_load(&toml).expect("loads").validate().expect_err(bad);
+            assert!(err.contains("models.private_target") && err.contains(bad), "{bad}: {err}");
+        }
+        let good = format!("{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"10.0.0.0/8\"]\n", valid_toml());
+        assert!(tp_load(&good).expect("loads").validate().is_ok());
     }
 
     #[test]
@@ -4661,6 +4861,9 @@ mod tests {
         let toml = r#"
             [iam]
             grpc_addr = "https://IAM.internal:9090"
+            service_credential_file = "/k"
+            [model_credentials]
+            private_key_files = ["/k1"]
             [upstream.anthropic]
             api_key = "k"
             base_url = "https://api.anthropic.com"
@@ -4684,7 +4887,7 @@ mod tests {
             model = "m"
             api_key_env = "JUDGE_API_KEY"
         "#;
-        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let cfg = tp_load(&format!("[upstream.openai]\napi_key = \"sk-test-key\"\n{toml}")).expect("loads");
         let want: Vec<(String, u16)> = [
             ("::1", 6379),
             ("api.anthropic.com", 443),

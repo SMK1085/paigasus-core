@@ -611,7 +611,7 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
 pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache>) -> anyhow::Result<Option<PolicyEvents>> {
-    let Some(nats) = config.tool_policy.nats.as_ref().filter(|_| config.tool_policy.enabled) else {
+    let Some(nats) = config.iam_events_nats() else {
         return Ok(None);
     };
     let target: Arc<dyn Invalidate> = Arc::clone(cache) as Arc<dyn Invalidate>;
@@ -890,7 +890,8 @@ mod tool_policy_tests {
 
     const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004";
     const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
-    const BASE: &str = "[upstream.openai]\napi_key = \"sk-test-key\"\n";
+    const BASE: &str =
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n";
 
     /// A config read from `toml` alone, as `GatewayConfig::load` reads it. `validate` must pass
     /// when `validated` is true, as in `main`.
@@ -1347,15 +1348,26 @@ mod tool_policy_tests {
         std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
     }
 
-    /// SMA-752 § 6.3.5, Task 18: the subscription exists only with the tool policy on AND a
-    /// `[tool_policy.nats]` table. A broker that is down is not a boot error.
+    /// SMA-752 § 6.3.5, Task 18: the subscription exists only with a `[tool_policy.nats]` or
+    /// `[iam_events.nats]` table (SMA-986). A broker that is down is not a boot error.
     #[tokio::test]
-    async fn the_nats_subscription_is_built_only_with_the_policy_on_and_a_nats_table() {
+    async fn the_nats_subscription_is_built_only_with_a_nats_table() {
         let url = format!("nats://127.0.0.1:{}", closed_port());
         let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
         assert!(build_policy_events(&tp_config(true, None), &cache).await.expect("no error").is_none(), "no nats table: refresh only");
-        assert!(build_policy_events(&tp_config(false, Some(&url)), &cache).await.expect("no error").is_none(), "the tool policy is off");
+        let events_table = format!("[iam_events.nats]\nurl = \"{url}\"\n");
+        let iam_events_cfg = config(
+            &format!(
+                "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n{events_table}"
+            ),
+            true,
+        );
+        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, &cache))
+            .await
+            .expect("the broker is not waited for")
+            .expect("a down broker is not an error");
+        assert!(events.is_some(), "[iam_events.nats] builds the subscription too");
         let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), &cache))
             .await
             .expect("the broker is not waited for")

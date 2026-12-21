@@ -2055,7 +2055,7 @@ mod detectors {
     /// A config with the tool policy on `dir` in enforce mode, and this `[tool_policy.detectors]` body.
     fn detectors_config(dir: &TempDir, decide_secs: u64, detectors: &str) -> Result<GatewayConfig, String> {
         config(&format!(
-            "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {decide_secs}\n\
+            "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {decide_secs}\n\
              [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
              [tool_policy.detectors]\n{detectors}\n",
             dir.path().display()
@@ -2475,7 +2475,7 @@ mod detectors {
 
             fn toml(&self, dir: &TempDir) -> String {
                 let mut t = format!(
-                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
+                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
                      [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
                      [tool_policy.detectors]\ntimeout_ms = {}\n",
                     self.decide_secs,
@@ -2996,7 +2996,7 @@ mod detectors {
             fn toml(&self, dir: &TempDir) -> String {
                 let always: Vec<String> = self.always.iter().map(|t| format!("\"{t}\"")).collect();
                 format!(
-                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
+                    "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = {}\nkeepalive_secs = {}\n\
                      [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
                      [tool_policy.detectors]\ntimeout_ms = {}\n\
                      [tool_policy.detectors.judge]\nbase_url = \"{}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\nalways_tools = [{}]\n{}\n\
