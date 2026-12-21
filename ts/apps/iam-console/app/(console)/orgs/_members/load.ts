@@ -74,11 +74,11 @@ export type MembersPageDeps = MemberRowsDeps & {
   readonly callerPrn: string | null;
 };
 
-export type InvitesView = { readonly rows: readonly InviteRow[]; readonly unavailable: boolean; readonly truncated: boolean; readonly canCancel: boolean };
+export type InvitesView = { readonly rows: readonly InviteRow[]; readonly unavailable: boolean; readonly truncated: boolean; readonly canCancel: boolean; readonly canRenew: boolean };
 
-/** The invite capability: IAM is available and reports `iam.invitations` (spec § 7.3). */
+/** The invite capability: IAM is available and reports `iam.invitation.links` (SMA-974 spec § 9.2). An IAM with only `iam.invitations` has no link, so the section is hidden and no call runs. */
 function inviteCapabilityOf(iam: ServiceState): boolean {
-  return iam.state === 'available' && iam.capabilities.includes('iam.invitations');
+  return iam.state === 'available' && iam.capabilities.includes('iam.invitation.links');
 }
 
 export type MembersQuery = { readonly q: string; readonly role: RoleFilter; readonly offset: number };
@@ -177,7 +177,9 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
       notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
       add: { allowed: canAttach, withRole, invite: inviteCapability && withRole },
       invites:
-        invitesRead === null ? null : { rows: filterInvites(inviteRows, query.q, role), unavailable: !invitesRead.ok, truncated: invitesRead.ok && invitesRead.value.truncated, canCancel: canDetach },
+        invitesRead === null
+          ? null
+          : { rows: filterInvites(inviteRows, query.q, role), unavailable: !invitesRead.ok, truncated: invitesRead.ok && invitesRead.value.truncated, canCancel: canDetach, canRenew: canAttach },
       canSearchAll,
       level: node.level,
       query: { ...query, role },

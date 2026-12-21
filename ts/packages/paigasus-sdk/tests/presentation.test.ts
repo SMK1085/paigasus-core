@@ -84,3 +84,11 @@ describe('the delivery reasons (SMA-792)', () => {
     expect(presentationOverride(ErrorReason.DELIVERY_PRECONDITION_FAILED)).toBe('conflict');
   });
 });
+
+describe('the invite link reasons (SMA-974)', () => {
+  // REST answers 410 (no row in the HTTP table, so `generic`) and gRPC answers FAILED_PRECONDITION
+  // (`conflict`). The pin keeps the two transports in agreement.
+  it('pins INVITATION_EXPIRED to conflict', () => {
+    expect(presentationOverride(ErrorReason.INVITATION_EXPIRED)).toBe('conflict');
+  });
+});

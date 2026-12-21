@@ -9,8 +9,23 @@
 import { revalidatePath } from 'next/cache';
 import { formFields, invalidFormInput, type ActionState, type IamResult } from '@paigasus/console-core';
 import { currentPrincipal, iamClientsForAction } from '../../../lib/console';
+import { inviteLink } from '../../../lib/invite';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
-import { addMember, addMemberForm, cancelInvite, cancelInviteForm, changeRole, changeRoleForm, inviteMember, inviteMemberForm, removeMember, removeMemberForm } from './_members/commands';
+import {
+  addMember,
+  addMemberForm,
+  cancelInvite,
+  cancelInviteForm,
+  changeRole,
+  changeRoleForm,
+  inviteMember,
+  inviteMemberForm,
+  removeMember,
+  removeMemberForm,
+  renewLink,
+  renewLinkForm,
+  type InviteLinkState,
+} from './_members/commands';
 import { createOrganization, createOrganizationForm, lookupUserForNode, lookupUserInput, searchUsersForNode, searchUsersInput, type PickerUser } from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
@@ -80,6 +95,19 @@ export async function inviteMemberAction(_previous: ActionState, form: FormData)
   const result = await inviteMember({ invitations: clients.value.invitations }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   return result;
+}
+
+// SMA-974: make the link of an invite, or a new one. Revalidates after EVERY run, `not-found` included: the row
+// is gone then, and a success changes its "Link" column. The link goes to the browser once, in this result.
+export async function renewLinkAction(_previous: InviteLinkState, form: FormData): Promise<InviteLinkState> {
+  const clients = await iamClientsForAction();
+  if (!clients.ok) return clients;
+  const parsed = renewLinkForm.safeParse(formFields(form, ['invitationId']));
+  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  const result = await renewLink({ invitations: clients.value.invitations }, parsed.data);
+  revalidatePath(TENANCY_PATH, 'layout');
+  if (!result.ok) return result;
+  return { ok: true, link: await inviteLink(result.value.token), email: result.value.email, expiresAt: result.value.expiresAt };
 }
 
 // The user picker's two calls (SMA-928 spec § 6.2). The browser never calls IAM: the picker calls these.

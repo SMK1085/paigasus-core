@@ -24,6 +24,7 @@ vi.mock('../../app/(console)/orgs/actions', () => ({
   changeRoleAction: vi.fn(),
   inviteMemberAction: vi.fn(),
   removeMemberAction: vi.fn(),
+  renewLinkAction: vi.fn(),
   searchUsersAction: vi.fn(),
   lookupUserAction: vi.fn(),
 }));
@@ -209,8 +210,8 @@ describe('MembersView', () => {
 });
 
 describe('MembersView: the Invited section', () => {
-  const INVITE = { id: 'inv-1', email: 'new@example.com', roleKey: 'team_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending' as const, failure: null };
-  const INVITES = { rows: [INVITE], unavailable: false, truncated: false, canCancel: true };
+  const INVITE = { id: 'inv-1', email: 'new@example.com', roleKey: 'team_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending' as const, linkCreatedAt: null };
+  const INVITES = { rows: [INVITE], unavailable: false, truncated: false, canCancel: true, canRenew: true };
 
   it('shows_no_section_for_an_IAM_without_the_capability', () => {
     mount(page({ invites: null }));

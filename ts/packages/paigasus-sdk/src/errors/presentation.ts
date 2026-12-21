@@ -172,10 +172,10 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.INVITATION_ALREADY_EXISTS]: 'from-transport',
   [ErrorReason.INVITATIONS_UNAVAILABLE]: 'from-transport',
   // SMA-974. The invite link rejections: a 404, a 410, three 403 and a 409. The transport table's
-  // answer applies to each. A 410 has no row there, so an expired invite shows `generic` over REST
-  // and `conflict` over gRPC.
+  // answer applies to each, except the 410. A 410 has no row there, so an expired invite would show
+  // `generic` over REST and `conflict` over gRPC. The pin gives `conflict` on both transports.
   [ErrorReason.INVITATION_INVALID]: 'from-transport',
-  [ErrorReason.INVITATION_EXPIRED]: 'from-transport',
+  [ErrorReason.INVITATION_EXPIRED]: 'conflict',
   [ErrorReason.INVITATION_EMAIL_MISMATCH]: 'from-transport',
   [ErrorReason.INVITATION_EMAIL_NOT_VERIFIED]: 'from-transport',
   [ErrorReason.INVITATION_NODE_ARCHIVED]: 'from-transport',

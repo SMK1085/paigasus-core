@@ -5,7 +5,7 @@
 // own root. A cancel that gives `not-found` removes the row with the refresh, so the text must live above the
 // row: a row-level state would unmount with the row, and the admin would read nothing.
 import type { ReactNode } from 'react';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
@@ -13,6 +13,7 @@ import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { InvitedSection } from '../../app/(console)/orgs/_members/invited-section';
 import type { InviteRow } from '../../app/(console)/orgs/_members/invites';
+import type { InviteLinkState } from '../../app/(console)/orgs/_members/commands';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -31,13 +32,16 @@ afterEach(() => {
 });
 
 const GONE = 'This invite no longer exists. It was cancelled, or the person has logged in.';
-const PENDING: InviteRow = { id: 'inv-1', email: 'new@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending', failure: null };
-const EXPIRED: InviteRow = { id: 'inv-2', email: 'old@example.com', roleKey: 'org_admin', expiresAt: '2026-01-02T00:00:00.000Z', status: 'expired', failure: null };
-const FAILED: InviteRow = { id: 'inv-3', email: 'bob@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'failed', failure: 'email_not_verified' };
-const OPEN = { rows: [PENDING, EXPIRED, FAILED], unavailable: false, truncated: false, canCancel: true };
+const PENDING: InviteRow = { id: 'inv-1', email: 'new@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending', linkCreatedAt: null };
+const LINKED: InviteRow = { id: 'inv-3', email: 'bob@example.com', roleKey: 'org_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending', linkCreatedAt: new Date().toISOString() };
+const EXPIRED: InviteRow = { id: 'inv-2', email: 'old@example.com', roleKey: 'org_admin', expiresAt: '2026-01-02T00:00:00.000Z', status: 'expired', linkCreatedAt: null };
+const OPEN = { rows: [PENDING, EXPIRED, LINKED], unavailable: false, truncated: false, canCancel: true, canRenew: true };
+const LINK = `https://console.example.com/iam/invite/${'A'.repeat(43)}`;
+const MADE: InviteLinkState = { ok: true, link: LINK, email: 'bob@example.com', expiresAt: '2027-01-02T00:00:00.000Z' };
 
 type Invites = Parameters<typeof InvitedSection>[0]['invites'];
 type Cancel = (previous: ActionState, form: FormData) => Promise<ActionState>;
+type Renew = (previous: InviteLinkState, form: FormData) => Promise<InviteLinkState>;
 
 function error(over: Partial<PaigasusError>): PaigasusError {
   return {
@@ -61,10 +65,14 @@ function stub(result: ActionState = { ok: true }) {
   return vi.fn<Cancel>(() => Promise.resolve(result));
 }
 
-function tree(invites: Invites, cancel: Cancel) {
+function renewStub(result: InviteLinkState = MADE) {
+  return vi.fn<Renew>(() => Promise.resolve(result));
+}
+
+function tree(invites: Invites, cancel: Cancel, renew: Renew = renewStub()) {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <InvitedSection invites={invites} cancel={cancel} />
+      <InvitedSection invites={invites} cancel={cancel} renew={renew} />
     </ZoneProvider>
   );
 }
@@ -83,19 +91,19 @@ describe('InvitedSection', () => {
     render(tree(OPEN, stub()));
 
     expect(screen.getByRole('heading', { name: 'Invited' })).toBeTruthy();
-    expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Email', 'Role', 'Status', 'Actions']);
+    expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Email', 'Role', 'Status', 'Link', 'Actions']);
     const pending = within(screen.getByRole('row', { name: /new@example.com/ }));
     expect(pending.getByText('Org member')).toBeTruthy();
     expect(pending.getByText('Expires 2 Jan 2027')).toBeTruthy();
     expect(within(screen.getByRole('row', { name: /old@example.com/ })).getByText('Expired')).toBeTruthy();
   });
 
-  it('shows_the_failure_text_and_the_hint_of_a_failed_row', () => {
+  it('shows_the_link_column_for_each_row', () => {
     render(tree(OPEN, stub()));
 
-    const failed = within(screen.getByRole('row', { name: /bob@example.com/ }));
-    expect(failed.getByText('Not applied: email not verified')).toBeTruthy();
-    expect(failed.getByText(/did not verify it\. Make sure that it is the right person before you add them\. Add the person with 'Add a member'\. Then remove this invite\./)).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /new@example.com/ })).getByText('No link yet')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /bob@example.com/ })).getByText('Made today')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /old@example.com/ })).getByText('—')).toBeTruthy();
   });
 
   it('names_each_button_by_the_email', () => {
@@ -103,14 +111,15 @@ describe('InvitedSection', () => {
 
     expect(screen.getByRole('button', { name: 'Cancel invite for new@example.com' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove invite for old@example.com' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Remove invite for bob@example.com' })).toBeTruthy();
   });
 
   it('shows_no_button_without_canCancel', () => {
     render(tree({ ...OPEN, canCancel: false }, stub()));
 
     expect(screen.getAllByRole('row')).toHaveLength(4);
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /invite for/ })).toBeNull();
+    // The link buttons follow `canRenew`, not `canCancel`.
+    expect(screen.getByRole('button', { name: 'Make link for new@example.com' })).toBeTruthy();
   });
 
   it('asks_for_a_confirmation_and_posts_the_id', async () => {
@@ -173,7 +182,7 @@ describe('InvitedSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
     // The refresh removes the row while the dialog is open.
-    rerender(tree({ ...OPEN, rows: [EXPIRED, FAILED] }, cancel));
+    rerender(tree({ ...OPEN, rows: [EXPIRED, LINKED] }, cancel));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' })));
@@ -190,7 +199,7 @@ describe('InvitedSection', () => {
     expect(screen.getByRole('alert').textContent).toContain(GONE);
 
     // The refresh: the server renders the section again, now without the row.
-    rerender(tree({ ...OPEN, rows: [EXPIRED, FAILED] }, cancel));
+    rerender(tree({ ...OPEN, rows: [EXPIRED, LINKED] }, cancel));
     expect(screen.queryByText('new@example.com')).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain(GONE);
   });
@@ -291,14 +300,122 @@ describe('InvitedSection', () => {
     rerender(tree({ ...OPEN, rows: [] }, cancel));
     expect(screen.queryByRole('dialog')).toBeNull();
     // A new invite arrives later.
-    rerender(tree({ ...OPEN, rows: [FAILED] }, cancel));
+    rerender(tree({ ...OPEN, rows: [LINKED] }, cancel));
 
     expect(screen.getByRole('row', { name: /bob@example.com/ })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('shows_make_link_for_a_row_without_a_link_and_no_confirmation', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub();
+    render(tree({ ...OPEN, rows: [PENDING] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+    expect(renew.mock.calls[0]?.[1].get('invitationId')).toBe('inv-1');
+    // No confirmation: the link view is the first dialog.
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Invite made');
+    expect(dialog.textContent).not.toContain('The old link stops working.');
+  });
+
+  it('asks_before_make_new_link_and_then_shows_the_link_view', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub();
+    render(tree({ ...OPEN, rows: [LINKED] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
+    const confirm = screen.getByRole('dialog');
+    expect(confirm.textContent).toContain('The old link stops working.');
+    expect(renew).not.toHaveBeenCalled();
+    await user.click(within(confirm).getByRole('button', { name: 'Make new link' }));
+
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+    expect(renew.mock.calls[0]?.[1].get('invitationId')).toBe('inv-3');
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Invite link' })).toBeTruthy());
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Invite link' }).value).toBe(LINK);
+    expect(screen.getByRole('dialog').textContent).toContain('Send this link to bob@example.com.');
+  });
+
+  it('posts_nothing_when_the_admin_closes_the_new_link_dialog', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub();
+    render(tree({ ...OPEN, rows: [LINKED] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('closes_the_link_view_with_Done_and_forgets_the_link', async () => {
+    const user = userEvent.setup();
+    render(tree({ ...OPEN, rows: [PENDING] }, stub(), renewStub()));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await screen.findByRole('dialog');
+    await user.click(screen.getByRole('button', { name: 'Done' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.body.textContent).not.toContain(LINK);
+  });
+
+  it('keeps_the_link_view_open_for_a_click_outside_and_for_Escape_until_Done', async () => {
+    const user = userEvent.setup();
+    render(tree({ ...OPEN, rows: [PENDING] }, stub(), renewStub()));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await screen.findByRole('dialog');
+    // Radix sets `pointer-events: none` on the body, so the click is sent as an event.
+    fireEvent.pointerDown(document.body);
+    await user.keyboard('{Escape}');
+
+    expect(screen.getByRole('textbox', { name: 'Invite link' })).toBeTruthy();
+  });
+
+  it('hides_the_link_buttons_without_AttachMembership', () => {
+    render(tree({ ...OPEN, canRenew: false }, stub()));
+
+    expect(screen.queryByRole('button', { name: /Make (new )?link/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel invite for new@example.com' })).toBeTruthy();
+  });
+
+  it('shows_no_link_button_for_an_expired_row', () => {
+    render(tree({ ...OPEN, rows: [EXPIRED] }, stub()));
+
+    expect(screen.queryByRole('button', { name: /Make (new )?link/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove invite for old@example.com' })).toBeTruthy();
+  });
+
+  it('shows_the_gone_text_when_the_invite_is_gone_and_keeps_it_after_the_refresh', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub({ ok: false, error: goneError() });
+    const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(GONE));
+    rerender(tree({ ...OPEN, rows: [] }, stub(), renew));
+
+    expect(screen.getByRole('alert').textContent).toContain(GONE);
+  });
+
+  it('shows_another_renew_error_above_the_table', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub({ ok: false, error: error({ presentation: 'forbidden', transport: { kind: 'http', status: 403 } }) });
+    render(tree({ ...OPEN, rows: [PENDING] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+
+    const alert = await screen.findByTestId('form-error');
+    expect(alert.textContent).not.toContain('IAM message');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('shows_the_notices', () => {
-    render(tree({ rows: [], unavailable: true, truncated: false, canCancel: true }, stub()));
+    render(tree({ rows: [], unavailable: true, truncated: false, canCancel: true, canRenew: true }, stub()));
     expect(screen.getByRole('status').textContent).toBe('Invites are not available.');
     cleanup();
 

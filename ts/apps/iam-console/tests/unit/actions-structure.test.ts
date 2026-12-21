@@ -32,6 +32,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     'inviteMemberAction',
     'lookupUserAction',
     'removeMemberAction',
+    'renewLinkAction',
     'searchUsersAction',
   ],
   '(console)/orgs/_tools/actions.ts': ['inheritToolGrantAction', 'saveToolGrantAction'],

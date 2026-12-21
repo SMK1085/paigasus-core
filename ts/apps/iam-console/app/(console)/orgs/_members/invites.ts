@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The invite rows of the Members page (SMA-930 spec § 9.2). Client-safe: no `server-only`. Its one runtime
-// import is `@paigasus/sdk/iam/types`, the guard-free entry that holds the proto enum objects, so a client
-// component can import this file. IAM computes `state` and `failure`. The console does not read `expiresAt`
+// The invite rows of the Members page (SMA-930 spec § 9.2, SMA-974 spec § 9.2). Client-safe: no `server-only`.
+// Its one runtime import is `@paigasus/sdk/iam/types`, the guard-free entry that holds the proto enum objects,
+// so a client component can import this file. IAM computes `state`. The console does not read `expiresAt`
 // to decide a state: it only prints the date.
-import { InvitationFailure, InvitationState } from '@paigasus/sdk/iam/types';
+import { InvitationState } from '@paigasus/sdk/iam/types';
 import type { RoleFilter } from './model';
-
-export type InviteFailure = 'email_not_verified' | 'email_verification_unknown' | 'node_archived' | 'inviter_not_permitted' | 'internal' | 'user_exists';
 
 export type InviteRow = {
   readonly id: string;
@@ -15,19 +13,9 @@ export type InviteRow = {
   readonly roleKey: string;
   /** ISO 8601, UTC. */
   readonly expiresAt: string;
-  readonly status: 'pending' | 'expired' | 'failed';
-  readonly failure: InviteFailure | null;
-};
-
-// Exhaustive by type: a new `InvitationFailure` value fails the typecheck here. A number that the enum does
-// not know at run time (a newer IAM) still gives `internal` in `toInviteRow`.
-const FAILURES: Readonly<Record<Exclude<InvitationFailure, InvitationFailure.UNSPECIFIED>, InviteFailure>> = {
-  [InvitationFailure.EMAIL_NOT_VERIFIED]: 'email_not_verified',
-  [InvitationFailure.EMAIL_VERIFICATION_UNKNOWN]: 'email_verification_unknown',
-  [InvitationFailure.NODE_ARCHIVED]: 'node_archived',
-  [InvitationFailure.INVITER_NOT_PERMITTED]: 'inviter_not_permitted',
-  [InvitationFailure.INTERNAL]: 'internal',
-  [InvitationFailure.USER_EXISTS]: 'user_exists',
+  readonly status: 'pending' | 'expired';
+  /** ISO 8601, UTC. `null`: the invite has no link. */
+  readonly linkCreatedAt: string | null;
 };
 
 /** The part of IAM's `Invitation` that the row reads. Structural, so the app needs no @paigasus/proto. */
@@ -37,7 +25,8 @@ export type InvitationLike = {
   readonly roleKey: string;
   readonly expiresAt?: { readonly seconds: bigint; readonly nanos: number } | undefined;
   readonly state: number;
-  readonly failure: number;
+  readonly hasLink: boolean;
+  readonly linkCreatedAt?: { readonly seconds: bigint; readonly nanos: number } | undefined;
 };
 
 function isoOf(timestamp: InvitationLike['expiresAt']): string {
@@ -48,16 +37,19 @@ function isoOf(timestamp: InvitationLike['expiresAt']): string {
 }
 
 /**
- * A state that is neither pending nor expired is shown as failed. An unknown failure number, or none, is
- * `internal`: the row never reads as pending when IAM said something this console does not know.
+ * Any state other than pending is shown as expired. An older IAM can still send FAILED, and a newer one can
+ * send a number that this enum does not know: neither reads as pending.
  */
 export function toInviteRow(invitation: InvitationLike): InviteRow {
-  const base = { id: invitation.id, email: invitation.email, roleKey: invitation.roleKey, expiresAt: isoOf(invitation.expiresAt) };
-  // The wire can carry a number that this enum does not know: read it as the enum and fall through.
-  const state = invitation.state as InvitationState;
-  if (state === InvitationState.PENDING) return { ...base, status: 'pending', failure: null };
-  if (state === InvitationState.EXPIRED) return { ...base, status: 'expired', failure: null };
-  return { ...base, status: 'failed', failure: Object.hasOwn(FAILURES, invitation.failure) ? FAILURES[invitation.failure as keyof typeof FAILURES] : 'internal' };
+  const pending = (invitation.state as InvitationState) === InvitationState.PENDING;
+  return {
+    id: invitation.id,
+    email: invitation.email,
+    roleKey: invitation.roleKey,
+    expiresAt: isoOf(invitation.expiresAt),
+    status: pending ? 'pending' : 'expired',
+    linkCreatedAt: pending && invitation.hasLink ? isoOf(invitation.linkCreatedAt) || null : null,
+  };
 }
 
 /** The search box matches the email, the role filter matches the role key. "No role" matches no invite. */
@@ -72,40 +64,34 @@ export function filterInvites(rows: readonly InviteRow[], q: string, role: RoleF
 
 const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-const FAILURE_TEXT: Readonly<Record<InviteFailure, string>> = {
-  email_not_verified: 'Not applied: email not verified',
-  email_verification_unknown: 'Not applied: email verification unknown',
-  node_archived: 'Not applied: archived',
-  inviter_not_permitted: 'Not applied: the inviter lost the permission',
-  internal: 'Not applied: internal error',
-  user_exists: 'Not applied: a user has this email',
-};
-
-const ADD_INSTEAD = "Add the person with 'Add a member'. Then remove this invite.";
-
-const FAILURE_HINT: Readonly<Record<InviteFailure, string>> = {
-  email_not_verified: `Someone logged in with this email, but the identity provider did not verify it. Make sure that it is the right person before you add them. ${ADD_INSTEAD}`,
-  email_verification_unknown: `The identity provider does not say if the email is verified. An operator can change this in the IAM settings. ${ADD_INSTEAD}`,
-  // IAM refuses a new member on an archived node, so the restore comes first.
-  node_archived: "The organization, team or project, or one above it, was archived when the person logged in. Restore it first, then add the person with 'Add a member'.",
-  inviter_not_permitted: ADD_INSTEAD,
-  internal: ADD_INSTEAD,
-  user_exists: ADD_INSTEAD,
-};
-
-export function inviteStatusText(row: InviteRow): string {
-  if (row.status === 'pending') {
-    // A pending row with no usable date must not throw: `format` raises a RangeError on an invalid date.
-    const expires = new Date(row.expiresAt);
-    return Number.isNaN(expires.getTime()) ? 'Pending' : `Expires ${DATE.format(expires)}`;
-  }
-  if (row.status === 'expired') return 'Expired';
-  return FAILURE_TEXT[row.failure ?? 'internal'];
+/** A date as the admin reads it, for example "2 Jan 2027". An empty or unusable value gives null. */
+export function inviteDateText(iso: string): string | null {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : DATE.format(date);
 }
 
-/** What the admin does next, for a row that failed. `null` for a row that did not. */
-export function inviteHint(row: InviteRow): string | null {
-  return row.status === 'failed' ? FAILURE_HINT[row.failure ?? 'internal'] : null;
+export function inviteStatusText(row: InviteRow): string {
+  if (row.status === 'expired') return 'Expired';
+  // A pending row with no usable date must not throw: `format` raises a RangeError on an invalid date.
+  const expires = inviteDateText(row.expiresAt);
+  return expires === null ? 'Pending' : `Expires ${expires}`;
+}
+
+const DAY_MS = 86_400_000;
+
+/** The "Link" column: the age of the link in whole UTC calendar days. An expired invite has no link to show. */
+export function linkText(row: InviteRow, now: Date): string {
+  if (row.status === 'expired') return '—';
+  if (row.linkCreatedAt === null) return 'No link yet';
+  const made = new Date(row.linkCreatedAt);
+  if (Number.isNaN(made.getTime())) return 'No link yet';
+  const days = Math.max(0, Math.floor(now.getTime() / DAY_MS) - Math.floor(made.getTime() / DAY_MS));
+  if (days === 0) return 'Made today';
+  return days === 1 ? 'Made 1 day ago' : `Made ${days} days ago`;
+}
+
+export function linkButtonText(row: InviteRow): 'Make link' | 'Make new link' {
+  return row.linkCreatedAt === null ? 'Make link' : 'Make new link';
 }
 
 export const INVITES_COPY = {

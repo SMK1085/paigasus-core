@@ -21,6 +21,13 @@ const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor:
 const INVITES: ServiceState = {
   state: 'available',
   service: 'iam',
+  descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar', 'iam.invitations', 'iam.invitation.links'] },
+  capabilities: ['iam.authz.cedar', 'iam.invitations', 'iam.invitation.links'],
+};
+// An IAM from before SMA-974: it takes invites, but has no link.
+const NO_LINKS: ServiceState = {
+  state: 'available',
+  service: 'iam',
   descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar', 'iam.invitations'] },
   capabilities: ['iam.authz.cedar', 'iam.invitations'],
 };
@@ -354,7 +361,14 @@ describe('the role filter of loadMembersPage', () => {
 });
 
 // SMA-930 spec § 9.2: the invites of the node, read with the memberships.
-type Invite = { readonly id: string; readonly email: string; readonly roleKey: string; readonly state?: number; readonly failure?: number };
+type Invite = {
+  readonly id: string;
+  readonly email: string;
+  readonly roleKey: string;
+  readonly state?: number;
+  readonly hasLink?: boolean;
+  readonly linkCreatedAt?: { seconds: bigint; nanos: number };
+};
 const invite = (n: number, over: Partial<Invite> = {}): Invite => ({ id: `inv-${n}`, email: `person${n}@acme.test`, roleKey: 'org_member', state: 1, ...over });
 
 function inviteWorld(invites: readonly Invite[], w: World = {}): FakeIamHandlers {
@@ -374,18 +388,32 @@ describe('the invites of loadMembersPage', () => {
     expect(calls('invitations.listInvitations')).toHaveLength(0);
   });
 
+  it('does_not_call_IAM_for_invites_without_iam.invitation.links', async () => {
+    iam.setHandlers(inviteWorld([invite(1)], { users: [membership(userPrn(1))] }));
+    const calls = callsSince(iam);
+
+    const page = await loadMembersPage(deps(NO_LINKS, { DetachMembership: true, GrantRole: true, AttachMembership: true }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.invites).toBeNull();
+    expect(page.value.add.invite).toBe(false);
+    expect(calls('invitations.listInvitations')).toHaveLength(0);
+  });
+
   it('reads_the_invites_of_the_node_with_the_capability', async () => {
-    iam.setHandlers(inviteWorld([invite(1), invite(2, { state: 3, failure: 1 })]));
+    const made = { seconds: 1798632000n, nanos: 0 };
+    iam.setHandlers(inviteWorld([invite(1), invite(2, { state: 3 }), invite(3, { hasLink: true, linkCreatedAt: made })]));
     const calls = callsSince(iam);
 
     const page = await loadMembersPage(deps(INVITES, { DetachMembership: true, GrantRole: true, AttachMembership: true }), NODE, QUERY);
 
     if (!page.ok) return failed();
     expect(calls('invitations.listInvitations')[0]?.request).toMatchObject({ nodePrn: ORG, limit: 200, offset: 0n });
-    expect(page.value.invites).toMatchObject({ unavailable: false, truncated: false, canCancel: true });
-    expect(page.value.invites?.rows.map((r) => [r.id, r.status, r.failure])).toEqual([
+    expect(page.value.invites).toMatchObject({ unavailable: false, truncated: false, canCancel: true, canRenew: true });
+    expect(page.value.invites?.rows.map((r) => [r.id, r.status, r.linkCreatedAt])).toEqual([
       ['inv-1', 'pending', null],
-      ['inv-2', 'failed', 'email_not_verified'],
+      ['inv-2', 'expired', null],
+      ['inv-3', 'pending', '2026-12-30T12:00:00.000Z'],
     ]);
     expect(page.value.add.invite).toBe(true);
   });
@@ -455,6 +483,15 @@ describe('the invites of loadMembersPage', () => {
     if (!page.ok) return failed();
     expect(page.value.invites?.canCancel).toBe(false);
     expect(page.value.invites?.rows).toHaveLength(1);
+  });
+
+  it('hides_the_link_buttons_without_AttachMembership', async () => {
+    iam.setHandlers(inviteWorld([invite(1)]));
+
+    const page = await loadMembersPage(deps(INVITES, { DetachMembership: true, AttachMembership: false }), NODE, QUERY);
+
+    if (!page.ok) return failed();
+    expect(page.value.invites).toMatchObject({ canCancel: true, canRenew: false });
   });
 
   it('turns_the_add_invite_flag_off_when_the_role_cannot_be_given', async () => {
