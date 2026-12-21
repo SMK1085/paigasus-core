@@ -10,7 +10,7 @@ use crate::ids::TimerId;
 pub struct TimerCaps {
     /// The shortest time between two firings of a schedule.
     pub min_schedule_interval_secs: u64,
-    /// The most active timers of one inbox.
+    /// The most live timers (active or paused) of one inbox.
     pub max_active_per_inbox: u32,
     /// The furthest a timer may fire in the future, in days.
     pub max_horizon_days: u32,

@@ -106,7 +106,7 @@ impl PgTimerStore {
 
 #[async_trait]
 impl TimerRepository for PgTimerStore {
-    async fn list_active(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+    async fn list_live(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
         let rows = self
             .db
             .query_all_raw(stmt(
@@ -130,7 +130,7 @@ impl TimerRepository for PgTimerStore {
         rows.first().map(|r| row_to_view(r, inbox.org(), self.tz.as_ref()).map_err(row_err)).transpose()
     }
 
-    async fn active_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+    async fn live_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
         let rows = self
             .db
             .query_all_raw(stmt(

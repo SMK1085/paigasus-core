@@ -193,12 +193,12 @@ async fn apply_in_inserts_and_the_store_reads_back() {
     let got = env.store.get(&ib.id, sched.id()).await.expect("get").expect("the schedule");
     assert_eq!(got.timer, sched, "the cron text, the zone, the slot and the instant round-trip");
 
-    let listed = env.store.list_active(&ib.id, TimerOrigin::Agent).await.expect("list");
+    let listed = env.store.list_live(&ib.id, TimerOrigin::Agent).await.expect("list");
     let ids: Vec<TimerId> = listed.iter().map(|v| v.timer.id()).collect();
     assert_eq!(ids, [one.id(), sched.id()], "ordered by next_fire_at");
-    assert!(env.store.list_active(&ib.id, TimerOrigin::System).await.expect("list").is_empty());
+    assert!(env.store.list_live(&ib.id, TimerOrigin::System).await.expect("list").is_empty());
 
-    let mut active = env.store.active_agent_ids(&ib.id).await.expect("ids");
+    let mut active = env.store.live_agent_ids(&ib.id).await.expect("ids");
     active.sort_by_key(TimerId::uuid);
     let mut want = [one.id(), sched.id()];
     want.sort_by_key(TimerId::uuid);
@@ -221,13 +221,13 @@ async fn store_reads_are_scoped_to_the_inbox() {
     support::timer::insert_follow_up_row(&env.db, y.uuid, ty_sys, "system", "date_trunc('second', now() + interval '1 hour')", "y").await;
     let now = env.store.db_now().await.expect("now");
 
-    let listed = env.store.list_active(&x.id, TimerOrigin::Agent).await.expect("list");
+    let listed = env.store.list_live(&x.id, TimerOrigin::Agent).await.expect("list");
     assert_eq!(listed.iter().map(|v| v.timer.id().uuid()).collect::<Vec<_>>(), [tx]);
-    assert!(env.store.list_active(&x.id, TimerOrigin::System).await.expect("list").is_empty());
+    assert!(env.store.list_live(&x.id, TimerOrigin::System).await.expect("list").is_empty());
     assert!(env.store.get(&x.id, TimerId::from_uuid(ty)).await.expect("get").is_none());
     assert!(env.store.get(&x.id, TimerId::from_uuid(ty_sys)).await.expect("get").is_none());
     assert!(env.store.get(&y.id, TimerId::from_uuid(ty)).await.expect("get").is_some());
-    let ids: Vec<Uuid> = env.store.active_agent_ids(&x.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
+    let ids: Vec<Uuid> = env.store.live_agent_ids(&x.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
     assert_eq!(ids, [tx]);
     assert_eq!(env.store.count_agent_created_since(&x.id, hours(now, -1)).await.expect("count"), 1);
 }
@@ -244,10 +244,10 @@ async fn a_row_that_does_not_decode_does_not_block_the_list_and_can_be_cancelled
     support::timer::insert_schedule_row(&env.db, ib.uuid, bad, "*/15 * * * *", "Mars/Olympus", "2030-01-01T09:00:00", "now() + interval '2 hours'").await;
     env.db.execute_unprepared(&format!("UPDATE timer SET note = 'x' WHERE id = '{bad}'")).await.expect("note");
 
-    let listed = env.store.list_active(&ib.id, TimerOrigin::Agent).await.expect("list skips the bad row");
+    let listed = env.store.list_live(&ib.id, TimerOrigin::Agent).await.expect("list skips the bad row");
     assert_eq!(listed.iter().map(|v| v.timer.id().uuid()).collect::<Vec<_>>(), [good]);
     assert!(env.store.get(&ib.id, TimerId::from_uuid(bad)).await.is_err(), "get cannot decode the bad row");
-    let ids: Vec<Uuid> = env.store.active_agent_ids(&ib.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
+    let ids: Vec<Uuid> = env.store.live_agent_ids(&ib.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
     assert!(ids.contains(&bad), "the bad row is still an active agent timer");
 
     let report = apply(&env, &ib, &TimerCaps::default(), cancel(bad, TimerOrigin::Agent)).await.expect("apply");

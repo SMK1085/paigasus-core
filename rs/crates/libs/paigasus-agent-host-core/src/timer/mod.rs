@@ -77,6 +77,8 @@ impl TimerKind {
 pub enum TimerStatus {
     /// The timer waits to fire.
     Active,
+    /// An operator paused the timer. It does not fire.
+    Paused,
     /// The timer fired and has no next firing.
     Done,
     /// A cancel ended the timer.
@@ -91,10 +93,17 @@ impl TimerStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             TimerStatus::Active => "active",
+            TimerStatus::Paused => "paused",
             TimerStatus::Done => "done",
             TimerStatus::Cancelled => "cancelled",
             TimerStatus::Failed => "failed",
         }
+    }
+
+    /// True for a timer that is `Active` or `Paused`.
+    #[must_use]
+    pub fn is_live(self) -> bool {
+        matches!(self, TimerStatus::Active | TimerStatus::Paused)
     }
 
     /// Read a column value. An unknown value gives `None`.
@@ -102,6 +111,7 @@ impl TimerStatus {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "active" => Some(TimerStatus::Active),
+            "paused" => Some(TimerStatus::Paused),
             "done" => Some(TimerStatus::Done),
             "cancelled" => Some(TimerStatus::Cancelled),
             "failed" => Some(TimerStatus::Failed),
