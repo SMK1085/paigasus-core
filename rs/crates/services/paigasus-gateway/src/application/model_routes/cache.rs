@@ -584,9 +584,11 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
     }
 
-    /// A source whose first call waits for `release`. Each answer carries its call number in
+    /// A source whose call `gate_at` waits for `release`. Each answer carries its call number in
     /// `project_teams`, so a test can tell which load an answer came from.
     struct GatedSource {
+        /// The call (counted from 0) that waits for `release`.
+        gate_at: usize,
         calls: AtomicUsize,
         release: tokio::sync::Notify,
     }
@@ -595,7 +597,7 @@ mod tests {
     impl ModelRouteSource for GatedSource {
         async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
+            if n == self.gate_at {
                 self.release.notified().await;
             }
             let mut project_teams = HashMap::new();
@@ -640,13 +642,20 @@ mod tests {
     }
 
     fn gated() -> (Arc<ModelRouteCache>, Arc<GatedSource>, Arc<Events>) {
+        let (cache, source, events, _) = gated_at(0);
+        (cache, source, events)
+    }
+
+    fn gated_at(gate_at: usize) -> (Arc<ModelRouteCache>, Arc<GatedSource>, Arc<Events>, ManualClock) {
         let source = Arc::new(GatedSource {
+            gate_at,
             calls: AtomicUsize::new(0),
             release: tokio::sync::Notify::new(),
         });
         let events = Arc::new(Events::default());
-        let cache = ModelRouteCache::new(source.clone(), ModelRouteSettings::default(), Arc::new(ManualClock::new()), events.clone());
-        (cache, source, events)
+        let clock = ManualClock::new();
+        let cache = ModelRouteCache::new(source.clone(), ModelRouteSettings::default(), Arc::new(clock.clone()), events.clone());
+        (cache, source, events, clock)
     }
 
     /// G2: a lookup after a flush must not join a load that started before the flush.
@@ -676,6 +685,36 @@ mod tests {
         // The old load did not overwrite the newer entry.
         let again = cache.org(ORG).await.expect("a fresh entry");
         assert_eq!(marker(&again.routes), 1);
+    }
+
+    /// G2, the warm case: a refresh load is in flight, a flush arrives, and a lookup then loads the new
+    /// routes. The refresh load must not store its old answer and must not fire `loaded`.
+    #[tokio::test]
+    async fn a_refresh_that_a_flush_overtook_stores_nothing() {
+        let (cache, source, events, clock) = gated_at(1);
+        let first = cache.org(ORG).await.expect("the initial load");
+        assert_eq!(marker(&first.routes), 0);
+        clock.advance(Duration::from_secs(31));
+        let a = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.org(ORG).await }
+        });
+        wait_for_calls(&source, 2).await;
+        cache.invalidate_all();
+        let b = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.org(ORG).await }
+        });
+        wait_for_calls(&source, 3).await;
+        let b = b.await.expect("join").expect("B loads");
+        assert_eq!(marker(&b.routes), 2, "B holds the routes of the new load");
+
+        source.release.notify_one();
+        let _ = a.await.expect("join");
+        assert_eq!(*events.0.lock().unwrap(), ["loaded:0", "evicted", "loaded:2"]);
+        let again = cache.org(ORG).await.expect("a fresh entry");
+        assert_eq!(marker(&again.routes), 2, "the old refresh did not overwrite the entry");
+        assert_eq!(source.calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
