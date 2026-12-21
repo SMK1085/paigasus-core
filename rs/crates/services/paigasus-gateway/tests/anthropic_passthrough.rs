@@ -149,18 +149,6 @@ async fn count_tokens_passes_through_with_zero_charge() {
     assert_eq!(store.charges(), Vec::<u64>::new(), "no token is charged");
 }
 
-/// SMA-986 TRANSITIONAL (Task 20 lists the caller's models): `/v1/models` has no model, so no
-/// vendor key. It answers 503 `model-credential-unavailable` and makes no upstream request.
-#[tokio::test]
-async fn models_is_503_with_no_upstream_call_until_it_lists_the_models() {
-    let mock = MockOpenAi::spawn_json(StatusCode::OK, MODELS_ANSWER).await;
-    let app = app(&mock.base_url, true, None);
-    let sent = models(&app).await;
-    assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{}", sent.text());
-    assert_eq!(sent.json()["error"]["type"], "api_error");
-    assert_eq!(mock.request_count(), 0);
-}
-
 /// SMA-986: `count_tokens` routes its model like `/v1/messages`. A model whose vendor id differs
 /// gets the vendor id in the body, and every other byte stays.
 #[tokio::test]
@@ -188,21 +176,33 @@ async fn count_tokens_uses_the_route_key_and_rewrites_only_the_model() {
     assert_eq!(mock.request_count(), 1);
 }
 
-/// D20: no `anthropic-version`, no Anthropic route: the OpenAI-envelope 404, with a good, a bad or
-/// no credential, and no upstream request.
+/// An unconfigured model on `count_tokens` is a 404 in the Anthropic envelope. No upstream request
+/// is made, and no key is resolved.
 #[tokio::test]
-async fn models_without_anthropic_version_is_a_404_in_the_openai_envelope() {
+async fn count_tokens_for_an_unconfigured_model_is_404_and_makes_no_upstream_call() {
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, COUNT_ANSWER).await;
+    let app = app(&mock.base_url, true, None);
+    let sent = read(&app, req("POST", "/v1/messages/count_tokens", r#"{"model":"nope","messages":[]}"#, Some(CALLER_KEY), &VERSION)).await;
+    assert_eq!(sent.status, StatusCode::NOT_FOUND, "{}", sent.text());
+    assert_eq!(envelope_type(&sent), "not_found_error");
+    assert!(sent.text().contains("nope"), "{}", sent.text());
+    assert_eq!(mock.request_count(), 0);
+}
+
+/// D20: no `anthropic-version` and a method other than GET: the OpenAI-envelope 404, with a good, a
+/// bad or no credential, and no upstream request. (A GET without the header is the OpenAI list,
+/// see `tests/models_list.rs`.)
+#[tokio::test]
+async fn a_non_get_models_request_without_anthropic_version_is_a_404_in_the_openai_envelope() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, MODELS_ANSWER).await;
     let app = app(&mock.base_url, true, None);
     for key in [Some(CALLER_KEY), Some("not-a-key"), None] {
-        for method in ["GET", "POST"] {
-            let sent = read(&app, req(method, "/v1/models", "", key, &[])).await;
-            assert_eq!(sent.status, StatusCode::NOT_FOUND, "{method} {key:?}: {}", sent.text());
-            let v = sent.json();
-            assert_eq!(v["error"]["type"], "invalid_request_error", "{v}");
-            assert!(v.get("type").is_none(), "an OpenAI envelope, not the Anthropic one: {v}");
-            assert!(sent.headers.get("www-authenticate").is_none(), "no credential challenge");
-        }
+        let sent = read(&app, req("POST", "/v1/models", "", key, &[])).await;
+        assert_eq!(sent.status, StatusCode::NOT_FOUND, "{key:?}: {}", sent.text());
+        let v = sent.json();
+        assert_eq!(v["error"]["type"], "invalid_request_error", "{v}");
+        assert!(v.get("type").is_none(), "an OpenAI envelope, not the Anthropic one: {v}");
+        assert!(sent.headers.get("www-authenticate").is_none(), "no credential challenge");
     }
     assert_eq!(mock.request_count(), 0);
 }
@@ -219,7 +219,7 @@ async fn the_pass_through_routes_need_a_credential() {
     assert_eq!(envelope_type(&none), "authentication_error");
     assert_eq!(mock.request_count(), 0);
     assert_eq!(count(&app).await.status, StatusCode::OK, "x-api-key is accepted");
-    assert_eq!(models(&app).await.status, StatusCode::SERVICE_UNAVAILABLE, "x-api-key is accepted; SMA-986: no key for the list");
+    assert_eq!(models(&app).await.status, StatusCode::OK, "x-api-key is accepted");
 }
 
 /// Review Focus 5: a non-2xx pass-through answer arrives unchanged, with its own `content-type`,
@@ -269,7 +269,7 @@ async fn a_rate_refusal_on_count_tokens_is_429_in_the_anthropic_envelope() {
 }
 
 #[tokio::test]
-async fn the_pass_through_routes_are_404_when_disabled() {
+async fn count_tokens_is_404_and_models_still_answer_when_messages_is_disabled() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, COUNT_ANSWER).await;
     let app = app(&mock.base_url, false, None);
     for key in [Some(CALLER_KEY), None] {
@@ -279,12 +279,9 @@ async fn the_pass_through_routes_are_404_when_disabled() {
         assert_eq!((v["type"].as_str(), v["error"]["type"].as_str()), (Some("error"), Some("not_found_error")), "{v}");
         assert!(v["error"].get("code").is_none());
     }
-    // `/v1/models` is not mounted: the plain 404 of an unknown path, with or without the header.
-    for extra in [&VERSION[..], &[][..]] {
-        let sent = read(&app, req("GET", "/v1/models", "", Some(CALLER_KEY), extra)).await;
-        assert_eq!(sent.status, StatusCode::NOT_FOUND);
-        assert!(sent.body.is_empty(), "the router's own 404, not an envelope: {}", sent.text());
-    }
+    // SMA-986: `/v1/models` is mounted always. It answers from the org list, with `[messages]` off.
+    let sent = models(&app).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
     assert_eq!(mock.request_count(), 0);
 }
 

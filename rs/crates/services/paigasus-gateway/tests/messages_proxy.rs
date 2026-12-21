@@ -374,7 +374,7 @@ async fn streaming_obeys_stream_enabled() {
 }
 
 /// D3, D4: with `[messages] enabled = false` both Messages paths answer the Anthropic 404 with no
-/// `code`, with or without a credential, and `/v1/models` is not mounted.
+/// `code`, with or without a credential. `/v1/models` is always mounted (SMA-986) and lists the models.
 #[tokio::test]
 async fn the_route_is_404_when_disabled() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, OK_BODY).await;
@@ -386,7 +386,7 @@ async fn the_route_is_404_when_disabled() {
         }
     }
     let models = read(&off, request("GET", "/v1/models", Body::empty(), &[Cred::XApiKey(CALLER_KEY)], &[("anthropic-version", "2023-06-01")])).await;
-    assert_eq!(models.status, StatusCode::NOT_FOUND);
+    assert_eq!(models.status, StatusCode::OK);
     assert_eq!(mock.request_count(), 0);
     assert_eq!(
         message(&app(&mock.base_url, Opts::default()), NON_STREAM).await.status,

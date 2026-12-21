@@ -1,37 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `POST /v1/messages/count_tokens` and `GET /v1/models` (SMA-750 D11, D20).
+//! `POST /v1/messages/count_tokens` (SMA-750 D11).
 //!
-//! Both are plain pass-through. They do not use [`pipeline::proxy`](super::pipeline::proxy) and
-//! have no [`Endpoint`](super::pipeline::Endpoint) descriptor. Each handler:
+//! It is a pass-through. It does not use [`pipeline::proxy`](super::pipeline::proxy) and has no
+//! [`Endpoint`](super::pipeline::Endpoint) descriptor. The handler:
 //!
-//! 1. admits the request with `Limits::admit_for` when `[limits]` is on (one unit of the request
+//! 1. reads only the top-level `model` string of a copy of the body, and routes it like
+//!    `/v1/messages` (SMA-986: the route, the vendor key, the client of the route's base URL);
+//! 2. puts the vendor model id into the body when the name differs. Every other byte stays;
+//! 3. admits the request with `Limits::admit_for` when `[limits]` is on (one unit of the request
 //!    rate; a refusal is the usual limit error);
-//! 2. marks the charge guard no-charge, so no token is ever charged;
-//! 3. sends the body (`count_tokens`) or no body (`models`) with the D5 `Forward`;
-//! 4. returns the upstream status, `content-type` and body as they came, with the D8 headers.
+//! 4. marks the charge guard no-charge, so no token is ever charged;
+//! 5. returns the upstream status, `content-type` and body as they came, with the D8 headers.
 //!
 //! A non-2xx upstream answer is forwarded unchanged.
 //!
-//! SMA-986: `count_tokens` reads only the top-level `model` string of a copy of its body, routes
-//! it like `/v1/messages` (the route, the vendor key, the client of the route's base URL), and
-//! puts the vendor model id into the body when the name differs. Every other byte stays the same.
-//! TRANSITIONAL: `GET /v1/models` has no model, so no vendor key, and answers 503
-//! `model-credential-unavailable` with no upstream request until it lists the caller's models
-//! (SMA-986 Task 20).
-//!
-//! `GET /v1/models` serves the Anthropic list only when the request carries `anthropic-version`
-//! (D20). [`require_anthropic_version`] checks that OUTSIDE auth and the re-render layer, so an
-//! OpenAI caller always gets [`openai_not_found`], with any credential or none, and no upstream
-//! request is made.
+//! `GET /v1/models` is not a pass-through any more. It answers from the org model list, see
+//! [`models_list`](super::models_list).
 
 use std::time::Instant;
 
 use axum::Extension;
 use axum::body::Body;
-use axum::extract::{OriginalUri, Request, State};
+use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 
@@ -54,23 +46,6 @@ struct Call {
     body: Bytes,
     /// The metric label and log field.
     endpoint: &'static str,
-}
-
-/// D20: the 404 in the OpenAI envelope. It has no `RenderedError` extension, so no re-render
-/// layer changes it.
-pub fn openai_not_found() -> Response {
-    let body = r#"{"error":{"message":"Not found.","type":"invalid_request_error","param":null,"code":null}}"#;
-    (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "application/json")], body).into_response()
-}
-
-/// D20: the outermost layer of the `GET /v1/models` route. A request without `anthropic-version`
-/// gets [`openai_not_found`] before auth runs, so a bad or missing credential is not challenged.
-pub async fn require_anthropic_version(req: Request, next: Next) -> Response {
-    if req.headers().contains_key("anthropic-version") {
-        next.run(req).await
-    } else {
-        openai_not_found()
-    }
 }
 
 /// Proxy `POST /v1/messages/count_tokens`. [`EnvelopeBytes`] consumes the body, so it comes last.
@@ -96,25 +71,9 @@ pub(crate) async fn count_tokens(State(state): State<AppState>, caller: Option<E
     pass_through(state, caller, &headers, uri.query(), call).await
 }
 
-/// Proxy `GET /v1/models`. The `anthropic-version` check is the layer
-/// [`require_anthropic_version`], which runs before this handler and before auth.
-pub(crate) async fn list_models(State(state): State<AppState>, caller: Option<Extension<CallerContext>>, headers: HeaderMap, uri: OriginalUri) -> Response {
-    let call = Call {
-        route: AnthropicRoute::Models,
-        method: Method::GET,
-        body: Bytes::new(),
-        endpoint: "models",
-    };
-    pass_through(state, caller, &headers, uri.query(), call).await
-}
-
 /// The client, the key and the body of a pass-through call, and the credential id and generation
-/// for the log line. Only `count_tokens` has a model to route.
-async fn route_call(state: &AppState, caller: &CallerContext, route: AnthropicRoute, body: Bytes) -> Result<(AnthropicClient, UpstreamKey, Bytes, (uuid::Uuid, i64)), GatewayError> {
-    if route != AnthropicRoute::CountTokens {
-        // TRANSITIONAL (SMA-986 Task 20): no model, so no vendor key.
-        return Err(GatewayError::ModelCredentialUnavailable);
-    }
+/// for the log line.
+async fn route_call(state: &AppState, caller: &CallerContext, body: Bytes) -> Result<(AnthropicClient, UpstreamKey, Bytes, (uuid::Uuid, i64)), GatewayError> {
     #[derive(serde::Deserialize)]
     struct ModelOnly {
         model: String,
@@ -150,7 +109,7 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
         return GatewayError::Internal.into_response();
     };
     // SMA-986: the route, the key and the client of the call, refused before the limits.
-    let (client, key, body, credential) = match route_call(&state, &caller, route, body).await {
+    let (client, key, body, credential) = match route_call(&state, &caller, body).await {
         Ok(routed) => routed,
         Err(e) => return e.into_response(),
     };
