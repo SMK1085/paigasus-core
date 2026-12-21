@@ -1630,6 +1630,16 @@ class GetOperatedInboxResponse(betterproto2.Message):
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
 
+    caller_can_approve: "bool | None" = betterproto2.field(
+        2, betterproto2.TYPE_BOOL, optional=True
+    )
+    """
+    True when the caller can decide the approvals of this inbox in the console. The caller must
+    own the inbox, and the OIDC token must come from a client in `approvals.approver_clients`.
+    False for an admin, also of a service-account inbox, and on a host with no approvals. A host
+    older than this field does not set it, so a client must treat an absent value as not known.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetOperatedInboxResponse", GetOperatedInboxResponse

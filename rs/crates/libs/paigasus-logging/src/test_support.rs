@@ -24,15 +24,35 @@
 //!
 //! # Limits
 //!
-//! - **Supported runner: `cargo nextest`** (one process per test). `tracing` caches callsite
-//!   interest for the whole process. Under `cargo test` (one process, many test threads) a
-//!   log assertion can miss a line and flake. The repo's Moon `test` task and CI use nextest.
+//! - **Runner.** `tracing` caches callsite interest for the whole process. A thread with no
+//!   subscriber could cache "never" for a callsite that a capture on another thread needs. The
+//!   capture functions install a global registry that records nothing. The race is gone only
+//!   after the first capture call in the process. A thread that logs before that call can still
+//!   cache "never". A call of [`crate::init`] after a capture has no effect and gives no error,
+//!   because the global subscriber is already set. The repo's Moon `test` task and CI use
+//!   `cargo nextest`.
 //! - The text of [`capture_logs`] and [`capture_logs_at`] is the `fmt` text format with no ANSI
 //!   escapes. It is NOT the JSON line format that [`crate::init`] writes in production.
 //!   [`capture_json`] uses the production stack and the production JSON format. Use it when a
 //!   test must see the production line shape, or must add an extra layer.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
+
+/// Install a global subscriber that records nothing, once per process.
+///
+/// `tracing-core` keeps one cached interest per callsite. While only one subscriber exists, it
+/// rebuilds that interest from the default subscriber of the thread that makes the call. A thread
+/// with no subscriber then caches "never" for every thread, and a scoped capture on another
+/// thread misses the line. A second subscriber makes `tracing-core` combine all of them. This
+/// global registry is that second subscriber. It enables every callsite and drops every event.
+/// A scoped capture still decides what its own thread sees. A later call of [`crate::init`] has
+/// no effect. It gives no error, because this subscriber is already set.
+fn keep_callsites_enabled() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+    });
+}
 
 /// A `tracing` writer that keeps every formatted line in memory. An implementation detail of
 /// [`capture_logs`]; read it with [`LogBuffer::text`] only.
@@ -75,6 +95,7 @@ pub fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
 /// guard to a named variable (`_guard`), never to `_`. See the module doc for the limits.
 #[must_use = "bind the guard to a named variable, or the capture stops at once"]
 pub fn capture_logs_at(level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    keep_callsites_enabled();
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt().with_writer(buffer.clone()).with_ansi(false).with_max_level(level).finish();
     (buffer, tracing::subscriber::set_default(subscriber))
@@ -85,6 +106,7 @@ pub fn capture_logs_at(level: tracing::Level) -> (LogBuffer, tracing::subscriber
 /// layer. The extra layer, if any, is not filtered by it. Bind the guard to a named variable.
 #[must_use = "bind the guard to a named variable, or the capture stops at once"]
 pub fn capture_json(default_level: &str, extra: Option<crate::ExtraLayer>) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    keep_callsites_enabled();
     let buffer = LogBuffer::default();
     let subscriber = crate::subscriber(default_level, extra, buffer.clone());
     (buffer, tracing::subscriber::set_default(subscriber))
@@ -172,6 +194,23 @@ mod tests {
         let text = logs.text();
         assert!(text.contains("this-thread-probe"), "this thread is captured: {text:?}");
         assert!(!text.contains("other-thread-probe"), "another thread is not captured: {text:?}");
+    }
+
+    /// A callsite that another thread reaches first, while this thread holds the only scoped
+    /// subscriber, must still reach this thread's capture. `tracing-core` rebuilds the interest
+    /// of a new callsite from the default subscriber of the CALLING thread when only one
+    /// subscriber exists. A thread with no subscriber then caches "never" for every thread.
+    fn race_probe() {
+        tracing::info!("race-probe");
+    }
+
+    #[test]
+    fn a_callsite_first_hit_by_another_thread_is_still_captured() {
+        let _serial = serial();
+        let (logs, _guard) = capture_logs();
+        std::thread::spawn(race_probe).join().unwrap();
+        race_probe();
+        assert!(logs.text().contains("race-probe"), "the callsite interest was cached as never: {:?}", logs.text());
     }
 
     // Review Focus 2: an inner capture restores the outer one when its guard drops.

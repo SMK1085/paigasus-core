@@ -7,12 +7,12 @@
 // iam-console's copy already is: it runs one action (create a service account) and requires the
 // action's body to be buffered and scanned.
 //
-// The buffering, the quiesce wait and the Seen shape live in ./support/response-scan.ts, shared with
-// Task 19's R16 (controller ruling F5) rather than copied.
+// The buffering, the quiesce wait and the Seen shape live in @paigasus/console-core/testing/playwright.
+// Task 19's R16 (controller ruling F5) and the agents console use the same module, not a copy.
 import { describeUnread } from '@paigasus/console-core/testing';
 import { ORG_ID, SEEDED_KEY_ID, SEEDED_SA_ID } from './support/world';
 import { signIn, waitForHydration } from './support/login';
-import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS } from './support/response-scan';
+import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS } from '@paigasus/console-core/testing/playwright';
 import { expect, test } from './support/harness';
 
 test('R5: no response body, header, RSC payload or action result contains a fake token (ADR-0017)', async ({ page, harness }) => {

@@ -85,7 +85,7 @@ use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
-use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin, OperatorMemory};
+use paigasus_agent_host::application::operator::{OperatorMemory, wire_access_rule};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
 use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
@@ -980,27 +980,27 @@ async fn boot(
         tracing::info!("no worker pool runs; the operator API and the approval queue treat every principal as a person");
     }
     // One access rule for both: one cache of the principal kinds and one limit of lookups per host.
-    let access_rule = iam.as_ref().map(|iam| Arc::new(AccessRule::new(Arc::clone(iam), principals.clone())));
-    let approvals = match (&iam, &approval_keys, &config.approvals, &access_rule) {
-        (Some(iam), Some(keys), Some(a), Some(rule)) => Some(Arc::new(
-            ApprovalDesk::new(
-                Arc::new(PgApprovalStore::new(db.clone())),
-                Arc::clone(keys),
-                Arc::clone(iam),
-                a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
-            )
-            .with_access_rule(Arc::clone(rule)),
+    let desk = match (&iam, &approval_keys, &config.approvals) {
+        (Some(iam), Some(keys), Some(a)) => Some(ApprovalDesk::new(
+            Arc::new(PgApprovalStore::new(db.clone())),
+            Arc::clone(keys),
+            Arc::clone(iam),
+            a.approver_clients().map_err(|e| anyhow::anyhow!(e).context("approvals.approver_clients"))?,
         )),
         _ => None,
     };
-    let operator = access_rule.as_ref().map(|rule| {
-        // The memory store and the caps are those of the worker pool.
-        let memory = OperatorMemory {
-            store: memory.store(),
-            caps: config.memory.caps.to_caps(),
-        };
-        Arc::new(OperatorAdmin::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule), memory))
-    });
+    // The memory store and the caps are those of the worker pool.
+    let operator_memory = OperatorMemory {
+        store: memory.store(),
+        caps: config.memory.caps.to_caps(),
+    };
+    let (approvals, operator) = match &iam {
+        Some(iam) => {
+            let (desk, admin) = wire_access_rule(iam, principals.clone(), desk, Arc::new(PgOperatorStore::new(db.clone())), operator_memory);
+            (desk, Some(admin))
+        }
+        None => (None, None),
+    };
     if let Some(admin) = &agents {
         grpc_slot.install(Arc::clone(admin))?;
     }
@@ -1358,22 +1358,6 @@ mod tests {
         ];
         let other: Vec<_> = agents_outside_org(&agents, host).map(AgentId::uuid).collect();
         assert_eq!(other, [uuid::Uuid::from_u128(11)]);
-    }
-
-    /// The approval desk and the operator API must share ONE `AccessRule`. It holds the cache of
-    /// the principal kinds and the limit of lookups per host. A second `AccessRule::new` call in
-    /// this file would give each service its own cache. This is a check of the source text, because
-    /// `boot` needs a live database and a live IAM link.
-    #[test]
-    fn main_makes_one_access_rule_and_hands_it_to_both_services() {
-        let source = include_str!("main.rs");
-        // The needles are built from parts, so this test does not count itself.
-        let make = concat!("AccessRule", "::new(");
-        let desk = concat!(".with_access_rule(", "Arc::clone(rule))");
-        let admin = concat!("OperatorAdmin", "::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule)");
-        assert_eq!(source.matches(make).count(), 1, "main.rs makes more than one AccessRule");
-        assert_eq!(source.matches(desk).count(), 1, "the approval desk does not take the shared rule, or the line format changed");
-        assert_eq!(source.matches(admin).count(), 1, "the operator API does not take the shared rule, or the line format changed");
     }
 
     /// Spec §5.15: a worker pool with no dispatcher logs one warning at start. No other

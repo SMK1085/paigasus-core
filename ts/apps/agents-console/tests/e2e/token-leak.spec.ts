@@ -15,7 +15,7 @@ import type { Page } from '@playwright/test';
 import { describeUnread } from '@paigasus/console-core/testing';
 import { holding } from './support/leak';
 import { signIn, waitForHydration } from './support/login';
-import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
+import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
 import { INBOX_A_AGENT_NAME } from './support/ops-world';
 import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH } from './support/ops-page';

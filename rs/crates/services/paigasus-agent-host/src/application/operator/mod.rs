@@ -14,7 +14,7 @@ use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::ports::RepositoryError;
 use uuid::Uuid;
 
-pub use access::{Access, AccessRule, InboxFacts, OrgStanding, refuse_api_key};
+pub use access::{Access, AccessRule, InboxFacts, OrgStanding, refuse_api_key, wire_access_rule};
 pub use cursor::Cursor;
 pub use lists::{
     EventContent, EventDeadReason, EventDetail, EventPage, EventQuery, EventRow, EventSummary, InboxEventStatus, InboxQuery, InboxRow, OperatedInboxView, OperatorAdmin, RunRef, RunRow, RunScope,
