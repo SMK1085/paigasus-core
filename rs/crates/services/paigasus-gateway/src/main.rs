@@ -14,6 +14,8 @@ use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSett
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
 use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::application::model_routes::FanOut;
+use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::SystemClock;
@@ -206,11 +208,12 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
+    let model_routes = runtime::build_model_routes(&config)?;
     let state = AppState {
         decision_trace,
         agent_export,
         mcp,
-        model_source: Some(runtime::build_model_source(&config)?),
+        model_routes: Some(Arc::clone(&model_routes)),
         agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),
@@ -309,16 +312,28 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
 
-    // SMA-752 § 6.3.3: the tool-policy cache refresh, on the same shutdown watch. § 6.3.5: with a
-    // `[tool_policy.nats]` table, also the NATS invalidation subscription. A broker that is down
-    // does not stop the boot; the client connects in the background.
+    // SMA-752 § 6.3.3: the tool-policy cache refresh, on the same shutdown watch. § 6.3.5: with an
+    // `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`), also the NATS invalidation
+    // subscription. SMA-986: it flushes the model route cache too, and it starts with the tool policy
+    // off. A broker that is down does not stop the boot; the client connects in the background.
+    let mut targets: Vec<Arc<dyn Invalidate>> = vec![Arc::clone(&model_routes) as Arc<dyn Invalidate>];
+    if let Some((cache, _)) = &tool_policy {
+        targets.push(Arc::clone(cache) as Arc<dyn Invalidate>);
+    }
+    if let Some(events) = runtime::build_policy_events(&config, Arc::new(FanOut(targets))).await? {
+        servers.spawn(events.run(rx.clone()));
+    }
     if let Some((cache, _)) = tool_policy {
-        if let Some(events) = runtime::build_policy_events(&config, &cache).await? {
-            servers.spawn(events.run(rx.clone()));
-        }
         let rx = rx.clone();
         servers.spawn(async move {
             cache.run_refresh(rx).await;
+            Ok(())
+        });
+    }
+    {
+        let rx = rx.clone();
+        servers.spawn(async move {
+            model_routes.run_refresh(rx).await;
             Ok(())
         });
     }
@@ -443,6 +458,10 @@ fn describe_gateway_metrics() {
     describe_counter!(
         names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL,
         "Tool-policy cache invalidations from NATS, labeled by cause (message, connect, resubscribe, slow_consumer)."
+    );
+    describe_counter!(
+        names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
+        "Model route lookups, labeled by result: hit, load, stale (served after a failed load) or unavailable."
     );
     describe_gauge!(names::GATEWAY_TOOL_POLICY_NATS_CONNECTED, "1 while the tool-policy NATS client is connected, else 0.");
     describe_counter!(names::GATEWAY_DECISION_LOG_RECORDED_TOTAL, "Tool decision records that the decision log accepted.");

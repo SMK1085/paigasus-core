@@ -291,7 +291,7 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
-            model_source: None,
+            model_routes: None,
             agent_screen: None,
             iam: Arc::new(UnusedIam),
             openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),

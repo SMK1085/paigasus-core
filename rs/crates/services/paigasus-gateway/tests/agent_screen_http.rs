@@ -261,7 +261,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         decision_trace: None,
         agent_export: None,
         mcp: None,
-        model_source: None,
+        model_routes: None,
         agent_screen: screen,
         iam,
         openai: Arc::new(openai(upstream, Duration::from_secs(10))),

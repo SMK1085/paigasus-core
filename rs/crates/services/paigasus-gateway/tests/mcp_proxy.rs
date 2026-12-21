@@ -254,7 +254,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         ))
     });
     let app = router(AppState {
-        model_source: None,
+        model_routes: None,
         decision_trace: None,
         agent_export: None,
         agent_screen: None,

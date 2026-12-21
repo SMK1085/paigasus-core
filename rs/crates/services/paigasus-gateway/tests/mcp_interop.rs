@@ -190,7 +190,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
-        model_source: None,
+        model_routes: None,
         decision_trace: None,
         agent_export: None,
         agent_screen: None,

@@ -244,7 +244,7 @@ fn build(
     tool_policy: Option<Arc<RequestToolPolicy>>,
 ) -> Router {
     router(AppState {
-        model_source: None,
+        model_routes: None,
         decision_trace: None,
         agent_export: None,
         mcp: None,

@@ -64,6 +64,18 @@ pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crat
     Ok(Arc::new(IamModelRouteSource::new(build_channel(&config.iam)?, credential_file)))
 }
 
+/// SMA-986: the model route cache over the IAM source, with the default timings (30 s, 300 s, 3600 s). It does not
+/// depend on `[tool_policy] enabled` (spec 5.5). The observer is a no-op until the key store of a later task takes it.
+pub fn build_model_routes(config: &GatewayConfig) -> anyhow::Result<Arc<crate::application::model_routes::ModelRouteCache>> {
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
+    Ok(ModelRouteCache::new(
+        build_model_source(config)?,
+        ModelRouteSettings::default(),
+        Arc::new(SystemClock),
+        Arc::new(NoopObserver),
+    ))
+}
+
 /// D16: how long shutdown waits for in-flight limit charges.
 pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
@@ -618,11 +630,10 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 ///
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
-pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache>) -> anyhow::Result<Option<PolicyEvents>> {
+pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalidate>) -> anyhow::Result<Option<PolicyEvents>> {
     let Some(nats) = config.iam_events_nats() else {
         return Ok(None);
     };
-    let target: Arc<dyn Invalidate> = Arc::clone(cache) as Arc<dyn Invalidate>;
     Ok(Some(crate::adapters::nats::connect(nats, target).await?))
 }
 
@@ -1363,7 +1374,13 @@ mod tool_policy_tests {
         let url = format!("nats://127.0.0.1:{}", closed_port());
         let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
-        assert!(build_policy_events(&tp_config(true, None), &cache).await.expect("no error").is_none(), "no nats table: refresh only");
+        assert!(
+            build_policy_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>)
+                .await
+                .expect("no error")
+                .is_none(),
+            "no nats table: refresh only"
+        );
         let events_table = format!("[iam_events.nats]\nurl = \"{url}\"\n");
         let iam_events_cfg = config(
             &format!(
@@ -1371,12 +1388,12 @@ mod tool_policy_tests {
             ),
             true,
         );
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, &cache))
+        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
         assert!(events.is_some(), "[iam_events.nats] builds the subscription too");
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), &cache))
+        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
@@ -1442,7 +1459,7 @@ mod tool_policy_tests {
         let mut cfg = tp_config(true, Some("nats://user:hunter2@127.0.0.1:1"));
         cfg.tool_policy.nats.as_mut().expect("nats").creds_file = Some("/nonexistent/gw.creds".to_string());
         let cache = build_tool_policy(&cfg, rec(), None).expect("builds").policy.expect("on").0;
-        let err = build_policy_events(&cfg, &cache).await.err().expect("an error");
+        let err = build_policy_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>).await.err().expect("an error");
         let text = format!("{err:#}");
         assert!(text.contains("/nonexistent/gw.creds"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
