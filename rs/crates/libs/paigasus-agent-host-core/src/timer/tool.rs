@@ -16,7 +16,7 @@ pub enum TimerToolName {
     ScheduleFollowUp,
     /// Set a schedule.
     CreateSchedule,
-    /// List the active timers.
+    /// List the timers (active or paused).
     ListTimers,
     /// Cancel a timer.
     CancelTimer,

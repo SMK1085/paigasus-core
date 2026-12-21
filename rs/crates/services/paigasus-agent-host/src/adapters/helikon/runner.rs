@@ -158,6 +158,8 @@ impl AgentRunner for HelikonAgentRunner {
             history_len,
             spec.workspace,
             spec.outbox,
+            // The timer workspace of a run is not wired yet: every timer call is refused.
+            Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
             spec.sandbox.as_ref(),
         ) {
             Ok(built) => built,

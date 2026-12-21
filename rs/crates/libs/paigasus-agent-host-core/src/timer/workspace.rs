@@ -200,6 +200,58 @@ impl From<NoteError> for TimerRefusal {
     }
 }
 
+/// The ports of [`TimerWorkspace::closed`]. A sealed workspace never calls them.
+mod closed {
+    use async_trait::async_trait;
+    use jiff::Timestamp;
+
+    use super::super::{TimerOrigin, TimerView};
+    use crate::ids::{InboxId, TimerId};
+    use crate::ports::{IdSource, RepositoryError, RunClock, TimerRepository, TzError, TzResolver};
+
+    pub(super) struct NoStore;
+
+    #[async_trait]
+    impl TimerRepository for NoStore {
+        async fn list_live(&self, _inbox: &InboxId, _origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+            Ok(Vec::new())
+        }
+        async fn get(&self, _inbox: &InboxId, _id: TimerId) -> Result<Option<TimerView>, RepositoryError> {
+            Ok(None)
+        }
+        async fn live_agent_ids(&self, _inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+            Ok(Vec::new())
+        }
+        async fn count_agent_created_since(&self, _inbox: &InboxId, _since: Timestamp) -> Result<u32, RepositoryError> {
+            Ok(0)
+        }
+    }
+
+    pub(super) struct NoZones;
+
+    impl TzResolver for NoZones {
+        fn resolve(&self, name: &str) -> Result<jiff::tz::TimeZone, TzError> {
+            Err(TzError::Unknown { name: name.to_owned() })
+        }
+    }
+
+    pub(super) struct NoIds;
+
+    impl IdSource for NoIds {
+        fn new_uuid(&self) -> uuid::Uuid {
+            uuid::Uuid::nil()
+        }
+    }
+
+    pub(super) struct NoClock;
+
+    impl RunClock for NoClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+    }
+}
+
 /// The timers of one run: a buffer of inserts and cancels over the store.
 pub struct TimerWorkspace {
     inbox: InboxId,
@@ -226,6 +278,28 @@ impl TimerWorkspace {
             cancels: Vec::new(),
             sealed: false,
         }
+    }
+
+    /// Make a sealed workspace over ports that do nothing. Every call gives `Sealed`. The summary
+    /// and the flush build the timer tools over it: the tool array is that of the run, but no
+    /// timer call can run.
+    #[must_use]
+    pub fn closed() -> Self {
+        let deps = TimerDeps {
+            store: Arc::new(closed::NoStore),
+            tz: Arc::new(closed::NoZones),
+            ids: Arc::new(closed::NoIds),
+            clock: Arc::new(closed::NoClock),
+        };
+        let mut ws = TimerWorkspace::new(
+            InboxId::new(uuid::Uuid::nil(), uuid::Uuid::nil()),
+            ThreadId::from_uuid(uuid::Uuid::nil()),
+            TimerCaps::default(),
+            Duration::ZERO,
+            deps,
+        );
+        ws.sealed = true;
+        ws
     }
 
     /// True after `seal`.
@@ -437,9 +511,10 @@ impl TimerWorkspace {
             Ok(view) => view.ok_or_else(unknown)?,
             Err(read_err) => {
                 // A row that does not decode makes `get` fail. The agent must still be able to
-                // cancel such an active timer, so the cancel works from the active agent IDs.
-                let active = self.deps.store.live_agent_ids(&self.inbox).await.map_err(|_| read_err.clone())?;
-                if !active.contains(&id) {
+                // cancel such a live timer (active or paused), so the cancel works from the live
+                // agent IDs.
+                let live = self.deps.store.live_agent_ids(&self.inbox).await.map_err(|_| read_err.clone())?;
+                if !live.contains(&id) {
                     return Err(read_err.into());
                 }
                 if !self.cancels.iter().any(|(c, _)| *c == id) {
@@ -790,6 +865,17 @@ mod tests {
         assert_eq!(ws.list().await, Err(TimerRefusal::Sealed));
         assert_eq!(ws.cancel("x").await, Err(TimerRefusal::Sealed));
         assert_eq!(TimerRefusal::Sealed.to_string(), "The run is ending. Timers are read-only now.");
+    }
+
+    #[tokio::test]
+    async fn a_closed_workspace_refuses_every_call() {
+        let mut ws = TimerWorkspace::closed();
+        assert!(ws.is_sealed());
+        assert_eq!(ws.schedule_follow_up(FollowUpDue::InSeconds(120), "n", false).await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.create_schedule("0 9 * * *", "Europe/Berlin", "n").await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.list().await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.cancel("x").await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.seal(), TimerChanges::default());
     }
 
     fn at_time(rig: &Rig, t: &str) {

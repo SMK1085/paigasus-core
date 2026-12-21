@@ -41,6 +41,8 @@ use uuid::Uuid;
 /// The memory text of the user turn.
 const MEMORY_TEXT: &str = "<memory-N>notes</memory-N>";
 const INSTRUCTIONS: &str = "Use the memory tool.";
+/// The tools of a definition with `memory` and the four timer tools.
+const TIMER_RUN_TOOLS: [&str; 5] = ["memory", "schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
 
 /// Everything that one test needs.
 struct Rig {
@@ -289,13 +291,22 @@ async fn the_flush_request_is_the_stored_history_then_memory_then_the_host_messa
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_flush_request_has_the_tools_of_the_run() {
-    let rig = rig_or_skip!(vec![Reply::Sse(TEXT_STREAM.to_owned())]);
+    let rig = rig_or_skip!(vec![Reply::Sse(TEXT_STREAM.to_owned()), Reply::Sse(TEXT_STREAM.to_owned())]);
     store(&rig, &run_b()).await;
-    let run = run_once(&rig, PromptCache::FiveMinutes).await;
-    let (end, requests, _) = flush_once(&rig, PromptCache::FiveMinutes, 5).await;
+    let mut spec = run_spec(&rig, PromptCache::FiveMinutes);
+    spec.agent.tool_names = TIMER_RUN_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    let out = runner(&rig).run(spec).await;
+    assert!(matches!(out.end, RunEnd::Completed { .. }), "{:?}", out.end);
+    let run = rig.fake.requests().last().expect("a request").clone();
+    let mut spec = flush_spec(&rig, PromptCache::FiveMinutes, workspace(&rig), 5);
+    spec.agent.tool_names = TIMER_RUN_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    let end = runner(&rig).flush(spec).await;
     assert_eq!(end, FlushEnd::Done);
+    let requests = rig.fake.requests().split_off(1);
+    assert_eq!(requests.len(), 1, "one flush request");
     let tools = |r: &Recorded| without_cache_control(member(&r.raw, "tools"));
-    assert!(!run.body["tools"].as_array().expect("tools").is_empty(), "positive control: the run has a tool");
+    let names: Vec<&str> = run.body["tools"].as_array().expect("tools").iter().map(|t| t["name"].as_str().expect("a tool name")).collect();
+    assert_eq!(names, TIMER_RUN_TOOLS, "positive control: the run has the memory tool and the four timer tools");
     assert!(
         tools(&run) == tools(&requests[0]),
         "the tool arrays differ:\n{}\n{}",
@@ -656,6 +667,37 @@ async fn a_refused_name_in_the_flush_is_denied_and_recorded() {
     let second = &rig.fake.requests()[1].body;
     let text = second.to_string();
     assert!(text.contains(&format!("permission denied: {TOOL_NOT_AVAILABLE}")), "{text}");
+}
+
+/// A timer call in the flush turn does not run: the tier map holds `memory` only, so the call gets
+/// the local Deny and a record, and no timer row is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timer_call_in_the_flush_turn_gets_the_refusal() {
+    use paigasus_agent_host_core::permission::TOOL_NOT_AVAILABLE;
+    use sea_orm::ConnectionTrait as _;
+
+    let call = tool_use_sse("toolu_list", "list_timers", &json!({}));
+    let rig = rig_or_skip!(vec![Reply::Sse(call), Reply::Sse(TEXT_STREAM.to_owned())]);
+    store(&rig, &run_b()).await;
+    let mut spec = flush_spec(&rig, PromptCache::FiveMinutes, workspace(&rig), 5);
+    spec.agent.tool_names = TIMER_RUN_TOOLS.iter().map(|t| (*t).to_owned()).collect();
+    let end = runner(&rig).flush(spec).await;
+    assert_eq!(end, FlushEnd::Done);
+    let records = rig.recorder.records();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((records[0].decision, records[0].basis), (FinalDecision::Deny, Basis::ToolUnavailable));
+    let requests = rig.fake.requests();
+    assert_eq!(requests.len(), 2, "the timer call, then the final text");
+    let text = requests[1].body.to_string();
+    assert!(text.contains(&format!("permission denied: {TOOL_NOT_AVAILABLE}")), "{text}");
+    let sql = "SELECT count(*) AS n FROM timer";
+    let row = rig
+        .db
+        .query_one_raw(sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_owned()))
+        .await
+        .expect("query")
+        .expect("a row");
+    assert_eq!(row.try_get::<i64>("", "n").expect("a count"), 0, "no timer row is written");
 }
 
 /// T15-3: a decision-path failure (here, the policy load) fails the flush turn, so the compaction
