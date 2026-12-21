@@ -45,14 +45,15 @@ The published image was built from commit ee080348. It also contains #669 and #6
   the writes. These RPCs add no migration.
 - The migration `m0014_add_replay` (SMA-799, #669). It adds the columns `dead_reason`,
   `replay_count`, `replayed_at` and `replayed_by` to `inbox_event`. It adds the CHECK
-  `inbox_event_dead_reason_status` and five indexes. It fills `dead_reason` for old dead events.
-  It runs at every boot, in one transaction. It locks `inbox_event` against reads and writes
-  until it ends. The index builds lock `run` and `run_event` against writes. An older binary does
-  not start on a database that has m0014. The new columns are nullable or have a default, so a
-  pod of the older binary that already runs keeps working. The egress sidecar of this release
-  waits for m0014. Deploy the agent host first, or together with the sidecar. Stop the old pods
-  before the new pod applies m0014. See "m0014" under "Rollback" in the README and "Upgrade order
-  for migration m0014" in `docs/ops/RUNBOOK-agent-host.md`.
+  `inbox_event_dead_reason_status` and five indexes. It fills `dead_reason` for old dead events. The
+  host checks the migrations at every boot, but it applies m0014 only once, in one transaction. It
+  locks `inbox_event` against reads and writes until it ends. The index builds lock `run` and
+  `run_event` against writes. An older binary does not start on a database that has m0014. The new
+  columns are nullable or have a default, so a pod of the older binary that already runs keeps
+  working. The egress sidecar of this release waits for m0014. Deploy the agent host first, or
+  together with the sidecar. Stop the old pods before the new pod applies m0014. See "m0014" under
+  "Rollback" in the README and "Upgrade order for migration m0014" in
+  `docs/ops/RUNBOOK-agent-host.md`.
 - No new required config key is in #669 or #671. The code of the config does not change.
 - Deferred tool call approvals (SMA-795): the `[approvals]` section, the gRPC `ApprovalService`,
   the reply routes and the approval metrics.
