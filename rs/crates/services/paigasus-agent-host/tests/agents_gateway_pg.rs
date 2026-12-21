@@ -13,18 +13,22 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
+use paigasus_agent_host::adapters::iam::AvailableProvider;
 use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ports::RunCapabilities;
-use paigasus_agent_host_core::registry::GatewayModels;
+use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
-use support::stub_iam::{StubIam, TOKEN, org_prn};
+use support::stub_iam::{StubIam, TOKEN, available, catalog_gateway, org_prn};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -59,14 +63,39 @@ fn org_b() -> Uuid {
 /// self-query allows, so the caller may write in each org.
 fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)));
-    let admin = Arc::new(AgentAdmin::new(
+    let admin = AgentAdmin::new(
         Arc::new(PgAgentRegistry::new(db.clone())),
         Arc::new(Capabilities),
         iam,
         // Random ids: two routers on one database must not make the same id.
         Arc::new(MintIds),
         gateway,
-    ));
+    );
+    router_of(db, admin)
+}
+
+/// The router of the agent API with the live model catalog of org A (SMA-986). IAM lists `fast`
+/// (Anthropic) and `gpt-4o` (OpenAI). With `refresh`, the catalog has read the list once.
+async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> Router {
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi)]));
+    let registry = Arc::new(ModelRegistry::default());
+    let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir)).expect("build the catalog"));
+    if refresh {
+        catalog.refresh_once().await.expect("the first list");
+    }
+    let admin = AgentAdmin::new(
+        Arc::new(PgAgentRegistry::new(db.clone())),
+        Arc::new(HelikonCapabilities::new(registry)),
+        iam,
+        Arc::new(MintIds),
+        GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
+    )
+    .with_catalog(catalog);
+    router_of(db, admin)
+}
+
+fn router_of(db: &DatabaseConnection, admin: AgentAdmin) -> Router {
+    let admin = Arc::new(admin);
     app_router(
         AppState {
             db: db.clone(),
@@ -221,4 +250,44 @@ async fn two_concurrent_creates_in_two_orgs_give_one_201_and_one_409() {
     statuses.sort();
     assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT], "{body_a} / {body_b}");
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 1);
+}
+
+/// SMA-986 §5.6: IAM lists `gpt-4o` with the provider OpenAI. The agent host serves Anthropic
+/// models only, so the create is refused with `model-provider-unsupported` and names the provider.
+#[tokio::test]
+async fn create_agent_with_an_openai_model_is_refused_with_model_provider_unsupported() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), true).await;
+    let (status, body, _) = create(&app, org_a(), "openai", "gpt-4o").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "model-provider-unsupported"), "{body}");
+    assert_eq!(body["error"]["metadata"]["provider"], "openai", "{body}");
+    // Positive control: the Anthropic model of the same list is accepted.
+    let (status, body, _) = create(&app, org_a(), "fast", "fast").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(agents_of(&db, org_a()).await, 1, "the refused create writes nothing");
+}
+
+/// SMA-986 C13: the gateway key fixes the org of the host. An agent of another org on a catalog
+/// model gets the existing `unknown-model` refusal.
+#[tokio::test]
+async fn create_agent_in_another_org_is_refused_with_unknown_model() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), true).await;
+    let (status, body, _) = create(&app, org_b(), "other", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "unknown-model"), "{body}");
+    assert_eq!(agents_of(&db, org_b()).await, 0);
+    assert_eq!(create(&app, org_a(), "own", "fast").await.0, StatusCode::CREATED, "the host org is accepted");
+}
+
+/// SMA-986 C13: before the first list, the host cannot say which models it serves, so a create
+/// is refused with `model-registry-unavailable` (503), not with `unknown-model`.
+#[tokio::test]
+async fn create_agent_before_the_first_list_is_refused_with_model_registry_unavailable() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), false).await;
+    let (status, body, _) = create(&app, org_a(), "early", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
 }

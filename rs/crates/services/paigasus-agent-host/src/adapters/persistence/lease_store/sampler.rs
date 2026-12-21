@@ -5,10 +5,12 @@
 //! (`active_agent_join!`), so the lag and the pending count cover the inboxes that this binary
 //! can take.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ports::RepositoryError;
+use paigasus_agent_host_core::registry::ServedModels;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait};
 
 use crate::application::inbox_sampler::{InboxSample, InboxSampler, PENDING_CAP, ROLLBACK_MARGIN};
@@ -41,16 +43,16 @@ const SAMPLE_SQL: &str = concat!(
 #[derive(Debug, Clone)]
 pub struct PgInboxSampler {
     db: DatabaseConnection,
-    models: Vec<String>,
+    models: Arc<dyn ServedModels>,
     timeout: Duration,
 }
 
 impl PgInboxSampler {
     /// `models` are the model ids that this binary serves; an empty list reads lag 0 and pending
     /// 0, and still reads the archived-pending count. `timeout` is the statement timeout and the
-    /// client deadline of one read.
+    /// client deadline of one read. The sampler reads `models` at each sample (SMA-986).
     #[must_use]
-    pub fn new(db: DatabaseConnection, models: Vec<String>, timeout: Duration) -> Self {
+    pub fn new(db: DatabaseConnection, models: Arc<dyn ServedModels>, timeout: Duration) -> Self {
         Self { db, models, timeout }
     }
 }
@@ -71,7 +73,7 @@ impl InboxSampler for PgInboxSampler {
         let cap = i64::try_from(PENDING_CAP).unwrap_or(i64::MAX);
         let read = tokio::time::timeout_at(deadline, async {
             txn.execute_unprepared(&format!("SET LOCAL statement_timeout = '{ms}ms'")).await?;
-            txn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, SAMPLE_SQL, [self.models.clone().into(), cap.into()]))
+            txn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, SAMPLE_SQL, [self.models.names().to_vec().into(), cap.into()]))
                 .await
         })
         .await;

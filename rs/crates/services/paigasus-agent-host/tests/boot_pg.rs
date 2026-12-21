@@ -858,3 +858,41 @@ async fn a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules()
     assert_eq!(page.approvals[0].hidden(), PendingApprovalHidden::NotOwner);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SMA-986 C13: the host boots with an empty model list. When IAM lists the model, the next
+/// refresh adds it, and the next take of the lease store takes the inbox of its agent. The store
+/// reads the registry at each take, so no restart is needed.
+#[tokio::test]
+async fn the_lease_store_takes_an_inbox_after_the_model_appears() {
+    use std::sync::Arc;
+
+    use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+    use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+    use paigasus_agent_host::adapters::iam::AvailableProvider;
+    use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+    use paigasus_agent_host_core::ports::LeaseRepository;
+    use support::stub_iam::{StubIam, available, catalog_gateway};
+
+    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    support::inbox::insert_agent(&db, org, agent, "fast", "Sort the request.", &[]).await;
+    support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
+    support::lease::insert_pending_event(&db, inbox, event, 1).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let iam = Arc::new(StubIam::api_key(uuid::Uuid::from_u128(0x10)).with_catalog(org, Vec::new()));
+    let registry = Arc::new(ModelRegistry::default());
+    let catalog = ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir.path())).unwrap();
+    catalog.refresh_once().await.unwrap();
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(registry);
+    let ttl = Duration::from_secs(30);
+    assert!(store.acquire_next("w", ttl).await.unwrap().is_none(), "an empty list takes nothing");
+
+    iam.set_catalog_models(vec![available("fast", AvailableProvider::Anthropic)]);
+    catalog.refresh_once().await.unwrap();
+    let lease = store.acquire_next("w", ttl).await.unwrap().expect("the inbox of the new model is taken");
+    assert_eq!(lease.inbox().uuid(), inbox);
+}

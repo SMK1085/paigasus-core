@@ -6,12 +6,14 @@
 mod claim;
 mod take;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
+use paigasus_agent_host_core::registry::ServedModels;
 use paigasus_agent_host_core::run::LeaseToken;
 use paigasus_observability::names::{self, EventReplayResult, InboxDeadReason, LeaseLostOperation, MemoryEditResult};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
@@ -172,7 +174,7 @@ pub struct PgLeaseStore {
     db: DatabaseConnection,
     heartbeat_statement_timeout: Duration,
     /// The model ids whose agents' inboxes `acquire_next` takes (SMA-852 §6.8).
-    models: Vec<String>,
+    models: Arc<dyn ServedModels>,
 }
 
 impl PgLeaseStore {
@@ -183,15 +185,17 @@ impl PgLeaseStore {
         Self {
             db,
             heartbeat_statement_timeout,
-            models: Vec::new(),
+            models: Arc::new(Vec::new()),
         }
     }
 
     /// The same store, serving `models`: `acquire_next` takes only an inbox of an active agent
     /// whose model is one of them. An inbox of an archived agent, or of an agent with another model,
-    /// is never taken, and its events wait (SMA-852 §6.8). An empty list takes nothing.
+    /// is never taken, and its events wait (SMA-852 §6.8). An empty list takes nothing. The store
+    /// reads `models` at each `acquire_next`, so a model that the live catalog adds is taken at
+    /// the next take (SMA-986).
     #[must_use]
-    pub fn serving_models(self, models: Vec<String>) -> Self {
+    pub fn serving_models(self, models: Arc<dyn ServedModels>) -> Self {
         Self { models, ..self }
     }
 }
@@ -209,12 +213,13 @@ pub(crate) fn lost(operation: LeaseLostOperation) {
 impl LeaseRepository for PgLeaseStore {
     async fn acquire_next(&self, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
         // A store that serves no model takes nothing. The inbox sampler reads the gauges.
-        if self.models.is_empty() {
+        let models = self.models.names();
+        if models.is_empty() {
             return Ok(None);
         }
         let txn = self.db.begin().await.map_err(store)?;
         let limit = i64::try_from(CANDIDATE_LIMIT).unwrap_or(i64::MAX);
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), self.models.clone().into()]);
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.to_vec().into()]);
         let rows = txn.query_all_raw(stmt).await.map_err(store)?;
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;

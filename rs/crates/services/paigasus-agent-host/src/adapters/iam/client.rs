@@ -98,6 +98,16 @@ pub enum AvailableProvider {
 }
 
 impl AvailableProvider {
+    /// The name of the provider, as the proto value names it in lower case.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenAiCompatible => "openai_compatible",
+        }
+    }
+
     fn from_wire(value: i32) -> Result<Self, IamError> {
         match pb_provider::try_from(value) {
             Ok(pb_provider::Anthropic) => Ok(Self::Anthropic),

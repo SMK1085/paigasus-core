@@ -6,6 +6,7 @@
 //! The key is never in a log line, a `Debug` output, a serialized value or an error text. An
 //! error names the path of a file, never the content of it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -17,6 +18,7 @@ use reqwest::header::HeaderValue;
 
 use super::classify::GatewayBackOff;
 use super::model_registry::{ModelRegistry, SharedModel};
+use crate::adapters::iam::AvailableModel;
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS, ModelConfig};
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::json::canonical_json;
@@ -216,27 +218,53 @@ impl<M: Model> Model for CanonicalRequest<M> {
     }
 }
 
+/// One gateway model: the Anthropic provider on `vendor_model`, inside the retry policy and the
+/// two wrappers. `name` is the name in an error.
+fn build_model(name: &str, vendor_model: &str, gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client) -> Result<SharedModel, GatewayModelError> {
+    // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
+    // rule, no timeouts and no CA file.
+    // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
+    let model = AnthropicModel::messages(vendor_model)
+        .base_url(&gateway.base_url)
+        .api_key(key.as_str())
+        .http_client(client.clone())
+        .native_tool_types(false)
+        .build()
+        .map_err(|source| GatewayModelError::Model { name: name.to_owned(), source })?;
+    let policy = HelikonRetryPolicy::new()
+        .max_attempts(IN_RUN_ATTEMPTS)
+        .base_delay(Duration::from_millis(500))
+        .max_delay(Duration::from_secs(5));
+    Ok(SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy)))
+}
+
+/// The catalog models of one IAM list (SMA-986 spec §5.6). Each model sends its org model NAME
+/// as `model`, because the gateway maps the name to the vendor model. The limits come from IAM.
+/// The caller passes only the models that this host can serve.
+///
+/// # Errors
+///
+/// [`GatewayModelError::Model`] when the provider cannot build a model.
+pub fn build_snapshot(gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client, models: &[AvailableModel]) -> Result<HashMap<String, (SharedModel, ModelLimits)>, GatewayModelError> {
+    models
+        .iter()
+        .map(|m| {
+            let limits = ModelLimits {
+                max_output_tokens: m.max_output_tokens,
+                context_window_tokens: m.context_window_tokens,
+            };
+            Ok((m.name.clone(), (build_model(&m.name, &m.name, gateway, key, client)?, limits)))
+        })
+        .collect()
+}
+
 /// Register one gateway model for each `[[models]]` entry. It reads the key once and builds the
 /// HTTP client once. It returns the probe that the caller starts after the boot.
 pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[ModelConfig]) -> anyhow::Result<GatewayProbe> {
     let key = read_key(&gateway.api_key_file)?;
     let client = gateway_client(gateway)?;
     for entry in entries {
-        // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
-        // rule, no timeouts and no CA file.
-        // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
-        let model = AnthropicModel::messages(&entry.model)
-            .base_url(&gateway.base_url)
-            .api_key(key.as_str())
-            .http_client(client.clone())
-            .native_tool_types(false)
-            .build()
-            .map_err(|source| GatewayModelError::Model { name: entry.name.clone(), source })?;
-        let policy = HelikonRetryPolicy::new()
-            .max_attempts(IN_RUN_ATTEMPTS)
-            .base_delay(Duration::from_millis(500))
-            .max_delay(Duration::from_secs(5));
-        let shared = SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy));
+        let shared = build_model(&entry.name, &entry.model, gateway, &key, &client)?;
         let limits = ModelLimits {
             max_output_tokens: entry.max_output_tokens,
             context_window_tokens: entry.context_window_tokens,

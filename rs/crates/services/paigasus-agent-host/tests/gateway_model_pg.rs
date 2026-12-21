@@ -142,7 +142,7 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
 
 /// Take the lease of the inbox and serve it once.
 async fn serve_once(rig: &Rig) -> LeaseEnd {
-    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(vec!["claude".to_owned()]));
+    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["claude".to_owned()])));
     let handle = store
         .acquire(&InboxId::new(rig.f.org, rig.f.inbox), "w1", Duration::from_secs(30))
         .await

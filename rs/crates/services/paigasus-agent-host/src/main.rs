@@ -37,6 +37,7 @@ use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
+use paigasus_agent_host::adapters::helikon::model_catalog::{MODEL_POLL_INTERVAL, ModelCatalog};
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::permissions::{ToolCallPolicy, prime_tool_decision_metrics};
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
@@ -97,8 +98,8 @@ use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::outbox::{Channel, WebhookSecrets};
-use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
-use paigasus_agent_host_core::registry::GatewayModels;
+use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, Scheduler};
+use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
 use paigasus_agent_host_core::timer::BundledTzResolver;
 use paigasus_net_guard::SystemLookup;
 use paigasus_observability::names;
@@ -376,6 +377,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         workers,
         sampler,
         invalidation,
+        catalog,
     } = match outcome {
         Ok(tasks) if !interrupted => tasks,
         Ok(_) => {
@@ -454,6 +456,13 @@ async fn run(config: Config) -> anyhow::Result<()> {
         tracing::info!(interval_secs = settings.interval.as_secs(), "the inbox sampler started");
     }
 
+    if let Some(catalog) = catalog {
+        let rx = rx.clone();
+        // The poll ends on the shutdown watch. A failed read keeps the old list.
+        servers.spawn(async move { catalog.run_poll(MODEL_POLL_INTERVAL, rx).await });
+        tracing::info!(interval_secs = MODEL_POLL_INTERVAL.as_secs(), "the model catalog poll started");
+    }
+
     tracing::info!(%config.http_addr, "paigasus-agent-host started");
 
     // Stop on the first of a shutdown signal or a server task that ends.
@@ -504,6 +513,8 @@ struct BootTasks {
     /// The inbox sampler and its settings. It starts with the worker pool.
     sampler: Option<(Arc<dyn InboxSampler>, SamplerSettings)>,
     invalidation: Option<PolicyInvalidation>,
+    /// The live model catalog. `serve` starts its poll (SMA-986).
+    catalog: Option<Arc<ModelCatalog>>,
 }
 
 /// The worker pool (spec §6.1): the run worker, the lease repository of the take, and the pool
@@ -564,17 +575,24 @@ fn worker_pool_task(
     principals: Arc<dyn PrincipalCheck>,
     approval_keys: Option<Arc<TokenKeys>>,
     sandbox: Option<Arc<dyn SandboxProvider>>,
+    catalog: Option<Arc<ModelCatalog>>,
 ) -> anyhow::Result<WorkerPoolTasks> {
     let faults = fault_point();
     let caps = config.memory.caps.to_caps();
     let heartbeat_timeout = config.lease.heartbeat_statement_timeout();
     let resolver = PgAgentResolver::new(db.clone());
     // The store takes the inboxes of the active agents whose model this host serves. The sampler
-    // reads the gauges of the same inboxes.
-    let model_ids = HelikonCapabilities::new(Arc::clone(&models)).model_ids();
+    // reads the gauges of the same inboxes. Both read the registry at each use, so a model that the
+    // live catalog adds is served at the next take (SMA-986).
+    let served: Arc<dyn ServedModels> = Arc::clone(&models) as Arc<dyn ServedModels>;
     let sampler_settings = config.inbox_sampler.settings();
-    let sampler: Arc<dyn InboxSampler> = Arc::new(PgInboxSampler::new(db.clone(), model_ids.clone(), sampler_settings.timeout));
-    let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(model_ids));
+    let sampler: Arc<dyn InboxSampler> = Arc::new(PgInboxSampler::new(db.clone(), Arc::clone(&served), sampler_settings.timeout));
+    let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(served));
+    let runner = HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture());
+    let runner = match catalog {
+        Some(catalog) => runner.with_catalog(catalog),
+        None => runner,
+    };
     let screen = event_screen(&config.screen)?;
     match config.screen.adapter {
         ScreenAdapter::InjectionMarkers => {
@@ -599,7 +617,7 @@ fn worker_pool_task(
         sandbox,
         resolver: Arc::new(resolver),
         screen,
-        runner: Arc::new(HelikonAgentRunner::new(db.clone(), Arc::clone(&models), policy).with_content_capture(config.telemetry.traces.content_capture())),
+        runner: Arc::new(runner),
         memory: memory.store(),
         faults,
         nonce: run_nonce,
@@ -846,6 +864,12 @@ async fn boot(
     if !config.models.is_empty() {
         config.check_gateway_agents_org(&registry.active_models().await?)?;
     }
+    // One IAM link for the ingress, the agent API, the agent policy source and the model catalog.
+    let iam: Option<Arc<dyn Iam>> = match &config.iam {
+        Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
+        None => None,
+    };
+    let catalog = model_catalog(config, iam.as_ref(), &models).await?;
     // SMA-852 spec §6.7: one warning for each active agent whose model this host does not serve.
     // The boot goes on, also when the read fails: the warning is advice, not a check.
     if let Err(e) = warn_unknown_models(&registry, &HelikonCapabilities::new(Arc::clone(&models))).await {
@@ -867,11 +891,6 @@ async fn boot(
             tracing::info!("no [nats] section is set; the NATS source is off");
             None
         }
-    };
-    // One IAM link for the ingress, the agent API and the agent policy source.
-    let iam: Option<Arc<dyn Iam>> = match &config.iam {
-        Some(iam) => Some(Arc::new(IamClient::connect(iam)?)),
-        None => None,
     };
     // SMA-792 spec §5.12: one secret box for the settings API and the dispatcher. With no key
     // file, a webhook write is refused and the dispatcher faults each webhook delivery with the
@@ -907,9 +926,17 @@ async fn boot(
                 Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
                 Arc::clone(&iam),
                 Arc::new(MintIds),
-                // SMA-851 D3: the API refuses a write that breaks the one-organization rule.
-                GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
+                // SMA-851 D3: the API refuses a write that breaks the one-organization rule. With the
+                // live catalog, the rule reads the catalog models at each write (SMA-986).
+                match &catalog {
+                    Some(catalog) => GatewayModels::from_served(Arc::clone(catalog) as Arc<dyn ServedModels>),
+                    None => GatewayModels::new(config.models.iter().map(|m| m.name.clone())),
+                },
             );
+            let admin = match &catalog {
+                Some(catalog) => admin.with_catalog(Arc::clone(catalog)),
+                None => admin,
+            };
             // SMA-919: the egress domains of an agent must be inside `[egress].allow_domains`.
             // The credential API shares the IAM link and exists only with `[egress]`.
             let admin = match &config.egress {
@@ -968,7 +995,18 @@ async fn boot(
             let sandbox = sandbox_provider(config, db, sandbox_roots);
             // `[permissions]` needs `[nats]` (`Config::validate`), so the source is there.
             let client = nats.as_ref().map(|task| task.source.client()).ok_or_else(|| anyhow::anyhow!("the worker needs a [nats] section"))?;
-            let (workers, sampler) = worker_pool_task(db, lease_db, config, models, memory.clone(), policy, Arc::clone(&principals), approval_keys.clone(), sandbox)?;
+            let (workers, sampler) = worker_pool_task(
+                db,
+                lease_db,
+                config,
+                models,
+                memory.clone(),
+                policy,
+                Arc::clone(&principals),
+                approval_keys.clone(),
+                sandbox,
+                catalog.clone(),
+            )?;
             (Some(workers), Some(sampler), Some(PolicyInvalidation { client, source }), Some(principals))
         }
         None => (None, None, None, None),
@@ -1033,7 +1071,22 @@ async fn boot(
         workers,
         sampler,
         invalidation,
+        catalog,
     })
+}
+
+/// The live model catalog (SMA-986 spec §5.6, C13): only with `[gateway]` and `[iam]`, and only
+/// when `[[models]]` is empty. The boot reads the list once. A failure logs a warning, and the
+/// host starts with an empty list; the poll that `run` starts retries.
+async fn model_catalog(config: &Config, iam: Option<&Arc<dyn Iam>>, models: &Arc<ModelRegistry>) -> anyhow::Result<Option<Arc<ModelCatalog>>> {
+    let (Some(gateway), Some(iam), true) = (&config.gateway, iam, config.models.is_empty()) else {
+        return Ok(None);
+    };
+    let catalog = Arc::new(ModelCatalog::new(Arc::clone(iam), Arc::clone(models), gateway)?);
+    if let Err(error) = catalog.refresh_once().await {
+        tracing::warn!(%error, "the model catalog could not read the model list at boot; the host starts with an empty list and retries");
+    }
+    Ok(Some(catalog))
 }
 
 /// The process environment as UTF-8 pairs. `std::env::vars()` panics on a non-UTF-8 value, so a pair

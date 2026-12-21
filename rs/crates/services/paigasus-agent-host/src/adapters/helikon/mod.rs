@@ -10,6 +10,7 @@ pub mod classify;
 pub mod context_metrics;
 pub mod gateway_model;
 pub mod memory_tool;
+pub mod model_catalog;
 pub mod model_registry;
 pub mod permissions;
 pub mod refused_tool;

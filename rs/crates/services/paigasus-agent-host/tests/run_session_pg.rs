@@ -522,6 +522,46 @@ async fn an_unregistered_model_is_transient() {
     assert!(out.session.is_empty());
 }
 
+/// SMA-986 C13: while the live catalog has no list (IAM was down at boot), a run on an
+/// unregistered model is transient with the reason `model-registry-unavailable`. After the first
+/// list, an unregistered model gives the old text again.
+#[tokio::test]
+async fn an_unregistered_model_before_the_first_list_is_model_registry_unavailable() {
+    use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+    use support::stub_iam::{StubIam, catalog_gateway};
+
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping run_session_pg: Docker unavailable");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(ModelRegistry::default());
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(Uuid::new_v4(), Vec::new()));
+    let catalog = Arc::new(ModelCatalog::new(iam, Arc::clone(&registry), &catalog_gateway(dir.path())).unwrap());
+    let runner = HelikonAgentRunner::new(db.clone(), Arc::clone(&registry), support::permissions::test_policy()).with_catalog(Arc::clone(&catalog));
+
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let out = runner.run(spec).await;
+    assert_eq!(
+        out.end,
+        RunEnd::Transient {
+            error: "model-registry-unavailable".to_owned(),
+            retry_after: None
+        }
+    );
+
+    catalog.refresh_once().await.unwrap();
+    let (spec, _workspace) = run_spec(&db, Uuid::new_v4(), true, None);
+    let out = runner.run(spec).await;
+    assert_eq!(
+        out.end,
+        RunEnd::Transient {
+            error: "the model of the agent is not registered".to_owned(),
+            retry_after: None
+        }
+    );
+}
+
 /// The counter value and the histogram samples of the overhead families, from one snapshot.
 fn overhead_metrics(recorder: &DebuggingRecorder) -> (Option<u64>, Vec<f64>) {
     let (mut breaches, mut samples) = (None, Vec::new());
