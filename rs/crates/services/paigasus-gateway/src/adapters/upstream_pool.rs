@@ -522,22 +522,42 @@ mod tests {
         }
     }
 
-    /// An HTTP upstream on 127.0.0.1 that answers `{}` and counts the requests.
+    /// A TCP listener on 127.0.0.1 that counts the connections it accepts. It answers each one
+    /// with a minimal HTTP `200` and the body `{}`. A refused request opens no connection, so the
+    /// count is 0 also for a request that would have failed later (for example a TLS handshake
+    /// against this plain listener).
     async fn counting_upstream() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let count = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&count);
-        let app = axum::Router::new().fallback(axum::routing::any(move || {
-            let seen = Arc::clone(&seen);
-            async move {
-                seen.fetch_add(1, Ordering::SeqCst);
-                "{}"
-            }
-        }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}").await;
+                });
+            }
+        });
         (port, count)
+    }
+
+    /// True when the error chain holds the [`TargetRefused`](paigasus_net_guard::TargetRefused) of
+    /// the filtering resolver: the guard refused every address of the name, before any connection.
+    fn refused_by_the_resolver(err: &(dyn std::error::Error + 'static)) -> bool {
+        use paigasus_net_guard::TargetRefused;
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(err);
+        while let Some(e) = next {
+            if e.is::<TargetRefused>() || e.downcast_ref::<std::io::Error>().and_then(|io| io.get_ref()).is_some_and(|inner| inner.is::<TargetRefused>()) {
+                return true;
+            }
+            next = e.source();
+        }
+        false
     }
 
     /// Org A has the private target `127.0.0.0/8`; there is no dependency, so loopback is not
@@ -592,34 +612,42 @@ mod tests {
     async fn org_b_is_refused_for_the_same_name() {
         let (port, seen) = counting_upstream().await;
         let c = loopback_clients();
+        // The scheme of org A's passing case: plain `http` exists only for a private target (C20).
         assert_eq!(
             c.client_for(ORG_B, ModelProvider::OpenAiCompatible, Some(&format!("http://llm.test:{port}"))).unwrap_err(),
             ClientRefused::Scheme
         );
-        // `https` passes `client_for`; the resolver of the global client refuses 127.0.0.1.
+        // `https` passes `client_for`. Without the guard, the request would open a connection to the
+        // listener (and then fail its TLS handshake). The resolver of the global client refuses
+        // 127.0.0.1 first, so no connection opens and the error is the resolver's refusal.
         let client = c
             .client_for(ORG_B, ModelProvider::OpenAiCompatible, Some(&format!("https://llm.test:{port}")))
             .expect("a global client");
-        chat(&client).await.expect_err("the resolver refuses the loopback address");
-        assert_eq!(count(&seen), 0, "nothing reached the upstream");
+        let err = chat(&client).await.expect_err("the resolver refuses the loopback address");
+        assert!(refused_by_the_resolver(&err), "not the resolver's refusal: {err:?}");
+        assert_eq!(count(&seen), 0, "no connection opened");
     }
 
     #[tokio::test]
     async fn an_http_url_to_a_non_private_name_is_refused() {
         let (port, seen) = counting_upstream().await;
         let c = loopback_clients();
-        // The org `http` client permits the org's CIDRs only: a name that maps to a global address is refused.
+        // The org `http` client permits the org's CIDRs only: a name that maps to a global address is
+        // refused by its resolver, before any connection.
         let client = c
             .client_for(ORG_A, ModelProvider::OpenAiCompatible, Some(&format!("http://public.test:{port}")))
             .expect("the check is in the resolver");
-        chat(&client).await.expect_err("the resolver refuses a global address for plain http");
-        // The org `https` client is `https_only`: a plain `http` request through it is refused before
-        // any connection, although its resolver permits 127.0.0.1.
-        let https = &c.openai.orgs[&ORG_A].https.client;
-        https.get(format!("http://llm.test:{port}/")).send().await.expect_err("an https-only client refuses plain http");
-        let global = &c.openai.global.client;
-        global.get(format!("http://llm.test:{port}/")).send().await.expect_err("an https-only client refuses plain http");
-        assert_eq!(count(&seen), 0, "nothing reached the upstream");
+        let err = chat(&client).await.expect_err("the resolver refuses a global address for plain http");
+        assert!(refused_by_the_resolver(&err), "not the resolver's refusal: {err:?}");
+        // The `https` clients are `https_only`: a plain `http` request through one is a builder error,
+        // although the resolver of org A's `https` client permits 127.0.0.1. Without `https_only` it
+        // would reach the listener.
+        for client in [&c.openai.orgs[&ORG_A].https.client, &c.openai.global.client] {
+            let err = client.get(format!("http://llm.test:{port}/")).send().await.expect_err("an https-only client refuses plain http");
+            assert!(err.is_builder(), "not the https-only refusal: {err:?}");
+            assert!(!refused_by_the_resolver(&err), "the scheme check comes before the resolver: {err:?}");
+        }
+        assert_eq!(count(&seen), 0, "no connection opened");
     }
 
     #[test]
