@@ -113,7 +113,8 @@ async fn get_service_info_reports_the_enabled_capabilities() {
             "iam.audit".to_string(),
             "iam.deadletters".to_string(),
             "iam.authn.grants".to_string(),
-            "iam.invitations".to_string()
+            "iam.invitations".to_string(),
+            "iam.invitation.links".to_string()
         ])
     );
 

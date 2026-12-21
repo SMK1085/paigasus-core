@@ -5,6 +5,7 @@
 //! domain value into the stable JSON shape (status fields as strings via `as_str`,
 //! timestamps as RFC3339 via chrono's serde feature, PRNs as canonical strings).
 
+use crate::application::invitation_accept::InvitationPreview;
 use crate::application::invitations::IssuedLink;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::PolicyKind;
@@ -276,6 +277,51 @@ impl IssuedLinkDto {
             link_token: issued.token.as_str().to_string(),
         }
     }
+}
+
+/// The body of `POST /v1/invitations/preview` and `POST /v1/invitations/accept` (SMA-974). The
+/// field is the only place of the token on the request side. `Debug` is not derived, so no log
+/// line of a body can print it.
+#[derive(Clone, Deserialize)]
+pub struct LinkTokenBody {
+    pub link_token: String,
+}
+
+/// The answer of a preview (SMA-974). `org_name` and `inviter_name` are absent when they are not
+/// known.
+#[derive(Debug, Clone, Serialize)]
+pub struct PreviewDto {
+    pub node_prn: String,
+    pub node_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    pub role_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inviter_name: Option<String>,
+    pub email: String,
+    pub expires_at: DateTime<Utc>,
+    pub email_matches: bool,
+}
+
+impl PreviewDto {
+    pub fn from_preview(preview: InvitationPreview) -> Self {
+        PreviewDto {
+            node_prn: preview.node.canonical(),
+            node_name: preview.node_name,
+            org_name: preview.org_name,
+            role_key: preview.role_key,
+            inviter_name: preview.inviter_name,
+            email: preview.email.as_str().to_string(),
+            expires_at: preview.expires_at,
+            email_matches: preview.email_matches,
+        }
+    }
+}
+
+/// The answer of an accept (SMA-974): the node of the invite.
+#[derive(Debug, Clone, Serialize)]
+pub struct AcceptedDto {
+    pub node_prn: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

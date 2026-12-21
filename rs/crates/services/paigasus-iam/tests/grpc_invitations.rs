@@ -13,12 +13,16 @@ use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::AppState;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::invitation_service_client::InvitationServiceClient;
+use paigasus_proto::paigasus::iam::v1::list_memberships_request::Filter;
+use paigasus_proto::paigasus::iam::v1::service_account_service_client::ServiceAccountServiceClient;
 use paigasus_proto::paigasus::iam::v1::tenancy_service_client::TenancyServiceClient;
 use paigasus_proto::paigasus::iam::v1::user_service_client::UserServiceClient;
+use paigasus_proto::paigasus::iam::v1::{AcceptInvitationRequest, AcceptInvitationResponse, CreateServiceAccountRequest, IssueApiKeyRequest};
 use paigasus_proto::paigasus::iam::v1::{
     ArchiveOrganizationRequest, CancelInvitationRequest, CreateInvitationRequest, CreateInvitationResponse, CreateOrganizationRequest, CreateUserRequest, Invitation, InvitationFailure,
-    InvitationState, ListInvitationsRequest, RenewInvitationLinkRequest, RenewInvitationLinkResponse,
+    InvitationState, ListInvitationsRequest, ListMembershipsRequest, PreviewInvitationRequest, PreviewInvitationResponse, RenewInvitationLinkRequest, RenewInvitationLinkResponse,
 };
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use support::{provision, provision_platform_admin, reason_of, wire};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -52,6 +56,7 @@ struct Harness {
     admin: String,
     org_prn: String,
     tenancy: TenancyServiceClient<Channel>,
+    channel: Channel,
 }
 
 impl Drop for Harness {
@@ -88,12 +93,13 @@ async fn harness(enforce_tenancy: bool) -> Option<Harness> {
         _node: node,
         server,
         client: InvitationServiceClient::new(channel.clone()),
-        users: UserServiceClient::new(channel),
+        users: UserServiceClient::new(channel.clone()),
         state,
         idp,
         admin,
         org_prn: org.prn,
         tenancy,
+        channel,
     })
 }
 
@@ -126,6 +132,79 @@ impl Harness {
 
     async fn cancel(&mut self, id: &str, token: &str) -> Result<(), tonic::Status> {
         self.client.cancel_invitation(authed(CancelInvitationRequest { id: id.to_string() }, token)).await.map(|_| ())
+    }
+
+    /// An invite with `role_key` on the org. Returns the id and the link token.
+    async fn invite(&mut self, email: &str, role_key: &str) -> (String, String) {
+        let admin = self.admin.clone();
+        let req = CreateInvitationRequest {
+            node_prn: self.org_prn.clone(),
+            email: email.to_string(),
+            role_key: role_key.to_string(),
+        };
+        let made = self.client.create_invitation(authed(req, &admin)).await.unwrap().into_inner();
+        (made.invitation.unwrap().id, made.link_token)
+    }
+
+    async fn preview(&mut self, link_token: &str, bearer: &str) -> Result<PreviewInvitationResponse, tonic::Status> {
+        Ok(self
+            .client
+            .preview_invitation(authed(PreviewInvitationRequest { link_token: link_token.to_string() }, bearer))
+            .await?
+            .into_inner())
+    }
+
+    async fn accept(&mut self, link_token: &str, bearer: &str) -> Result<AcceptInvitationResponse, tonic::Status> {
+        Ok(self
+            .client
+            .accept_invitation(authed(AcceptInvitationRequest { link_token: link_token.to_string() }, bearer))
+            .await?
+            .into_inner())
+    }
+
+    /// A user with the token email `email`, provisioned.
+    async fn person(&self, sub: &str, email: &str) -> String {
+        let token = self.idp.bearer(sub, Some(email), "paigasus", 3600);
+        provision(&self.state, &token).await;
+        token
+    }
+
+    /// The API key of a new service account of the org.
+    async fn api_key(&self) -> String {
+        let mut sa = ServiceAccountServiceClient::new(self.channel.clone());
+        let created = sa
+            .create_service_account(authed(
+                CreateServiceAccountRequest {
+                    owner_prn: self.org_prn.clone(),
+                    name: "invite-bot".to_string(),
+                },
+                &self.admin,
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .service_account
+            .unwrap();
+        let issued = sa
+            .issue_api_key(authed(
+                IssueApiKeyRequest {
+                    service_account_prn: created.prn,
+                    scope_prn: self.org_prn.clone(),
+                    expires_at: None,
+                    scope_actions: Vec::new(),
+                    scope_roles: Vec::new(),
+                },
+                &self.admin,
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        issued.token
+    }
+
+    async fn text(&self, sql: &str) -> String {
+        let row = self.state.db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql.to_string())).await.unwrap().unwrap();
+        row.try_get_by_index::<String>(0).unwrap()
     }
 
     async fn plain_token(&self) -> String {
@@ -298,4 +377,183 @@ async fn the_error_reasons_are_on_the_wire() {
 
     let err = h.create("a b@example.com", &admin).await.unwrap_err();
     assert_eq!(reason_of(&err), wire(ErrorReason::InvalidEmail));
+}
+
+#[tokio::test]
+async fn preview_and_accept_need_a_bearer() {
+    let Some(mut h) = harness(true).await else { return };
+    let err = h
+        .client
+        .preview_invitation(tonic::Request::new(PreviewInvitationRequest { link_token: "x".to_string() }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated);
+    let err = h
+        .client
+        .accept_invitation(tonic::Request::new(AcceptInvitationRequest { link_token: "x".to_string() }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated);
+}
+
+/// Only a human user may preview or accept. An API key gets PERMISSION_DENIED, and the invite stays.
+#[tokio::test]
+async fn a_service_account_and_an_api_key_get_forbidden() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("anna@example.com", "org_member").await;
+    let key = h.api_key().await;
+    let err = h.preview(&token, &key).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    assert_eq!(reason_of(&err), wire(ErrorReason::Forbidden));
+    let err = h.accept(&token, &key).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    assert_eq!(reason_of(&err), wire(ErrorReason::Forbidden));
+    let admin = h.admin.clone();
+    assert_eq!(h.list(&admin).await.unwrap().len(), 1);
+}
+
+/// Authentication refuses a disabled user before a handler runs. The invite stays.
+#[tokio::test]
+async fn a_disabled_user_is_refused_before_the_handlers() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("dora@example.com", "org_member").await;
+    let dora = h.idp.bearer("dora-sub", Some("dora@example.com"), "paigasus", 3600);
+    let prn = provision(&h.state, &dora).await;
+    let id = support::principal_uuid(&prn);
+    h.state
+        .db
+        .execute_raw(Statement::from_string(DbBackend::Postgres, format!("UPDATE principal SET status = 'disabled' WHERE id = '{id}'")))
+        .await
+        .unwrap();
+    let err = h.preview(&token, &dora).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "{err:?}");
+    assert_eq!(reason_of(&err), wire(ErrorReason::PrincipalInactive));
+    let err = h.accept(&token, &dora).await.unwrap_err();
+    assert_eq!(reason_of(&err), wire(ErrorReason::PrincipalInactive));
+    let admin = h.admin.clone();
+    assert_eq!(h.list(&admin).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn preview_then_accept_round_trip() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("Anna@Example.com", "org_member").await;
+    let anna = h.person("anna-sub", "anna@example.com").await;
+    let preview = h.preview(&token, &anna).await.unwrap();
+    assert_eq!(preview.node_prn, h.org_prn);
+    assert_eq!(preview.node_name, "Invite Org");
+    assert_eq!(preview.org_name, "");
+    assert_eq!(preview.role_key, "org_member");
+    assert_eq!(preview.email, "Anna@Example.com");
+    assert!(preview.email_matches);
+    assert!(preview.expires_at.is_some());
+    assert!(!preview.inviter_name.is_empty());
+    let admin = h.admin.clone();
+    assert_eq!(h.list(&admin).await.unwrap().len(), 1, "a preview changes nothing");
+
+    let accepted = h.accept(&token, &anna).await.unwrap();
+    assert_eq!(accepted.node_prn, h.org_prn);
+    assert!(h.list(&admin).await.unwrap().is_empty());
+    let err = h.accept(&token, &anna).await.unwrap_err();
+    assert_eq!(err.code(), Code::NotFound);
+}
+
+#[tokio::test]
+async fn a_preview_for_the_wrong_person_says_email_matches_false() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("anna@example.com", "org_member").await;
+    let bob = h.person("bob-sub", "bob@example.com").await;
+    assert!(!h.preview(&token, &bob).await.unwrap().email_matches);
+}
+
+#[tokio::test]
+async fn the_reasons_are_on_the_wire() {
+    let Some(mut h) = harness(true).await else { return };
+    let anna = h.person("anna-sub", "anna@example.com").await;
+
+    let err = h.preview("short", &anna).await.unwrap_err();
+    assert_eq!(err.code(), Code::NotFound);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationInvalid));
+    let err = h.accept(&"A".repeat(43), &anna).await.unwrap_err();
+    assert_eq!(err.code(), Code::NotFound);
+
+    let (_, other) = h.invite("someone-else@example.com", "org_member").await;
+    let err = h.accept(&other, &anna).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationEmailMismatch));
+
+    let (id, token) = h.invite("anna@example.com", "org_member").await;
+    h.state
+        .db
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("UPDATE invitation SET expires_at = now() - interval '1 day' WHERE id = '{id}'"),
+        ))
+        .await
+        .unwrap();
+    let err = h.accept(&token, &anna).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationExpired));
+    assert_eq!(h.preview(&token, &anna).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    let (_, fresh) = h.invite("anna2@example.com", "org_member").await;
+    let anna2 = h.person("anna2-sub", "anna2@example.com").await;
+    let (prn, admin) = (h.org_prn.clone(), h.admin.clone());
+    h.tenancy.archive_organization(authed(ArchiveOrganizationRequest { prn }, &admin)).await.unwrap();
+    let err = h.accept(&fresh, &anna2).await.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationNodeArchived));
+}
+
+/// The person of an `org_admin` invite is authorized on the very next request. The first request
+/// warms the policy snapshot, so only the generation bump can change the answer.
+#[tokio::test]
+async fn the_next_request_of_the_person_is_authorized() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("carla@example.com", "org_admin").await;
+    let carla = h.person("carla-sub", "carla@example.com").await;
+    let mut memberships = TenancyServiceClient::new(h.channel.clone());
+    let list = |bearer: &str, node_prn: &str| {
+        authed(
+            ListMembershipsRequest {
+                filter: Some(Filter::NodePrn(node_prn.to_string())),
+                limit: 0,
+                offset: 0,
+                principal_kind: 0,
+            },
+            bearer,
+        )
+    };
+    let err = memberships.list_memberships(list(&carla, &h.org_prn)).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied, "before the accept");
+    h.accept(&token, &carla).await.unwrap();
+    memberships.list_memberships(list(&carla, &h.org_prn)).await.expect("after the accept");
+}
+
+/// No log line and no audit record or event holds the token or its hash.
+#[tokio::test]
+async fn the_token_is_not_in_any_log_line_or_audit_record() {
+    let Some(mut h) = harness(true).await else { return };
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (id, created_token) = h.invite("anna@example.com", "org_member").await;
+    let admin = h.admin.clone();
+    let token = h.renew(&id, &admin).await.unwrap().link_token;
+    let anna = h.person("anna-sub", "anna@example.com").await;
+    let bob = h.person("bob-sub", "bob@example.com").await;
+    let hash_hex = h.text(&format!("SELECT encode(link_hash, 'hex') FROM invitation WHERE id = '{id}'")).await;
+    assert!(!hash_hex.is_empty());
+
+    h.preview(&token, &anna).await.unwrap();
+    assert_eq!(h.accept(&token, &bob).await.unwrap_err().code(), Code::PermissionDenied);
+    h.accept(&token, &anna).await.unwrap();
+
+    let log_text = logs.text();
+    let audit = h.text("SELECT coalesce(string_agg(row_to_json(a)::text, E'\\n'), '') FROM audit_log a").await;
+    let events = h.text("SELECT coalesce(string_agg(row_to_json(e)::text, E'\\n'), '') FROM event_outbox e").await;
+    assert!(audit.contains("AcceptInvitation") || audit.contains("invitation"), "the audit rows exist: {audit}");
+    for (what, text) in [("log", &log_text), ("audit_log", &audit), ("event_outbox", &events)] {
+        for secret in [&token, &created_token, &hash_hex] {
+            assert!(!text.contains(secret.as_str()), "the {what} holds a secret");
+        }
+    }
 }

@@ -55,7 +55,8 @@ async fn the_descriptor_requires_a_bearer_and_reports_every_enabled_capability()
             "iam.audit".to_string(),
             "iam.deadletters".to_string(),
             "iam.authn.grants".to_string(),
-            "iam.invitations".to_string()
+            "iam.invitations".to_string(),
+            "iam.invitation.links".to_string()
         ])
     );
 }
@@ -221,7 +222,7 @@ async fn all_flags_off_advertises_only_the_unconditional_keys() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["capabilities"],
-        serde_json::json!(["iam.deadletters", "iam.authn.grants", "iam.invitations"]),
+        serde_json::json!(["iam.deadletters", "iam.authn.grants", "iam.invitations", "iam.invitation.links"]),
         "only the unconditional keys remain: {body}"
     );
 }

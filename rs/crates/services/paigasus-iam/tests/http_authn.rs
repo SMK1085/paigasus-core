@@ -463,6 +463,8 @@ async fn every_protected_v1_route_requires_bearer() {
         ("GET", "/v1/invitations".to_string()),
         ("DELETE", format!("/v1/invitations/{id}")),
         ("POST", format!("/v1/invitations/{id}/link")),
+        ("POST", "/v1/invitations/preview".to_string()),
+        ("POST", "/v1/invitations/accept".to_string()),
         // users.rs
         ("POST", "/v1/users".to_string()),
         // users.rs (SMA-712)

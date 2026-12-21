@@ -79,6 +79,8 @@ impl Capabilities {
         // SMA-974: unconditional. The invite calls no longer depend on an issuer setting, so a
         // `Capabilities` field that is always `true` would be a false degree of freedom.
         caps.push(Capability::IamInvitations);
+        // SMA-974: the link, the preview and the accept have no config switch either.
+        caps.push(Capability::IamInvitationLinks);
         caps.push(Capability::IamDeadletters);
         // SMA-633 D9: unconditional, for the same reason as `iam.deadletters`. The population
         // has no config switch, and a `Capabilities` field that is always `true` would be a
@@ -125,6 +127,7 @@ mod tests {
                 Capability::IamAudit,
                 Capability::IamToolPolicies,
                 Capability::IamInvitations,
+                Capability::IamInvitationLinks,
                 Capability::IamDeadletters,
                 Capability::IamAuthnGrants
             ])
@@ -137,8 +140,18 @@ mod tests {
     fn all_flags_off_advertises_only_the_unconditional_keys() {
         assert_eq!(
             caps(false, false, false, false),
-            HashSet::from([Capability::IamInvitations, Capability::IamDeadletters, Capability::IamAuthnGrants])
+            HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants])
         );
+    }
+
+    /// SMA-974: the link, the preview and the accept have no config switch, so every combination
+    /// of the four flags advertises `iam.invitation.links`.
+    #[test]
+    fn iam_invitation_links_is_always_advertised() {
+        for bits in 0..16u8 {
+            let set = caps(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            assert!(set.contains(&Capability::IamInvitationLinks), "flags {bits:04b}");
+        }
     }
 
     /// AC 3's central assertion. Asserting only "the key is absent" would pass against an
@@ -168,7 +181,7 @@ mod tests {
                 for audit in [false, true] {
                     for tool_policies in [false, true] {
                         let got = caps(authz, apikeys, audit, tool_policies);
-                        let mut expected = HashSet::from([Capability::IamInvitations, Capability::IamDeadletters, Capability::IamAuthnGrants]);
+                        let mut expected = HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants]);
                         for (flag, key) in [
                             (authz, Capability::IamAuthzCedar),
                             (apikeys, Capability::IamApikeys),
