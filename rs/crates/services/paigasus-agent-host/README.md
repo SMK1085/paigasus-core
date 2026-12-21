@@ -1081,6 +1081,10 @@ to the table `agent`, and the column `cache_creation_input_tokens` to the table 
 image. The new binary does not start without it. The old binary ignores the key, so this order is
 safe. Then start the new image.
 
+> **Note (SMA-986):** `[[models]]` is now removed. This upgrade note is history. The host refuses to
+> start when the file has `[[models]]`. Make the models in IAM (`ModelService`), and set
+> `max_output_tokens` and `context_window_tokens` there. See the Model gateway section.
+
 During a rollout with only m0007, an old pod that already runs continues to work. This is not true for m0008: see the upgrade rule of m0008. The new columns of `agent` have
 defaults, the new column of `run` is nullable, and the old statements name their columns. An old
 pod that RESTARTS after m0007 does not start. It stops with exit code 1 and this message:

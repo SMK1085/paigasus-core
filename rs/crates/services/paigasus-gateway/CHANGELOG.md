@@ -8,6 +8,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Changed
+
+- **BREAKING (SMA-986, bring your own key):** the gateway has no operator key. Each call uses the
+  vendor key of the caller's organization. IAM stores the key sealed to the gateway's X25519
+  public key, and the gateway reads the model routes of the organization from IAM
+  (`GetModelRoutes`). A call to a model that the caller does not have gets 404
+  `model-not-configured`. There is no fallback key. **Before you deploy this version, every
+  organization that called models with the operator key must make its vendor keys and models in
+  IAM.** A root key cannot call a model (403 `model-scope-invalid`). A team key or a project key
+  can call only the models of its own scope and the models that it received as a grant. See
+  `docs/ops/RUNBOOK-model-credentials.md`.
+- **BREAKING:** deploy IAM BEFORE this gateway. An old IAM sends the model state 0
+  (`MODEL_STATE_UNSPECIFIED`), and this gateway then fails closed for every organization.
+- **BREAKING:** `upstream.openai.api_key`, `upstream.anthropic.api_key` and the variables
+  `GATEWAY_UPSTREAM__OPENAI__API_KEY` and `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY` are removed. A
+  value that is still set gives a boot warning and is ignored. The boot does not fail.
+- **BREAKING:** `[model_credentials] private_key_files` (at least one absolute path to a raw
+  32-byte X25519 private key) and `iam.service_credential_file` are required at all times. A key
+  file that does not load stops the boot. The boot log shows the key ids.
+- `[iam_events.nats]` replaces `[tool_policy.nats]`. The old table is a deprecated alias with a
+  boot warning. Both tables together stop the boot. The subscription also flushes the cached model
+  routes.
+- `GET /v1/models` is always mounted. It answers from the active models of the caller and makes no
+  upstream call. A request with an `anthropic-version` header gets the Anthropic format, else the
+  OpenAI format.
+- At boot, the gateway always resolves its dependency hosts (IAM, Redis, NATS) for the address
+  rules of the model clients. It tries each name 3 times, then the boot fails. A deployment whose
+  DNS is late at start restarts until the names resolve.
+
+### Added
+
+- `[[models.private_target]]`: the private address ranges that one organization may reach with a
+  model `base_url`. A model `base_url` must be `https`, or `http` to such a range only.
+- The error codes `model-scope-invalid` (403), `model-not-configured` (404),
+  `model-protocol-mismatch` (400), `model-credential-disabled` (403),
+  `model-credential-unavailable` (503) and `model-registry-unavailable` (503).
+- The metrics `gateway_model_route_lookups_total{outcome}` (`hit`, `not_configured`, `disabled`,
+  `protocol_mismatch`, `registry_unavailable`) and
+  `gateway_model_credential_open_failures_total{reason}` (`unknown_key_id`, `aad_mismatch`,
+  `format`, `internal`).
+- Tool policies and the decision log see the org model name. The decision context also records
+  `vendor_model`, the model credential id and its generation.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

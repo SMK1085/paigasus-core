@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Added
+
+- Bring your own key (SMA-986). The new gRPC service `ModelService` manages the vendor keys
+  (model credentials), the models and the model grants of an organization, a team or a project.
+  IAM seals each vendor key to the gateway's X25519 public key (HPKE) and stores only the sealed
+  blob. No response holds the clear key.
+- `[model_credentials] recipient_public_key_file` (the 32-byte public key; IAM reads it again on
+  each seal) and `allowed_source_kinds`. The chart value is
+  `iam.modelCredentials.recipientPublicKeySecret`. Without the key, IAM does not offer the
+  capability `iam.models`, and each write of a vendor key fails with `internal`.
+- `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
+  `max_model_grants` (default 1000).
+- The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
+  starter policy revision 15. The gateway service role (`tool_policy_reader`) gets
+  `ReadModelRoutes`.
+- The event `iam.policy.models.changed`.
+- The error codes `model-name-invalid`, `model-limit-exceeded`, `model-credential-limit-exceeded`,
+  `model-duplicate-name`, `model-credential-in-use`, `model-credential-not-found`,
+  `model-base-url-invalid`, `model-credential-source-unsupported`, `model-secret-too-large`,
+  `model-grant-invalid`, `model-grant-limit-exceeded`, `model-credential-scope-mismatch` and
+  `model-field-invalid`.
+
+### Changed
+
+- **Rollout order (BREAKING for the gateway):** deploy this IAM before the new gateway. An old
+  IAM sends the model state 0 (`MODEL_STATE_UNSPECIFIED`), and the new gateway then fails closed
+  for every organization. The organizations must make their vendor keys and models in IAM before
+  the new gateway is deployed. See `docs/ops/RUNBOOK-model-credentials.md`.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

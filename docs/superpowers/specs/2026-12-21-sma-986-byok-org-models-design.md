@@ -436,7 +436,8 @@ cidrs = ["10.20.0.0/16"]
 - `gateway_model_route_lookups_total{outcome}` with the outcomes `hit`, `not_configured`,
   `disabled`, `protocol_mismatch` and `registry_unavailable`.
 - `gateway_model_credential_open_failures_total{reason}` with the reasons `unknown_key_id`,
-  `aad_mismatch` and `format`.
+  `aad_mismatch`, `format` and `internal`. `internal` counts a failure of aws-lc to make a context
+  or a key. It says nothing about the blob, so it is not counted as tampering.
 
 ### 5.6 Agent host
 

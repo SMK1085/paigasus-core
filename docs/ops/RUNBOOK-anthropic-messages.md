@@ -5,19 +5,21 @@ AI Gateway. It also explains how to connect Claude Code, which gaps remain, and 
 the malformed-record alert fires.
 
 The gateway has three Anthropic routes: `POST /v1/messages`, `POST /v1/messages/count_tokens`
-and `GET /v1/models`. All three forward to the Anthropic API with the key of the operator.
-The gateway does not translate the request to the OpenAI format.
+and `GET /v1/models`. The first two forward to the Anthropic API with the vendor key of the
+caller's organization (SMA-986). The gateway has no operator key. `GET /v1/models` answers from the
+models of the caller and makes no upstream call. The gateway does not translate the request to the
+OpenAI format. The models and the vendor keys are in `docs/ops/RUNBOOK-model-credentials.md`.
 
 ## 1. Configuration
 
-The routes are off by default. With `[messages] enabled = false`, the three routes answer 404. The 404 body is not the same on each route (section 1.3).
+The message routes are off by default. With `[messages] enabled = false`, the two routes answer 404 (section 1.3). `GET /v1/models` is always on.
 
 ### 1.1 Table `[upstream.anthropic]`
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `base_url` | `https://api.anthropic.com` | The Anthropic API origin. |
-| `api_key` | none | The key of the operator. Set it only with `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY`. An empty value stops the boot. |
+| `base_url` | `https://api.anthropic.com` | The Anthropic API origin. A model credential with the provider `anthropic` and no base URL of its own uses it. |
+| `api_key` | removed | SMA-986 removed the operator key. When `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY` or this setting is still set, the gateway logs a warning and ignores it. |
 | `extra_ca_bundle_path` | none | Extra root certificates. They are ADDED to the trust store. They do not replace it. |
 | `default_version` | `2023-06-01` | The `anthropic-version` value. The gateway sends it when the caller sends none. |
 | `non_stream_timeout_secs` | `600` | The time limit of one call that is not a stream. |
@@ -32,7 +34,7 @@ terminal error event.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Turns on the three routes. It needs `[upstream.anthropic]`. Without it, the boot fails. |
+| `enabled` | `false` | Turns on the two message routes. It needs `[upstream.anthropic]`. Without it, the boot fails. `GET /v1/models` is always on (SMA-986). |
 | `max_request_bytes` | `33554432` | The largest request body. A larger body gets a 413. |
 | `max_record_bytes` | `8388608` | The largest single SSE record. |
 | `max_held_bytes` | `33554432` | The largest total of held bytes of one stream. It also caps the non-stream upstream read, with interception on or off. A larger body gets a 502 `upstream-response-too-large`. One exception: with interception on and `on_failure = "block"`, a larger 2xx body gets a 502 `tool-interception-malformed-response`. |
@@ -43,10 +45,8 @@ terminal error event.
 ### 1.3 Roll back
 
 Set `[messages] enabled = false` (or `GATEWAY_MESSAGES__ENABLED=false`) and restart the gateway.
-Then the routes answer 404, but the body differs:
-
-- `POST /v1/messages` and `POST /v1/messages/count_tokens` answer the Anthropic 404 error format.
-- `GET /v1/models` is not mounted. It answers the plain unknown-path 404.
+Then `POST /v1/messages` and `POST /v1/messages/count_tokens` answer the Anthropic 404 error
+format. `GET /v1/models` stays on (SMA-986).
 
 The OpenAI routes do not change.
 
@@ -77,12 +77,10 @@ Other settings:
 - `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`: set it to fill the `/model` list from
   `GET /v1/models`.
 
-`GET /v1/models` lists every model of the operator account. It does not filter by tenant.
-
-`GET /v1/models` needs the `anthropic-version` header, also when `[messages]` is on. Claude Code
-sends it. If a caller sends no `anthropic-version`, the gateway answers the OpenAI-envelope 404.
-It sends no credential challenge. A 404 from `/v1/models` with a working setup is the first
-thing to check.
+`GET /v1/models` lists the active models that the caller can use: the models of its organization,
+team or project, and the models that its team or project received as a grant (SMA-986). It makes
+no upstream call. A request with the `anthropic-version` header gets the Anthropic format. Claude
+Code sends this header. A request without it gets the OpenAI format.
 
 ## 3. Known gaps
 
@@ -92,11 +90,14 @@ These gaps stay open after SMA-750. Tool-call policy (ADR-0027) does not cover t
   and their results run at Anthropic. The gateway only reports them as `unenforceable`. It does
   not remove a server tool definition, and `mcp_servers` passes. A Cedar deny of a server tool
   has no effect on this route.
-- **Caller-chosen features can raise the cost of the operator.** Examples: premium betas such as
+- **Caller-chosen features can raise the cost of the organization.** Examples: premium betas such as
   long context, `service_tier`, and server tools that bill per use. The token budget counts only
   tokens. The gateway logs the `anthropic-beta` values of each request, so you can see them.
-- **The prompt cache is shared.** All tenants use one operator key. `cache_read_input_tokens` can
-  show that another tenant sent the same prefix. The OpenAI routes have the same property.
+- **The prompt cache is shared inside one vendor key.** Before SMA-986, all tenants used one
+  operator key. Now each organization uses its own key, so two organizations share a cache only
+  when they enter the same vendor key. In one organization, `cache_read_input_tokens` can show
+  that another caller with the same key sent the same prefix. The OpenAI routes have the same
+  property.
 - **Unknown wire shapes fail closed.** With tool interception on, the gateway drops an unknown
   event type. An unknown delta on a text block is a deviation. An unknown block type is held and
   decided as a tool call. If Anthropic adds a new type, a feature can stop working until the
@@ -108,7 +109,8 @@ These gaps stay open after SMA-750. Tool-call policy (ADR-0027) does not cover t
 ## 4. Metric and log labels
 
 - The `endpoint` label of `gateway_upstream_requests_total` has these values for the Anthropic
-  routes: `messages`, `messages_count_tokens` and `models`.
+  routes: `messages` and `messages_count_tokens`. Since SMA-986, `GET /v1/models` makes no
+  upstream call, so it has no value here.
 - The decision log uses the ingress label `anthropic_messages` for `POST /v1/messages`. The
   `endpoint` label is `messages`. These are two names for one route.
 - The per-request log line of `/v1/messages` carries the `anthropic-beta` values of the request.

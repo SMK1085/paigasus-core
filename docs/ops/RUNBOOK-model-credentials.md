@@ -1,0 +1,332 @@
+# Model credentials RUNBOOK — bring your own key (BYOK)
+
+Operator reference for the models and vendor keys of each organization. Each organization brings
+its own vendor key. IAM stores the key as a sealed blob. The AI Gateway opens the blob and calls
+the vendor with the key of the organization. The gateway has no operator key and no fallback key.
+
+The design is in `docs/superpowers/specs/2026-12-21-sma-986-byok-org-models-design.md`. The
+gateway settings are in `rs/crates/services/paigasus-gateway/gateway.toml.example`. The IAM
+settings are in `rs/crates/services/paigasus-iam/iam.toml.example`. The Helm value for IAM is in
+`charts/paigasus/README.md`, section "The model credential public key".
+
+---
+
+## 1. Overview
+
+- An organization admin makes a vendor key (a model credential) and a model in IAM
+  (`ModelService`). A team admin and a project admin can do this for a team or a project.
+- IAM seals the vendor key to the public key of the gateways (HPKE, X25519). IAM keeps only the
+  sealed blob. No IAM response contains the clear key.
+- The gateway reads the model routes of an organization from IAM (`GetModelRoutes`). It opens
+  each blob with its private key, and keeps the open key in memory.
+- For each call, the gateway finds the model by the `model` name of the request body. It sends the
+  call with the base URL and the key of the model credential.
+
+The gateway refreshes the routes of an organization every 30 s. When IAM fails, the gateway uses
+the routes that it has for at most 300 s. It removes the routes of an organization that has no
+call for 3600 s. An IAM event on `iam.policy.>` (for example `iam.policy.models.changed`) removes
+the cached routes at once, when the gateway has `[iam_events.nats]`.
+
+---
+
+## 2. Make the key pair
+
+The gateway key is an X25519 key pair. The private key is for the gateways. The public key is for
+IAM. Use OpenSSL 3 or later.
+
+```bash
+# 1. Make the key pair in PEM form.
+openssl genpkey -algorithm X25519 -out k.pem
+# 2. Write the private key: the last 32 bytes of the DER form.
+openssl pkey -in k.pem -outform DER | tail -c 32 > model-key-1
+# 3. Write the public key: the last 32 bytes of the DER form.
+openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > public-key
+# 4. Delete the PEM file. Keep model-key-1 only in the gateway Secret.
+rm k.pem
+```
+
+Check the result:
+
+1. Both files are exactly 32 bytes: `wc -c model-key-1 public-key`.
+2. Calculate the key id: `shasum -a 256 public-key | cut -c1-16` (or `sha256sum`). The key id is
+   the first 8 bytes of the SHA-256 of the public key, in hex.
+3. Start a gateway with the private key. Its boot log has the line `model credential keys loaded`
+   with the field `key_ids`, for example `[KeyId(4510956db9c5e5be)]`. The value must be the key id
+   of step 2.
+
+Do not write a key file into a config file, a ConfigMap, a log or a ticket.
+
+---
+
+## 3. Give the keys to IAM and to the gateways
+
+### 3.1 IAM: the public key
+
+- Make a Secret with the key `public-key`. The value is the 32 bytes of `public-key`.
+- Set the Helm value `iam.modelCredentials.recipientPublicKeySecret` to the name of the Secret.
+- The chart mounts the Secret at `/run/secrets/paigasus/model-recipient/public-key`. It sets
+  `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
+- Outside the chart, set `[model_credentials] recipient_public_key_file` in `iam.toml`, or the
+  environment variable `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE`.
+
+IAM reads the file again on each seal. Kubernetes updates a mounted Secret only after a delay.
+To use a new public key at once, change `iam.modelCredentials.secretVersion`. The IAM pod then
+restarts.
+
+When IAM has no public key, IAM does not offer the capability `iam.models`. Each write of a
+vendor key then fails with `internal`, and IAM logs an error.
+
+### 3.2 The gateways: the private key
+
+- Make a Secret that holds `model-key-1`. Only the gateway pods mount this Secret (spec § 8).
+  A stolen private key and a copy of the IAM database together disclose all vendor keys.
+- Mount the file read-only, for example at `/run/secrets/model-key-1`.
+- Set `[model_credentials] private_key_files = ["/run/secrets/model-key-1"]` in `gateway.toml`.
+  Or set `GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/run/secrets/model-key-1"]'`.
+- Each path is absolute. The list must have at least one file. A file that does not load stops
+  the boot.
+
+The gateway also needs `iam.service_credential_file` at all times. This file holds the gateway
+service credential: an IAM API key with the role `tool_policy_reader`. The gateway sends it on the
+`GetModelRoutes` call and on the policy fetches. It reads the file again on each fetch, so a new
+credential needs no restart.
+
+---
+
+## 4. The BYOK migration
+
+Do the steps in this order (spec § 6).
+
+1. **Deploy IAM.** The new IAM has the migration, `ModelService` and the new actions. An old
+   gateway ignores them.
+2. **Make the key pair** (section 2). Give IAM the public key and the gateways the private key
+   (section 3). Do not deploy the new gateway yet.
+3. **Make the credentials and the models of each organization.** Each organization admin makes
+   a vendor key and the models in IAM. Do this step for each organization that calls models.
+4. **Deploy the new gateway.**
+5. **Deploy the new agent host.** Remove `[[models]]` from `agent-host.toml` first (section 4.3).
+
+> **WARNING: step 4 is a breaking change for every organization that used the operator key.**
+> From step 4, the gateway refuses each call to a model that is not a model of the organization.
+> The answer is 404 `model-not-configured`. The gateway has no operator key and no fallback key.
+> Do step 3 for each organization before step 4.
+
+**Deploy IAM before the new gateway.** An old IAM sends the model state 0
+(`MODEL_STATE_UNSPECIFIED`). The new gateway reads this state as a bad answer, and it fails closed
+for every organization.
+
+### 4.1 The keys to check before step 4
+
+Before step 4, a team key, a project key or a root key can call each model with the operator key.
+After step 4, the rules of spec § 5.1a apply:
+
+- An org key can call the models of the organization.
+- A team key can call the models of its team and the models that the team received as a grant.
+- A project key can call the models of its project and the models that the project received as a
+  grant.
+- A root key cannot call a model. The answer is 403 `model-scope-invalid`.
+
+Find the keys that call models. The decision log records the `api_key_id` and the scope of each
+call. Tell the admins of each key to make models or to ask for a grant.
+
+### 4.2 The gateway settings that changed
+
+- `upstream.openai.api_key` and `upstream.anthropic.api_key` are removed. The variables
+  `GATEWAY_UPSTREAM__OPENAI__API_KEY` and `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY` are removed too.
+  When a deployment still sets one of them, the gateway logs a warning and ignores the value. The
+  boot does not fail. Remove the variables and the settings.
+- The `[upstream.*]` tables keep the base URLs, the extra CA bundle and the timeouts. A model
+  credential with no base URL uses `upstream.openai.base_url` or `upstream.anthropic.base_url`.
+- `[model_credentials] private_key_files` is required (section 3.2).
+- `iam.service_credential_file` is required (section 3.2).
+- `[[models.private_target]]` is new (section 6).
+- `[iam_events.nats]` replaces `[tool_policy.nats]`. The old table is a deprecated alias, and the
+  gateway logs a warning for it. Both tables together stop the boot.
+- `GET /v1/models` answers from the models of the caller. It makes no upstream call. A request
+  with an `anthropic-version` header gets the Anthropic format. Other requests get the OpenAI
+  format.
+
+### 4.3 The agent host
+
+- The agent host does not read `[[models]]` any more. A file that still has `[[models]]` stops the
+  boot with this message: `[[models]] is no longer read: make the models in IAM (ModelService) and
+  remove [[models]] from agent-host.toml`.
+- The agent host needs `[gateway]` and `[iam]`. It reads the models of its gateway key from IAM at
+  boot, and then every 30 s.
+- An agent can use only a model with the provider `anthropic`.
+
+### 4.4 Boot and DNS
+
+At boot, the gateway always resolves its dependency hosts (IAM, Redis and NATS). The model clients
+refuse these addresses (spec § 5.5 step 9). The gateway tries each name 3 times. When a name does
+not resolve, the boot fails. A deployment whose DNS is late at start restarts until the names
+resolve.
+
+---
+
+## 5. Rotate the gateway key
+
+The steps of spec § 5.4:
+
+1. Make a new key pair (section 2). Add the new private key to the list of every gateway. Keep the
+   old key in the list. Restart each gateway.
+2. Give IAM the new public key (section 3.1). New seals use the new key.
+3. Seal the old blobs again with the new key.
+4. Remove the old key from the gateways.
+
+The gateway opens a blob with the key whose id is in the blob. So during the rotation, a gateway
+with both keys opens old and new blobs.
+
+> **Step 3 has no command yet.** The command `paigasus-gateway model-credentials reseal` and the
+> RPC `ResealModelCredential` are a follow-up (spec § 11). Until they exist, do one of these:
+>
+> - Keep the old key in `private_key_files` for an unlimited time.
+> - Ask the organization admins to enter their vendor keys again
+>   (`ReplaceModelCredentialSecret`). IAM then seals them to the new key.
+>
+> Do not remove the old key while a blob still uses it. A blob with an unknown key id does not
+> open: the call fails with 503 `model-credential-unavailable`, and the counter
+> `gateway_model_credential_open_failures_total{reason="unknown_key_id"}` increases.
+
+---
+
+## 6. Private targets
+
+A model credential can have a `base_url`, for example for an `openai_compatible` server. The
+gateway sends the vendor key to this URL, so the URL has strict rules (C20):
+
+- The URL must use `https`.
+- Plain `http` is allowed only to an address in a `[[models.private_target]]` of the caller's
+  organization.
+- The gateway refuses a private address unless a private target of the organization allows it.
+- The gateway always refuses the addresses of its own dependencies (IAM, Redis, NATS), also inside
+  a private target.
+
+Add a private target in `gateway.toml`:
+
+```toml
+[[models.private_target]]
+org   = "0190a100-0000-7000-8000-0000000000a1"   # the organization UUID
+cidrs = ["10.20.0.0/16"]
+```
+
+- Use one entry for each organization. List all its CIDRs in that entry.
+- A CIDR that does not parse stops the boot.
+- The rules apply to a `base_url` from IAM only. The operator base URLs of `[upstream.*]` do not
+  get these rules.
+
+A refused URL gives 503 `model-credential-unavailable`. The gateway logs the line `the model
+client was refused` with the org, the credential id, the provider and the reason (`scheme` or
+`address`).
+
+---
+
+## 7. Error codes
+
+### 7.1 IAM (`ModelService`)
+
+| Code | gRPC / HTTP | Cause | Action |
+|---|---|---|---|
+| `model-name-invalid` | InvalidArgument / 400 | The name of a model or a vendor key breaks the name rules, or it is the reserved name `scripted`. | Use a different name. |
+| `model-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of models (`models.max_models`, default 200). | Delete a model, or increase the limit. |
+| `model-credential-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of vendor keys (`models.max_model_credentials`, default 50). | Delete a vendor key, or increase the limit. |
+| `model-duplicate-name` | AlreadyExists / 409 | A name with the same letters (letter case ignored) exists. | Use a different name. |
+| `model-credential-in-use` | FailedPrecondition / 409 | A model uses the vendor key, so IAM refuses the delete. | Delete or change the models that use the key first. |
+| `model-credential-not-found` | NotFound / 404 | The vendor key does not exist in the scope. | Check the scope and the name of the key. |
+| `model-base-url-invalid` | InvalidArgument / 400 | The base URL breaks the URL rules. An `openai_compatible` key needs a base URL. A change of the provider or the base URL needs a new secret. | Correct the URL. To change the URL or the provider, use `ReplaceModelCredentialSecret`. |
+| `model-credential-source-unsupported` | InvalidArgument / 400 | The secret source is not supported. Only a sealed value is supported. | Send the secret as a value. |
+| `model-secret-too-large` | InvalidArgument / 400 | The secret is longer than 8192 bytes. | Check the secret. |
+| `model-grant-invalid` | InvalidArgument / 400 | The grantee is not valid for the model. For example, a team model to a project of another team, or a grant of a project model. | Grant the model to a valid team or project. |
+| `model-grant-limit-exceeded` | FailedPrecondition / 409 | The organization has the maximum number of model grants (`models.max_model_grants`, default 1000). | Delete a grant, or increase the limit. |
+| `model-credential-scope-mismatch` | InvalidArgument / 400 | The vendor key is not in the scope of the model. | Use a key of the same scope as the model. |
+| `model-field-invalid` | InvalidArgument / 400 | A field is not valid. The metadata `field` names the field. | Correct the field. For example, `max_output_tokens` is 1 to 128000. |
+
+### 7.2 Gateway
+
+| Code | HTTP | Cause | Action |
+|---|---|---|---|
+| `model-scope-invalid` | 403 | The key scope is root or another service. A root key cannot call a model. | Use an org, team or project key. |
+| `model-not-configured` | 404 | The caller has no model with this name, or the model is disabled. The message names the model. | Make the model, enable it, or ask for a grant. Check the name in `GET /v1/models`. |
+| `model-protocol-mismatch` | 400 | The provider of the model does not fit the endpoint. `/v1/messages` and `/v1/messages/count_tokens` need `anthropic`. `/v1/chat/completions` and `/v1/responses` need `openai` or `openai_compatible`. | Call the endpoint of the model's provider. |
+| `model-credential-disabled` | 403 | The vendor key of the model is disabled. | Enable the key in IAM. |
+| `model-credential-unavailable` | 503 | The gateway cannot use the vendor key: the blob does not open, IAM sent no blob, or the address rules refuse the base URL. | Read the gateway log (section 8.2). Check the key ids, the AAD and the private targets. |
+| `model-registry-unavailable` | 503 | IAM does not answer, and the gateway has no routes of the organization that are younger than 300 s. Also from the agent host. | Check IAM, the gateway service credential and the network to IAM. |
+
+### 7.3 Agent host
+
+| Code | gRPC / HTTP | Cause | Action |
+|---|---|---|---|
+| `model-provider-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model whose provider is not `anthropic`. | Use a model with the provider `anthropic`. |
+| `model-registry-unavailable` | Unavailable / 503 | The agent host cannot read its models from IAM. | Check IAM and the `[gateway]` key of the agent host. |
+
+---
+
+## 8. Metrics and logs
+
+No label holds a secret, an organization or a model name.
+
+### 8.1 Metrics
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `gateway_model_route_lookups_total` | counter | `outcome` | One count for each model route lookup of a gateway call. |
+| `gateway_model_credential_open_failures_total` | counter | `reason` | One count for each sealed blob that did not open. |
+
+The values of `outcome`:
+
+- `hit`: the gateway found an active model with an active key.
+- `not_configured`: the caller has no model with this name.
+- `disabled`: the model is disabled (404 `model-not-configured`), or its vendor key is disabled
+  (403 `model-credential-disabled`).
+- `protocol_mismatch`: the provider does not fit the endpoint.
+- `registry_unavailable`: the gateway could not read the routes of the organization.
+
+The values of `reason`:
+
+- `unknown_key_id`: the blob names a key id that is not in `private_key_files`. Usually a
+  rotation removed a key too early (section 5), or a gateway does not have the new key.
+- `aad_mismatch`: the blob does not open for this credential. The blob was copied to a different
+  row, organization or generation, or the gateway has the wrong private key for this key id.
+- `format`: the blob is not a valid blob, or the secret is not UTF-8.
+- `internal`: aws-lc could not make a context or a key, for example because of an allocation
+  failure. This reason says nothing about the blob.
+
+The gateway sets each series to 0 at boot, so a rate query works from the first scrape.
+
+Examples:
+
+```promql
+# Lookups that did not find a usable model, by outcome.
+sum by (outcome) (rate(gateway_model_route_lookups_total{outcome!="hit"}[5m]))
+
+# Any blob that did not open is an incident.
+sum by (reason) (increase(gateway_model_credential_open_failures_total[15m])) > 0
+```
+
+### 8.2 Log lines
+
+The log lines name the organization, the credential id and a reason class. They never contain a
+vendor key or a blob.
+
+| Message | Fields | Meaning |
+|---|---|---|
+| `model credential keys loaded` | `key_ids` | Boot: the key ids of `private_key_files`. |
+| `the gateway ignores this variable; vendor keys come from IAM` | `var` | Boot: a removed key variable is set. |
+| `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
+| `the model routes could not be loaded` | `org`, `kind` (`unavailable`, `decode`, `timeout`) | IAM did not answer, the answer was not valid, or the call took too long. |
+| `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open, or IAM sent no blob (`missing`). |
+| `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`) | The address rules refused the base URL (section 6). |
+
+A `decode` kind after an upgrade can mean that IAM is older than the gateway (section 4).
+
+---
+
+## 9. Tool policies see the org model name
+
+A tool policy and the decision log see the model **name** that the client sent (C15). The decision
+context also records the `vendor_model`. The gateway changes `model` to the `vendor_model` as the
+last change of the body, after the tool policy.
+
+- For each model whose name is the vendor model id, existing policies do not change.
+- A policy that names a vendor model id does not match a model with a different name. Tell the
+  organization admins to check their policies when they choose such a name.
