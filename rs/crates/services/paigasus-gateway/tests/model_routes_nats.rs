@@ -64,18 +64,6 @@ fn cache(iam: &FakeModelIam, dir: &tempfile::TempDir) -> Arc<ModelRouteCache> {
     ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))
 }
 
-/// Wait until the fake IAM has seen `want` calls.
-async fn calls_reach(iam: &FakeModelIam, want: usize, what: &str) {
-    let deadline = tokio::time::Instant::now() + BUDGET;
-    loop {
-        if iam.call_count() >= want {
-            return;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{what}: {} calls, want {want}", iam.call_count());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// Read the org until the source was called `want` times in all. A flush reaches the cache after the
 /// publish, so the lookup is repeated; each lookup that finds a fresh entry makes no call.
 async fn lookups_reach(cache: &ModelRouteCache, iam: &FakeModelIam, want: usize, what: &str) {
@@ -152,7 +140,6 @@ async fn the_subscriber_starts_with_tool_policy_disabled() {
     let (_tx, rx) = watch::channel(());
     let client = events(&url, &cache, rx).await;
     let base = settle(&cache, &iam, &client).await;
-    calls_reach(&iam, base, "no call is lost").await;
 
     let js = jetstream::new(async_nats::connect(&url).await.expect("the publisher connects"));
     js.publish("iam.policy.put", "{}".into()).await.expect("publish").await.expect("ack");

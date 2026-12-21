@@ -76,9 +76,6 @@ pub const GATEWAY_TOOL_POLICY_OVERHEAD_SECONDS: &str = "gateway_tool_policy_over
 /// `resubscribe` (a new subscription after the old one ended) | `slow_consumer` (the client
 /// dropped messages).
 pub const GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL: &str = "gateway_tool_policy_nats_invalidations_total";
-/// Model route lookups of the gateway (SMA-986). `result` = `hit` (a fresh entry) | `load` (a load) | `stale` (the load failed and
-/// an entry younger than 300 s was served) | `unavailable` (the load failed and no entry could be served).
-pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
 /// 1 while the tool-policy NATS client is connected, else 0. Set on each connect and disconnect event.
 pub const GATEWAY_TOOL_POLICY_NATS_CONNECTED: &str = "gateway_tool_policy_nats_connected";
 /// Tool-policy findings (SMA-755 § 5.9, SMA-753, SMA-855 § 6.11.3). `side` = `request` | `response`; the
@@ -985,7 +982,6 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_OVERHEAD_SECONDS,
     GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL,
     GATEWAY_TOOL_POLICY_NATS_CONNECTED,
-    GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_TOOL_POLICY_FINDINGS_TOTAL,
     GATEWAY_TOOL_POLICY_DETECTOR_SECONDS,
     GATEWAY_TOOL_POLICY_WEBHOOK_FAILURES_TOTAL,

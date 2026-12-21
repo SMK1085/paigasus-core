@@ -620,9 +620,9 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
     }
 }
 
-/// SMA-752 § 6.3.5: the NATS invalidation subscription for `cache`, only with `[tool_policy]
-/// enabled = true` AND a `[tool_policy.nats]` table. Otherwise `None`: the refresh alone keeps the
-/// cache current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
+/// SMA-752 § 6.3.5, SMA-986: the NATS invalidation subscription for `target`, only with an
+/// `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`). It does not depend on
+/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
 ///
 /// A broker that is down is not an error: the client connects in the background.
 ///

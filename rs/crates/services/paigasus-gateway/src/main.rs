@@ -459,10 +459,6 @@ fn describe_gateway_metrics() {
         names::GATEWAY_TOOL_POLICY_NATS_INVALIDATIONS_TOTAL,
         "Tool-policy cache invalidations from NATS, labeled by cause (message, connect, resubscribe, slow_consumer)."
     );
-    describe_counter!(
-        names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
-        "Model route lookups, labeled by result: hit, load, stale (served after a failed load) or unavailable."
-    );
     describe_gauge!(names::GATEWAY_TOOL_POLICY_NATS_CONNECTED, "1 while the tool-policy NATS client is connected, else 0.");
     describe_counter!(names::GATEWAY_DECISION_LOG_RECORDED_TOTAL, "Tool decision records that the decision log accepted.");
     describe_counter!(names::GATEWAY_DECISION_LOG_WRITTEN_TOTAL, "Tool decision events that the writer put into the Redis stream.");

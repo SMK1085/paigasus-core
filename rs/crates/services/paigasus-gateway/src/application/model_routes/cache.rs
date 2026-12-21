@@ -22,9 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
-use metrics::counter;
 use paigasus_iam_core::model_registry::{CallerScope, RouteCredential, RouteModel, resolve};
-use paigasus_observability::names;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -146,7 +144,8 @@ struct Inner {
     clock: Arc<dyn Clock>,
     observer: Arc<dyn ModelRouteObserver>,
     entries: Mutex<HashMap<Uuid, Entry>>,
-    loads: Mutex<HashMap<Uuid, Load>>,
+    /// The running load of each org, with the flush generation it started in.
+    loads: Mutex<HashMap<Uuid, (u64, Load)>>,
     generation: AtomicU64,
 }
 
@@ -165,38 +164,53 @@ fn age(clock: &dyn Clock, since: SystemTime) -> Duration {
 }
 
 impl Inner {
-    /// Join the load of `org`, or start one.
+    /// Join the load of `org` that started in the current generation, or start one. A load that
+    /// started before a flush is never joined: its answer may be older than the flush (G2).
     fn load(self: &Arc<Self>, org: Uuid) -> Load {
         let mut loads = lock(&self.loads);
-        if let Some(running) = loads.get(&org) {
+        let generation = self.generation.load(Ordering::SeqCst);
+        if let Some((g, running)) = loads.get(&org)
+            && *g == generation
+        {
             return running.clone();
         }
         let this = Arc::clone(self);
-        let task = tokio::spawn(async move { this.run_load(org).await });
+        let task = tokio::spawn(async move { this.run_load(org, generation).await });
         let shared: Load = async move { task.await.ok().flatten() }.boxed().shared();
-        loads.insert(org, shared.clone());
+        loads.insert(org, (generation, shared.clone()));
         shared
     }
 
     /// The load itself: read from the source, store the entry, tell the observer.
-    async fn run_load(self: Arc<Self>, org: Uuid) -> Option<Arc<OrgView>> {
-        let generation = self.generation.load(Ordering::SeqCst);
+    async fn run_load(self: Arc<Self>, org: Uuid, generation: u64) -> Option<Arc<OrgView>> {
         let result = tokio::time::timeout(self.settings.load_timeout, self.source.routes(org)).await;
         let out = match result {
             Ok(Ok(routes)) => {
                 let now = self.clock.now();
                 let view = Arc::new(OrgView::new(routes));
-                let previous_read = lock(&self.entries).get(&org).map(|e| e.last_read);
-                lock(&self.entries).insert(
-                    org,
-                    Entry {
-                        view: Arc::clone(&view),
-                        loaded_at: now,
-                        last_read: previous_read.unwrap_or(now),
-                        generation,
-                    },
-                );
-                self.observer.loaded(org, &view.routes);
+                // The check and the insert hold one lock. A load that a flush overtook stores
+                // nothing and tells no observer: its answer may be older than the flush (G2).
+                let stored = {
+                    let mut entries = lock(&self.entries);
+                    if self.generation.load(Ordering::SeqCst) == generation && entries.get(&org).is_none_or(|e| e.generation <= generation) {
+                        let last_read = entries.get(&org).map_or(now, |e| e.last_read);
+                        entries.insert(
+                            org,
+                            Entry {
+                                view: Arc::clone(&view),
+                                loaded_at: now,
+                                last_read,
+                                generation,
+                            },
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if stored {
+                    self.observer.loaded(org, &view.routes);
+                }
                 Some(view)
             }
             Ok(Err(e)) => {
@@ -212,7 +226,12 @@ impl Inner {
                 None
             }
         };
-        lock(&self.loads).remove(&org);
+        {
+            let mut loads = lock(&self.loads);
+            if loads.get(&org).is_some_and(|(g, _)| *g == generation) {
+                loads.remove(&org);
+            }
+        }
         out
     }
 
@@ -277,7 +296,6 @@ impl ModelRouteCache {
                 && age(inner.clock.as_ref(), e.loaded_at) < inner.settings.refresh
             {
                 e.last_read = now;
-                counter!(names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL, "result" => "hit").increment(1);
                 return Ok(Arc::clone(&e.view));
             }
         }
@@ -286,20 +304,15 @@ impl ModelRouteCache {
             if let Some(e) = lock(&inner.entries).get_mut(&org) {
                 e.last_read = now;
             }
-            counter!(names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL, "result" => "load").increment(1);
             return Ok(view);
         }
         let mut entries = lock(&inner.entries);
         match entries.get_mut(&org) {
             Some(e) if age(inner.clock.as_ref(), e.loaded_at) < inner.settings.max_stale => {
                 e.last_read = now;
-                counter!(names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL, "result" => "stale").increment(1);
                 Ok(Arc::clone(&e.view))
             }
-            _ => {
-                counter!(names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL, "result" => "unavailable").increment(1);
-                Err(RegistryUnavailable)
-            }
+            _ => Err(RegistryUnavailable),
         }
     }
 
@@ -569,6 +582,118 @@ mod tests {
         let a = view.for_caller(CallerScope::Org);
         let b = view.for_caller(CallerScope::Org);
         assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    /// A source whose first call waits for `release`. Each answer carries its call number in
+    /// `project_teams`, so a test can tell which load an answer came from.
+    struct GatedSource {
+        calls: AtomicUsize,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelRouteSource for GatedSource {
+        async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                self.release.notified().await;
+            }
+            let mut project_teams = HashMap::new();
+            project_teams.insert(Uuid::from_u128(n as u128), Uuid::nil());
+            Ok(OrgRoutes {
+                set: RouteSet {
+                    org,
+                    credentials: vec![],
+                    models: vec![],
+                    grants: vec![],
+                    project_teams,
+                },
+                sealed: HashMap::new(),
+            })
+        }
+    }
+
+    fn marker(routes: &OrgRoutes) -> u128 {
+        routes.set.project_teams.keys().next().expect("a marker").as_u128()
+    }
+
+    #[derive(Default)]
+    struct Events(Mutex<Vec<String>>);
+
+    impl ModelRouteObserver for Events {
+        fn loaded(&self, _org: Uuid, routes: &OrgRoutes) {
+            self.0.lock().unwrap().push(format!("loaded:{}", marker(routes)));
+        }
+        fn evicted(&self, _org: Uuid) {
+            self.0.lock().unwrap().push("evicted".into());
+        }
+    }
+
+    async fn wait_for_calls(source: &GatedSource, want: usize) {
+        for _ in 0..500 {
+            if source.calls.load(Ordering::SeqCst) >= want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        panic!("the source has {} calls, want {want}", source.calls.load(Ordering::SeqCst));
+    }
+
+    fn gated() -> (Arc<ModelRouteCache>, Arc<GatedSource>, Arc<Events>) {
+        let source = Arc::new(GatedSource {
+            calls: AtomicUsize::new(0),
+            release: tokio::sync::Notify::new(),
+        });
+        let events = Arc::new(Events::default());
+        let cache = ModelRouteCache::new(source.clone(), ModelRouteSettings::default(), Arc::new(ManualClock::new()), events.clone());
+        (cache, source, events)
+    }
+
+    /// G2: a lookup after a flush must not join a load that started before the flush.
+    #[tokio::test]
+    async fn a_lookup_after_a_flush_does_not_join_an_older_load() {
+        let (cache, source, events) = gated();
+        let a = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.org(ORG).await }
+        });
+        wait_for_calls(&source, 1).await;
+        cache.invalidate_all();
+        let b = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.org(ORG).await }
+        });
+        wait_for_calls(&source, 2).await;
+        let b = b.await.expect("join").expect("B loads");
+        assert_eq!(marker(&b.routes), 1, "B holds the routes of its own load");
+
+        source.release.notify_one();
+        let _ = a.await.expect("join");
+        let seen = events.0.lock().unwrap().clone();
+        assert!(!seen.contains(&"loaded:0".to_owned()), "the old load fired loaded: {seen:?}");
+        // No entry existed at the flush, so no `evicted` fired. Only the new load reached the observer.
+        assert_eq!(seen, ["loaded:1"]);
+        // The old load did not overwrite the newer entry.
+        let again = cache.org(ORG).await.expect("a fresh entry");
+        assert_eq!(marker(&again.routes), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_cold_lookups_share_one_load() {
+        let (cache, source, _) = gated();
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                tokio::spawn(async move { cache.org(ORG).await })
+            })
+            .collect();
+        wait_for_calls(&source, 1).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        source.release.notify_one();
+        for t in tasks {
+            t.await.expect("join").expect("loaded");
+        }
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1, "one IAM call");
     }
 
     #[derive(Default)]
