@@ -320,6 +320,7 @@ fn open_error_reasons_are_stable() {
     assert_eq!(OpenError::UnknownKeyId.as_reason(), "unknown_key_id");
     assert_eq!(OpenError::AadMismatch.as_reason(), "aad_mismatch");
     assert_eq!(OpenError::Format.as_reason(), "format");
+    assert_eq!(OpenError::Internal.as_reason(), "internal");
 }
 
 #[test]

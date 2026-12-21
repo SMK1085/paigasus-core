@@ -77,7 +77,7 @@ impl RecipientPublicKey {
 
     /// Reads a file of exactly 32 raw bytes.
     pub fn read_file(p: &Path) -> Result<Self, KeyFileError> {
-        read_key_file(p).map(|b| Self::from_bytes(*b))
+        read_key_file(p).map(|b| Self::from_bytes(**b))
     }
 
     pub fn id(&self) -> KeyId {
@@ -95,19 +95,51 @@ impl fmt::Debug for RecipientPublicKey {
     }
 }
 
+/// A private key on the heap. A move of the box copies the pointer only, so no stale copy of the
+/// key stays in a freed buffer or a stack frame. The key is zeroized when the box drops.
+type BoxedKey = Box<Zeroizing<[u8; KEY_LEN]>>;
+
+/// A zeroed key buffer on the heap, ready to be filled in place.
+fn boxed_zero_key() -> BoxedKey {
+    Box::new(Zeroizing::new([0u8; KEY_LEN]))
+}
+
 /// The X25519 private keys that the gateway opens blobs with, each under its key id.
 pub struct KeyRing {
-    keys: Vec<(KeyId, Zeroizing<[u8; KEY_LEN]>)>,
+    keys: Vec<(KeyId, BoxedKey)>,
 }
 
 impl KeyRing {
     /// Builds a ring. The key id of each key is the id of its public key. An empty ring, or two
     /// keys with the same id, is an error.
+    ///
+    /// Each key is copied in place into its own heap box. The input `Vec` then drops normally,
+    /// so `Zeroizing` clears every input element in place: no element is moved out, and no stale
+    /// copy stays in the freed input buffer.
     pub fn new(keys: Vec<Zeroizing<[u8; 32]>>) -> Result<Self, KeyRingError> {
+        let boxed = keys
+            .iter()
+            .map(|key| {
+                let mut b = boxed_zero_key();
+                b.copy_from_slice(&key[..]);
+                b
+            })
+            .collect();
+        drop(keys);
+        Self::from_boxed(boxed)
+    }
+
+    /// Reads each file (exactly 32 raw bytes) and builds the ring.
+    pub fn load(paths: &[PathBuf]) -> Result<Self, KeyRingLoadError> {
+        let keys = paths.iter().map(|p| read_key_file(p)).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::from_boxed(keys)?)
+    }
+
+    fn from_boxed(keys: Vec<BoxedKey>) -> Result<Self, KeyRingError> {
         if keys.is_empty() {
             return Err(KeyRingError::Empty);
         }
-        let mut ring = Vec::with_capacity(keys.len());
+        let mut ring: Vec<(KeyId, BoxedKey)> = Vec::with_capacity(keys.len());
         for key in keys {
             let pk = hpke::public_key_of(&key).map_err(|_| KeyRingError::InvalidKey)?;
             let id = KeyId::of_public_key(&pk);
@@ -119,19 +151,13 @@ impl KeyRing {
         Ok(Self { keys: ring })
     }
 
-    /// Reads each file (exactly 32 raw bytes) and builds the ring.
-    pub fn load(paths: &[PathBuf]) -> Result<Self, KeyRingLoadError> {
-        let keys = paths.iter().map(|p| read_key_file(p)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::new(keys)?)
-    }
-
     /// The key ids, in the order of the keys.
     pub fn ids(&self) -> Vec<KeyId> {
         self.keys.iter().map(|(id, _)| *id).collect()
     }
 
     pub(crate) fn find(&self, id: &KeyId) -> Option<&[u8; KEY_LEN]> {
-        self.keys.iter().find(|(other, _)| other == id).map(|(_, key)| &**key)
+        self.keys.iter().find(|(other, _)| other == id).map(|(_, key)| &***key)
     }
 }
 
@@ -175,10 +201,11 @@ pub enum KeyRingLoadError {
 
 /// Reads exactly 32 raw bytes. It reads one byte more to find a longer file without reading all
 /// of it (as `paigasus-egress-proxy/src/keys.rs` does). The buffers are zeroized on drop.
-fn read_key_file(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, KeyFileError> {
+fn read_key_file(path: &Path) -> Result<BoxedKey, KeyFileError> {
     let io = || KeyFileError::Io { path: path.to_path_buf() };
     let mut file = fs::File::open(path).map_err(|_| io())?;
-    let mut buf = Zeroizing::new([0u8; KEY_LEN + 1]);
+    // Both buffers are on the heap, so a return moves a pointer, not the key bytes.
+    let mut buf = Box::new(Zeroizing::new([0u8; KEY_LEN + 1]));
     let mut len = 0;
     while len < buf.len() {
         match file.read(&mut buf[len..]) {
@@ -191,7 +218,7 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, KeyFileError> 
     if len != KEY_LEN {
         return Err(KeyFileError::Length { path: path.to_path_buf(), len });
     }
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    let mut key = boxed_zero_key();
     key.copy_from_slice(&buf[..KEY_LEN]);
     Ok(key)
 }

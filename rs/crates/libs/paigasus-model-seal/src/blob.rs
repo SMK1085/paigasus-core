@@ -39,6 +39,10 @@ pub enum OpenError {
     AadMismatch,
     #[error("the sealed model credential is not a valid blob")]
     Format,
+    /// aws-lc could not make a context or a key (for example an allocation failure). It says
+    /// nothing about the blob, so it is not reported as tampering.
+    #[error("the sealed model credential could not be opened because of an internal failure")]
+    Internal,
 }
 
 impl OpenError {
@@ -47,6 +51,7 @@ impl OpenError {
             Self::UnknownKeyId => "unknown_key_id",
             Self::AadMismatch => "aad_mismatch",
             Self::Format => "format",
+            Self::Internal => "internal",
         }
     }
 }
@@ -61,9 +66,17 @@ pub fn seal(pk: &RecipientPublicKey, aad: &CredentialAad<'_>, secret: &str) -> R
 pub fn open(ring: &KeyRing, aad: &CredentialAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
     let (id, enc, ct) = parse(blob).ok_or(OpenError::Format)?;
     let sk = ring.find(&id).ok_or(OpenError::UnknownKeyId)?;
-    // Any HPKE failure (a wrong key, a changed enc, AAD or ciphertext) is an AAD mismatch.
-    let pt = hpke::open_base(sk, enc, INFO, &aad.encode(), ct).map_err(|_| OpenError::AadMismatch)?;
+    let pt = hpke::open_base(sk, enc, INFO, &aad.encode(), ct).map_err(open_error)?;
     into_secret(pt)
+}
+
+/// A recipient setup or decryption failure (a wrong key, a changed enc, AAD or ciphertext) is an
+/// AAD mismatch. A failure to make a context or a key is internal.
+fn open_error(e: hpke::HpkeError) -> OpenError {
+    match e {
+        hpke::HpkeError::Open => OpenError::AadMismatch,
+        hpke::HpkeError::Setup | hpke::HpkeError::Seal => OpenError::Internal,
+    }
 }
 
 /// The key id of a well-formed blob, or `None`.
@@ -139,6 +152,15 @@ mod tests {
         let (enc, ct) = hpke::seal_base(pk.bytes(), b"paigasus/model-credential/v2", &aad().encode(), b"x").expect("seal");
         let ring = KeyRing::new(vec![Zeroizing::new(SK)]).expect("ring");
         assert_eq!(open(&ring, &aad(), &assemble(pk.id(), &enc, &ct)).err(), Some(OpenError::AadMismatch));
+    }
+
+    #[test]
+    fn only_an_hpke_open_failure_is_an_aad_mismatch() {
+        // aws-lc gives no way to force an allocation failure, so the mapping is tested directly.
+        assert_eq!(open_error(hpke::HpkeError::Open), OpenError::AadMismatch);
+        assert_eq!(open_error(hpke::HpkeError::Setup), OpenError::Internal);
+        assert_eq!(open_error(hpke::HpkeError::Seal), OpenError::Internal);
+        assert_eq!(OpenError::Internal.as_reason(), "internal");
     }
 
     #[test]

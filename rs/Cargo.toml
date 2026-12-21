@@ -170,8 +170,9 @@ base64 = "0.23"
 # workspace.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 # aws-lc-sys — the HPKE functions (`EVP_HPKE_*`) of the model credential seal (SMA-986, ADR-0029).
-# Only `paigasus-model-seal` calls them. aws-lc-rs has no HPKE API. No default features: the
-# `crypto` bindings hold HPKE, and the lock keeps the one aws-lc-sys that aws-lc-rs resolves.
+# Only `paigasus-model-seal` calls them. aws-lc-rs has no HPKE API. `default-features = false`
+# also turns off `all-bindings` (an aws-lc-sys default feature), so the crate gets the `universal`
+# bindings, which have no HPKE function. `paigasus-model-seal` adds `all-bindings` on its own line.
 aws-lc-sys = { version = "0.48.0", default-features = false }
 # PyO3 — Rust↔Python FFI for the bindings crates (ADR-0005). `abi3-py312` builds one
 # stable-ABI wheel for CPython >=3.12 (matches the py workspace's requires-python); the

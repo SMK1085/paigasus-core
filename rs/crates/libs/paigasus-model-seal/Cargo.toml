@@ -13,8 +13,9 @@ description = "HPKE seal and open of model credentials (SMA-986)."
 [dependencies]
 # SHA-256 of the recipient public key: the key id.
 aws-lc-rs = { workspace = true }
-# The HPKE functions. Only this crate calls them (ADR-0029, C5). `all-bindings`: the default
-# `universal` bindings declare the `EVP_HPKE_*` types but none of the HPKE functions. The feature
+# The HPKE functions. Only this crate calls them (ADR-0029, C5). `all-bindings` is an aws-lc-sys
+# default feature that the workspace line turns off. Without it, aws-lc-sys uses its `universal`
+# bindings, which declare the `EVP_HPKE_*` types but none of the HPKE functions. The feature
 # selects the pregenerated bindings of the target. It changes no C code that aws-lc-sys builds.
 aws-lc-sys = { workspace = true, features = ["all-bindings"] }
 thiserror = { workspace = true }
