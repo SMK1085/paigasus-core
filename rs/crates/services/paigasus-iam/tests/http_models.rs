@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The model registry HTTP routes (SMA-986 Task 13, spec C18): the JSON twin of `grpc_models.rs`.
+//! Docker-gated. The tests cover each owner level, a name with a slash, A1 (no secret and no
+//! sealed blob in a response, an error or a log) and the capability.
+
+mod support;
+
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use base64::Engine as _;
+use paigasus_iam::adapters::http::{AppState, router, traced_app_routes};
+use paigasus_iam_core::PrincipalId;
+use paigasus_kernel::Prn;
+use serde_json::{Value, json};
+use support::{MockIdp, send};
+use tempfile::TempDir;
+use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::testcontainers::ContainerAsync;
+
+const SECRET: &str = "sk-ant-TOPSECRET-0123456789-WXYZ";
+// RFC 7748 section 6.1 public key (Alice).
+const PK1: [u8; 32] = [
+    0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a, 0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
+];
+
+struct Env {
+    _node: ContainerAsync<Postgres>,
+    _dir: TempDir,
+    app: Router,
+    state: AppState,
+    _idp: MockIdp,
+    admin: String,
+    admin_prn: String,
+    org: String,
+}
+
+async fn setup(with_key: bool) -> Option<Env> {
+    let (node, db) = support::start_migrated_postgres().await?;
+    let dir = TempDir::new().expect("tempdir");
+    let idp = support::start_mock_idp().await;
+    let mut cfg = support::test_config(&idp);
+    if with_key {
+        let path = dir.path().join("model.pub");
+        std::fs::write(&path, PK1).unwrap();
+        cfg.model_credentials.recipient_public_key_file = Some(path);
+    }
+    let state = AppState::new(db, &cfg).await.expect("AppState::new").with_models(&cfg.model_credentials, &cfg.models);
+    let app = router(state.clone());
+    let admin = idp.bearer("model-admin", Some("model-admin@example.com"), "paigasus", 3600);
+    let admin_prn = support::provision_platform_admin(&state, &admin).await;
+    let out = state
+        .orgs
+        .create(&PrincipalId::from_prn(Prn::parse(&admin_prn).unwrap()), "acme", "Acme")
+        .await
+        .expect("create the organization");
+    let org = out.organization.id.uuid().to_string();
+    Some(Env {
+        _node: node,
+        _dir: dir,
+        app,
+        state,
+        _idp: idp,
+        admin,
+        admin_prn,
+        org,
+    })
+}
+
+impl Env {
+    fn actor(&self) -> PrincipalId {
+        PrincipalId::from_prn(Prn::parse(&self.admin_prn).unwrap())
+    }
+
+    /// `(level, id)` for the organization, a new team and a new project of it.
+    async fn levels(&self) -> Vec<(&'static str, String)> {
+        let org = uuid::Uuid::parse_str(&self.org).unwrap();
+        let team = self.state.teams.create(org, "core", "Core", &self.actor()).await.expect("team");
+        let project = self.state.projects.create(team.node.id.uuid(), "app", "App", &self.actor()).await.expect("project");
+        vec![
+            ("organizations", self.org.clone()),
+            ("teams", team.node.id.uuid().to_string()),
+            ("projects", project.node.id.uuid().to_string()),
+        ]
+    }
+
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        send(&self.app, method, uri, body, Some(&self.admin)).await
+    }
+}
+
+fn cred_body(secret: Option<&str>) -> Value {
+    let mut body = json!({"provider": "anthropic", "state": "active"});
+    if let Some(secret) = secret {
+        body["secret"] = json!(secret);
+    }
+    body
+}
+
+fn model_body(credential_id: &str) -> Value {
+    json!({"credential_id": credential_id, "vendor_model": "claude-test", "state": "active", "max_output_tokens": 1024, "context_window_tokens": 8192})
+}
+
+const CREDENTIAL_KEYS: [&str; 11] = [
+    "base_url",
+    "created_at",
+    "generation",
+    "id",
+    "name",
+    "provider",
+    "scope_prn",
+    "secret_hint",
+    "source_kind",
+    "state",
+    "updated_at",
+];
+
+fn keys(v: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = v.as_object().expect("an object").keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[tokio::test]
+async fn put_list_delete_round_trip_at_each_level() {
+    let Some(env) = setup(true).await else { return };
+    for (level, id) in env.levels().await {
+        let base = format!("/v1/{level}/{id}");
+        let (status, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {put}");
+        assert_eq!(put["created"], true);
+        assert_eq!(put["credential"]["secret_hint"], "WXYZ");
+        let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+
+        let (status, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {list}");
+        assert_eq!(list["credentials"].as_array().unwrap().len(), 1);
+
+        let (status, model) = env.call("PUT", &format!("{base}/models/claude"), Some(model_body(&cred_id))).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {model}");
+        assert_eq!(model["model"]["name"], "claude");
+        assert_eq!(model["model"]["prices"]["input"], Value::Null, "an absent price stays absent");
+        let (_, models) = env.call("GET", &format!("{base}/models"), None).await;
+        assert_eq!(models["models"].as_array().unwrap().len(), 1);
+        let (status, available) = env.call("GET", &format!("{base}/available-models"), None).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {available}");
+        assert_eq!(available["models"].as_array().unwrap().len(), 1, "{level}: {available}");
+
+        let (status, del) = env.call("DELETE", &format!("{base}/models/claude"), None).await;
+        assert_eq!((status, &del["deleted"]), (StatusCode::OK, &json!(true)), "{level}: {del}");
+        let (status, del) = env.call("DELETE", &format!("{base}/model-credentials/main"), None).await;
+        assert_eq!((status, &del["deleted"]), (StatusCode::OK, &json!(true)), "{level}: {del}");
+        let (_, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+        assert!(list["credentials"].as_array().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_name_with_a_slash_round_trips_percent_encoded() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, model) = env.call("PUT", &format!("{base}/models/openai%2Fgpt-4o"), Some(model_body(&cred_id))).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["model"]["name"], "openai/gpt-4o");
+    let (status, model) = env.call("PUT", &format!("{base}/models/claude%3Alatest"), Some(model_body(&cred_id))).await;
+    assert_eq!((status, model["model"]["name"].as_str()), (StatusCode::OK, Some("claude:latest")), "{model}");
+    let (_, models) = env.call("GET", &format!("{base}/models"), None).await;
+    let mut names: Vec<&str> = models["models"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["claude:latest", "openai/gpt-4o"]);
+    let (status, del) = env.call("DELETE", &format!("{base}/models/openai%2Fgpt-4o"), None).await;
+    assert_eq!((status, &del["deleted"]), (StatusCode::OK, &json!(true)));
+}
+
+#[tokio::test]
+async fn the_list_response_has_no_secret_field() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (_, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+    for credential in list["credentials"].as_array().unwrap() {
+        assert_eq!(keys(credential), CREDENTIAL_KEYS);
+    }
+    assert_eq!(keys(&put["credential"]), CREDENTIAL_KEYS);
+
+    // The sealed blob, as the gateway reads it, in base64. No other response holds it.
+    let (status, routes) = env.call("GET", &format!("{base}/model-routes"), None).await;
+    assert_eq!(status, StatusCode::OK, "{routes}");
+    let blob_text = routes["credentials"][0]["sealed"]["blob"].as_str().expect("an active credential carries its blob");
+    let blob = base64::engine::general_purpose::STANDARD.decode(blob_text).expect("base64");
+    assert_eq!(blob[0], 1, "blob version");
+    assert!(!String::from_utf8_lossy(&blob).contains(SECRET));
+    for body in [put.to_string(), list.to_string(), routes.to_string()] {
+        assert!(!body.contains(SECRET), "no clear key in a response");
+    }
+    for body in [put.to_string(), list.to_string()] {
+        assert!(!body.contains(blob_text), "no sealed blob in a put or a list");
+        assert!(!body.contains(&blob_text[..16]), "no part of the sealed blob");
+    }
+}
+
+#[tokio::test]
+async fn an_error_has_the_registry_code() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    for name in ["alpha", "beta"] {
+        let (status, _) = env.call("PUT", &format!("{base}/models/{name}"), Some(model_body(&cred_id))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = env.call("DELETE", &format!("{base}/model-credentials/main"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "model-credential-in-use");
+    let mut names: Vec<&str> = body["error"]["models"].as_array().expect("the model names").iter().map(|m| m.as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["alpha", "beta"]);
+    assert!(!body["error"]["message"].as_str().unwrap().contains("alpha"), "the message holds no model name");
+}
+
+#[tokio::test]
+async fn a_rename_by_id_and_a_secret_replace_work() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let mut rename = cred_body(None);
+    rename["id"] = json!(id);
+    let (status, renamed) = env.call("PUT", &format!("{base}/model-credentials/primary"), Some(rename)).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(
+        (renamed["created"].clone(), renamed["credential"]["name"].clone(), renamed["credential"]["id"].clone()),
+        (json!(false), json!("primary"), json!(id))
+    );
+    let (status, replaced) = env
+        .call("PUT", &format!("{base}/model-credentials/primary/secret"), Some(json!({"secret": "sk-ant-NEWSECRET-9999-ABCD"})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    assert_eq!(replaced["credential"]["secret_hint"], "ABCD");
+    assert_eq!(replaced["credential"]["generation"], 2);
+    assert!(!replaced.to_string().contains("NEWSECRET"));
+}
+
+#[tokio::test]
+async fn the_routes_answer_capability_disabled_without_the_key_file() {
+    let Some(env) = setup(false).await else { return };
+    assert!(!env.state.capabilities.models);
+    let base = format!("/v1/organizations/{}", env.org);
+    for (method, uri, body) in [
+        ("PUT", format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))),
+        ("GET", format!("{base}/model-credentials"), None),
+        ("GET", format!("{base}/models"), None),
+        ("GET", format!("{base}/model-routes"), None),
+    ] {
+        let (status, body) = env.call(method, &uri, body).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {body}");
+        assert_eq!(body["error"]["code"], "capability-disabled");
+        assert_eq!(body["error"]["capability"], "iam.models");
+        assert!(!body.to_string().contains(SECRET));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_body_does_not_echo_the_secret() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    // A wrong type for another field, and an unknown field, both with the secret in the body.
+    for body in [
+        json!({"provider": 7, "state": "active", "secret": SECRET}),
+        json!({"provider": "anthropic", "state": "active", "secret": SECRET, "extra": 1}),
+    ] {
+        let (status, answer) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(body)).await;
+        assert!(status.is_client_error(), "{status} {answer}");
+        assert!(!answer.to_string().contains(SECRET));
+    }
+    let (_, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+    assert!(list["credentials"].as_array().unwrap().is_empty(), "nothing was stored");
+}
+
+/// A `tracing` subscriber that keeps every event, with its field values, as text.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<String>>);
+
+struct FieldWriter<'a>(&'a mut String);
+
+impl tracing::field::Visit for FieldWriter<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let mut text = String::new();
+        attrs.record(&mut FieldWriter(&mut text));
+        self.0.lock().unwrap().push_str(&text);
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        let mut text = String::new();
+        values.record(&mut FieldWriter(&mut text));
+        self.0.lock().unwrap().push_str(&text);
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut text = String::new();
+        event.record(&mut FieldWriter(&mut text));
+        let mut log = self.0.lock().unwrap();
+        log.push_str(&text);
+        log.push('\n');
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The production layers (`TraceLayer` and the timeout) log no request body and no `secret` field.
+#[tokio::test(flavor = "current_thread")]
+async fn no_log_line_holds_the_secret_of_a_request_body() {
+    let Some(env) = setup(true).await else { return };
+    let app = traced_app_routes(env.state.clone(), Duration::from_secs(10));
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+    let base = format!("/v1/organizations/{}", env.org);
+    let (status, _) = send(&app, "PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET))), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, "PUT", &format!("{base}/model-credentials/main/secret"), Some(json!({"secret": SECRET})), Some(&env.admin)).await;
+    assert_eq!(status, StatusCode::OK);
+    // A refused body and a failing call log too.
+    let _ = send(&app, "PUT", &format!("{base}/model-credentials/main"), Some(json!({"provider": 7, "secret": SECRET})), Some(&env.admin)).await;
+    let log = capture.0.lock().unwrap().clone();
+    assert!(!log.is_empty(), "the capture saw the request events");
+    assert!(!log.contains(SECRET), "a log line holds the clear key: {log}");
+    assert!(!log.contains("TOPSECRET"));
+}
+
+#[tokio::test]
+async fn grants_of_a_model_and_of_a_grantee_round_trip() {
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    let (_, team) = levels[1].clone();
+    let (_, project) = levels[2].clone();
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (_, model) = env.call("PUT", &format!("{base}/models/claude"), Some(model_body(&cred_id))).await;
+    let model_id = model["model"]["id"].as_str().unwrap().to_owned();
+
+    for (level, id) in [("teams", &team), ("projects", &project)] {
+        let (status, grant) = env.call("PUT", &format!("/v1/models/{model_id}/grants/{level}/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {grant}");
+        assert_eq!(grant["created"], true);
+        let (_, by_grantee) = env.call("GET", &format!("/v1/{level}/{id}/model-grants"), None).await;
+        assert_eq!(by_grantee["grants"].as_array().unwrap().len(), 1, "{level}");
+    }
+    let (_, by_model) = env.call("GET", &format!("/v1/models/{model_id}/grants"), None).await;
+    assert_eq!(by_model["grants"].as_array().unwrap().len(), 2);
+    let (status, del) = env.call("DELETE", &format!("/v1/models/{model_id}/grants/teams/{team}"), None).await;
+    assert_eq!((status, &del["deleted"]), (StatusCode::OK, &json!(true)), "{del}");
+    let (_, by_model) = env.call("GET", &format!("/v1/models/{model_id}/grants"), None).await;
+    assert_eq!(by_model["grants"].as_array().unwrap().len(), 1);
+    // A bad uuid is an envelope error, not a plain-text rejection.
+    let (status, bad) = env.call("GET", "/v1/models/not-a-uuid/grants", None).await;
+    assert_eq!((status, bad["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-uuid")), "{bad}");
+}

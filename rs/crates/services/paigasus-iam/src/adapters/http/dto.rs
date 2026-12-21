@@ -1304,3 +1304,84 @@ pub struct PutToolPolicySettingsBody {
 pub struct PolicySetVersionQuery {
     pub version: Option<u64>,
 }
+
+// --- the model registry (SMA-986 Task 13) ---------------------------------------------------------
+
+/// Body of `PUT /v1/{level}/{id}/model-credentials/{name}`. `secret` is the clear vendor key of a
+/// NEW credential. `Debug` is written by hand and never prints it (A1).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutModelCredentialBody {
+    /// Rename: the id of the credential that this name now belongs to.
+    #[serde(default)]
+    pub id: Option<String>,
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    pub state: String,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+impl std::fmt::Debug for PutModelCredentialBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutModelCredentialBody")
+            .field("id", &self.id)
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("state", &self.state)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// Body of `PUT /v1/{level}/{id}/model-credentials/{name}/secret`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceModelCredentialSecretBody {
+    pub secret: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub clear_base_url: bool,
+}
+
+impl std::fmt::Debug for ReplaceModelCredentialSecretBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplaceModelCredentialSecretBody")
+            .field("secret", &"<redacted>")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("clear_base_url", &self.clear_base_url)
+            .finish()
+    }
+}
+
+/// The prices of a model: decimal text in USD for each million tokens, or absent.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelPricesBody {
+    #[serde(default)]
+    pub input: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub cache_read: Option<String>,
+    #[serde(default)]
+    pub cache_write: Option<String>,
+}
+
+/// Body of `PUT /v1/{level}/{id}/models/{name}`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutModelBody {
+    pub credential_id: String,
+    pub vendor_model: String,
+    pub state: String,
+    pub max_output_tokens: u32,
+    pub context_window_tokens: u32,
+    #[serde(default)]
+    pub prices: Option<ModelPricesBody>,
+}

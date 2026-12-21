@@ -121,7 +121,7 @@ fn state_to_pb(s: RecordState) -> i32 {
 }
 
 /// The PRN of an owner scope in `org`.
-fn owner_prn(org: Uuid, owner: OwnerScope) -> String {
+pub(crate) fn owner_prn(org: Uuid, owner: OwnerScope) -> String {
     match owner {
         OwnerScope::Org => OrganizationId::from_uuid(org).prn().canonical(),
         OwnerScope::Team(t) => TeamId::from_parts(org, t).prn().canonical(),
@@ -129,7 +129,7 @@ fn owner_prn(org: Uuid, owner: OwnerScope) -> String {
     }
 }
 
-fn grantee_prn(org: Uuid, grantee: Grantee) -> String {
+pub(crate) fn grantee_prn(org: Uuid, grantee: Grantee) -> String {
     match grantee {
         Grantee::Team(t) => TeamId::from_parts(org, t).prn().canonical(),
         Grantee::Project(p) => ProjectId::from_parts(org, p).prn().canonical(),
@@ -147,7 +147,7 @@ fn secret_from_wire(secret: pb::ModelCredentialSecret) -> SecretInput {
 }
 
 /// The wire form of a credential: metadata only. It copies no field that holds the sealed blob.
-fn credential_to_pb(c: &CredentialRow) -> pb::ModelCredential {
+pub(crate) fn credential_to_pb(c: &CredentialRow) -> pb::ModelCredential {
     pb::ModelCredential {
         id: c.id.to_string(),
         scope_prn: owner_prn(c.org, c.owner),
@@ -184,7 +184,7 @@ fn prices_from_wire(p: Option<pb::ModelPrices>) -> PriceInput {
     })
 }
 
-fn model_to_pb(m: &ModelRow) -> pb::Model {
+pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
     pb::Model {
         id: m.id.to_string(),
         scope_prn: owner_prn(m.org, m.owner),
@@ -200,7 +200,7 @@ fn model_to_pb(m: &ModelRow) -> pb::Model {
     }
 }
 
-fn grant_to_pb(g: &GrantRow) -> pb::ModelGrant {
+pub(crate) fn grant_to_pb(g: &GrantRow) -> pb::ModelGrant {
     pb::ModelGrant {
         model_id: g.model_id.to_string(),
         grantee_prn: grantee_prn(g.org, g.grantee),
@@ -208,7 +208,7 @@ fn grant_to_pb(g: &GrantRow) -> pb::ModelGrant {
     }
 }
 
-fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
+pub(crate) fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
     pb::AvailableModel {
         name: m.name.clone(),
         provider: provider_to_pb(m.provider),
@@ -220,7 +220,7 @@ fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
 
 /// The route set of `GetModelRoutes`. A credential carries its sealed blob when it has one: only
 /// an active credential has one in `blobs`.
-fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
+pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
     let org = set.org;
     let mut project_parents: Vec<pb::ProjectParent> = set
         .project_teams

@@ -32,6 +32,7 @@ mod invitations;
 /// this adapter, and `grpc::convert`'s transport parity guard drives it directly (SMA-587 D6).
 pub(crate) mod json;
 pub(crate) mod memberships;
+mod models;
 mod organizations;
 // `pub(crate)` for the same reason as `audit`/`dead_letters`/`memberships` above: `grpc::convert`'s
 // transport parity guard drives `UuidPath<DeadLetterId>` directly (SMA-586 fix round 1, Finding 1).
@@ -1228,6 +1229,9 @@ fn app_routes(state: AppState) -> Router {
     if caps.tool_policies {
         protected = protected.merge(tool_policies::router());
     }
+    // SMA-986: ALWAYS mounted, like the gRPC `ModelService`. Each handler answers
+    // `capability-disabled("iam.models")` when the capability is off.
+    protected = protected.merge(models::router());
     let protected = protected
         // `route_layer` (not `layer`): the enforcement covers exactly the routes defined
         // above and never the merged-in `/healthz`/`/readyz`/introspect or the 404 fallback.
