@@ -8,16 +8,16 @@
 //! and [`AddressClass::PrivateTarget`] for an org with one (plan decision 4). So a client that may
 //! reach the private addresses of one org is never given to another org (Review Focus 1).
 //!
-//! The `reqwest` clients are built once, at boot, as in
-//! [`McpClients::build`](crate::adapters::mcp::client::McpClients::build), for each provider
-//! family (the OpenAI family
-//! uses `upstream.openai.extra_ca_bundle_path`, Anthropic its own):
+//! The `reqwest` clients are built once, at boot, by
+//! [`EgressGuard`](crate::adapters::egress_guard::EgressGuard), the same code that builds the MCP
+//! clients, for each provider family (the OpenAI family uses `upstream.openai.extra_ca_bundle_path`,
+//! Anthropic its own):
 //! - one shared `https` client for the orgs with no private target: global addresses only;
 //! - for each org with a private target, one `https` client (global addresses and the org's CIDRs)
 //!   and one `http` client (the org's CIDRs only, C20).
 //!
 //! Each of them has no proxy (a proxy from `HTTPS_PROXY` would bypass the address check), follows
-//! no redirect, and resolves names through a [`FilteringResolver`]. Every policy refuses the
+//! no redirect, and resolves names through a filtering resolver. Every policy refuses the
 //! addresses of the gateway's own dependencies, also inside a private target. An IP-literal host
 //! does not reach a resolver, so [`ModelClients::client_for`] checks it against the same policy.
 //!
@@ -35,15 +35,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use paigasus_iam_core::model_registry::ModelProvider;
-use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, canonical, literal_ip};
+use paigasus_net_guard::{Lookup, literal_ip};
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderValue};
-use reqwest::redirect::Policy;
 use secrecy::ExposeSecret;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::adapters::anthropic::{AnthropicClient, Forward};
+use crate::adapters::egress_guard::{EgressGuard, GuardedClients, SchemeRefused};
 use crate::adapters::openai::OpenAiClient;
 use crate::adapters::upstream::{Provider, UpstreamError, build_client, build_configured_client};
 use crate::application::model_routes::UpstreamKey;
@@ -51,8 +51,6 @@ use crate::config::{AnthropicConfig, GatewayConfig, OpenAiConfig, PrivateTarget}
 
 /// The most clients the pool holds.
 pub const MAX_POOLED_CLIENTS: usize = 1024;
-const LOOPBACK_V4: &str = "127.0.0.0/8";
-const LOOPBACK_V6: &str = "::1/128";
 /// The defaults of `[upstream.anthropic]`, for an Anthropic route when the table is absent.
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -127,24 +125,6 @@ impl UpstreamTimeouts {
     }
 }
 
-/// A client and the address policy of its resolver.
-struct Guarded {
-    client: reqwest::Client,
-    policy: AddressPolicy,
-}
-
-/// The two clients of an org with a private target.
-struct OrgClients {
-    https: Guarded,
-    http: Guarded,
-}
-
-/// The guarded clients of one provider family.
-struct GuardedSet {
-    global: Guarded,
-    orgs: HashMap<Uuid, OrgClients>,
-}
-
 /// What an Anthropic client needs besides its `reqwest` client.
 struct AnthropicSettings {
     default_version: HeaderValue,
@@ -166,8 +146,8 @@ pub struct ModelClients {
     openai_default: Arc<ProviderClient>,
     anthropic_default: Arc<ProviderClient>,
     operator: OperatorKeys,
-    openai: GuardedSet,
-    anthropic: GuardedSet,
+    openai: GuardedClients,
+    anthropic: GuardedClients,
     anthropic_settings: AnthropicSettings,
     timeouts: UpstreamTimeouts,
     private_orgs: HashSet<Uuid>,
@@ -249,9 +229,15 @@ impl ModelClients {
             timeouts.stream_idle,
         )));
 
-        let guards = Guards::new(deps, lookup, timeouts.connect);
-        let openai_set = guards.set(Provider::OpenAi, openai_ca, openai_read, private_targets)?;
-        let anthropic_set = guards.set(Provider::Anthropic, anthropic_ca, anthropic_read, private_targets)?;
+        // The guarded clients (shared with the MCP clients): the read timeout of the family, its CA
+        // bundle, then the guard options.
+        let guard = EgressGuard::new(deps, lookup);
+        let openai_set = guard.build(private_targets, |options| {
+            build_configured_client(Provider::OpenAi, openai_ca, timeouts.connect, |b| options(b.read_timeout(openai_read)))
+        })?;
+        let anthropic_set = guard.build(private_targets, |options| {
+            build_configured_client(Provider::Anthropic, anthropic_ca, timeouts.connect, |b| options(b.read_timeout(anthropic_read)))
+        })?;
 
         let operator = OperatorKeys {
             openai: operator_key(openai.api_key.expose_secret()),
@@ -294,12 +280,8 @@ impl ModelClients {
             ModelProvider::Anthropic => &self.anthropic,
             ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => &self.openai,
         };
-        let (class, guarded) = match (set.orgs.get(&org), scheme) {
-            (Some(o), Scheme::Https) => (AddressClass::PrivateTarget(org), &o.https),
-            (Some(o), Scheme::Http) => (AddressClass::PrivateTarget(org), &o.http),
-            (None, Scheme::Https) => (AddressClass::Global, &set.global),
-            (None, Scheme::Http) => return Err(ClientRefused::Scheme),
-        };
+        let (guarded, private) = set.pick(org, url.scheme()).map_err(|SchemeRefused| ClientRefused::Scheme)?;
+        let class = if private { AddressClass::PrivateTarget(org) } else { AddressClass::Global };
         // An IP literal does not reach the resolver: check it here, with the same policy.
         if let Some(ip) = literal_ip(&url)
             && !guarded.policy.permits(ip)
@@ -357,62 +339,6 @@ impl ModelClients {
 
 fn operator_key(secret: &str) -> UpstreamKey {
     UpstreamKey::new(Zeroizing::new(secret.to_owned()))
-}
-
-/// What every guarded client shares: the denied addresses and the resolver.
-struct Guards {
-    deps: Vec<IpAddr>,
-    denied_nets: Vec<Cidr>,
-    lookup: Arc<dyn Lookup>,
-    connect: Duration,
-}
-
-impl Guards {
-    /// When a dependency is a loopback address, every client refuses the whole loopback range
-    /// (`127.0.0.0/8` and `::1/128`): a dependency bound to `0.0.0.0` answers on every loopback
-    /// address (as in `McpClients::build`).
-    fn new(deps: Vec<IpAddr>, lookup: Arc<dyn Lookup>, connect: Duration) -> Self {
-        let denied_nets: Vec<Cidr> = if deps.iter().any(|ip| ip.is_loopback() || canonical(*ip).is_loopback()) {
-            vec![LOOPBACK_V4.parse().expect("a built-in CIDR"), LOOPBACK_V6.parse().expect("a built-in CIDR")]
-        } else {
-            Vec::new()
-        };
-        Guards { deps, denied_nets, lookup, connect }
-    }
-
-    fn policy(&self, allow_global: bool, allowed: Vec<Cidr>) -> AddressPolicy {
-        AddressPolicy {
-            allow_global,
-            allowed,
-            denied: self.deps.clone(),
-            denied_nets: self.denied_nets.clone(),
-        }
-    }
-
-    fn guarded(&self, provider: Provider, ca: Option<&str>, read: Duration, policy: AddressPolicy, https_only: bool) -> Result<Guarded, UpstreamError> {
-        let resolver_policy = policy.clone();
-        let lookup = Arc::clone(&self.lookup);
-        let client = build_configured_client(provider, ca, self.connect, move |b| {
-            b.read_timeout(read)
-                .no_proxy()
-                .redirect(Policy::none())
-                .https_only(https_only)
-                .dns_resolver(Arc::new(FilteringResolver::new(Arc::clone(&lookup), resolver_policy.clone())))
-        })?;
-        Ok(Guarded { client, policy })
-    }
-
-    fn set(&self, provider: Provider, ca: Option<&str>, read: Duration, targets: &[PrivateTarget]) -> Result<GuardedSet, UpstreamError> {
-        let global = self.guarded(provider, ca, read, self.policy(true, Vec::new()), true)?;
-        let mut orgs = HashMap::new();
-        for target in targets {
-            let cidrs: Vec<Cidr> = target.cidrs.iter().filter_map(|c| c.parse().ok()).collect();
-            let https = self.guarded(provider, ca, read, self.policy(true, cidrs.clone()), true)?;
-            let http = self.guarded(provider, ca, read, self.policy(false, cidrs), false)?;
-            orgs.insert(target.org, OrgClients { https, http });
-        }
-        Ok(GuardedSet { global, orgs })
-    }
 }
 
 #[cfg(test)]
@@ -582,5 +508,135 @@ mod tests {
         assert!(!rendered.contains("sk-operator"), "{rendered}");
         assert_eq!(ClientRefused::Scheme.as_reason(), "scheme");
         assert_eq!(ClientRefused::Address.as_reason(), "address");
+    }
+
+    // ---- requests through the guarded clients (review I1) ----------------------------------
+
+    /// A lookup that maps fixed names to fixed addresses and refuses every other name.
+    struct MapLookup(HashMap<&'static str, IpAddr>);
+
+    impl Lookup for MapLookup {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let found = self.0.get(host).map(|ip| vec![SocketAddr::new(*ip, port)]);
+            Box::pin(async move { found.ok_or_else(|| std::io::Error::other("unknown name in this test")) })
+        }
+    }
+
+    /// An HTTP upstream on 127.0.0.1 that answers `{}` and counts the requests.
+    async fn counting_upstream() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        let app = axum::Router::new().fallback(axum::routing::any(move || {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                "{}"
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        (port, count)
+    }
+
+    /// Org A has the private target `127.0.0.0/8`; there is no dependency, so loopback is not
+    /// denied. `llm.test` maps to 127.0.0.1 and `public.test` to a global address.
+    fn loopback_clients() -> ModelClients {
+        let openai = OpenAiConfig {
+            base_url: "https://api.openai.com".to_owned(),
+            api_key: SecretString::from("sk-operator".to_owned()),
+            extra_ca_bundle_path: None,
+        };
+        let targets = vec![PrivateTarget {
+            org: ORG_A,
+            cidrs: vec!["127.0.0.0/8".to_owned()],
+        }];
+        let timeouts = UpstreamTimeouts {
+            connect: Duration::from_secs(2),
+            first_byte: Duration::from_secs(5),
+            stream_idle: Duration::from_secs(5),
+        };
+        let lookup = MapLookup(HashMap::from([("llm.test", IpAddr::from([127, 0, 0, 1])), ("public.test", IpAddr::from([93, 184, 215, 14]))]));
+        ModelClients::from_parts(&openai, None, timeouts, &targets, Vec::new(), Arc::new(lookup)).expect("clients build")
+    }
+
+    async fn chat(client: &ProviderClient) -> Result<crate::adapters::upstream::UpstreamResponse, crate::adapters::upstream::UpstreamError> {
+        let ProviderClient::OpenAi(c) = client else { panic!("an OpenAI client") };
+        let key = UpstreamKey::new(Zeroizing::new("sk-x".to_owned()));
+        c.send(
+            crate::adapters::openai::UpstreamRoute::ChatCompletions,
+            &key,
+            bytes::Bytes::from_static(b"{}"),
+            crate::adapters::upstream::Read::Full { max_bytes: 1024 },
+        )
+        .await
+    }
+
+    fn count(c: &std::sync::atomic::AtomicUsize) -> usize {
+        c.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[tokio::test]
+    async fn org_a_reaches_its_private_target_by_name() {
+        let (port, seen) = counting_upstream().await;
+        let c = loopback_clients();
+        let client = c
+            .client_for(ORG_A, ModelProvider::OpenAiCompatible, Some(&format!("http://llm.test:{port}")))
+            .expect("org A may use http to its target");
+        chat(&client).await.expect("the request reaches the private target through the resolver");
+        assert_eq!(count(&seen), 1);
+    }
+
+    #[tokio::test]
+    async fn org_b_is_refused_for_the_same_name() {
+        let (port, seen) = counting_upstream().await;
+        let c = loopback_clients();
+        assert_eq!(
+            c.client_for(ORG_B, ModelProvider::OpenAiCompatible, Some(&format!("http://llm.test:{port}"))).unwrap_err(),
+            ClientRefused::Scheme
+        );
+        // `https` passes `client_for`; the resolver of the global client refuses 127.0.0.1.
+        let client = c
+            .client_for(ORG_B, ModelProvider::OpenAiCompatible, Some(&format!("https://llm.test:{port}")))
+            .expect("a global client");
+        chat(&client).await.expect_err("the resolver refuses the loopback address");
+        assert_eq!(count(&seen), 0, "nothing reached the upstream");
+    }
+
+    #[tokio::test]
+    async fn an_http_url_to_a_non_private_name_is_refused() {
+        let (port, seen) = counting_upstream().await;
+        let c = loopback_clients();
+        // The org `http` client permits the org's CIDRs only: a name that maps to a global address is refused.
+        let client = c
+            .client_for(ORG_A, ModelProvider::OpenAiCompatible, Some(&format!("http://public.test:{port}")))
+            .expect("the check is in the resolver");
+        chat(&client).await.expect_err("the resolver refuses a global address for plain http");
+        // The org `https` client is `https_only`: a plain `http` request through it is refused before
+        // any connection, although its resolver permits 127.0.0.1.
+        let https = &c.openai.orgs[&ORG_A].https.client;
+        https.get(format!("http://llm.test:{port}/")).send().await.expect_err("an https-only client refuses plain http");
+        let global = &c.openai.global.client;
+        global.get(format!("http://llm.test:{port}/")).send().await.expect_err("an https-only client refuses plain http");
+        assert_eq!(count(&seen), 0, "nothing reached the upstream");
+    }
+
+    #[test]
+    fn a_guarded_client_has_no_proxy() {
+        // reqwest lists `proxies` in `Debug` when it reads the system proxy (`HTTPS_PROXY`); a
+        // guarded client must not, or a proxy would bypass the address check.
+        let c = loopback_clients();
+        let a = &c.openai.orgs[&ORG_A];
+        let b = &c.anthropic.orgs[&ORG_A];
+        for client in [&c.openai.global.client, &a.https.client, &a.http.client, &c.anthropic.global.client, &b.https.client, &b.http.client] {
+            let rendered = format!("{client:?}");
+            assert!(!rendered.contains("proxies"), "{rendered}");
+        }
+        // The control: the operator client keeps the system proxy, and the probe sees it.
+        let ProviderClient::OpenAi(operator) = c.openai_default.as_ref() else {
+            panic!("an OpenAI client")
+        };
+        assert!(format!("{:?}", operator.http_for_tests()).contains("proxies"));
     }
 }

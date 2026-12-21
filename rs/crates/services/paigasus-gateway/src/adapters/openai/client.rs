@@ -61,13 +61,23 @@ impl UpstreamRoute {
 
 /// The outbound OpenAI client: a shared `reqwest::Client` (connection-pooled; cheap to clone),
 /// the upstream base URL and the first-byte budget applied per non-stream request. It holds no
-/// key, so the derived `Debug` cannot show one.
-#[derive(Clone, Debug)]
+/// key. `Debug` shows the base URL through `redact_url` (scheme, host and port only), so a base
+/// URL with user info or a query does not reach a log.
+#[derive(Clone)]
 pub struct OpenAiClient {
     http: reqwest::Client,
     base_url: String,
     /// Overall deadline for a NON-stream completion (not applied to the stream path).
     first_byte_timeout: Duration,
+}
+
+impl std::fmt::Debug for OpenAiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiClient")
+            .field("base_url", &paigasus_net_guard::redact_url(&self.base_url))
+            .field("first_byte_timeout", &self.first_byte_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenAiClient {
@@ -82,6 +92,12 @@ impl OpenAiClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             first_byte_timeout,
         }
+    }
+
+    /// The `reqwest` client, for the tests of the client pool.
+    #[cfg(test)]
+    pub(crate) fn http_for_tests(&self) -> &reqwest::Client {
+        &self.http
     }
 
     /// Forward a request to `route` (SMA-769 D7) with `key`. `body` is the caller's ORIGINAL raw
@@ -183,6 +199,14 @@ mod tests {
         // A configured trailing slash must not produce `//v1/...`.
         let client = OpenAiClient::new("https://api.openai.com/", http(), Duration::from_secs(30));
         assert_eq!(client.base_url, "https://api.openai.com");
+    }
+
+    #[test]
+    fn debug_shows_no_user_info_of_the_base_url() {
+        let client = OpenAiClient::new("https://user:pw-SECRET@llm.example:8443/v1?token=q-SECRET", http(), Duration::from_secs(30));
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("https://llm.example:8443"), "{rendered}");
+        assert!(!rendered.contains("SECRET"), "{rendered}");
     }
 
     #[test]

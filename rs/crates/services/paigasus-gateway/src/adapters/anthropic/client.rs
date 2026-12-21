@@ -82,8 +82,9 @@ impl Forward {
     }
 }
 
-/// The outbound Anthropic client. It holds no key, so the derived `Debug` cannot show one.
-#[derive(Clone, Debug)]
+/// The outbound Anthropic client. It holds no key. `Debug` shows the base URL through
+/// `redact_url` (scheme, host and port only).
+#[derive(Clone)]
 pub struct AnthropicClient {
     http: reqwest::Client,
     base_url: String,
@@ -91,6 +92,17 @@ pub struct AnthropicClient {
     non_stream_timeout: Duration,
     /// The longest wait for the next chunk of a stream body (§ 5).
     stream_idle_timeout: Duration,
+}
+
+impl std::fmt::Debug for AnthropicClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnthropicClient")
+            .field("base_url", &paigasus_net_guard::redact_url(&self.base_url))
+            .field("default_version", &self.default_version)
+            .field("non_stream_timeout", &self.non_stream_timeout)
+            .field("stream_idle_timeout", &self.stream_idle_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnthropicClient {
@@ -282,6 +294,14 @@ mod tests {
             .send(AnthropicRoute::Messages, &key(), Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd)
             .await;
         assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 2000, limit: 2000, .. })), "{out:?}");
+    }
+
+    #[test]
+    fn debug_shows_no_user_info_of_the_base_url() {
+        let client = client_at("https://user:pw-SECRET@llm.example:8443/v1?token=q-SECRET", Duration::from_secs(1));
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("https://llm.example:8443"), "{rendered}");
+        assert!(!rendered.contains("SECRET"), "{rendered}");
     }
 
     /// SMA-760: the Debug output shows the query length and the header names, never the values.

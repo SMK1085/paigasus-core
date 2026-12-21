@@ -10,6 +10,7 @@
 pub mod anthropic;
 pub mod decision_log;
 pub mod detectors;
+pub mod egress_guard;
 pub mod history;
 pub mod http;
 pub mod iam;

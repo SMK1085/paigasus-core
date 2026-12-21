@@ -733,16 +733,20 @@ pub async fn build_model_clients(config: &GatewayConfig) -> anyhow::Result<crate
 struct DependencyUse {
     when: &'static str,
     who: &'static str,
+    /// The subject of the warn line of a failed lookup.
+    host: &'static str,
 }
 
 const MCP_DEPENDENCIES: DependencyUse = DependencyUse {
     when: "[mcp] enabled = true",
     who: "the MCP clients",
+    host: "an MCP dependency host",
 };
 
 const MODEL_DEPENDENCIES: DependencyUse = DependencyUse {
     when: "the model routes",
     who: "the model clients",
+    host: "a model dependency host",
 };
 
 /// The addresses of the dependency hosts. The hosts resolve concurrently; each lookup has its own
@@ -755,7 +759,7 @@ const MODEL_DEPENDENCIES: DependencyUse = DependencyUse {
 /// entry only. A host can come from a part of a URL that holds a credential, so neither prints the
 /// host or the port.
 async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve, usage: DependencyUse) -> anyhow::Result<Vec<std::net::IpAddr>> {
-    let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules))).await;
+    let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules, usage))).await;
     let mut out = Vec::new();
     for (host, result) in hosts.iter().zip(results) {
         match result {
@@ -774,7 +778,7 @@ async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_ne
 }
 
 /// One host, with the time limit and the retries of `rules`. `Err` holds the last failure text.
-async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> Result<Vec<std::net::IpAddr>, String> {
+async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve, usage: DependencyUse) -> Result<Vec<std::net::IpAddr>, String> {
     let mut wait = rules.backoff;
     let mut last = String::from("no attempt");
     for attempt in 1..=rules.attempts.max(1) {
@@ -788,7 +792,7 @@ async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Look
             Ok(Err(e)) => last = e.to_string(),
             Err(_) => last = "lookup timed out".to_owned(),
         }
-        tracing::warn!(dependency = %dep.origin, attempt, "a dependency host did not resolve: {last}");
+        tracing::warn!(dependency = %dep.origin, attempt, "{} did not resolve: {last}", usage.host);
     }
     Err(last)
 }
