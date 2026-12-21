@@ -6,7 +6,8 @@
 // gives `not-found` makes the refresh remove the row. A state inside the row would go with it, and the admin
 // would read nothing. The section stays mounted while IAM has the capability, so the text outlives the last row.
 // The renew state lives here for the same reason, and for one more: the new link is a secret that IAM shows once.
-// It stays in this state until the admin presses Done, and then the section forgets it.
+// The link is NOT in the action state: React passes the state of an action to its next call, and that would send
+// the old link back to the server. The action state holds only the error. The link is in its own state, and Done clears it.
 import { useActionState, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   Badge,
@@ -26,6 +27,7 @@ import {
 } from '@paigasus/ui';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import { FormError } from '../../../_components/form-error';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { InviteLinkState } from './commands';
 import { INVITES_COPY, inviteStatusText, linkButtonText, linkText, type InviteRow } from './invites';
 import { LinkView } from './link-dialog';
@@ -103,8 +105,11 @@ function ConfirmDialog({
 }
 
 /** The invite is gone: the admin reads the text above the table. */
-function isRenewGone(state: InviteLinkState): boolean {
-  return state?.ok === false && consoleRuleOf(state.error) === 'invite-gone';
+/** The result of a renew, without the link. A new object for every run, so that a dialog can tell the runs apart. */
+type RenewResult = { readonly error: PaigasusError | null } | null;
+
+function isRenewGone(error: PaigasusError): boolean {
+  return consoleRuleOf(error) === 'invite-gone';
 }
 
 /** The confirmation of a new link: it ends the old one. The result of the renew closes the dialog. */
@@ -117,7 +122,7 @@ function RenewDialog({
   onCloseAutoFocus,
 }: {
   row: InviteRow;
-  state: InviteLinkState;
+  state: RenewResult;
   formAction: (form: FormData) => void;
   pending: boolean;
   onClose: () => void;
@@ -166,13 +171,16 @@ export function InvitedSection({
   readonly renew: (previous: InviteLinkState, form: FormData) => Promise<InviteLinkState>;
 }): ReactElement | null {
   const [state, formAction, cancelPending] = useActionState(cancel, null);
-  const [renewState, renewAction, renewPending] = useActionState(renew, null);
+  const [made, setMade] = useState<Extract<InviteLinkState, { ok: true }> | null>(null);
+  // The wrapper ignores `previous`, so no earlier result, and no link, goes back to the server.
+  const [renewState, renewAction, renewPending] = useActionState(async (_previous: RenewResult, form: FormData): Promise<RenewResult> => {
+    const result = await renew(null, form);
+    setMade(result?.ok === true ? result : null);
+    return { error: result?.ok === false ? result.error : null };
+  }, null);
   const pending = cancelPending || renewPending;
   const [confirming, setConfirming] = useState<InviteRow | null>(null);
   const [renewing, setRenewing] = useState<InviteRow | null>(null);
-  // The link view shows the result of the latest renew until Done. A new result is a new object.
-  const [dismissed, setDismissed] = useState<InviteLinkState>(null);
-  const made = renewState?.ok === true && renewState !== dismissed ? renewState : null;
   // The renew dialog closes when the link view opens: the focus then goes to the link view, not to the row.
   const madeRef = useRef(false);
   useEffect(() => {
@@ -199,9 +207,9 @@ export function InvitedSection({
   if (invites.unavailable) notices.push(INVITES_COPY.unavailable);
   if (invites.truncated) notices.push(INVITES_COPY.truncated);
   const gone = state?.ok === false && isGone(state) ? state.error : null;
-  const renewGone = renewState?.ok === false && isRenewGone(renewState) ? renewState.error : null;
+  const renewGone = renewState?.error != null && isRenewGone(renewState.error) ? renewState.error : null;
   // Any other renew error shows above the table: the direct "Make link" has no dialog to hold it.
-  const renewError = renewState?.ok === false && !isRenewGone(renewState) ? renewState.error : null;
+  const renewError = renewState?.error != null && !isRenewGone(renewState.error) ? renewState.error : null;
   if (invites.rows.length === 0 && notices.length === 0 && gone === null && renewGone === null && renewError === null && made === null) return null;
   return (
     <section aria-labelledby="invited-heading" className="flex flex-col gap-2">
@@ -243,8 +251,8 @@ export function InvitedSection({
                   <TableCell>{linkText(row, now)}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-2">
-                      {invites.canRenew && row.status === 'pending' ? (
-                        row.linkCreatedAt === null ? (
+                      {invites.canRenew ? (
+                        row.status === 'pending' && row.linkCreatedAt === null ? (
                           // The first link needs no confirmation: nothing stops working.
                           <form action={renewAction}>
                             <input type="hidden" name="invitationId" value={row.id} />
@@ -299,7 +307,7 @@ export function InvitedSection({
       <Dialog open={made !== null}>
         {made === null ? null : (
           <DialogContent closeDisabled onCloseAutoFocus={returnFocus}>
-            <LinkView link={made.link} email={made.email} expiresAt={made.expiresAt} onDone={() => setDismissed(made)} />
+            <LinkView link={made.link} email={made.email} expiresAt={made.expiresAt} onDone={() => setMade(null)} />
           </DialogContent>
         )}
       </Dialog>

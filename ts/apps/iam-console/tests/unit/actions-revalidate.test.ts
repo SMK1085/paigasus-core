@@ -77,7 +77,8 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
 });
 
 // SMA-974: the link is built from the public origin of the auth runtime.
-vi.mock('../../lib/auth', () => ({ authRuntime: () => Promise.resolve({ publicOrigin: 'https://console.example.com' }) }));
+const authRuntimeResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ publicOrigin: 'https://console.example.com' })));
+vi.mock('../../lib/auth', () => ({ authRuntime: (): Promise<unknown> => authRuntimeResult() }));
 
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
@@ -573,6 +574,16 @@ describe('renewLinkAction', () => {
 
     expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
     expect(invitations.renewInvitationLink).toHaveBeenCalledWith({ id: INVITATION_ID });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
   });
 

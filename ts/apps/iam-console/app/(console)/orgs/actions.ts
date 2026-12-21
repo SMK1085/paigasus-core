@@ -7,7 +7,7 @@
 // and that no export calls the redirecting iamClients(). No action consults mayI(): a hidden button
 // is cosmetic, and IAM decides (spec § 6.3). The same test checks that no code in this file names it.
 import { revalidatePath } from 'next/cache';
-import { formFields, invalidFormInput, type ActionState, type IamResult } from '@paigasus/console-core';
+import { formFields, invalidFormInput, neverReachedIam, type ActionState, type IamResult } from '@paigasus/console-core';
 import { currentPrincipal, iamClientsForAction } from '../../../lib/console';
 import { inviteLink } from '../../../lib/invite';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
@@ -107,7 +107,12 @@ export async function renewLinkAction(_previous: InviteLinkState, form: FormData
   const result = await renewLink({ invitations: clients.value.invitations }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   if (!result.ok) return result;
-  return { ok: true, link: await inviteLink(result.value.token), email: result.value.email, expiresAt: result.value.expiresAt };
+  // IAM issued the token already. A failure to build the link must reach the admin as an error, not as a crash.
+  try {
+    return { ok: true, link: await inviteLink(result.value.token), email: result.value.email, expiresAt: result.value.expiresAt };
+  } catch {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'The link could not be built.', transport: { kind: 'http', status: 500 } }) };
+  }
 }
 
 // The user picker's two calls (SMA-928 spec § 6.2). The browser never calls IAM: the picker calls these.

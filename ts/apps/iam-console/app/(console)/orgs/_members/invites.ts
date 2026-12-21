@@ -91,7 +91,8 @@ export function linkText(row: InviteRow, now: Date): string {
 }
 
 export function linkButtonText(row: InviteRow): 'Make link' | 'Make new link' {
-  return row.linkCreatedAt === null ? 'Make link' : 'Make new link';
+  // IAM makes an expired invite pending again with a new link, and the old link is dead already.
+  return row.status === 'pending' && row.linkCreatedAt === null ? 'Make link' : 'Make new link';
 }
 
 export const INVITES_COPY = {

@@ -91,6 +91,8 @@ describe('linkText and linkButtonText', () => {
   it('names_the_button_by_the_link_state', () => {
     expect(linkButtonText(row())).toBe('Make link');
     expect(linkButtonText(row({ linkCreatedAt: '2027-01-01T00:00:30.000Z' }))).toBe('Make new link');
+    // An expired invite has no live link: the button makes a new one.
+    expect(linkButtonText(row({ status: 'expired' }))).toBe('Make new link');
   });
 });
 

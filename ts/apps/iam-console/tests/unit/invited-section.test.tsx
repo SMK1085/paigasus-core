@@ -383,11 +383,37 @@ describe('InvitedSection', () => {
     expect(screen.getByRole('button', { name: 'Cancel invite for new@example.com' })).toBeTruthy();
   });
 
-  it('shows_no_link_button_for_an_expired_row', () => {
-    render(tree({ ...OPEN, rows: [EXPIRED] }, stub()));
+  it('shows_make_new_link_for_an_expired_row_and_asks_before_it', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub();
+    render(tree({ ...OPEN, rows: [EXPIRED] }, stub(), renew));
 
-    expect(screen.queryByRole('button', { name: /Make (new )?link/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Remove invite for old@example.com' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Make new link for old@example.com' }));
+    const confirm = screen.getByRole('dialog');
+    expect(confirm.textContent).toContain('The old link stops working.');
+    expect(renew).not.toHaveBeenCalled();
+    await user.click(within(confirm).getByRole('button', { name: 'Make new link' }));
+
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+    expect(renew.mock.calls[0]?.[1].get('invitationId')).toBe('inv-2');
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Invite link' })).toBeTruthy());
+  });
+
+  it('never_sends_a_link_back_as_the_previous_state_of_the_next_renew', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub();
+    render(tree({ ...OPEN, rows: [PENDING, LINKED] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await user.click(await screen.findByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.body.textContent).not.toContain(LINK);
+    await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make new link' }));
+
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(2));
+    expect(renew.mock.calls.map((call) => call[0])).toEqual([null, null]);
   });
 
   it('shows_the_gone_text_when_the_invite_is_gone_and_keeps_it_after_the_refresh', async () => {
