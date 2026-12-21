@@ -60,7 +60,18 @@ import type { DescMessage, DescService, MessageInitShape, MessageShape } from '@
 import { Code, ConnectError, type ConnectRouter, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ServiceInfoService } from '@paigasus/proto';
-import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, ToolPolicyService, UserService } from '@paigasus/proto/iam';
+import {
+  AuditService,
+  AuthnService,
+  AuthorizationService,
+  InvitationService,
+  ModelService,
+  OutboxService,
+  ServiceAccountService,
+  TenancyService,
+  ToolPolicyService,
+  UserService,
+} from '@paigasus/proto/iam';
 
 /** IAM's error domain on the wire (ErrorDomain.IAM through the registry's mapping rule). */
 export const IAM_ERROR_DOMAIN = 'iam.paigasus.io';
@@ -98,6 +109,9 @@ const SERVICES = {
   invitations: InvitationService,
   // SMA-917. No default answers: an unscripted tool grant RPC answers Unimplemented.
   toolPolicies: ToolPolicyService,
+  // SMA-986. No default answers: an unscripted model RPC answers Unimplemented. The gateway-console
+  // playground tier scripts `models.getModelRoutes` for the real gateway.
+  models: ModelService,
 } as const;
 
 type ServiceMap = typeof SERVICES;

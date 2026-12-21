@@ -1006,6 +1006,7 @@ EP_PG_NAME="smoke-ep-pg-${RUN_ID}"
 EP_MIG_NAME="smoke-ep-mig-${RUN_ID}"
 EP_REFUSE_NAME="smoke-ep-refuse-${RUN_ID}"
 EP_KEYS="smoke-ep-keys-${RUN_ID}"
+GW_KEYS="smoke-gw-keys-${RUN_ID}"
 IAM_NAME="smoke-iam-${RUN_ID}"
 PG_NAME="smoke-pg-${RUN_ID}"
 CERTPROBE_NAME="certprobe-${RUN_ID}"
@@ -1014,7 +1015,7 @@ cleanup() {
     "$EP_NAME" "$EP_PG_NAME" "$EP_MIG_NAME" "$EP_REFUSE_NAME" "$SB_AH_NAME" "$SB_AH_PG_NAME" >/dev/null 2>&1 || true
   # SMA-925: the exported root file system of the Bash tool sandbox rows.
   if [ -n "${SB_ROOTFS_DIR:-}" ]; then rm -rf "$SB_ROOTFS_DIR"; fi
-  docker volume rm "$EP_KEYS" >/dev/null 2>&1 || true
+  docker volume rm "$EP_KEYS" "$GW_KEYS" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 
@@ -1196,10 +1197,22 @@ assert_fresh() {
 
 smoke_gateway() {
   echo "== gateway: standalone =="
-  # Runtime-only config (AC-2): env vars ONLY, no mounted file, no --env-file. Success IS the
-  # proof. The key is a literal dummy and must never be a real one.
+  # Runtime-only config (AC-2): env vars ONLY, no config file, no --env-file. Success IS the
+  # proof. SMA-986: the gateway has no operator key any more. At boot it needs two FILES: a model
+  # credential private key (`model_credentials.private_key_files`) and the IAM service credential
+  # (`iam.service_credential_file`). Both live in a named volume that this run fills, as the
+  # egress-proxy smoke does for its key: a throwaway X25519 private key (any 32 random bytes are
+  # one, RFC 7748) and a literal dummy credential. Neither is ever a real secret, and the volume
+  # is removed in cleanup(). The gateway reads the credential file only on an IAM fetch, and no
+  # IAM is reachable here, so no model route loads: this smoke proves the boot and the probes only.
+  docker volume create "$GW_KEYS" >/dev/null
+  # Runs as root only to write and chown the files for the runtime uid 65532.
+  docker run --rm --user 0 -v "${GW_KEYS}:/keys" "$POSTGRES_16_ALPINE_DIGEST" sh -c \
+    'head -c 32 /dev/urandom > /keys/model-key-1 && printf smoke-not-a-real-credential > /keys/iam-service-credential && chown 65532:65532 /keys/model-key-1 /keys/iam-service-credential && chmod 0400 /keys/model-key-1 /keys/iam-service-credential'
   docker run -d --name "$GW_NAME" --network "$NET" \
-    -e GATEWAY_UPSTREAM__OPENAI__API_KEY=sk-smoke-not-a-real-key \
+    -v "${GW_KEYS}:/run/secrets/paigasus:ro" \
+    -e GATEWAY_IAM__SERVICE_CREDENTIAL_FILE=/run/secrets/paigasus/iam-service-credential \
+    -e GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/run/secrets/paigasus/model-key-1"]' \
     paigasus-gateway:dev >/dev/null
   wait_healthy "$GW_NAME"
   expect_status "gateway /healthz" "http://${GW_NAME}:8088/healthz" 200
