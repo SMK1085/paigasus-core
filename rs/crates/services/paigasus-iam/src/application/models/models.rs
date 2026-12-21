@@ -210,12 +210,16 @@ mod tests {
         FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, SeqIds, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
     };
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
-    use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope};
+    use async_trait::async_trait;
+    use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet};
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
+    use paigasus_iam_core::{RepositoryError, Transaction};
+    use std::collections::HashMap;
     use std::sync::Arc;
     use zeroize::Zeroizing;
 
     const PK1: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+    const FORGED: TenancyError = TenancyError::Forbidden;
     const SECRET: &str = "sk-ant-TOPSECRET-0123456789-WXYZ";
 
     struct H {
@@ -239,6 +243,10 @@ mod tests {
     }
 
     fn harness() -> H {
+        harness_with(|repo| Arc::new(repo))
+    }
+
+    fn harness_with(wrap: impl FnOnce(InMemoryModelRegistry) -> Arc<dyn ModelRegistryRepository>) -> H {
         let store = TenancyStore::default();
         let org = seed_org(&store, 100);
         let org_b = seed_org(&store, 101);
@@ -253,7 +261,7 @@ mod tests {
         let outbox = FakeOutbox::default();
         let uow = FakeUnitOfWork::default();
         let svc = ModelRegistryService::new(ModelRegistryDeps {
-            repo: Arc::new(InMemoryModelRegistry::default()),
+            repo: wrap(InMemoryModelRegistry::default()),
             scopes: tenancy_nodes(&store),
             authorize: Authorize::new(Arc::new(authz.clone())),
             uow: Arc::new(uow.clone()),
@@ -323,6 +331,9 @@ mod tests {
         let org_cred = credential_in(&h, &h.org_prn(), "shared").await;
         h.authz.allow(Action::ManageModels, h.team.prn());
         assert_eq!(h.svc.put_model(&h.actor, h.team.prn(), input("m", org_cred)).await, Err(TenancyError::ModelCredentialScopeMismatch));
+        assert!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap().is_empty());
+        h.authz.allow(Action::ReadModels, h.team.prn());
+        assert!(h.svc.list_models(&h.actor, h.team.prn()).await.unwrap().is_empty());
         assert_eq!(h.uow.commits(), 1, "only the credential committed");
     }
 
@@ -511,7 +522,7 @@ mod tests {
         assert_eq!(h.svc.delete_model(&h.actor, h.org_b.prn(), "shared").await, Ok(false));
         // A forged team PRN that carries org B and a team of org A resolves against storage.
         let forged = TeamId::from_parts(h.org_b.uuid(), h.team.uuid());
-        assert!(h.svc.delete_model(&h.actor, forged.prn(), "shared").await.is_err());
+        assert_eq!(h.svc.delete_model(&h.actor, forged.prn(), "shared").await, Err(FORGED));
         let still = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
         assert_eq!(still, vec![a]);
         assert!(h.svc.list_models(&h.actor, h.org_b.prn()).await.unwrap().is_empty());
@@ -522,9 +533,102 @@ mod tests {
         let h = harness();
         let cred = credential_in(&h, &h.org_prn(), "k").await;
         let other = Prn::build("iam", "", None, "principal", Uuid::from_u128(11)).unwrap();
-        // The fake allows by (action, resource) only; remove by using a fresh scope.
-        assert!(h.svc.put_model(&other, h.team.prn(), input("m", cred)).await.is_err());
-        assert!(h.svc.delete_model(&other, h.team.prn(), "m").await.is_err());
-        assert!(h.svc.list_models(&other, h.team.prn()).await.is_err());
+        // The team has no grant: the fake allows by (action, resource) only.
+        assert_eq!(h.svc.put_model(&other, h.team.prn(), input("m", cred)).await, Err(TenancyError::Forbidden));
+        assert_eq!(h.svc.delete_model(&other, h.team.prn(), "m").await, Err(TenancyError::Forbidden));
+        assert_eq!(h.svc.list_models(&other, h.team.prn()).await, Err(TenancyError::Forbidden));
+    }
+
+    #[tokio::test]
+    async fn an_org_or_project_model_with_a_team_credential_is_a_scope_mismatch() {
+        let h = harness();
+        h.authz.allow(Action::ManageModels, h.team.prn());
+        h.authz.allow(Action::ManageModels, h.project.prn());
+        let team_cred = credential_in(&h, h.team.prn(), "tk").await;
+        assert_eq!(h.svc.put_model(&h.actor, &h.org_prn(), input("m", team_cred)).await, Err(TenancyError::ModelCredentialScopeMismatch));
+        assert_eq!(h.svc.put_model(&h.actor, h.project.prn(), input("m", team_cred)).await, Err(TenancyError::ModelCredentialScopeMismatch));
+        assert!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap().is_empty());
+        h.authz.allow(Action::ReadModels, h.project.prn());
+        assert!(h.svc.list_models(&h.actor, h.project.prn()).await.unwrap().is_empty());
+    }
+
+    /// Delegates to the in-memory repository, and rewrites the org of the rows that `models_in`
+    /// returns: a repository defect that the A2 guard in the service must catch.
+    struct WrongOrgModels(InMemoryModelRegistry);
+
+    #[async_trait]
+    impl ModelRegistryRepository for WrongOrgModels {
+        async fn lock_org(&self, tx: &dyn Transaction, org: Uuid) -> Result<(), RepositoryError> {
+            self.0.lock_org(tx, org).await
+        }
+        async fn credentials_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+            self.0.credentials_in(tx, org, owner).await
+        }
+        async fn credentials(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+            self.0.credentials(org, owner).await
+        }
+        async fn credential_by_id_in(&self, tx: &dyn Transaction, org: Uuid, id: Uuid) -> Result<Option<CredentialRow>, RepositoryError> {
+            self.0.credential_by_id_in(tx, org, id).await
+        }
+        async fn upsert_credential_in(&self, tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError> {
+            self.0.upsert_credential_in(tx, row).await
+        }
+        async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+            self.0.delete_credential_in(tx, id).await
+        }
+        async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+            let mut rows = self.0.models_in(tx, org, owner).await?;
+            for r in &mut rows {
+                r.org = Uuid::from_u128(999);
+            }
+            Ok(rows)
+        }
+        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+            self.0.models(org, owner).await
+        }
+        async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
+            self.0.models_using_credential_in(tx, credential_id).await
+        }
+        async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+            self.0.model_by_id(id).await
+        }
+        async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
+            self.0.upsert_model_in(tx, row).await
+        }
+        async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+            self.0.delete_model_in(tx, id).await
+        }
+        async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+            self.0.grants_of_model(model_id).await
+        }
+        async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
+            self.0.grants_to(grantee).await
+        }
+        async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {
+            self.0.grant_count_in(tx, org).await
+        }
+        async fn insert_grant_in(&self, tx: &dyn Transaction, row: &GrantRow) -> Result<bool, RepositoryError> {
+            self.0.insert_grant_in(tx, row).await
+        }
+        async fn delete_grant_in(&self, tx: &dyn Transaction, model_id: Uuid, grantee: Grantee) -> Result<bool, RepositoryError> {
+            self.0.delete_grant_in(tx, model_id, grantee).await
+        }
+        async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+            self.0.route_set(org).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_of_another_org_from_the_repository_is_refused_on_update_and_delete() {
+        let h = harness_with(|repo| Arc::new(WrongOrgModels(repo)));
+        let cred = credential_in(&h, &h.org_prn(), "k").await;
+        h.svc.put_model(&h.actor, &h.org_prn(), input("m", cred)).await.unwrap();
+        let commits = h.uow.commits();
+        let audit = h.audit.0.lock().unwrap().len();
+        assert_eq!(h.svc.put_model(&h.actor, &h.org_prn(), input("m", cred)).await, Err(TenancyError::Internal));
+        assert_eq!(h.svc.delete_model(&h.actor, &h.org_prn(), "m").await, Err(TenancyError::Internal));
+        assert_eq!(h.uow.commits(), commits);
+        assert_eq!(h.audit.0.lock().unwrap().len(), audit);
+        assert_eq!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap().len(), 1, "the model is not deleted");
     }
 }
