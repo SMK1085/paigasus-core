@@ -612,7 +612,8 @@ impl ApprovalDesk {
         &self.approvers
     }
 
-    /// Is `client` of `issuer` an approver client? Steps 2a and the queue use this one rule.
+    /// Is `client` of `issuer` an approver client? Step 2a uses this check. The queue and the
+    /// operator API use `ApproverClients::admits`, the other path of the same client rule.
     fn is_approver_client(&self, issuer: &str, client: Option<&str>) -> bool {
         client.is_some_and(|c| self.approvers.allows(issuer, c))
     }

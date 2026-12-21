@@ -72,12 +72,11 @@ fn the_approver_list_of_the_desk_reaches_the_operator_api() {
 }
 
 #[test]
-fn without_a_desk_the_operator_api_still_gets_a_rule_and_nobody_can_approve() {
+fn without_a_desk_nobody_can_approve() {
     let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned());
     let store = Arc::new(PgOperatorStore::new(DatabaseConnection::default()));
     let (desk, admin) = wire_access_rule(&iam, None, None, store, support::operator_memory::operator_memory());
     assert!(desk.is_none());
-    let _rule = admin.access_rule();
     assert!(!admin.caller_can_approve(&console_caller(APPROVER_CLIENT), Access::Owner), "a host with no desk lets an owner approve");
 }
 

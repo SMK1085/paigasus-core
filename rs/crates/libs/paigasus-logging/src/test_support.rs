@@ -45,8 +45,8 @@ use std::sync::{Arc, Mutex, Once};
 /// with no subscriber then caches "never" for every thread, and a scoped capture on another
 /// thread misses the line. A second subscriber makes `tracing-core` combine all of them. This
 /// global registry is that second subscriber. It enables every callsite and drops every event.
-/// A scoped capture still decides what its own thread sees. `init` ignores a failed
-/// `try_init`, so this does not break a test that calls it.
+/// A scoped capture still decides what its own thread sees. A later call of [`crate::init`] has
+/// no effect. It gives no error, because this subscriber is already set.
 fn keep_callsites_enabled() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
