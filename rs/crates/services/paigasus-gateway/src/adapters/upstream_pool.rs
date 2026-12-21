@@ -8,8 +8,9 @@
 //! and [`AddressClass::PrivateTarget`] for an org with one (plan decision 4). So a client that may
 //! reach the private addresses of one org is never given to another org (Review Focus 1).
 //!
-//! The `reqwest` clients are built once, at boot, as in [`McpClients::build`]
-//! (crate::adapters::mcp::client::McpClients::build), for each provider family (the OpenAI family
+//! The `reqwest` clients are built once, at boot, as in
+//! [`McpClients::build`](crate::adapters::mcp::client::McpClients::build), for each provider
+//! family (the OpenAI family
 //! uses `upstream.openai.extra_ca_bundle_path`, Anthropic its own):
 //! - one shared `https` client for the orgs with no private target: global addresses only;
 //! - for each org with a private target, one `https` client (global addresses and the org's CIDRs)
