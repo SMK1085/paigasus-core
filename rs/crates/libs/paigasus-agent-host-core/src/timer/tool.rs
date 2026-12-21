@@ -28,7 +28,7 @@ impl TimerToolName {
 
     /// The name that the model uses.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             TimerToolName::ScheduleFollowUp => "schedule_follow_up",
             TimerToolName::CreateSchedule => "create_schedule",
