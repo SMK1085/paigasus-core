@@ -12,7 +12,10 @@ use std::time::Instant;
 
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1::invitation_service_server::InvitationService;
-use paigasus_proto::paigasus::iam::v1::{CancelInvitationRequest, CancelInvitationResponse, CreateInvitationRequest, CreateInvitationResponse, ListInvitationsRequest, ListInvitationsResponse};
+use paigasus_proto::paigasus::iam::v1::{
+    AcceptInvitationRequest, AcceptInvitationResponse, CancelInvitationRequest, CancelInvitationResponse, CreateInvitationRequest, CreateInvitationResponse, ListInvitationsRequest,
+    ListInvitationsResponse, PreviewInvitationRequest, PreviewInvitationResponse, RenewInvitationLinkRequest, RenewInvitationLinkResponse,
+};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -47,6 +50,8 @@ impl InvitationService for InvitationGrpc {
             let now = self.state.invitations.now();
             Ok(Response::new(CreateInvitationResponse {
                 invitation: Some(convert::to_proto_invitation(&view, now)),
+                // SMA-974: Task 6 makes the link token.
+                link_token: String::new(),
             }))
         }
         .await;
@@ -83,5 +88,17 @@ impl InvitationService for InvitationGrpc {
         .await;
         record_grpc("Invitation", "CancelInvitation", started, &result);
         result
+    }
+
+    async fn renew_invitation_link(&self, _request: Request<RenewInvitationLinkRequest>) -> Result<Response<RenewInvitationLinkResponse>, Status> {
+        Err(Status::unimplemented("SMA-974"))
+    }
+
+    async fn preview_invitation(&self, _request: Request<PreviewInvitationRequest>) -> Result<Response<PreviewInvitationResponse>, Status> {
+        Err(Status::unimplemented("SMA-974"))
+    }
+
+    async fn accept_invitation(&self, _request: Request<AcceptInvitationRequest>) -> Result<Response<AcceptInvitationResponse>, Status> {
+        Err(Status::unimplemented("SMA-974"))
     }
 }

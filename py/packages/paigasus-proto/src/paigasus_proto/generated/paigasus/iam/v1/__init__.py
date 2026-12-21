@@ -6,6 +6,8 @@
 __all__ = (
     "AcceptHeldToolPolicyVersionRequest",
     "AcceptHeldToolPolicyVersionResponse",
+    "AcceptInvitationRequest",
+    "AcceptInvitationResponse",
     "AgentPolicySetVersion",
     "ApiKey",
     "ApiKeyStatus",
@@ -163,6 +165,8 @@ __all__ = (
     "OutboxServiceStub",
     "Policy",
     "PredicatePair",
+    "PreviewInvitationRequest",
+    "PreviewInvitationResponse",
     "PrincipalKind",
     "Project",
     "PutAgentPolicySetRequest",
@@ -190,6 +194,8 @@ __all__ = (
     "RenameProjectResponse",
     "RenameTeamRequest",
     "RenameTeamResponse",
+    "RenewInvitationLinkRequest",
+    "RenewInvitationLinkResponse",
     "ReplayDeadLetterRequest",
     "ReplayDeadLetterResponse",
     "RestoreOrganizationRequest",
@@ -425,7 +431,7 @@ class HistoryScope(betterproto2.Enum):
 
 class InvitationFailure(betterproto2.Enum):
     """
-    Why the first login could not apply an invite.
+    Why the first login could not apply an invite. IAM 0.8.0 and later never send this.
     """
 
     UNSPECIFIED = 0
@@ -505,7 +511,7 @@ class InvitationState(betterproto2.Enum):
 
     FAILED = 3
     """
-    The first login could not apply it. See `failure`.
+    The first login could not apply it. See `failure`. IAM 0.8.0 and later never send this.
     """
 
     @classmethod
@@ -1025,6 +1031,26 @@ default_message_pool.register_message(
     "paigasus.iam.v1",
     "AcceptHeldToolPolicyVersionResponse",
     AcceptHeldToolPolicyVersionResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
+class AcceptInvitationRequest(betterproto2.Message):
+    link_token: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "AcceptInvitationRequest", AcceptInvitationRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class AcceptInvitationResponse(betterproto2.Message):
+    node_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "AcceptInvitationResponse", AcceptInvitationResponse
 )
 
 
@@ -1637,6 +1663,11 @@ class CreateInvitationResponse(betterproto2.Message):
     invitation: "Invitation | None" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
+
+    link_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The link token. Shown once: IAM stores only a hash of it.
+    """
 
 
 default_message_pool.register_message(
@@ -2968,6 +2999,21 @@ class Invitation(betterproto2.Message):
     Set only when `state` is FAILED.
     """
 
+    has_link: "bool" = betterproto2.field(10, betterproto2.TYPE_BOOL)
+    """
+    The invite has a link that can be accepted. SMA-974.
+    """
+
+    link_created_at: "datetime.datetime | None" = betterproto2.field(
+        11,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    When the current link was made. Empty when `has_link` is false.
+    """
+
 
 default_message_pool.register_message("paigasus.iam.v1", "Invitation", Invitation)
 
@@ -3755,6 +3801,54 @@ default_message_pool.register_message("paigasus.iam.v1", "PredicatePair", Predic
 
 
 @dataclass(eq=False, repr=False)
+class PreviewInvitationRequest(betterproto2.Message):
+    link_token: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PreviewInvitationRequest", PreviewInvitationRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PreviewInvitationResponse(betterproto2.Message):
+    node_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    node_name: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    org_name: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    Empty for an organization invite.
+    """
+
+    role_key: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    inviter_name: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    Empty when the inviter is not known.
+    """
+
+    email: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+
+    expires_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    email_matches: "bool" = betterproto2.field(8, betterproto2.TYPE_BOOL)
+    """
+    The email of the signed-in user is the email of the invite.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "PreviewInvitationResponse", PreviewInvitationResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class Project(betterproto2.Message):
     prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -4217,6 +4311,33 @@ class RenameTeamResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "RenameTeamResponse", RenameTeamResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class RenewInvitationLinkRequest(betterproto2.Message):
+    id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "RenewInvitationLinkRequest", RenewInvitationLinkRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class RenewInvitationLinkResponse(betterproto2.Message):
+    invitation: "Invitation | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    link_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The new link token. Shown once. The old token stops to work.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "RenewInvitationLinkResponse", RenewInvitationLinkResponse
 )
 
 
@@ -5525,6 +5646,71 @@ class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.InvitationService/CancelInvitation",
             message,
             CancelInvitationResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def renew_invitation_link(
+        self,
+        message: "RenewInvitationLinkRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "RenewInvitationLinkResponse":
+        """
+        POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
+        ends the old one (SMA-974).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/RenewInvitationLink",
+            message,
+            RenewInvitationLinkResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def preview_invitation(
+        self,
+        message: "PreviewInvitationRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PreviewInvitationResponse":
+        """
+        POST /v1/invitations/preview. Any signed-in user. The token is the proof (SMA-974).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/PreviewInvitation",
+            message,
+            PreviewInvitationResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def accept_invitation(
+        self,
+        message: "AcceptInvitationRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "AcceptInvitationResponse":
+        """
+        POST /v1/invitations/accept. Any signed-in user whose verified email is the invite email
+        (SMA-974).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.InvitationService/AcceptInvitation",
+            message,
+            AcceptInvitationResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

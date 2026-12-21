@@ -182,6 +182,10 @@ enum Capability {
   // OperatorService (SMA-799). Present only when the gRPC listener is served and the memory backend
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
+
+  // "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+  // (SMA-974). Present when invites are present and a link base URL is configured.
+  CAPABILITY_IAM_INVITATION_LINKS = 14;
 }
 
 message GetServiceInfoRequest {}

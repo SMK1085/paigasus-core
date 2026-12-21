@@ -242,6 +242,14 @@ mod tests {
         "user-already-exists",
         "invitation-already-exists",
         "invitations-unavailable",
+        // IAM: invite link (SMA-974)
+        "invitation-invalid",
+        "invitation-expired",
+        "invitation-email-mismatch",
+        "invitation-email-not-verified",
+        "invitation-node-archived",
+        "invitation-inviter-not-permitted",
+        "invitation-org-membership-required",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -329,7 +337,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 144, "the registry should hold 144 reasons");
+        assert_eq!(actual.len(), 151, "the registry should hold 151 reasons");
     }
 
     #[test]
@@ -531,6 +539,23 @@ mod tests {
             ("tool-grant-subject-invalid", ErrorReason::ToolGrantSubjectInvalid, 73),
             ("tool-grant-subject-archived", ErrorReason::ToolGrantSubjectArchived, 74),
             ("tool-grant-set-too-large", ErrorReason::ToolGrantSetTooLarge, 75),
+        ] {
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason as i32, n);
+        }
+    }
+
+    /// SMA-974: the invite link reasons resolve both ways, and pin their numbers.
+    #[test]
+    fn the_invitation_link_reasons_resolve_both_ways() {
+        for (code, reason, n) in [
+            ("invitation-invalid", ErrorReason::InvitationInvalid, 79),
+            ("invitation-expired", ErrorReason::InvitationExpired, 80),
+            ("invitation-email-mismatch", ErrorReason::InvitationEmailMismatch, 81),
+            ("invitation-email-not-verified", ErrorReason::InvitationEmailNotVerified, 82),
+            ("invitation-node-archived", ErrorReason::InvitationNodeArchived, 83),
+            ("invitation-inviter-not-permitted", ErrorReason::InvitationInviterNotPermitted, 84),
+            ("invitation-org-membership-required", ErrorReason::InvitationOrgMembershipRequired, 85),
         ] {
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
             assert_eq!(reason as i32, n);

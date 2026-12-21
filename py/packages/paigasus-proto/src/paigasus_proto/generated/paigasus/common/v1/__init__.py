@@ -139,6 +139,12 @@ class Capability(betterproto2.Enum):
     is Postgres.
     """
 
+    IAM_INVITATION_LINKS = 14
+    """
+    "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+    (SMA-974). Present when invites are present and a link base URL is configured.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -156,6 +162,7 @@ class Capability(betterproto2.Enum):
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
+            14: "CAPABILITY_IAM_INVITATION_LINKS",
         }
 
     @classmethod
@@ -175,6 +182,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
+            "CAPABILITY_IAM_INVITATION_LINKS": 14,
         }
 
 
@@ -751,6 +759,48 @@ class ErrorReason(betterproto2.Enum):
     not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
+    INVITATION_INVALID = 79
+    """
+    "invitation-invalid" — the link token does not name a live invite. One answer for an unknown,
+    a wrong and a cancelled token. gRPC NOT_FOUND, HTTP 404 (SMA-974).
+    """
+
+    INVITATION_EXPIRED = 80
+    """
+    "invitation-expired" — the invite exists and its time to live has passed. gRPC
+    FAILED_PRECONDITION, HTTP 410 (SMA-974).
+    """
+
+    INVITATION_EMAIL_MISMATCH = 81
+    """
+    "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
+    gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_EMAIL_NOT_VERIFIED = 82
+    """
+    "invitation-email-not-verified" — the provider does not say that the email of the signed-in
+    user is verified. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_NODE_ARCHIVED = 83
+    """
+    "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
+    FAILED_PRECONDITION, HTTP 409 (SMA-974).
+    """
+
+    INVITATION_INVITER_NOT_PERMITTED = 84
+    """
+    "invitation-inviter-not-permitted" — the inviter no longer has the permissions to invite. gRPC
+    PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_ORG_MEMBERSHIP_REQUIRED = 85
+    """
+    "invitation-org-membership-required" — a team or project invite needs an organization
+    membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1268,6 +1318,13 @@ class ErrorReason(betterproto2.Enum):
             76: "ERROR_REASON_USER_ALREADY_EXISTS",
             77: "ERROR_REASON_INVITATION_ALREADY_EXISTS",
             78: "ERROR_REASON_INVITATIONS_UNAVAILABLE",
+            79: "ERROR_REASON_INVITATION_INVALID",
+            80: "ERROR_REASON_INVITATION_EXPIRED",
+            81: "ERROR_REASON_INVITATION_EMAIL_MISMATCH",
+            82: "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED",
+            83: "ERROR_REASON_INVITATION_NODE_ARCHIVED",
+            84: "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED",
+            85: "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1418,6 +1475,13 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_USER_ALREADY_EXISTS": 76,
             "ERROR_REASON_INVITATION_ALREADY_EXISTS": 77,
             "ERROR_REASON_INVITATIONS_UNAVAILABLE": 78,
+            "ERROR_REASON_INVITATION_INVALID": 79,
+            "ERROR_REASON_INVITATION_EXPIRED": 80,
+            "ERROR_REASON_INVITATION_EMAIL_MISMATCH": 81,
+            "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED": 82,
+            "ERROR_REASON_INVITATION_NODE_ARCHIVED": 83,
+            "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED": 84,
+            "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED": 85,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

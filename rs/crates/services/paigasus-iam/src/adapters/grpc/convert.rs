@@ -147,6 +147,8 @@ pub fn status_to_grpc(e: TenancyError) -> Status {
         ErrorClass::Aborted => Code::Aborted,
         ErrorClass::Unavailable => Code::Unavailable,
         ErrorClass::Exhausted => Code::ResourceExhausted,
+        // SMA-974: gRPC has no `Gone`. `ErrorInfo.reason` tells an expired invite apart.
+        ErrorClass::Gone => Code::FailedPrecondition,
         ErrorClass::Internal => {
             tracing::error!(error = %e, code = e.code(), "internal error handling gRPC request");
             Code::Internal
@@ -438,6 +440,9 @@ pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoIn
         expires_at: Some(ts(inv.expires_at)),
         state: state as i32,
         failure: failure as i32,
+        // SMA-974: Task 6 projects the link columns.
+        has_link: false,
+        link_created_at: None,
     }
 }
 
@@ -749,6 +754,13 @@ pub fn to_proto_retire_response(outcome: RetireOutcome) -> RetireSystemPolicyRes
 mod tests {
     use super::*;
     use paigasus_iam_core::{ProjectId, Slug, TeamId};
+
+    /// SMA-974: gRPC has no `Gone`. An expired invite is `FailedPrecondition`, and the reason says why.
+    #[test]
+    fn gone_is_failed_precondition() {
+        let status = status_to_grpc(TenancyError::InvitationExpired);
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    }
 
     /// Membership test for `repo:error-code-single-site` (SMA-774). The guard for
     /// `paigasus-iam-core`'s `tool_policy/check.rs` lives here, not in that crate: this crate
