@@ -20,6 +20,7 @@ use paigasus_iam_core::{Action, Clock, IdGenerator};
 use paigasus_kernel::Prn;
 use paigasus_model_seal::{CredentialAad, ScopeRef};
 use serde_json::json;
+use uuid::Uuid;
 
 use super::{BaseUrlChange, ModelRegistryService, Owner, PutOutcome, SecretInput};
 use crate::application::error::TenancyError;
@@ -126,19 +127,26 @@ fn check_owner(row: &CredentialRow, owner: &Owner) -> Result<(), TenancyError> {
 }
 
 impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
-    /// Makes a credential, or changes the state of the credential with the same name. Authorized
-    /// as `ManageModels` at `scope`.
+    /// Makes a credential, renames one, or changes the state of one (spec section 5.2: "makes or
+    /// renames"). Authorized as `ManageModels` at `scope`.
+    ///
+    /// With `id`, the write targets the credential with that id in the stored owner scope
+    /// (`model-credential-not-found` when the scope holds no such id, also for an id of another
+    /// org or scope, A2). It can rename it: a case-only respelling of its own name is allowed, and
+    /// a name key of ANOTHER credential is `model-duplicate-name`. The name is not in the AAD, so
+    /// a rename does not reseal and does not raise the generation. Without `id`, the write targets
+    /// the credential with the same name key, and another spelling is `model-duplicate-name`.
     ///
     /// A new credential needs `secret`. An existing one refuses a secret, and refuses another
     /// `provider` or `base_url` (`model-base-url-invalid`): use
-    /// [`ModelRegistryService::replace_credential_secret`]. The same name key with another
-    /// spelling is `model-duplicate-name`. A new name when the scope holds
+    /// [`ModelRegistryService::replace_credential_secret`]. A new name when the scope holds
     /// `max_model_credentials` credentials is `model-credential-limit-exceeded`.
     #[expect(clippy::too_many_arguments, reason = "the fields of PutModelCredentialRequest")]
     pub async fn put_credential(
         &self,
         actor: &Prn,
         scope: &Prn,
+        id: Option<Uuid>,
         name: &str,
         provider: ModelProvider,
         base_url: Option<&str>,
@@ -158,10 +166,22 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         self.repo.lock_org(&*tx, owner.org).await?;
         let current = self.repo.credentials_in(&*tx, owner.org, owner.scope).await?;
         let now = self.clock.now();
-        let existing = current.iter().find(|c| c.name.to_ascii_lowercase() == name_key);
+        let existing = match id {
+            Some(id) => Some(current.iter().find(|c| c.id == id).ok_or(TenancyError::ModelCredentialNotFound)?),
+            None => current.iter().find(|c| c.name.to_ascii_lowercase() == name_key),
+        };
+        // Without an id, the same name key with another spelling is a duplicate. With an id, only
+        // a name key of another credential is one.
+        let clash = match (id, existing) {
+            (None, Some(c)) => c.name != name,
+            (_, target) => current.iter().any(|c| target.is_none_or(|t| t.id != c.id) && c.name.to_ascii_lowercase() == name_key),
+        };
+        if clash {
+            return Err(TenancyError::ModelDuplicateName);
+        }
 
+        let mut previous_name = None;
         let (row, created) = match existing {
-            Some(c) if c.name != name => return Err(TenancyError::ModelDuplicateName),
             Some(c) => {
                 check_owner(c, &owner)?;
                 if clear.is_some() {
@@ -170,7 +190,11 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                 if c.provider != provider || c.base_url != stored_url {
                     return Err(TenancyError::ModelBaseUrlInvalid { reason: REASON_CHANGE_NEEDS_REPLACE });
                 }
+                if c.name != name {
+                    previous_name = Some(c.name.clone());
+                }
                 let row = CredentialRow {
+                    name: name.to_owned(),
                     state,
                     updated_at: now,
                     updated_by: actor.canonical(),
@@ -207,8 +231,11 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             }
         };
         self.repo.upsert_credential_in(&*tx, &row).await?;
-        self.record_model_write(&*tx, actor, &owner.resource, owner.org, "PutModelCredential", audit_detail(&row), corr, now)
-            .await?;
+        let mut detail = audit_detail(&row);
+        if let Some(previous) = previous_name {
+            detail["previous_name"] = json!(previous);
+        }
+        self.record_model_write(&*tx, actor, &owner.resource, owner.org, "PutModelCredential", detail, corr, now).await?;
         tx.commit().await?;
         // The clear secret drops here, with `secret`.
         drop(secret);
@@ -446,7 +473,7 @@ mod tests {
     }
 
     async fn put(h: &H, name: &str, provider: ModelProvider, base_url: Option<&str>, secret: Option<SecretInput>) -> Result<PutOutcome<CredentialRow>, TenancyError> {
-        h.svc.put_credential(&h.actor, &h.org_prn(), name, provider, base_url, RecordState::Active, secret).await
+        h.svc.put_credential(&h.actor, &h.org_prn(), None, name, provider, base_url, RecordState::Active, secret).await
     }
 
     async fn put_new(h: &H, name: &str) -> CredentialRow {
@@ -637,6 +664,7 @@ mod tests {
             .put_credential(
                 &h.actor,
                 &h.org_prn(),
+                None,
                 "local",
                 ModelProvider::OpenAiCompatible,
                 Some("https://a.example.com/v1"),
@@ -714,14 +742,14 @@ mod tests {
         assert_eq!(put(&h, "k50", ModelProvider::Anthropic, None, value(SECRET)).await, Err(TenancyError::ModelCredentialLimitExceeded));
         let updated = h
             .svc
-            .put_credential(&h.actor, &h.org_prn(), "k7", ModelProvider::Anthropic, None, RecordState::Disabled, None)
+            .put_credential(&h.actor, &h.org_prn(), None, "k7", ModelProvider::Anthropic, None, RecordState::Disabled, None)
             .await
             .unwrap();
         assert!(!updated.created);
         // Another scope has its own limit.
         h.authz.allow(Action::ManageModels, h.team.prn());
         h.svc
-            .put_credential(&h.actor, h.team.prn(), "k50", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
+            .put_credential(&h.actor, h.team.prn(), None, "k50", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
             .await
             .unwrap();
         assert_eq!(stored(&h).await.len(), MAX_CREDS);
@@ -811,7 +839,7 @@ mod tests {
         // A write in a project names the project as the resource and the org in the event.
         h.authz.allow(Action::ManageModels, h.project.prn());
         h.svc
-            .put_credential(&h.actor, h.project.prn(), "p", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
+            .put_credential(&h.actor, h.project.prn(), None, "p", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
             .await
             .unwrap();
         let audit = h.audit.0.lock().unwrap().clone();
@@ -878,21 +906,23 @@ mod tests {
         h.authz.allow(Action::ReadModels, h.team.prn());
         let in_team = h
             .svc
-            .put_credential(&h.actor, h.team.prn(), "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
+            .put_credential(&h.actor, h.team.prn(), None, "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
             .await
             .unwrap();
         assert_eq!(in_team.record.owner, OwnerScope::Team(h.team.uuid()));
         assert_eq!(in_team.record.org, h.org.uuid());
         let in_project = h
             .svc
-            .put_credential(&h.actor, h.project.prn(), "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
+            .put_credential(&h.actor, h.project.prn(), None, "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
             .await
             .unwrap();
         assert_eq!(in_project.record.owner, OwnerScope::Project(h.project.uuid()));
         assert_eq!(open(&ring(SK1), &row_aad(&in_project.record), in_project.record.sealed.as_deref().unwrap()).unwrap().as_str(), SECRET);
         for scope in [h.team2.prn(), h.org.prn()] {
             assert_eq!(
-                h.svc.put_credential(&h.actor, scope, "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET)).await,
+                h.svc
+                    .put_credential(&h.actor, scope, None, "k", ModelProvider::Anthropic, None, RecordState::Active, value(SECRET))
+                    .await,
                 Err(TenancyError::Forbidden),
                 "{}",
                 scope.canonical()
@@ -937,7 +967,9 @@ mod tests {
 
         // At the PRN of org A: refused.
         assert_eq!(
-            h.svc.put_credential(&b, &h.org_prn(), "shared", ModelProvider::Anthropic, None, RecordState::Disabled, None).await,
+            h.svc
+                .put_credential(&b, &h.org_prn(), None, "shared", ModelProvider::Anthropic, None, RecordState::Disabled, None)
+                .await,
             Err(TenancyError::Forbidden)
         );
         assert_eq!(
@@ -951,7 +983,7 @@ mod tests {
         assert_ne!(forged.canonical(), h.team.canonical());
         assert_eq!(
             h.svc
-                .put_credential(&b, forged.prn(), "shared", ModelProvider::Anthropic, None, RecordState::Active, Some(secret()))
+                .put_credential(&b, forged.prn(), None, "shared", ModelProvider::Anthropic, None, RecordState::Active, Some(secret()))
                 .await,
             Err(TenancyError::Forbidden)
         );
@@ -964,7 +996,7 @@ mod tests {
         assert_eq!(h.svc.delete_credential(&b, h.org_b.prn(), "shared").await, Ok(false));
         let b_row = h
             .svc
-            .put_credential(&b, h.org_b.prn(), "shared", ModelProvider::Anthropic, None, RecordState::Active, Some(secret()))
+            .put_credential(&b, h.org_b.prn(), None, "shared", ModelProvider::Anthropic, None, RecordState::Active, Some(secret()))
             .await
             .unwrap();
         assert!(b_row.created);
@@ -973,6 +1005,98 @@ mod tests {
 
         // The row of org A did not change.
         assert_eq!(stored(&h).await, vec![a_row]);
+    }
+
+    async fn rename(h: &H, actor: &Prn, scope: &Prn, id: Uuid, name: &str) -> Result<PutOutcome<CredentialRow>, TenancyError> {
+        h.svc.put_credential(actor, scope, Some(id), name, ModelProvider::Anthropic, None, RecordState::Active, None).await
+    }
+
+    #[tokio::test]
+    async fn a_rename_keeps_the_blob_and_the_generation() {
+        let h = harness();
+        let row = put_new(&h, "old-name").await;
+        let got = rename(&h, &h.actor, &h.org_prn(), row.id, "new-name").await.unwrap();
+        assert!(!got.created);
+        assert_eq!(got.record.id, row.id);
+        assert_eq!(got.record.name, "new-name");
+        assert_eq!(got.record.generation, row.generation);
+        assert_eq!(got.record.sealed, row.sealed, "a rename does not reseal: the name is not in the AAD");
+        assert_eq!(got.record.secret_hint, row.secret_hint);
+        assert_eq!(open(&ring(SK1), &row_aad(&got.record), got.record.sealed.as_deref().unwrap()).unwrap().as_str(), SECRET);
+        assert_eq!(stored(&h).await, vec![got.record.clone()]);
+        let audit = h.audit.0.lock().unwrap().clone();
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[1].action, "PutModelCredential");
+        assert_eq!(audit[1].detail["name"], "new-name");
+        assert_eq!(audit[1].detail["previous_name"], "old-name");
+        let events = h.outbox.0.lock().unwrap().clone();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].event_type, EventType::ModelsChanged);
+        assert_eq!(events[1].correlation_id, audit[1].correlation_id);
+        assert_eq!(h.uow.commits(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_case_only_respelling_of_the_own_name_is_a_rename() {
+        let h = harness();
+        let row = put_new(&h, "openai").await;
+        let got = rename(&h, &h.actor, &h.org_prn(), row.id, "OpenAI").await.unwrap();
+        assert_eq!(got.record.name, "OpenAI");
+        assert_eq!(got.record.generation, 1);
+        assert_eq!(stored(&h).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rename_onto_another_credential_is_a_duplicate() {
+        let h = harness();
+        let one = put_new(&h, "one").await;
+        put_new(&h, "two").await;
+        assert_eq!(rename(&h, &h.actor, &h.org_prn(), one.id, "TWO").await, Err(TenancyError::ModelDuplicateName));
+        assert_eq!(rename(&h, &h.actor, &h.org_prn(), Uuid::from_u128(0xDEAD), "three").await, Err(TenancyError::ModelCredentialNotFound));
+        // A rename keeps the rule that the provider and the base URL change only with a new secret.
+        assert_eq!(
+            h.svc
+                .put_credential(&h.actor, &h.org_prn(), Some(one.id), "three", ModelProvider::OpenAi, None, RecordState::Active, None)
+                .await,
+            Err(TenancyError::ModelBaseUrlInvalid {
+                reason: "change provider or base_url with ReplaceModelCredentialSecret"
+            })
+        );
+        assert_eq!(stored(&h).await.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(h.audit.0.lock().unwrap().len(), 2, "a refused rename writes no audit entry");
+    }
+
+    /// A2: the id of a credential of org A, sent at the scope of org B, is not found there.
+    #[tokio::test]
+    async fn a_caller_of_another_org_cannot_rename_a_credential() {
+        let h = build(&["sealed"], true);
+        let a_row = CredentialRow {
+            id: Uuid::from_u128(0xA1),
+            org: h.org.uuid(),
+            owner: OwnerScope::Org,
+            name: "shared".to_owned(),
+            provider: ModelProvider::Anthropic,
+            base_url: None,
+            state: RecordState::Active,
+            source_kind: SourceKind::Sealed,
+            sealed: Some(vec![1, 2, 3]),
+            secret_hint: None,
+            generation: 1,
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            created_by: "a".to_owned(),
+            updated_by: "a".to_owned(),
+        };
+        h.repo.upsert_credential_in(&CountingTransaction::detached(), &a_row).await.unwrap();
+        let b = principal(77);
+        h.authz.allow(Action::ManageModels, h.org_b.prn());
+        assert_eq!(rename(&h, &b, &h.org_prn(), a_row.id, "stolen").await, Err(TenancyError::Forbidden));
+        assert_eq!(rename(&h, &b, h.org_b.prn(), a_row.id, "stolen").await, Err(TenancyError::ModelCredentialNotFound));
+        // A team scope of org A with the org slot of org B (a forged PRN) is refused too.
+        let forged = TeamId::from_parts(h.org_b.uuid(), h.team.uuid());
+        assert_eq!(rename(&h, &b, forged.prn(), a_row.id, "stolen").await, Err(TenancyError::Forbidden));
+        assert_eq!(stored(&h).await, vec![a_row]);
+        assert!(h.audit.0.lock().unwrap().is_empty());
     }
 
     /// A1: a whole put and replace flow, and the errors it can give, print no key.
