@@ -33,6 +33,8 @@ pub struct AvailableModel {
     pub context_window_tokens: u32,
     /// The scope that owns the model.
     pub owner: OwnerScope,
+    /// The organization of the owner scope. A team or a project PRN needs it.
+    pub org: Uuid,
 }
 
 impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
@@ -70,6 +72,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                 max_output_tokens: r.model.max_output_tokens,
                 context_window_tokens: r.model.context_window_tokens,
                 owner: r.model.owner,
+                org: owner.org,
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));

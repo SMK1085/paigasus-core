@@ -28,6 +28,19 @@ pub trait CredentialSealer: Send + Sync {
     async fn seal(&self, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>;
 }
 
+/// The sealer of an IAM that has no `model_credentials.recipient_public_key_file`. Each seal
+/// fails, so a write of a secret fails closed: IAM never stores an unsealed or an empty blob.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnconfiguredSealer;
+
+#[async_trait]
+impl CredentialSealer for UnconfiguredSealer {
+    async fn seal(&self, _aad: &CredentialAad<'_>, _secret: &str) -> Result<Vec<u8>, SealerError> {
+        tracing::error!("model_credentials.recipient_public_key_file is not set, so IAM cannot seal a vendor key");
+        Err(SealerError::KeyFile)
+    }
+}
+
 /// Seals to the public key in a file, which it reads again on each seal.
 #[derive(Debug, Clone)]
 pub struct FileSealer {
@@ -115,6 +128,11 @@ mod tests {
         let second = sealer.seal(&aad(), "sk-one").await.unwrap();
         assert_eq!(blob_key_id(&first), Some(RecipientPublicKey::from_bytes(PK1).id()));
         assert_eq!(blob_key_id(&second), Some(RecipientPublicKey::from_bytes(PK2).id()));
+    }
+
+    #[tokio::test]
+    async fn the_unconfigured_sealer_always_fails() {
+        assert_eq!(UnconfiguredSealer.seal(&aad(), "sk-one").await, Err(SealerError::KeyFile));
     }
 
     #[tokio::test]

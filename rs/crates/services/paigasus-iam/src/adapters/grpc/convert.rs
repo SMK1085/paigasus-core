@@ -159,7 +159,17 @@ pub fn status_to_grpc(e: TenancyError) -> Status {
     // `Option::as_slice` borrows the `Some` in place — an empty slice or a one-element one,
     // with no allocation for what is at most a single borrowed pair.
     let field = e.field().map(|f| ("field", f));
-    iam_status(code, e.code(), e.to_string(), tenancy_retryable(e.class()), field.as_slice())
+    // SMA-986: a vendor key that models still use. The model names ride in metadata as one
+    // comma-joined list, because `extra` has no list value. The message never holds them.
+    let models = match &e {
+        TenancyError::ModelCredentialInUse { models } => Some(models.join(",")),
+        _ => None,
+    };
+    let mut extra: Vec<(&str, &str)> = field.into_iter().collect();
+    if let Some(models) = &models {
+        extra.push(("models", models));
+    }
+    iam_status(code, e.code(), e.to_string(), tenancy_retryable(e.class()), &extra)
 }
 
 /// Maps an `AuthnError` to a `tonic::Status` for the gRPC authn surface (spec §6.3, D12).

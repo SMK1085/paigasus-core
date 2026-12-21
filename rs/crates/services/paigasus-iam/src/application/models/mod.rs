@@ -41,7 +41,7 @@ use paigasus_kernel::Prn;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub use self::sealer::{CredentialSealer, FileSealer, SealerError};
+pub use self::sealer::{CredentialSealer, FileSealer, SealerError, UnconfiguredSealer};
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
 use crate::application::tenancy_nodes::TenancyNodes;

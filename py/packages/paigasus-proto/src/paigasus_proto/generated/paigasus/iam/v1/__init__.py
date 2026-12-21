@@ -4418,6 +4418,11 @@ class PutModelCredentialRequest(betterproto2.Message):
         6, betterproto2.TYPE_MESSAGE, optional=True
     )
 
+    id: "str | None" = betterproto2.field(7, betterproto2.TYPE_STRING, optional=True)
+    """
+    Set to rename an existing credential.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "PutModelCredentialRequest", PutModelCredentialRequest

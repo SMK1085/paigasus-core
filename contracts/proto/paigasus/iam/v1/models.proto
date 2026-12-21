@@ -105,6 +105,8 @@ message PutModelCredentialRequest {
   optional string base_url = 4;
   ModelState state = 5;
   ModelCredentialSecret secret = 6;
+  // Set to rename an existing credential.
+  optional string id = 7;
 }
 
 message PutModelCredentialResponse {

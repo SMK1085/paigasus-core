@@ -706,3 +706,95 @@ async fn route_set_keeps_a_team_model_granted_to_a_project_and_drops_a_grant_to_
     assert_eq!(set.grants.len(), 1, "the grant to the archived team is left out");
     assert_eq!(set.grants[0].model_id, id(0xa2));
 }
+
+/// Allows every action. The registry tests below check the commit, not the policy.
+struct AllowAllAuthorizer;
+
+#[async_trait::async_trait]
+impl paigasus_iam_core::Authorizer for AllowAllAuthorizer {
+    async fn is_authorized(&self, _req: &paigasus_iam_core::AccessRequest) -> Result<paigasus_iam_core::Decision, paigasus_iam_core::AuthzError> {
+        Ok(paigasus_iam_core::Decision {
+            effect: paigasus_iam_core::Effect::Allow,
+            determining_policies: vec![],
+        })
+    }
+}
+
+/// A put and a delete of a vendor key against Postgres: the row, one audit entry and one outbox
+/// event each, committed together. No audit row holds the secret or its hint.
+#[tokio::test]
+async fn a_put_and_a_delete_commit_the_row_the_audit_entry_and_the_event() {
+    use paigasus_iam::adapters::authz::Generations;
+    use paigasus_iam::adapters::clock::SystemClock;
+    use paigasus_iam::adapters::id::KernelIdGenerator;
+    use paigasus_iam::adapters::persistence::{PgAuditLog, PgOrganizationRepository, PgOutbox, PgProjectRepository, PgTeamRepository};
+    use paigasus_iam::application::authorize::Authorize;
+    use paigasus_iam::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, ModelRegistryService, SecretInput};
+    use paigasus_iam::application::tenancy_nodes::TenancyNodes;
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    const SECRET: &str = "sk-ant-TOPSECRET-0123456789-WXYZ";
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let org_ref = support::seed_org_ref(&db).await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("model.pub");
+    std::fs::write(
+        &key,
+        [
+            0x85u8, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a, 0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e,
+            0x6a,
+        ],
+    )
+    .unwrap();
+    let gens = Generations::memory();
+    let svc = ModelRegistryService::new(ModelRegistryDeps {
+        repo: Arc::new(PgModelRegistryRepository::new(db.clone())),
+        scopes: TenancyNodes {
+            orgs: Arc::new(PgOrganizationRepository::new(db.clone(), gens.clone())),
+            teams: Arc::new(PgTeamRepository::new(db.clone(), gens.clone())),
+            projects: Arc::new(PgProjectRepository::new(db.clone(), gens)),
+        },
+        authorize: Authorize::new(Arc::new(AllowAllAuthorizer)),
+        uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+        audit: Arc::new(PgAuditLog::new(db.clone())),
+        outbox: Arc::new(PgOutbox::new(false)),
+        sealer: Arc::new(FileSealer::new(key)),
+        limits: ModelLimits {
+            max_model_credentials: 50,
+            max_models: 200,
+            max_model_grants: 1000,
+        },
+        allowed_kinds: vec!["sealed".to_owned()],
+        ids: KernelIdGenerator,
+        clock: SystemClock,
+    });
+    let actor = paigasus_kernel::Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap();
+    let scope = paigasus_kernel::Prn::parse(&org_ref.canonical()).unwrap();
+    let out = svc
+        .put_credential(
+            &actor,
+            &scope,
+            None,
+            "main",
+            ModelProvider::Anthropic,
+            None,
+            RecordState::Active,
+            Some(SecretInput::Value(Zeroizing::new(SECRET.to_owned()))),
+        )
+        .await
+        .unwrap();
+    assert!(out.created);
+    assert!(svc.delete_credential(&actor, &scope, "main").await.unwrap());
+
+    assert_eq!(count(&db, "model_credential").await, 0);
+    assert_eq!(count(&db, "audit_log WHERE action IN ('PutModelCredential', 'DeleteModelCredential')").await, 2);
+    assert_eq!(count(&db, "event_outbox WHERE event_type = 'iam.policy.models.changed'").await, 2);
+    assert_eq!(
+        count(&db, "audit_log WHERE detail::text LIKE '%TOPSECRET%' OR detail::text LIKE '%WXYZ%'").await,
+        0,
+        "the audit detail holds no secret and no hint"
+    );
+}
