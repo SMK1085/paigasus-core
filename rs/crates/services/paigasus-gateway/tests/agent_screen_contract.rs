@@ -118,6 +118,7 @@ async fn the_screen_route_answers_the_contract_request() {
         agent_export: None,
         mcp: None,
         model_routes: None,
+        secrets: None,
         agent_screen: Some(screen),
         iam: Arc::new(FakeIam),
         openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(10))),

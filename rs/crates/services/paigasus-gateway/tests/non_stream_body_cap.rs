@@ -91,6 +91,7 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
         agent_export: None,
         mcp: None,
         model_routes: None,
+        secrets: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         openai: Arc::new(openai(base_url, Duration::from_secs(30))),

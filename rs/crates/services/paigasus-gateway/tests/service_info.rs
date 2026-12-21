@@ -173,6 +173,7 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         agent_export: None,
         mcp: None,
         model_routes: None,
+        secrets: None,
         agent_screen: None,
         iam: Arc::new(fake),
         openai: Arc::new(unused_openai()),

@@ -154,6 +154,7 @@ fn app_with(iam: &Arc<FakeIam>, read: Option<Read>, dpop: bool) -> Router {
         agent_export: None,
         mcp: None,
         model_routes: None,
+        secrets: None,
         agent_screen: None,
         iam: iam.clone(),
         openai: Arc::new(openai()),

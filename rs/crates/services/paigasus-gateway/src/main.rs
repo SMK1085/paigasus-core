@@ -14,7 +14,7 @@ use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSett
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
 use paigasus_gateway::adapters::openai::OpenAiClient;
-use paigasus_gateway::application::model_routes::FanOut;
+use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::decision_log::OsEntropy;
@@ -103,10 +103,11 @@ async fn serve() -> anyhow::Result<()> {
     for warning in &warnings {
         tracing::warn!("{warning}");
     }
-    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot.
-    // Task 17 hands the ring to the model route cache; until then it only proves the files load.
+    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot. The
+    // ring lives in the secret resolver only (ruling F13).
     let model_keys = paigasus_model_seal::KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| anyhow::anyhow!("model_credentials.private_key_files: {e}"))?;
     tracing::info!(key_ids = ?model_keys.ids(), "model credential keys loaded");
+    let secrets = Arc::new(SealedResolver::new(Arc::new(model_keys)));
     tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // Metrics (SMA-446 Unit 2): install the global Prometheus recorder only when `[metrics]` is
@@ -120,6 +121,7 @@ async fn serve() -> anyhow::Result<()> {
     // no-op anyway.
     if metrics_handle.is_some() {
         describe_gateway_metrics();
+        paigasus_gateway::application::model_routes::prime_open_failure_metrics();
     }
 
     // SMA-677 D17 "Order": after `paigasus_observability::init`, so `prime_metrics` and the Redis
@@ -208,12 +210,13 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
-    let model_routes = runtime::build_model_routes(&config)?;
+    let model_routes = runtime::build_model_routes(&config, Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>)?;
     let state = AppState {
         decision_trace,
         agent_export,
         mcp,
         model_routes: Some(Arc::clone(&model_routes)),
+        secrets: Some(secrets as Arc<dyn SecretResolver>),
         agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),
@@ -443,6 +446,10 @@ fn describe_gateway_metrics() {
         "The judge outcomes of the selected tool calls, labelled by a fixed outcome (SMA-857)."
     );
     describe_counter!(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "Judge model tokens, labelled by who pays (SMA-857).");
+    describe_counter!(
+        names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
+        "Sealed model credentials that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-986)."
+    );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
         "Tool-history store calls that failed or ran past the request budget, labeled by op (lookup, write, reserve, settle, append) and kind (io, server, decode, deadline)."

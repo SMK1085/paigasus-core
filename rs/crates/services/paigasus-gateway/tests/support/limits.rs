@@ -245,6 +245,7 @@ fn build(
 ) -> Router {
     router(AppState {
         model_routes: None,
+        secrets: None,
         decision_trace: None,
         agent_export: None,
         mcp: None,

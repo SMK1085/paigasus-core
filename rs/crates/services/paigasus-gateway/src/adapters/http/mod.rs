@@ -111,6 +111,9 @@ pub struct AppState {
     /// SMA-986: the model routes of each organization, cached from IAM. `main` always sets it. It does
     /// not depend on `[tool_policy] enabled`.
     pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
+    /// SMA-986: opens the sealed vendor key of a route. It holds the gateway's key ring (ruling
+    /// F13). `main` always sets it.
+    pub secrets: Option<Arc<dyn crate::application::model_routes::SecretResolver>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -594,6 +597,7 @@ mod tests {
             agent_export: None,
             mcp: None,
             model_routes: None,
+            secrets: None,
             agent_screen: None,
             iam,
             openai: Arc::new(unused_openai()),

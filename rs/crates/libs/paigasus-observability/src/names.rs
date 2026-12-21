@@ -101,6 +101,9 @@ pub const GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL: &str = "gateway_tool_policy_ju
 /// (SMA-793). The screen still answers 200 with a judge `detector_error` finding, so the skip is
 /// not a request refusal and is not in `gateway_limit_refusals_total`. No label.
 pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_screen_judge_budget_skips_total";
+/// Sealed model credentials that the gateway could not open (SMA-986). `reason` = `unknown_key_id` |
+/// `aad_mismatch` | `format` | `internal`. No label carries an org, a key or a blob. Primed at 0 for all four.
+pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_credential_open_failures_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -988,6 +991,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
+    GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1251,6 +1255,11 @@ mod tests {
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
+    }
+
+    #[test]
+    fn the_gateway_model_credential_family_is_registered() {
+        assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
     }
 
     #[test]

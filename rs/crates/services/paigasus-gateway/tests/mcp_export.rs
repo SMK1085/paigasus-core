@@ -216,6 +216,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
         model_routes: None,
+        secrets: None,
         decision_trace: None,
         agent_export: None,
         agent_screen: None,

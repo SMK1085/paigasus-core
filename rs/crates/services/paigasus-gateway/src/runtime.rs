@@ -65,15 +65,11 @@ pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crat
 }
 
 /// SMA-986: the model route cache over the IAM source, with the default timings (30 s, 300 s, 3600 s). It does not
-/// depend on `[tool_policy] enabled` (spec 5.5). The observer is a no-op until the key store of a later task takes it.
-pub fn build_model_routes(config: &GatewayConfig) -> anyhow::Result<Arc<crate::application::model_routes::ModelRouteCache>> {
-    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
-    Ok(ModelRouteCache::new(
-        build_model_source(config)?,
-        ModelRouteSettings::default(),
-        Arc::new(SystemClock),
-        Arc::new(NoopObserver),
-    ))
+/// depend on `[tool_policy] enabled` (spec 5.5). `observer` is the secret resolver: it drops the opened keys of an
+/// entry with the entry (ruling F7).
+pub fn build_model_routes(config: &GatewayConfig, observer: Arc<dyn crate::application::model_routes::ModelRouteObserver>) -> anyhow::Result<Arc<crate::application::model_routes::ModelRouteCache>> {
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
+    Ok(ModelRouteCache::new(build_model_source(config)?, ModelRouteSettings::default(), Arc::new(SystemClock), observer))
 }
 
 /// D16: how long shutdown waits for in-flight limit charges.

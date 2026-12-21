@@ -4,10 +4,12 @@
 //! IAM and kept in memory. The cache does not depend on `tool_policy.enabled`.
 
 mod cache;
+mod secrets;
 
 use std::sync::Arc;
 
 pub use cache::{ModelRouteCache, ModelRouteObserver, ModelRouteSettings, NoopObserver, OrgView, ResolvedRoute};
+pub use secrets::{ResolveError, SealedResolver, SecretResolver, UpstreamKey, prime_open_failure_metrics};
 
 use crate::application::tool_policy::Invalidate;
 
