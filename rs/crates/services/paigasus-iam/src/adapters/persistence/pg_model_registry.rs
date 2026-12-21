@@ -432,8 +432,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             .await
             .map_err(map_err)?;
         let model_sql = MODEL_COLS.replace("m.", "r.");
-        let model_rows = self
-            .db
+        let model_rows = txn
             .query_all_raw(stmt(format!("SELECT {model_sql} {} ORDER BY r.name", live("model")), vec![org.into()]))
             .await
             .map_err(map_err)?;
@@ -504,8 +503,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         projects.dedup();
         let mut project_teams = HashMap::new();
         if !projects.is_empty() {
-            let rows = self
-                .db
+            let rows = txn
                 .query_all_raw(stmt(
                     "SELECT id, team_id FROM \"project\" WHERE org_id = $1 AND id = ANY($2::uuid[])".to_string(),
                     vec![org.into(), projects.into()],
@@ -518,6 +516,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
                 project_teams.insert(id, team);
             }
         }
+        txn.commit().await.map_err(map_err)?;
         Ok((
             RouteSet {
                 org,

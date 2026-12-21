@@ -668,3 +668,41 @@ async fn route_set_leaves_out_models_and_grants_of_archived_projects_and_of_proj
     assert_eq!(set.grants.len(), 1);
     assert_eq!(set.grants[0].grantee, Grantee::Project(id(0x41)));
 }
+
+#[tokio::test]
+async fn route_set_keeps_a_team_model_granted_to_a_project_and_drops_a_grant_to_an_archived_team() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    let team = OwnerScope::Team(id(0x31));
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "main", RecordState::Active)).await;
+    put_credential(&db, &repo, &cred_row(0xc2, team, "core-key", RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa1, OwnerScope::Org, "fast", 0xc1, RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa2, team, "core-model", 0xc2, RecordState::Active)).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    let g = |n: u32, model: u32, grantee| GrantRow {
+        id: id(n),
+        org: org_id(),
+        model_id: id(model),
+        grantee,
+        created_at: Utc::now(),
+        created_by: "u".to_string(),
+    };
+    // A team model granted to a project of that team, and an org model granted to team 2.
+    assert!(repo.insert_grant_in(&*tx, &g(0xb1, 0xa2, Grantee::Project(id(0x41)))).await.unwrap());
+    assert!(repo.insert_grant_in(&*tx, &g(0xb2, 0xa1, Grantee::Team(id(0x32)))).await.unwrap());
+    tx.commit().await.unwrap();
+
+    let (set, _) = repo.route_set(org_id()).await.unwrap();
+    assert_eq!(set.models.len(), 2);
+    assert_eq!(set.grants.len(), 2, "both are active");
+    assert!(set.grants.iter().any(|g| g.model_id == id(0xa2) && g.grantee == Grantee::Project(id(0x41))));
+
+    ok(&db, &format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#)).await;
+    let (set, _) = repo.route_set(org_id()).await.unwrap();
+    assert_eq!(set.grants.len(), 1, "the grant to the archived team is left out");
+    assert_eq!(set.grants[0].model_id, id(0xa2));
+}
