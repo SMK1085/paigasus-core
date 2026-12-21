@@ -47,6 +47,8 @@ message ModelCredentialSecret {
   oneof source {
     string value = 1;
   }
+  // 2: reserved for VaultSecretRef (path, key, version)
+  // 3: reserved for AwsSecretsManagerRef (arn, version_stage)
   reserved 2, 3;
 }
 

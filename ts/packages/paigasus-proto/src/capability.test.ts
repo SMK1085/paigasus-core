@@ -21,6 +21,7 @@ describe('capabilityWireKey', () => {
     expect(capabilityWireKey(Capability.AGENTS_OPERATIONS)).toBe('agents.operations');
     expect(capabilityWireKey(Capability.AGENTS_APPROVALS)).toBe('agents.approvals');
     expect(capabilityWireKey(Capability.AGENTS_MEMORY)).toBe('agents.memory');
+    // SMA-986: two segments.
     expect(capabilityWireKey(Capability.IAM_MODELS)).toBe('iam.models');
   });
 
@@ -35,8 +36,8 @@ describe('capabilityWireKey', () => {
   });
 
   it('covers exactly the registered capabilities', () => {
-    // Guards against a fourteenth capability being registered without a
-    // corresponding assertion above. Fourteen members: UNSPECIFIED plus thirteen keys.
+    // Guards against a fifteenth capability being registered without a
+    // corresponding assertion above. Fifteen members: UNSPECIFIED plus fourteen keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
     expect(members).toHaveLength(15);
   });
