@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "paigasus-model-seal"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+description = "HPKE seal and open of model credentials (SMA-986)."
+
+[dependencies]
+# SHA-256 of the recipient public key: the key id.
+aws-lc-rs = { workspace = true }
+# The HPKE functions. Only this crate calls them (ADR-0029, C5). `all-bindings`: the default
+# `universal` bindings declare the `EVP_HPKE_*` types but none of the HPKE functions. The feature
+# selects the pregenerated bindings of the target. It changes no C code that aws-lc-sys builds.
+aws-lc-sys = { workspace = true, features = ["all-bindings"] }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# Reads the CFRG HPKE test vector fixture.
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

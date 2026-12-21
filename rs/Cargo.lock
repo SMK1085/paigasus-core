@@ -4094,6 +4094,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "paigasus-model-seal"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "paigasus-nats-creds"
 version = "0.0.0"
 dependencies = [

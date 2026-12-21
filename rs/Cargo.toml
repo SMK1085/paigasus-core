@@ -29,6 +29,7 @@ members = [
   "crates/libs/paigasus-kernel",
   "crates/libs/paigasus-kernel-parity",
   "crates/libs/paigasus-logging",
+  "crates/libs/paigasus-model-seal",
   "crates/libs/paigasus-nats-creds",
   "crates/libs/paigasus-net-guard",
   "crates/libs/paigasus-observability",
@@ -168,6 +169,10 @@ base64 = "0.23"
 # webhook signatures (SMA-792, SMA-912, ADR-0029). aws-lc-rs is the one crypto provider of the
 # workspace.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+# aws-lc-sys — the HPKE functions (`EVP_HPKE_*`) of the model credential seal (SMA-986, ADR-0029).
+# Only `paigasus-model-seal` calls them. aws-lc-rs has no HPKE API. No default features: the
+# `crypto` bindings hold HPKE, and the lock keeps the one aws-lc-sys that aws-lc-rs resolves.
+aws-lc-sys = { version = "0.48.0", default-features = false }
 # PyO3 — Rust↔Python FFI for the bindings crates (ADR-0005). `abi3-py312` builds one
 # stable-ABI wheel for CPython >=3.12 (matches the py workspace's requires-python); the
 # `extension-module` feature omits the libpython link so plain `cargo build` works without
@@ -235,6 +240,9 @@ paigasus-redis = { path = "crates/libs/paigasus-redis", version = "0.0.0" }
 # In-tree path dep: the NATS `.creds` auth callback shared by `paigasus-iam` and `paigasus-gateway`
 # (SMA-752 P-12). `version` is required: `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-nats-creds = { path = "crates/libs/paigasus-nats-creds", version = "0.0.0" }
+# In-tree path dep: the HPKE seal and open of model credentials (SMA-986). IAM seals, the gateway
+# opens. `version` is required: `rs/deny.toml` sets `wildcards = "deny"`.
+paigasus-model-seal = { path = "crates/libs/paigasus-model-seal", version = "0.0.0" }
 paigasus-net-guard = { path = "crates/libs/paigasus-net-guard", version = "0.0.0" }
 # In-tree path dep: the gateway's sans-IO tool-call interception core (SMA-749). `version` is
 # required: `rs/deny.toml` sets `wildcards = "deny"`.
