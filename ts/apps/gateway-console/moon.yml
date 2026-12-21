@@ -303,6 +303,9 @@ tasks:
       - 'vitest.config.ts'
       # SMA-749: tests/unit/chat-stream-golden.test.ts reads the gateway-core goldens.
       - '/rs/crates/libs/paigasus-gateway-core/tests/golden/**/*'
+      # SMA-986: tests/unit/model-routes.test.ts reads the RFC 9180 vector of paigasus-model-seal.
+      # Without this entry, a change of the vector does not select this task.
+      - '/rs/crates/libs/paigasus-model-seal/tests/fixtures/hpke-x25519-sha256-aes256gcm.json'
       # tests/unit/hydration.test.ts imports this config and asserts HYDRATION_TIMEOUT_MS against
       # its `timeout` and `expect.timeout` (SMA-639). This task carries `merge: replace`, so no
       # inherited input reaches a root-level config file: without this entry, lowering `timeout:`
