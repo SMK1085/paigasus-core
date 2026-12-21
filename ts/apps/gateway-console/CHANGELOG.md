@@ -10,8 +10,14 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ## [0.5.0] - 2026-12-19
 
+The published image was built from commit ee080348. It also contains #669 and #670.
+
 ### Added
 
+- The console remembers the last organization (SMA-975, #670). When the user opens the AI Gateway
+  overview or another page with no organization in the path, the switcher shows the remembered
+  organization. A switch to another console, such as IAM, the AI Gateway or Agents, keeps the
+  organization and opens its page.
 - The console switcher shows the Agents console, and links to its overview. A deployment with no `agents` zone in the zone map shows the same entries as before (SMA-799).
 - The approval page `/gateway/approvals/<token>` (SMA-795, #651). A person approves or denies a
   deferred agent tool call there. The agent host sends the link. The page needs a session. The
@@ -30,6 +36,13 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ### Changed
 
+- The AI Gateway overview says "This status applies to all organizations." The page has no
+  organization scope (SMA-975, #670).
+- The breadcrumb is more compact. A long name in the breadcrumb wraps, so the main area does not
+  scroll sideways on a narrow screen (SMA-975, #670, #669).
+- The panel of a new API key has its own card surface colour (SMA-975, #670).
+- The approval page uses the approval view and the decision form that the agents console shares
+  (SMA-799, #669). The page, its texts and its behaviour do not change.
 - The console refuses a request that has the header `paigasus-agent-egress`, with 403, on every
   path. A marked request never has a session and cannot sign in (SMA-954, #654).
 - The proxy sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every path
