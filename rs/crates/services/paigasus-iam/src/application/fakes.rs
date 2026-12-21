@@ -1875,6 +1875,7 @@ pub struct InMemoryInvitations {
     lose_next_set_link: Arc<AtomicBool>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
     lock_renew: Arc<Mutex<Option<LockRenew>>>,
+    forget_members: Arc<AtomicBool>,
     node_lock_answer: Arc<Mutex<Option<Option<NodeStatus>>>>,
     member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
     grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
@@ -1915,6 +1916,12 @@ impl InMemoryInvitations {
     /// the invite between the service's read and its update.
     pub fn lose_next_set_link(&self) {
         self.lose_next_set_link.store(true, Ordering::SeqCst);
+    }
+
+    /// The next `lock_in` forgets every seeded membership, as when an admin detached the person
+    /// after the lock-free read (SMA-974).
+    pub fn forget_members_at_next_row_lock(&self) {
+        self.forget_members.store(true, Ordering::SeqCst);
     }
 
     /// The next `lock_in` renews the row with `link` and `expires_at` before it answers, as when
@@ -2018,6 +2025,9 @@ impl InvitationStore for InMemoryInvitations {
 
     async fn lock_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
         self.record("lock_in");
+        if self.forget_members.swap(false, Ordering::SeqCst) {
+            self.member_seeds.lock().unwrap().clear();
+        }
         if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
             clock.set(later);
         }

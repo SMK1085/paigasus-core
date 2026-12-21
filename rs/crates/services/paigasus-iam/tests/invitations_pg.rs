@@ -1015,7 +1015,7 @@ mod accept {
         assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND {own}")).await, 3);
         assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'GrantRole' AND {own}")).await, 3);
         assert_eq!(
-            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
             3
         );
         assert_eq!(n(&h.db, &format!("membership WHERE principal_id = '{}' AND created_by = '{who}'", person.principal_id.uuid())).await, 3);
@@ -1089,7 +1089,7 @@ mod accept {
         assert_eq!(h.grants(&person).await.len(), 1);
         let who = person.principal_id.canonical();
         assert_eq!(
-            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
             2
         );
         assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND actor_prn = '{who}'")).await, 1);
@@ -1224,7 +1224,7 @@ mod accept {
             assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
             let who = person.principal_id.canonical();
             assert_eq!(
-                n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+                n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
                 1,
                 "round {round}"
             );

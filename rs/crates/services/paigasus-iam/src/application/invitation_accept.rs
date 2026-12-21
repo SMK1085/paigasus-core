@@ -270,18 +270,22 @@ impl InvitationAcceptService {
             return Err(self.deny(person, &row, TenancyError::InvitationInviterNotPermitted).await);
         }
         // Step 6: the org of a team or a project invite.
-        if let Some(org) = parent_org(&row.node)
-            && !self.deps.invitations.is_member(person, &org).await?
-            && !self.inviter_may(&row.invited_by, Action::AttachMembership, node_prn(&org)).await?
-        {
-            return Err(self.deny(person, &row, TenancyError::InvitationOrgMembershipRequired).await);
+        // `org_by_membership`: the step passed only because the person is a member. The
+        // transaction checks that again, because it must not attach the org without a decision.
+        let mut org_by_membership = false;
+        if let Some(org) = parent_org(&row.node) {
+            if self.deps.invitations.is_member(person, &org).await? {
+                org_by_membership = true;
+            } else if !self.inviter_may(&row.invited_by, Action::AttachMembership, node_prn(&org)).await? {
+                return Err(self.deny(person, &row, TenancyError::InvitationOrgMembershipRequired).await);
+            }
         }
 
-        self.apply(person, &row).await
+        self.apply(person, &row, org_by_membership).await
     }
 
     /// The transaction of an accept.
-    async fn apply(&self, person: &PrincipalId, row: &Invitation) -> Result<TenancyNodeRef, TenancyError> {
+    async fn apply(&self, person: &PrincipalId, row: &Invitation, org_by_membership: bool) -> Result<TenancyNodeRef, TenancyError> {
         let invitations = &self.deps.invitations;
         // Every early return drops the transaction, which is a rollback.
         let tx = self.deps.uow.begin().await?;
@@ -299,6 +303,16 @@ impl InvitationAcceptService {
         if !matches!(invitations.lock_node_in(&*tx, &row.node).await?, Some(NodeStatus::Active)) {
             drop(tx);
             return Err(self.deny(person, row, TenancyError::InvitationNodeArchived).await);
+        }
+
+        // Step 6 passed by membership only. If an admin detached the person since then, no one
+        // decided the org attach: refuse (a data read, not a permission check).
+        if org_by_membership
+            && let Some(org) = parent_org(&row.node)
+            && !invitations.is_member_in(&*tx, person, &org).await?
+        {
+            drop(tx);
+            return Err(self.deny(person, row, TenancyError::InvitationOrgMembershipRequired).await);
         }
 
         let stamp = Stamp::new(now, person.clone());
@@ -319,7 +333,7 @@ impl InvitationAcceptService {
             actor_prn: Some(person.canonical()),
             action: ACCEPT_AUDIT_ACTION.to_string(),
             resource_prn: Some(row.node.canonical()),
-            outcome: AuditOutcome::Committed,
+            outcome: AuditOutcome::Allowed,
             determining_policies: Vec::new(),
             detail: serde_json::json!({
                 "invitation_id": row.id,
@@ -1040,7 +1054,7 @@ mod tests {
             assert!(self.invites.all().is_empty());
             let records = self.records();
             assert_eq!(records.len(), 1);
-            assert_eq!((records[0].action.as_str(), records[0].outcome), ("AcceptInvitation", AuditOutcome::Committed));
+            assert_eq!((records[0].action.as_str(), records[0].outcome), ("AcceptInvitation", AuditOutcome::Allowed));
         }
     }
 
@@ -1057,7 +1071,7 @@ mod tests {
             vec![
                 ("AttachMembership", AuditOutcome::Committed),
                 ("GrantRole", AuditOutcome::Committed),
-                ("AcceptInvitation", AuditOutcome::Committed)
+                ("AcceptInvitation", AuditOutcome::Allowed)
             ]
         );
         for record in &records {
@@ -1143,6 +1157,24 @@ mod tests {
             assert_eq!(f.uow.commits(), 1, "only the Denied record commits");
             f.assert_no_access();
         }
+    }
+
+    /// An admin detaches the person from the org after step 6 passed by membership. The accept
+    /// must not attach the org again: it refuses, keeps the row and writes one `Denied` record.
+    #[tokio::test]
+    async fn an_org_membership_lost_after_step_6_is_refused() {
+        let f = fixture();
+        let row = f.invite(f.team_node(), "team_member");
+        f.allow_rights(&f.team_node(), "team_member");
+        f.invites.seed_member(person(), f.org_node());
+        f.invites.forget_members_at_next_row_lock();
+        assert_eq!(f.svc.accept(&f.anna(), token().as_str()).await.unwrap_err(), TenancyError::InvitationOrgMembershipRequired);
+        assert_eq!(f.invites.all(), vec![row]);
+        let records = f.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!((records[0].action.as_str(), records[0].outcome), ("AcceptInvitation", AuditOutcome::Denied));
+        assert_eq!(records[0].detail["reason"], "invitation-org-membership-required");
+        f.assert_no_access();
     }
 
     /// Review Focus 4.
