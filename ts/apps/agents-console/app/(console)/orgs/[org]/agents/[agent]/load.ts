@@ -14,11 +14,12 @@
 //     only the returned rows (at most one) have a link. An admin whose own inbox is the only one gets one
 //     OWNER row and a link on that row, which is the only row of the table too.
 // It asks only when the host has `agents.operations` and the page has an inbox. A failed call gives no link.
-// It calls GetAgent, and then it checks that the agent belongs to the organization of the URL. Only
-// after that check does it call ListInboxes, so a wrong organization costs one call and shows no text.
+// It calls GetAgent. Then it checks that the agent belongs to the organization of the URL and that the
+// answer names the agent of the URL. Only after these checks does it call ListInboxes, so a wrong
+// organization costs one call and shows no text.
 // The host answers an unknown agent id with PermissionDenied, so that case is an `error`, not `not-found`.
 import 'server-only';
-import { organizationPrn } from '@paigasus/console-core';
+import { organizationPrn, parseAgentPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors';
 import { InboxAccess, type Agent, type Inbox } from '@paigasus/sdk/agents';
 import { agentClient, callAgents, operatorClient, type AgentsResult } from '../../../../../../lib/agents';
@@ -57,6 +58,9 @@ export async function loadAgent(input: { orgId: string; agentId: string; pageTok
   if (!found.ok) return { kind: 'error', error: found.error };
   const agent = found.value.agent;
   if (agent === undefined || agent.orgPrn !== organizationPrn(input.orgId)) return { kind: 'not-found' };
+  // The answer must be the agent of the URL. A host that names another agent gives no text on this page.
+  const named = parseAgentPrn(agent.agentPrn);
+  if (named === null || named.orgId.toLowerCase() !== input.orgId || named.agentId.toLowerCase() !== input.agentId) return { kind: 'not-found' };
   const listed = await callAgents('ListInboxes', () => client.listInboxes({ agentPrn: prn, pageSize: PAGE_SIZE, pageToken: input.pageToken }));
   if (!listed.ok) return { kind: 'ok', agent, inboxes: listed, operations: caps.operations, openable: NOTHING };
   const openable = caps.operations && listed.value.inboxes.length > 0 ? await openableInboxes(input.orgId, prn) : NOTHING;

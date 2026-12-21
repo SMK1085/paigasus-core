@@ -24,3 +24,4 @@ export { Link, LinkProvider, useLinkComponent, type LinkComponent, type LinkProp
 export { APPROVAL_COPY, failureCopy, phaseOf, storedDecisionText, type ApprovalStateName, type ApprovalView, type DecideState, type FailureKind, type Phase } from './approval/state';
 export { ApprovalDetails, type ApprovalDetailsProps } from './approval/approval-details';
 export { DecisionForm, type DecisionFormFields, type DecisionFormProps } from './approval/decision-form';
+export { useHydrated } from './lib/use-hydrated';

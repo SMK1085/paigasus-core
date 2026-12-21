@@ -5,7 +5,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { useHydrated } from '../../app/_components/use-hydrated';
+import { useHydrated } from '../src/index';
 
 afterEach(() => {
   cleanup();

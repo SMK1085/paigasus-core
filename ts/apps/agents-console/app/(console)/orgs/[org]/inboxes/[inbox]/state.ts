@@ -30,4 +30,9 @@ export type EventProgress =
       /** The approvals that wait in the inbox, from GetOperatedInbox. Set only when the event is done. `null`: not known. */
       readonly openApprovals: number | null;
     }
-  | { readonly kind: 'failure'; readonly relogin: boolean };
+  | {
+      readonly kind: 'failure';
+      readonly relogin: boolean;
+      /** True for a read that failed in a way that may pass (the host was not available or too slow). The poller tries again. */
+      readonly retry?: true;
+    };

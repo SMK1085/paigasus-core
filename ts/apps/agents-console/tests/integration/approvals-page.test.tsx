@@ -79,6 +79,8 @@ describe('the approvals page', () => {
     expect(html).toContain('name="inboxPrn"');
     expect(html).toContain('name="approvalId"');
     expect(html).not.toContain('type="hidden" name="decision"');
+    // The decision replaces the form, and the page keeps the details. A State row of "open" would be wrong then.
+    expect(html).not.toContain('data-testid="approval-state"');
   });
 
   it('asks the host for the organization, with the page size', async () => {
@@ -160,7 +162,7 @@ describe('the approvals page', () => {
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     const html = await renderPage();
     expect(html).toContain('Approvals are not configured on this host');
     expect(html).not.toContain('Agents are not available');

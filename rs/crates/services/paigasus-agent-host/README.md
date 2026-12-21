@@ -1147,7 +1147,7 @@ client. The API is on `grpc_addr` only, with no REST mirror. It needs `[iam]`. T
 
 | RPC | Action |
 |---|---|
-| `ListOperatedInboxes` | List the inboxes of an organization with the agent name, the principal, the access level and the counts of dead events and open approvals. The filter `needs_attention` keeps inboxes with one or more of them. |
+| `ListOperatedInboxes` | List the inboxes of an organization with the agent name, the principal, the access level and the counts of dead events and open approvals. The filter `needs_attention` keeps inboxes with one or more of them. An inbox of an archived agent never matches. |
 | `GetOperatedInbox` | Read one inbox with the same fields. |
 | `ListInboxEvents` | List the events of an inbox by status, newest first. No event body. |
 | `GetInboxEvent` | Read one event with the runs that claimed it. The body is for the owner. |

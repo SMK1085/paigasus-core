@@ -1196,13 +1196,26 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class DecidePendingApprovalRequest(betterproto2.Message):
+    """
+    The request of DecidePendingApproval.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     approval_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The id of the approval, from ListPendingApprovals.
+    """
 
     decision: "ApprovalDecisionKind" = betterproto2.field(
         3, betterproto2.TYPE_ENUM, default_factory=lambda: ApprovalDecisionKind(0)
     )
+    """
+    Approve or deny.
+    """
 
 
 default_message_pool.register_message(
@@ -1212,6 +1225,10 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class DecidePendingApprovalResponse(betterproto2.Message):
+    """
+    The approval after the decision.
+    """
+
     approval: "Approval | None" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
@@ -1270,11 +1287,24 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class DeleteMemoryFileRequest(betterproto2.Message):
+    """
+    The request of DeleteMemoryFile.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The store form of the path.
+    """
 
     version: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    The version of the file that the caller read. A different version gives `memory-conflict`.
+    """
 
 
 default_message_pool.register_message(
@@ -1284,6 +1314,10 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class DeleteMemoryFileResponse(betterproto2.Message):
+    """
+    The file is deleted. The message has no field.
+    """
+
     pass
 
 
@@ -1441,9 +1475,19 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class GetInboxEventRequest(betterproto2.Message):
+    """
+    The request of GetInboxEvent.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     event_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The id of the event. It must belong to the inbox.
+    """
 
 
 default_message_pool.register_message(
@@ -1453,6 +1497,10 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class GetInboxEventResponse(betterproto2.Message):
+    """
+    One event with the last runs that claimed it.
+    """
+
     event: "InboxEventSummary | None" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
@@ -1472,7 +1520,8 @@ class GetInboxEventResponse(betterproto2.Message):
         4, betterproto2.TYPE_MESSAGE, repeated=True
     )
     """
-    The fields `final_output` and `error` of each run are private.
+    The last runs that claimed the event, at most 20. The fields `final_output` and `error` of
+    each run are private.
     """
 
 
@@ -1505,9 +1554,19 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class GetMemoryFileRequest(betterproto2.Message):
+    """
+    The request of GetMemoryFile.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The store form of the path, for example `/notes/todo.md`.
+    """
 
 
 default_message_pool.register_message(
@@ -1518,7 +1577,7 @@ default_message_pool.register_message(
 @dataclass(eq=False, repr=False)
 class GetMemoryFileResponse(betterproto2.Message):
     """
-    The fields `content` and `version` are private.
+    One memory file. The fields `content` and `version` are private.
     """
 
     path: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
@@ -1546,7 +1605,14 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class GetOperatedInboxRequest(betterproto2.Message):
+    """
+    The request of GetOperatedInbox.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
 
 default_message_pool.register_message(
@@ -1556,6 +1622,10 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class GetOperatedInboxResponse(betterproto2.Message):
+    """
+    One inbox with its counts.
+    """
+
     inbox: "OperatedInbox | None" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
@@ -1802,15 +1872,31 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListInboxEventsRequest(betterproto2.Message):
+    """
+    The request of ListInboxEvents.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     status: "InboxEventStatus" = betterproto2.field(
         2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxEventStatus(0)
     )
+    """
+    Only the events with this status. UNSPECIFIED: events of every status.
+    """
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+    """
+    The most events in one page. 0 gives the default. A value over the host limit is refused.
+    """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The value of `next_page_token` of the page before. Empty for the first page.
+    """
 
 
 default_message_pool.register_message(
@@ -1820,15 +1906,25 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListInboxEventsResponse(betterproto2.Message):
+    """
+    One page of events, newest first.
+    """
+
     events: "list[InboxEventSummary]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
 
     next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when this is the last page.
+    """
 
     access: "InboxAccess" = betterproto2.field(
         3, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
     )
+    """
+    How the caller relates to the inbox.
+    """
 
 
 default_message_pool.register_message(
@@ -1838,7 +1934,14 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListMemoryFilesRequest(betterproto2.Message):
+    """
+    The request of ListMemoryFiles.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
 
 default_message_pool.register_message(
@@ -1877,20 +1980,38 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListOperatedInboxesRequest(betterproto2.Message):
+    """
+    The request of ListOperatedInboxes.
+    """
+
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The organization. The caller must be a member of it.
+    """
 
     agent_prn: "str | None" = betterproto2.field(
         2, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    Only the inboxes of this agent. Not set: the inboxes of every agent.
+    """
 
     needs_attention: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
     """
-    Only the inboxes with a dead event or an open approval.
+    Only the inboxes with a dead event or an open approval. An inbox of an archived agent never
+    matches, because no worker reads its events.
     """
 
     page_size: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
+    """
+    The most inboxes in one page. 0 gives the default. A value over the host limit is refused.
+    """
 
     page_token: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The value of `next_page_token` of the page before. A token belongs to its filter. Empty for
+    the first page.
+    """
 
 
 default_message_pool.register_message(
@@ -1900,11 +2021,18 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListOperatedInboxesResponse(betterproto2.Message):
+    """
+    One page of inboxes, in order of inbox id.
+    """
+
     inboxes: "list[OperatedInbox]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
 
     next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when this is the last page.
+    """
 
 
 default_message_pool.register_message(
@@ -1914,15 +2042,31 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListPendingApprovalsRequest(betterproto2.Message):
+    """
+    The request of ListPendingApprovals.
+    """
+
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The organization. The caller must be a member of it.
+    """
 
     inbox_prn: "str | None" = betterproto2.field(
         2, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    Only the approvals of this inbox. Not set: every inbox the caller may see.
+    """
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+    """
+    The most approvals in one page. 0 gives the default. A value over the host limit is refused.
+    """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The value of `next_page_token` of the page before. Empty for the first page.
+    """
 
 
 default_message_pool.register_message(
@@ -1932,11 +2076,19 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListPendingApprovalsResponse(betterproto2.Message):
+    """
+    One page of open approvals, with the earliest expiry first. An expired approval and the
+    approval of an archived agent are not in the list.
+    """
+
     approvals: "list[PendingApproval]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
 
     next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when this is the last page.
+    """
 
 
 default_message_pool.register_message(
@@ -1947,10 +2099,10 @@ default_message_pool.register_message(
 @dataclass(eq=False, repr=False)
 class ListRunsRequest(betterproto2.Message):
     """
-
+    The request of ListRuns.
 
     Oneofs:
-        - scope:
+        - scope: The runs of one inbox or of one agent.
     """
 
     inbox_prn: "str | None" = betterproto2.field(
@@ -1962,8 +2114,14 @@ class ListRunsRequest(betterproto2.Message):
     )
 
     page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+    """
+    The most runs in one page. 0 gives the default. A value over the host limit is refused.
+    """
 
     page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The value of `next_page_token` of the page before. Empty for the first page.
+    """
 
 
 default_message_pool.register_message(
@@ -1973,11 +2131,18 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ListRunsResponse(betterproto2.Message):
+    """
+    One page of runs, newest first. Each run has the access of the caller to its inbox.
+    """
+
     runs: "list[OperatorRun]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
 
     next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when this is the last page.
+    """
 
 
 default_message_pool.register_message(
@@ -2349,17 +2514,26 @@ default_message_pool.register_message(
 @dataclass(eq=False, repr=False)
 class PutMemoryFileRequest(betterproto2.Message):
     """
-
+    The request of PutMemoryFile. It makes or replaces one file.
 
     Oneofs:
         - expected: Exactly one of the two is required. `must_not_exist`, when set, must be true.
     """
 
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     path: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The store form of the path, for example `/notes/todo.md`.
+    """
 
     content: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    The new text of the file. It must be valid UTF-8 and not longer than `max_file_bytes`.
+    """
 
     must_not_exist: "bool | None" = betterproto2.field(
         4, betterproto2.TYPE_BOOL, optional=True, group="expected"
@@ -2377,6 +2551,10 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class PutMemoryFileResponse(betterproto2.Message):
+    """
+    The file is written. The message has no field.
+    """
+
     pass
 
 
@@ -2469,13 +2647,24 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ReplayInboxEventRequest(betterproto2.Message):
+    """
+    The request of ReplayInboxEvent.
+    """
+
     inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
 
     event_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The id of the dead event.
+    """
 
     confirm_end_approval: "bool" = betterproto2.field(3, betterproto2.TYPE_BOOL)
     """
-    The caller accepts that the replay ends the approval that waits in the thread.
+    The caller accepts that the replay ends the approval that waits in the thread. Without it, a
+    replay of such an event is refused with the reason `replay-ends-approval`.
     """
 
 
@@ -2486,11 +2675,21 @@ default_message_pool.register_message(
 
 @dataclass(eq=False, repr=False)
 class ReplayInboxEventResponse(betterproto2.Message):
+    """
+    The event after the replay.
+    """
+
     event: "InboxEventSummary | None" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, optional=True
     )
+    """
+    The event is pending again, with 0 attempts.
+    """
 
     waiting_on_approval: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+    """
+    The thread of the event still has an approval that waits.
+    """
 
 
 default_message_pool.register_message(
