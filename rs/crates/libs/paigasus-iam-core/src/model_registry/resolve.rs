@@ -31,9 +31,9 @@ impl Resolved<'_> {
 /// - Project `p`: the org models granted to `p`, then the models of the team of `p` that are
 ///   granted to `p`, then the models of `p`.
 ///
-/// A grant to a team does not reach the projects of the team (C22). A model with no credential
-/// in the set is left out. A model whose credential has another owner scope is left out too, and
-/// its name is not served from a lower level (fail closed, C21).
+/// A grant to a team does not reach the projects of the team (C22). A model with no credential in the set,
+/// or with a credential of another owner scope, is left out, and its name is not served from a
+/// lower level (fail closed, C21).
 pub fn resolve(set: &RouteSet, caller: CallerScope) -> BTreeMap<&str, Resolved<'_>> {
     let mut out = BTreeMap::new();
     match caller {
@@ -60,16 +60,15 @@ fn granted(set: &RouteSet, model_id: Uuid, grantee: Grantee) -> bool {
 
 fn add<'a>(out: &mut BTreeMap<&'a str, Resolved<'a>>, set: &'a RouteSet, keep: impl Fn(&RouteModel) -> bool) {
     for model in set.models.iter().filter(|m| keep(m)) {
+        // Fail closed: a missing credential, or one with another owner scope, leaves the model
+        // out. The name is not served from a lower level either.
         match set.credentials.iter().find(|c| c.id == model.credential_id) {
             Some(credential) if credential.owner == model.owner => {
                 out.insert(model.name.as_str(), Resolved { model, credential });
             }
-            // The credential has another owner scope: fail closed. The name is not served from a
-            // lower level either.
-            Some(_) => {
+            _ => {
                 out.remove(model.name.as_str());
             }
-            None => {}
         }
     }
 }
@@ -312,6 +311,17 @@ mod tests {
         let cred = f.set.models.iter().find(|m| m.id == team_m).unwrap().credential_id;
         f.set.credentials.iter_mut().find(|c| c.id == cred).unwrap().owner = OwnerScope::Org;
         // Fail closed: the name is not served from the lower level either.
+        assert!(f.keys(CallerScope::Team(f.t)).is_empty());
+    }
+
+    #[test]
+    fn a_team_model_without_a_credential_hides_a_granted_org_model_of_the_same_name() {
+        let mut f = fx();
+        let org_m = f.model(OwnerScope::Org, "gpt-4o");
+        let team_m = f.model(OwnerScope::Team(f.t), "gpt-4o");
+        f.grant(org_m, Grantee::Team(f.t));
+        let cred = f.set.models.iter().find(|m| m.id == team_m).unwrap().credential_id;
+        f.set.credentials.retain(|c| c.id != cred);
         assert!(f.keys(CallerScope::Team(f.t)).is_empty());
     }
 }
