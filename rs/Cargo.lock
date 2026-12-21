@@ -4001,6 +4001,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-observability",
  "paigasus-proto",
@@ -4038,6 +4039,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

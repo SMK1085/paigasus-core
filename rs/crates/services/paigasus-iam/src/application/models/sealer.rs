@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The seal of a vendor key on receipt (SMA-986, spec section 5.3).
+//!
+//! [`FileSealer`] reads the recipient public key from `model_credentials.recipient_public_key_file`
+//! on EACH seal, so a new gateway key needs no IAM restart. A failure logs the path and the kind of
+//! the key file error only, never the secret and never the key bytes.
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use paigasus_model_seal::{CredentialAad, KeyFileError, RecipientPublicKey, seal};
+
+/// A seal that failed. It holds no data. The service answers `internal` for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SealerError {
+    /// The key file is missing, cannot be read, or does not hold exactly 32 bytes.
+    #[error("the recipient public key file cannot be used")]
+    KeyFile,
+    /// The HPKE seal failed.
+    #[error("the vendor key could not be sealed")]
+    Seal,
+}
+
+/// Seals a clear vendor key, bound to the AAD of its credential row.
+#[async_trait]
+pub trait CredentialSealer: Send + Sync {
+    async fn seal(&self, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>;
+}
+
+/// Seals to the public key in a file, which it reads again on each seal.
+#[derive(Debug, Clone)]
+pub struct FileSealer {
+    path: PathBuf,
+}
+
+impl FileSealer {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+/// The kind of a key file error, for the log line. The error itself names the path, and the log
+/// line names the path in its own field.
+fn key_file_error_kind(e: &KeyFileError) -> &'static str {
+    match e {
+        KeyFileError::Io { .. } => "io",
+        KeyFileError::Length { .. } => "length",
+    }
+}
+
+#[async_trait]
+impl CredentialSealer for FileSealer {
+    async fn seal(&self, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
+        let path = self.path.clone();
+        // A file read of 33 bytes at most, off the async workers.
+        let read = tokio::task::spawn_blocking(move || RecipientPublicKey::read_file(&path)).await.map_err(|_| SealerError::KeyFile)?;
+        let pk = read.map_err(|e| {
+            tracing::error!(path = %self.path.display(), kind = key_file_error_kind(&e), "cannot read the recipient public key file of the model credentials");
+            SealerError::KeyFile
+        })?;
+        seal(&pk, aad, secret).map_err(|_| {
+            tracing::error!(key_id = %pk.id().to_hex(), "the seal of a model credential failed");
+            SealerError::Seal
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paigasus_model_seal::{ScopeRef, blob_key_id};
+    use uuid::Uuid;
+
+    // RFC 7748 section 6.1 public keys (Alice and Bob).
+    const PK1: [u8; 32] = hex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    const PK2: [u8; 32] = hex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+
+    const fn hex32(s: &str) -> [u8; 32] {
+        const fn nibble(c: u8) -> u8 {
+            match c {
+                b'0'..=b'9' => c - b'0',
+                _ => c - b'a' + 10,
+            }
+        }
+        let b = s.as_bytes();
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            out[i] = (nibble(b[2 * i]) << 4) | nibble(b[2 * i + 1]);
+            i += 1;
+        }
+        out
+    }
+
+    fn aad() -> CredentialAad<'static> {
+        CredentialAad {
+            org: Uuid::from_u128(1),
+            scope: ScopeRef::Org,
+            credential_id: Uuid::from_u128(2),
+            generation: 1,
+            provider: "anthropic",
+            base_url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_file_is_read_again_for_each_seal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.pub");
+        std::fs::write(&path, PK1).unwrap();
+        let sealer = FileSealer::new(path.clone());
+        let first = sealer.seal(&aad(), "sk-one").await.unwrap();
+        std::fs::write(&path, PK2).unwrap();
+        let second = sealer.seal(&aad(), "sk-one").await.unwrap();
+        assert_eq!(blob_key_id(&first), Some(RecipientPublicKey::from_bytes(PK1).id()));
+        assert_eq!(blob_key_id(&second), Some(RecipientPublicKey::from_bytes(PK2).id()));
+    }
+
+    #[tokio::test]
+    async fn a_short_file_is_a_key_file_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.pub");
+        std::fs::write(&path, [7u8; 31]).unwrap();
+        assert_eq!(FileSealer::new(path).seal(&aad(), "sk-one").await, Err(SealerError::KeyFile));
+    }
+}

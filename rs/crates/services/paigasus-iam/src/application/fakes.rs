@@ -928,6 +928,10 @@ impl IdGenerator for SeqIds {
     fn new_correlation_id(&self) -> Uuid {
         self.next()
     }
+
+    fn new_model_record_id(&self) -> Uuid {
+        self.next()
+    }
 }
 
 /// Programmable `Authorizer` fake for application-service unit tests (`authorize.rs`,

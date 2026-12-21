@@ -79,6 +79,10 @@ tonic-health = { workspace = true }
 tonic-types = { workspace = true }
 # `adapters::grpc::tenancy` — the generated `paigasus.iam.v1` request/response/service types.
 paigasus-proto = { workspace = true }
+# `application::models` seals a vendor key to the gateway key on receipt (SMA-986, spec section 5.3).
+# The clear key lives in a `Zeroizing` buffer until the seal ends.
+paigasus-model-seal = { workspace = true }
+zeroize = { workspace = true }
 # `adapters::grpc::convert::ts` — builds the `AuditMetadata.created_at`/`modified_at` fields.
 prost-types = { workspace = true }
 # `application::tool_policies::sets` — `Message::encode_to_vec` and `decode` of the stored
