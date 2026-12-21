@@ -260,6 +260,12 @@ impl OperatorAdmin {
         access == Access::Owner && self.approvers.as_ref().is_some_and(|approvers| approvers.admits(caller))
     }
 
+    /// The access rule of the operator API.
+    #[must_use]
+    pub fn access_rule(&self) -> &Arc<AccessRule> {
+        &self.rule
+    }
+
     /// The IAM link of the access rule.
     #[must_use]
     pub fn iam(&self) -> &Arc<dyn Iam> {

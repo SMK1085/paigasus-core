@@ -373,6 +373,12 @@ impl ApprovalDesk {
         self
     }
 
+    /// The access rule of the queue.
+    #[must_use]
+    pub fn access_rule(&self) -> &Arc<AccessRule> {
+        &self.access
+    }
+
     /// The IAM link that authenticates the caller.
     #[must_use]
     pub fn iam(&self) -> &Arc<dyn Iam> {
