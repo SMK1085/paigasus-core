@@ -653,7 +653,9 @@ async fn a_private_base_url_is_refused_without_a_private_target_run() -> Blobs {
     // TLS handshake would fail).
     gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://llm.test:{port}"), SK_C).response);
     let (status, v) = gw.chat(TOK_ORG_C, &body("org-model")).await;
-    assert_ne!(status, StatusCode::OK, "{v}");
+    // The gateway answers a refused address as it answers any connect failure (502
+    // `upstream-unavailable`). The connection count is what shows that the guard refused.
+    assert_eq!((status, code(&v)), (StatusCode::BAD_GATEWAY, Some("upstream-unavailable")), "{v}");
     assert_eq!(seen.load(Ordering::SeqCst), 1, "the guard opened no connection to the private address");
     // A loopback IP literal: refused before any client is chosen.
     gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://127.0.0.1:{port}"), SK_C).response);
@@ -795,8 +797,11 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The forms of `blob` that a log line could hold: base64 (three alphabets), hex, `Debug` bytes,
-/// also of its ciphertext alone (after the 41-byte header).
+/// The forms of `blob` that a log line could hold: base64 (three alphabets), hex, the `Debug` of
+/// a byte slice (`[1, 2, …`), and the `Debug` of `bytes::Bytes` (`b"\x01…`). `Bytes` is the type of
+/// `SealedSource.blob` in the prost message, so a `?routes` field on the IAM answer has that form.
+/// Each form is also taken of the ciphertext alone (after the 41-byte header), and the `Debug`
+/// forms of the first 16 bytes only, so a truncated line matches too.
 fn blob_forms(blob: &[u8]) -> Vec<String> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
     let mut out = Vec::new();
@@ -807,6 +812,31 @@ fn blob_forms(blob: &[u8]) -> Vec<String> {
         out.push(hex(part));
         let debug = format!("{:?}", &part[..16]);
         out.push(debug.trim_end_matches(']').to_owned());
+        out.push(format!("{:?}", bytes::Bytes::copy_from_slice(part)));
+        let debug = format!("{:?}", bytes::Bytes::copy_from_slice(&part[..16]));
+        out.push(debug.trim_end_matches('"').to_owned());
+    }
+    out
+}
+
+/// The base64 forms of `key` at each of the three byte offsets in a longer encoded text (for
+/// example `Bearer <key>` or a JSON body that holds the key). An encoded group that holds a byte of
+/// the text before or after the key is left out, so each form is the part that is the same
+/// whatever surrounds the key.
+fn key_base64_forms(key: &str) -> Vec<String> {
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let mut out = Vec::new();
+    for offset in 0..3 {
+        // `offset` bytes before the key, so the key starts at that byte of a 3-byte group.
+        let mut text = vec![b'x'; offset];
+        text.extend_from_slice(key.as_bytes());
+        for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+            let encoded = engine.encode(&text);
+            let start = if offset == 0 { 0 } else { 4 };
+            // The last group can hold bytes that follow the key.
+            let end = encoded.len() - 4;
+            out.push(encoded[start..end].to_owned());
+        }
     }
     out
 }
@@ -852,10 +882,11 @@ fn no_key_and_no_blob_in_any_log_line() {
         "no aad_mismatch open failure:\n{text}"
     );
     assert!(blobs.len() > 20, "the runs served blobs: {}", blobs.len());
-    use base64::engine::general_purpose::STANDARD;
     for key in ALL_KEYS {
         assert!(!text.contains(key), "a vendor key is in the logs: {key}");
-        assert!(!text.contains(&STANDARD.encode(key)), "a base64 vendor key is in the logs: {key}");
+        for form in key_base64_forms(key) {
+            assert!(!text.contains(&form), "a base64 vendor key is in the logs as {form}: {key}");
+        }
         assert!(!text.contains(&hex(key.as_bytes())), "a hex vendor key is in the logs: {key}");
     }
     for blob in &blobs {
@@ -864,4 +895,20 @@ fn no_key_and_no_blob_in_any_log_line() {
         }
     }
     assert!(!text.contains("<sealed"), "a SealedSecret Debug is in the logs");
+}
+
+/// The control of [`key_base64_forms`]: a key inside a longer text, at each of the three offsets,
+/// is found in the base64 of that text, in both alphabets. A key that is not there is not found.
+#[test]
+fn the_base64_key_forms_match_a_key_at_any_offset() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+    for prefix in ["Bearer ", "{\"k\":\"", "ab"] {
+        for suffix in ["", "\"}", "z"] {
+            let text = format!("{prefix}{SK_A}{suffix}");
+            for encoded in [STANDARD.encode(&text), URL_SAFE.encode(&text)] {
+                assert!(key_base64_forms(SK_A).iter().any(|f| encoded.contains(f.as_str())), "{prefix}…{suffix}");
+                assert!(!key_base64_forms(SK_B).iter().any(|f| encoded.contains(f.as_str())), "{prefix}…{suffix}");
+            }
+        }
+    }
 }
