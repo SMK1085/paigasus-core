@@ -1250,6 +1250,7 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_MEMORY_EDITS_TOTAL,
         "Memory file writes of the operator API that passed the access check, labeled by action (put or delete) and result."
     );
+    describe_counter!(names::AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "Operator changes of agent timers, by action and result.");
     describe_counter!(
         names::AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
         "Objects under a memory scope that a read skipped or refused, labeled by reason. It counts events at each read, not distinct objects."
