@@ -6,7 +6,7 @@
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { PrincipalKind } from '@paigasus/sdk/iam/types';
-import { ROOT_PRN, callIam, cedarCapabilityOf, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import { ROOT_PRN, callIam, cedarCapabilityOf, organizationPrn, parseTenancyPrn, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
 import { readBounded } from '../../../../lib/bounded-read';
 import { PAGE_SIZE } from '../../../../lib/paging';
 import { toUserRow, type UserRow } from '../../../../lib/users';
@@ -92,8 +92,11 @@ export type MembersPageView = {
   readonly total: number;
   readonly roleChoices: readonly string[];
   readonly notices: { readonly truncated: boolean; readonly rolesUnavailable: boolean; readonly namesUnavailable: boolean };
-  /** `invite`: IAM takes invites and the page can give a role (capability and `withRole`). SMA-930 task 8 reads it. */
-  readonly add: { readonly allowed: boolean; readonly withRole: boolean; readonly invite: boolean };
+  /**
+   * `invite`: IAM gives invite links and the page can give a role (capability and `withRole`). The page then shows the invite dialog.
+   * `orgPicker`: the page is a team or project and the caller may list its parent org, so the dialog also adds a member of that org.
+   */
+  readonly add: { readonly allowed: boolean; readonly withRole: boolean; readonly invite: boolean; readonly orgPicker: boolean };
   /** The "Invited" section. `null`: IAM has no invite capability, so no call ran. */
   readonly invites: InvitesView | null;
   readonly canSearchAll: boolean;
@@ -112,7 +115,9 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 
 export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, query: MembersQuery): Promise<IamResult<MembersPageView>> {
   const inviteCapability = inviteCapabilityOf(deps.iam);
-  const [loaded, invitesRead, canAttach, canDetach, canGrant, canRevoke, canSearchAll] = await Promise.all([
+  // A team or project has a parent org. The org picker asks whether the caller may list the members of that org.
+  const parentOrg = node.level === 'organization' ? null : parseTenancyPrn(node.prn);
+  const [loaded, invitesRead, canAttach, canDetach, canGrant, canRevoke, canSearchAll, canListOrg] = await Promise.all([
     loadMemberRows(deps, node.prn),
     // A failed invite read must not break the member table: its result is kept apart from `loaded`.
     inviteCapability ? readBounded((limit, offset) => callIam(async () => (await deps.invitations.listInvitations({ nodePrn: node.prn, limit, offset })).invitations)) : Promise.resolve(null),
@@ -121,6 +126,7 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
     deps.mayI('GrantRole', node.prn),
     deps.mayI('RevokeRole', node.prn),
     deps.mayI('SearchUsers', ROOT_PRN),
+    parentOrg === null ? Promise.resolve(false) : deps.mayI('ListMemberships', organizationPrn(parentOrg.orgId)),
   ]);
   if (!loaded.ok) return loaded;
   const { rows: merged, truncated, rolesKnown, grantApi } = loaded.value;
@@ -175,7 +181,7 @@ export async function loadMembersPage(deps: MembersPageDeps, node: MembersNode, 
       total: merged.length,
       roleChoices: choices,
       notices: { truncated, rolesUnavailable: !rolesKnown, namesUnavailable },
-      add: { allowed: canAttach, withRole, invite: inviteCapability && withRole },
+      add: { allowed: canAttach, withRole, invite: inviteCapability && withRole, orgPicker: canListOrg },
       invites:
         invitesRead === null
           ? null

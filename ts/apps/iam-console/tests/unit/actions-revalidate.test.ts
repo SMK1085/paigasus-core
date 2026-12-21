@@ -54,7 +54,10 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
     users: {},
     // SMA-930: `cancelInvitation` is a recording mock, so a test can make it answer `not-found` and count the calls.
     invitations: {
-      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      // SMA-974: an invite answers the invite and the token.
+      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<unknown>>(() =>
+        Promise.resolve({ invitation: { id: 'inv-1', email: 'new@example.com', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: 'T'.repeat(43) }),
+      ),
       cancelInvitation: vi.fn<(request: { id: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
       // SMA-974: a new link answers the invite and the token.
       renewInvitationLink: vi.fn<(request: { id: string }) => Promise<unknown>>(() =>
@@ -320,9 +323,20 @@ describe('inviteMemberAction', () => {
   it('invites_with_the_trimmed_email_and_the_level_role_and_revalidates_the_tenancy_layout', async () => {
     invitations.createInvitation.mockClear();
 
-    expect(await inviteMemberAction(null, form(fields))).toEqual({ ok: true });
+    const result = await inviteMemberAction(null, form(fields));
 
+    expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
     expect(invitations.createInvitation).toHaveBeenCalledWith({ nodePrn: TEAM_PRN, email: 'New@Example.com', roleKey: 'team_admin' });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await inviteMemberAction(null, form(fields));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
   });
 

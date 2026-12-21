@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { PrincipalKind } from '@paigasus/sdk/iam/types';
-import { ROOT_PRN, organizationPrn } from '@paigasus/console-core';
+import { ROOT_PRN, organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { BATCH_GET_MAX, loadMemberRows, loadMembersPage, type MembersNode, type MembersPageDeps } from '../../app/(console)/orgs/_members/load';
 import { PAGE_SIZE } from '../../lib/paging';
@@ -306,7 +306,7 @@ describe('loadMembersPage', () => {
     const result = await loadMembersPage(base, NODE, QUERY);
 
     if (!result.ok) return failed();
-    expect(result.value.add).toEqual({ allowed: true, withRole: true, invite: false });
+    expect(result.value.add).toEqual({ allowed: true, withRole: true, invite: false, orgPicker: false });
     expect(result.value.canSearchAll).toBe(true);
     const asked = (base.mayI as ReturnType<typeof scriptedMayI>).asked;
     expect(asked).toEqual(
@@ -321,7 +321,7 @@ describe('loadMembersPage', () => {
 
     const noRoles = await loadMembersPage(deps(NO_CEDAR, { AttachMembership: true, GrantRole: true }), NODE, QUERY);
     if (!noRoles.ok) return failed();
-    expect(noRoles.value.add).toEqual({ allowed: true, withRole: false, invite: false });
+    expect(noRoles.value.add).toEqual({ allowed: true, withRole: false, invite: false, orgPicker: false });
   });
 });
 
@@ -335,6 +335,23 @@ describe('the role filter of loadMembersPage', () => {
       expect(page.value.rows).toHaveLength(2);
       expect(page.value.query.role).toEqual({ kind: 'all' });
     }
+  });
+
+  // SMA-974 spec § 9.1: the org picker is for a team or project page, and only for a caller who may list the org.
+  it('sets_orgPicker_only_at_a_team_when_the_caller_may_list_the_parent_org', async () => {
+    iam.setHandlers(world({ users: [membership(userPrn(1))] }));
+    const TEAM_NODE: MembersNode = { level: 'team', prn: teamPrn(IDS.orgA, IDS.teamA1), name: 'Core', path: `/iam/orgs/${IDS.orgA}/teams/${IDS.teamA1}` };
+
+    const allowed = deps(INVITES, { AttachMembership: true, GrantRole: true, ListMemberships: true });
+    const yes = await loadMembersPage(allowed, TEAM_NODE, QUERY);
+    const no = await loadMembersPage(deps(INVITES, { AttachMembership: true, GrantRole: true }), TEAM_NODE, QUERY);
+    const atOrg = await loadMembersPage(deps(INVITES, { AttachMembership: true, GrantRole: true, ListMemberships: true }), NODE, QUERY);
+
+    if (!yes.ok || !no.ok || !atOrg.ok) return failed();
+    expect(yes.value.add).toEqual({ allowed: true, withRole: true, invite: true, orgPicker: true });
+    expect(no.value.add.orgPicker).toBe(false);
+    expect(atOrg.value.add.orgPicker).toBe(false);
+    expect((allowed.mayI as ReturnType<typeof scriptedMayI>).asked).toContainEqual(['ListMemberships', ORG]);
   });
 
   it('ignores_a_role_key_that_is_not_one_of_the_choices', async () => {

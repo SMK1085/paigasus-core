@@ -85,16 +85,26 @@ export async function cancelInviteAction(_previous: ActionState, form: FormData)
   return result;
 }
 
-// SMA-930: invite an email that no user has yet. Revalidates after EVERY run, like the member actions: a login in
-// between can make the refusal stale, and the refresh shows the real state.
-export async function inviteMemberAction(_previous: ActionState, form: FormData): Promise<ActionState> {
+// IAM issued the token already. A failure to build the link must reach the admin as an error, not as a crash.
+async function linkState(value: { readonly token: string; readonly email: string; readonly expiresAt: string }): Promise<InviteLinkState> {
+  try {
+    return { ok: true, link: await inviteLink(value.token), email: value.email, expiresAt: value.expiresAt };
+  } catch {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'The link could not be built.', transport: { kind: 'http', status: 500 } }) };
+  }
+}
+
+// SMA-974: invite an email and give the link. Revalidates after EVERY run, like the member actions: a login in
+// between can make the refusal stale, and the refresh shows the real state. The link goes to the browser once, in this result.
+export async function inviteMemberAction(_previous: InviteLinkState, form: FormData): Promise<InviteLinkState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
   const parsed = inviteMemberForm.safeParse(formFields(form, ['inviteEmail', 'nodePrn', 'role']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await inviteMember({ invitations: clients.value.invitations }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
-  return result;
+  if (!result.ok) return result;
+  return linkState(result.value);
 }
 
 // SMA-974: make the link of an invite, or a new one. Revalidates after EVERY run, `not-found` included: the row
@@ -107,12 +117,7 @@ export async function renewLinkAction(_previous: InviteLinkState, form: FormData
   const result = await renewLink({ invitations: clients.value.invitations }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   if (!result.ok) return result;
-  // IAM issued the token already. A failure to build the link must reach the admin as an error, not as a crash.
-  try {
-    return { ok: true, link: await inviteLink(result.value.token), email: result.value.email, expiresAt: result.value.expiresAt };
-  } catch {
-    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'The link could not be built.', transport: { kind: 'http', status: 500 } }) };
-  }
+  return linkState(result.value);
 }
 
 // The user picker's two calls (SMA-928 spec § 6.2). The browser never calls IAM: the picker calls these.
