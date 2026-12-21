@@ -9,7 +9,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use paigasus_agent_host_core::registry::ServedModels;
+use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
@@ -30,8 +30,6 @@ pub enum CatalogError {
     /// The gateway API key does not have the scope of exactly one organization.
     #[error("the gateway API key is not scoped to one organization")]
     NotOrgScoped,
-    #[error(transparent)]
-    Build(#[from] GatewayModelError),
 }
 
 /// The models of the host's org, as IAM lists them for the gateway API key.
@@ -78,8 +76,8 @@ impl ModelCatalog {
     ///
     /// # Errors
     ///
-    /// An IAM error, a key with no org scope, or a model that cannot be built. The old list then
-    /// stays.
+    /// An IAM error or a key with no org scope. The old list then stays. A model that cannot be
+    /// built, or that has limits out of range, is left out with a warning and is no error.
     pub async fn refresh_once(&self) -> Result<(), CatalogError> {
         if self.host_org().is_none() {
             let CallerCredential::ApiKey(token) = &self.key else {
@@ -90,13 +88,14 @@ impl ModelCatalog {
             *self.host_org.write().unwrap_or_else(PoisonError::into_inner) = Some(org);
         }
         let listed = self.iam.list_available_models(&self.key).await?;
-        let anthropic: Vec<AvailableModel> = listed.iter().filter(|m| m.provider == AvailableProvider::Anthropic).cloned().collect();
-        let snapshot = build_snapshot(&self.gateway, &self.gateway_key, &self.client, &anthropic)?;
-        let mut names: Vec<String> = anthropic.into_iter().map(|m| m.name).collect();
+        let anthropic: Vec<AvailableModel> = listed.iter().filter(|m| m.provider == AvailableProvider::Anthropic && limits_ok(m)).cloned().collect();
+        // A model that does not build is left out with a warning; the rest is served.
+        let snapshot = build_snapshot(&self.gateway, &self.gateway_key, &self.client, &anthropic);
+        let mut names: Vec<String> = snapshot.keys().cloned().collect();
         names.sort();
-        names.dedup();
         let names: Arc<[String]> = names.into();
-        self.registry.replace(snapshot);
+        // The served names and the list change before the registry, so that the agent API never
+        // sees a new catalog model in the registry that the catalog does not name yet.
         let changed = {
             let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
             let changed = *served != names;
@@ -104,6 +103,7 @@ impl ModelCatalog {
             changed
         };
         let first = self.listed.write().unwrap_or_else(PoisonError::into_inner).replace(listed.into()).is_none();
+        self.registry.replace(snapshot);
         if first || changed {
             tracing::info!(models = ?names, "the model catalog changed");
         }
@@ -149,11 +149,50 @@ impl ModelCatalog {
         self.listed.read().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
+    /// `true` for a model that the host registers itself (the test model), not the catalog.
+    #[must_use]
+    pub fn is_fixed(&self, name: &str) -> bool {
+        self.registry.is_fixed(name)
+    }
+
+    /// The models that the take and the inbox sampler serve: every registered name, for the
+    /// agents of the host org only. While the org is unknown, no agent is served (C13).
+    #[must_use]
+    pub fn serving(self: &Arc<Self>) -> Arc<dyn ServedModels> {
+        Arc::new(CatalogServing(Arc::clone(self)))
+    }
+
     /// The provider of `name` in the last list, of any provider. `None` when IAM did not list it.
     #[must_use]
     pub fn provider_of(&self, name: &str) -> Option<AvailableProvider> {
         let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
         listed.as_ref()?.iter().find(|m| m.name == name).map(|m| m.provider)
+    }
+}
+
+/// The limits of a model are in the ranges of the agent host (C17): `max_output_tokens` is
+/// 1..=128000, and `context_window_tokens` is `max_output_tokens + 2 ..= 2_000_000`. IAM checks
+/// them too. A model out of range is left out with a warning.
+fn limits_ok(model: &AvailableModel) -> bool {
+    let out = u64::from(model.max_output_tokens);
+    let window = u64::from(model.context_window_tokens);
+    let ok = (1..=128_000).contains(&out) && (out + 2..=2_000_000).contains(&window);
+    if !ok {
+        tracing::warn!(model = %model.name, "the catalog model has limits out of range; the host does not serve it");
+    }
+    ok
+}
+
+/// The served set of the take and the sampler. See [`ModelCatalog::serving`].
+struct CatalogServing(Arc<ModelCatalog>);
+
+impl ServedModels for CatalogServing {
+    fn names(&self) -> Arc<[String]> {
+        self.0.registry.served_names()
+    }
+
+    fn org(&self) -> ServedOrg {
+        self.0.host_org().map_or(ServedOrg::Unknown, ServedOrg::Only)
     }
 }
 
@@ -328,6 +367,26 @@ mod tests {
         let sent = bodies.lock().unwrap().first().cloned().expect("the gateway got a request");
         let body: serde_json::Value = serde_json::from_slice(&sent).unwrap();
         assert_eq!(body["model"], "fast", "the host sends the org model name: {body}");
+    }
+
+    /// One model that the host cannot serve does not stop the refresh: it is left out with a
+    /// warning that names it, and the other models are served.
+    #[tokio::test]
+    async fn a_bad_model_is_skipped_and_the_rest_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bad = model("broken", AvailableProvider::Anthropic);
+        bad.max_output_tokens = 0;
+        let mut tight = model("tight", AvailableProvider::Anthropic);
+        tight.context_window_tokens = tight.max_output_tokens + 1;
+        let iam = FakeIam::new(Some(vec![bad, tight, model("fast", AvailableProvider::Anthropic)]));
+        let (catalog, registry) = catalog(iam, "http://127.0.0.1:1", &dir);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        catalog.refresh_once().await.expect("one bad model is no error");
+        assert_eq!(&*registry.served_names(), ["fast".to_owned()]);
+        assert_eq!(&*catalog.names(), ["fast".to_owned()]);
+        let text = logs.text();
+        assert!(text.contains("broken") && text.contains("tight"), "the warning names each skipped model: {text}");
+        assert!(!text.contains(KEY), "no key in the log: {text}");
     }
 
     #[tokio::test]

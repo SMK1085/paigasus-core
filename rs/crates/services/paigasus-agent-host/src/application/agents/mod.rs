@@ -260,10 +260,10 @@ impl AgentAdmin {
         let Some(catalog) = &self.catalog else {
             return if self.capabilities.has_model(model_id) { Ok(()) } else { Err(unknown()) };
         };
-        let in_catalog = catalog.names().iter().any(|n| n == model_id);
-        if self.capabilities.has_model(model_id) && !in_catalog {
+        if catalog.is_fixed(model_id) {
             return Ok(());
         }
+        let in_catalog = catalog.names().iter().any(|n| n == model_id);
         if !catalog.is_ready() {
             return Err(AdminError::ModelRegistryUnavailable);
         }

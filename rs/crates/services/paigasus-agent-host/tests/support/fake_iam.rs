@@ -4,7 +4,7 @@
 //! `IntrospectApiKey` and `IsAuthorized` on plaintext h2c at `127.0.0.1:0`. It also serves
 //! `GetCompiledAgentPolicies` with the default agent set (SMA-793), because every tool call of
 //! the real binary loads that set. A test can set another answer with `set_agent_set`. It serves
-//! `Introspect` for the OIDC users that a test adds with `add_oidc_user`. Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
+//! `Introspect` for the OIDC users that a test adds with `add_oidc_user`. It serves `ListAvailableModels` with the models that a test sets (SMA-986). Every other RPC returns `Status::unimplemented`. (The in-process stub of the `Iam` port is `stub_iam.rs`.)
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::authn_service_server::{AuthnService, AuthnServiceServer};
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::{AuthorizationService, AuthorizationServiceServer};
+use paigasus_proto::paigasus::iam::v1::model_service_server::{ModelService, ModelServiceServer};
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_server::{ToolPolicyService, ToolPolicyServiceServer};
 use paigasus_proto::paigasus::iam::v1::{
     AuthorizeAuditedRequest, AuthorizeAuditedResponse, DeletePolicyRequest, DeletePolicyResponse, GrantRoleRequest, GrantRoleResponse, IntrospectApiKeyRequest, IntrospectApiKeyResponse,
@@ -85,6 +86,8 @@ pub struct FakeIam {
     oidc_users: std::sync::Mutex<std::collections::HashMap<String, OidcUser>>,
     /// Whether both introspect RPCs fail with `unavailable`.
     introspection_fails: std::sync::atomic::AtomicBool,
+    /// The answer of `ListAvailableModels` (SMA-986). Empty by default.
+    available_models: std::sync::Mutex<Vec<pb::AvailableModel>>,
 }
 
 /// An OIDC user of the fake: principal, member orgs, issuer and authorized party.
@@ -124,7 +127,23 @@ impl FakeIam {
             who_am_i_credentials: std::sync::Mutex::default(),
             oidc_users: std::sync::Mutex::default(),
             introspection_fails: std::sync::atomic::AtomicBool::new(false),
+            available_models: std::sync::Mutex::default(),
         })
+    }
+
+    /// The answer of `ListAvailableModels` (SMA-986): one model of each `(name, provider)`, with
+    /// the limits 16000 and 200000.
+    pub fn set_available_models(&self, models: &[(&str, pb::ModelProvider)]) {
+        *self.available_models.lock().expect("the models lock") = models
+            .iter()
+            .map(|(name, provider)| pb::AvailableModel {
+                name: (*name).to_owned(),
+                provider: *provider as i32,
+                max_output_tokens: 16_000,
+                context_window_tokens: 200_000,
+                ..Default::default()
+            })
+            .collect();
     }
 
     /// Add an active OIDC user: `Introspect` answers `token` with `principal` and a membership of
@@ -424,6 +443,49 @@ fn not_served<T>() -> Result<Response<T>, Status> {
     Err(Status::unimplemented("not served"))
 }
 
+/// `ListAvailableModels` only (SMA-986). The caller is the gateway key of the host; the fake
+/// does not check it.
+#[tonic::async_trait]
+impl ModelService for Svc {
+    async fn list_available_models(&self, _request: Request<pb::ListAvailableModelsRequest>) -> Result<Response<pb::ListAvailableModelsResponse>, Status> {
+        let models = self.0.available_models.lock().expect("the models lock").clone();
+        Ok(Response::new(pb::ListAvailableModelsResponse { models }))
+    }
+    async fn put_model_credential(&self, _: Request<pb::PutModelCredentialRequest>) -> Result<Response<pb::PutModelCredentialResponse>, Status> {
+        not_served()
+    }
+    async fn replace_model_credential_secret(&self, _: Request<pb::ReplaceModelCredentialSecretRequest>) -> Result<Response<pb::ReplaceModelCredentialSecretResponse>, Status> {
+        not_served()
+    }
+    async fn delete_model_credential(&self, _: Request<pb::DeleteModelCredentialRequest>) -> Result<Response<pb::DeleteModelCredentialResponse>, Status> {
+        not_served()
+    }
+    async fn list_model_credentials(&self, _: Request<pb::ListModelCredentialsRequest>) -> Result<Response<pb::ListModelCredentialsResponse>, Status> {
+        not_served()
+    }
+    async fn put_model(&self, _: Request<pb::PutModelRequest>) -> Result<Response<pb::PutModelResponse>, Status> {
+        not_served()
+    }
+    async fn delete_model(&self, _: Request<pb::DeleteModelRequest>) -> Result<Response<pb::DeleteModelResponse>, Status> {
+        not_served()
+    }
+    async fn list_models(&self, _: Request<pb::ListModelsRequest>) -> Result<Response<pb::ListModelsResponse>, Status> {
+        not_served()
+    }
+    async fn put_model_grant(&self, _: Request<pb::PutModelGrantRequest>) -> Result<Response<pb::PutModelGrantResponse>, Status> {
+        not_served()
+    }
+    async fn delete_model_grant(&self, _: Request<pb::DeleteModelGrantRequest>) -> Result<Response<pb::DeleteModelGrantResponse>, Status> {
+        not_served()
+    }
+    async fn list_model_grants(&self, _: Request<pb::ListModelGrantsRequest>) -> Result<Response<pb::ListModelGrantsResponse>, Status> {
+        not_served()
+    }
+    async fn get_model_routes(&self, _: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+        not_served()
+    }
+}
+
 #[tonic::async_trait]
 impl ToolPolicyService for Svc {
     // SMA-917 stub: a later task of the plan serves the tool grant rpcs.
@@ -529,7 +591,8 @@ pub async fn serve_grpc(iam: Arc<FakeIam>) -> (SocketAddr, JoinHandle<()>) {
         tonic::transport::Server::builder()
             .add_service(AuthnServiceServer::new(Svc(iam.clone())))
             .add_service(AuthorizationServiceServer::new(Svc(iam.clone())))
-            .add_service(ToolPolicyServiceServer::new(Svc(iam)))
+            .add_service(ToolPolicyServiceServer::new(Svc(iam.clone())))
+            .add_service(ModelServiceServer::new(Svc(iam)))
             .serve_with_incoming(incoming)
             .await
             .expect("the fake IAM server");

@@ -240,22 +240,25 @@ fn build_model(name: &str, vendor_model: &str, gateway: &GatewayConfig, key: &Ga
 
 /// The catalog models of one IAM list (SMA-986 spec §5.6). Each model sends its org model NAME
 /// as `model`, because the gateway maps the name to the vendor model. The limits come from IAM.
-/// The caller passes only the models that this host can serve.
-///
-/// # Errors
-///
-/// [`GatewayModelError::Model`] when the provider cannot build a model.
-pub fn build_snapshot(gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client, models: &[AvailableModel]) -> Result<HashMap<String, (SharedModel, ModelLimits)>, GatewayModelError> {
-    models
-        .iter()
-        .map(|m| {
-            let limits = ModelLimits {
-                max_output_tokens: m.max_output_tokens,
-                context_window_tokens: m.context_window_tokens,
-            };
-            Ok((m.name.clone(), (build_model(&m.name, &m.name, gateway, key, client)?, limits)))
-        })
-        .collect()
+/// The caller passes only the models that this host can serve. A model that the provider cannot
+/// build is left out with a warning that names the model, so one bad model does not stop the
+/// others. The error text of the provider holds no credential.
+#[must_use]
+pub fn build_snapshot(gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client, models: &[AvailableModel]) -> HashMap<String, (SharedModel, ModelLimits)> {
+    let mut out = HashMap::with_capacity(models.len());
+    for m in models {
+        let limits = ModelLimits {
+            max_output_tokens: m.max_output_tokens,
+            context_window_tokens: m.context_window_tokens,
+        };
+        match build_model(&m.name, &m.name, gateway, key, client) {
+            Ok(model) => {
+                out.insert(m.name.clone(), (model, limits));
+            }
+            Err(error) => tracing::warn!(model = %m.name, %error, "the catalog model cannot be built; the host does not serve it"),
+        }
+    }
+    out
 }
 
 /// Register one gateway model for each `[[models]]` entry. It reads the key once and builds the

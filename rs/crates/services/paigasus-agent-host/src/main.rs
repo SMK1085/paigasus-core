@@ -584,7 +584,11 @@ fn worker_pool_task(
     // The store takes the inboxes of the active agents whose model this host serves. The sampler
     // reads the gauges of the same inboxes. Both read the registry at each use, so a model that the
     // live catalog adds is served at the next take (SMA-986).
-    let served: Arc<dyn ServedModels> = Arc::clone(&models) as Arc<dyn ServedModels>;
+    // With the catalog, only the agents of the host org are taken (SMA-986 C13).
+    let served: Arc<dyn ServedModels> = match &catalog {
+        Some(catalog) => catalog.serving(),
+        None => Arc::clone(&models) as Arc<dyn ServedModels>,
+    };
     let sampler_settings = config.inbox_sampler.settings();
     let sampler: Arc<dyn InboxSampler> = Arc::new(PgInboxSampler::new(db.clone(), Arc::clone(&served), sampler_settings.timeout));
     let leases = Arc::new(PgLeaseStore::new(lease_db, heartbeat_timeout).serving_models(served));

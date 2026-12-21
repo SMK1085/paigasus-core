@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
-use paigasus_agent_host_core::registry::ServedModels;
+use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
 use paigasus_agent_host_core::run::LeaseToken;
 use paigasus_observability::names::{self, EventReplayResult, InboxDeadReason, LeaseLostOperation, MemoryEditResult};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
@@ -45,11 +45,13 @@ pub const CANDIDATE_LIMIT: u64 = 8;
 
 /// The join that keeps an inbox of an active agent whose model this host serves (SMA-852 §6.8).
 /// `$alias` is the alias of the `inbox` table, and `$models` is the placeholder of the model ids.
+/// `$org` is the placeholder of the served org: NULL serves every org, and a uuid serves only the
+/// agents of that org (the host org of the live model catalog, SMA-986 C13).
 /// The join reads `agent` and takes no lock on it: the `FOR NO KEY UPDATE OF i` clause of
 /// `CANDIDATES_SQL` names the inbox alias only. An archived agent, or an agent whose model is not
 /// in the list, leaves its inboxes out, and their events wait.
 macro_rules! active_agent_join {
-    ($alias:literal, $models:literal) => {
+    ($alias:literal, $models:literal, $org:literal) => {
         concat!(
             "JOIN agent a ON a.org_id = ",
             $alias,
@@ -57,7 +59,12 @@ macro_rules! active_agent_join {
             $alias,
             ".agent_id AND a.archived_at IS NULL AND a.model = ANY(",
             $models,
-            "::text[])"
+            "::text[])",
+            " AND (",
+            $org,
+            "::uuid IS NULL OR a.org_id = ",
+            $org,
+            "::uuid)"
         )
     };
 }
@@ -78,7 +85,8 @@ mod sampler;
 
 pub use sampler::PgInboxSampler;
 
-/// `$1` = `CANDIDATE_LIMIT` and `$2` = the model ids that this host serves. An inbox of an active
+/// `$1` = `CANDIDATE_LIMIT`, `$2` = the model ids that this host serves and `$3` = the served org
+/// (NULL for every org). An inbox of an active
 /// agent with a served model, with a pending event that is due and with no live lease, the oldest
 /// event first (SMA-790 §6.1). The inbox gauges are not read here: the inbox sampler reads them
 /// (SMA-910). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
@@ -88,7 +96,7 @@ pub use sampler::PgInboxSampler;
 pub const CANDIDATES_SQL: &str = concat!(
     "SELECT i.id, i.org_id \
      FROM inbox i ",
-    active_agent_join!("i", "$2"),
+    active_agent_join!("i", "$2", "$3"),
     " CROSS JOIN LATERAL (SELECT min(e.received_at) AS oldest FROM inbox_event e \
                          WHERE e.inbox_id = i.id AND e.status = 'pending' AND e.not_before <= now()) d \
      WHERE d.oldest IS NOT NULL \
@@ -214,12 +222,18 @@ impl LeaseRepository for PgLeaseStore {
     async fn acquire_next(&self, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
         // A store that serves no model takes nothing. The inbox sampler reads the gauges.
         let models = self.models.names();
+        let org = match self.models.org() {
+            ServedOrg::Any => None,
+            ServedOrg::Only(org) => Some(org),
+            // SMA-986 C13: the catalog does not know its org yet, so no agent is served.
+            ServedOrg::Unknown => return Ok(None),
+        };
         if models.is_empty() {
             return Ok(None);
         }
         let txn = self.db.begin().await.map_err(store)?;
         let limit = i64::try_from(CANDIDATE_LIMIT).unwrap_or(i64::MAX);
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.to_vec().into()]);
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.to_vec().into(), org.into()]);
         let rows = txn.query_all_raw(stmt).await.map_err(store)?;
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;

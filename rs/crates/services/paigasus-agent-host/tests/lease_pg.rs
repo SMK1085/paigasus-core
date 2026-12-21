@@ -290,7 +290,7 @@ async fn an_open_acquirer_does_not_block_an_insert() {
         .query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             CANDIDATES_SQL,
-            [limit.into(), vec!["scripted".to_owned()].into()],
+            [limit.into(), vec!["scripted".to_owned()].into(), Option::<uuid::Uuid>::None.into()],
         ))
         .await
         .expect("candidates");

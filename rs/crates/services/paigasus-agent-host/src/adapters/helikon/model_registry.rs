@@ -131,6 +131,12 @@ impl ModelRegistry {
         Arc::clone(&self.snapshot().names)
     }
 
+    /// `true` when `register` or `register_with_limits` added `id`, not the catalog.
+    #[must_use]
+    pub fn is_fixed(&self, id: &str) -> bool {
+        self.snapshot().fixed.contains_key(id)
+    }
+
     /// The token limits of a model. `None` when `register` added it.
     #[must_use]
     pub fn limits(&self, id: &str) -> Option<ModelLimits> {
@@ -241,6 +247,8 @@ mod tests {
         assert!(registry.model("fast").is_none());
         assert!(registry.model("scripted").is_some());
         assert_eq!(ServedModels::names(&registry), registry.served_names());
+        assert!(registry.is_fixed("scripted"));
+        assert!(!registry.is_fixed("slow"));
     }
 
     #[test]

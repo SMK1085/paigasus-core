@@ -1482,7 +1482,9 @@ pub enum ConfigError {
     GrpcPortClash,
     #[error("a [[models]] entry exists, but the [gateway] section is missing")]
     GatewayMissing,
-    #[error("the [gateway] section is set, but no [[models]] entry exists")]
+    /// The `[gateway]` section has no model source: no `[[models]]` entry and no `[iam]` section
+    /// for the live model catalog (SMA-986).
+    #[error("the [gateway] section is set, but no [[models]] entry and no [iam] section exist")]
     GatewayUnused,
     #[error("gateway.base_url is not a valid URL")]
     GatewayBaseUrlUnparsable,
@@ -2108,7 +2110,9 @@ impl Config {
         match (&self.gateway, self.models.is_empty()) {
             (None, true) => return Ok(()),
             (None, false) => return Err(ConfigError::GatewayMissing),
-            (Some(_), true) => return Err(ConfigError::GatewayUnused),
+            // SMA-986: with `[iam]` and no `[[models]]`, the live model catalog reads the models.
+            (Some(_), true) if self.iam.is_none() => return Err(ConfigError::GatewayUnused),
+            (Some(gateway), true) => return gateway.validate(self.run.timeout_secs),
             (Some(gateway), false) => gateway.validate(self.run.timeout_secs)?,
         }
         let mut names = std::collections::HashSet::new();
@@ -3918,9 +3922,19 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_without_models_is_unused() {
+    fn a_gateway_without_models_and_without_iam_is_unused() {
         assert_eq!(gateway_cfg(GATEWAY).validate(), Err(ConfigError::GatewayUnused));
         assert_eq!(valid_gateway_cfg().validate(), Ok(()));
+    }
+
+    /// SMA-986: `[gateway]` with `[iam]` and no `[[models]]` is the live catalog mode. The gateway
+    /// rules still hold in that mode.
+    #[test]
+    fn a_gateway_with_iam_and_no_models_is_the_catalog_mode() {
+        const IAM: &str = "[iam]\ngrpc_addr = \"https://iam.example:9090\"\ntls = { mode = \"tls\" }\n";
+        assert_eq!(gateway_cfg(&format!("{GATEWAY}{IAM}")).validate(), Ok(()));
+        let bad = format!("[gateway]\nbase_url = \"http://gw.example\"\napi_key_file = \"/run/secrets/k\"\n{IAM}");
+        assert_eq!(gateway_cfg(&bad).validate(), Err(ConfigError::GatewayBaseUrlScheme));
     }
 
     #[test]

@@ -72,12 +72,22 @@ impl HelikonAgentRunner {
         self
     }
 
-    /// The error of a run or a flush whose model is not registered.
-    fn missing_model(&self) -> String {
-        match &self.catalog {
+    /// The model of `agent`, or the error of its run or flush. With the catalog (SMA-986 C13),
+    /// an agent outside the host org gets no model and a warning, as for an unknown model: the
+    /// run must not spend the host org's key. A take filters such agents out first; this is the
+    /// second line.
+    fn model_of(&self, agent: &AgentDefinition) -> Result<SharedModel, String> {
+        if let Some(catalog) = &self.catalog
+            && catalog.is_ready()
+            && catalog.host_org() != Some(agent.id.org())
+        {
+            tracing::warn!(agent = %agent.id.as_prn().canonical(), model = %agent.model_id, "the agent is not in the org of the host; no run");
+            return Err(MODEL_NOT_REGISTERED.to_owned());
+        }
+        self.models.model(&agent.model_id).ok_or_else(|| match &self.catalog {
             Some(catalog) if !catalog.is_ready() => MODEL_REGISTRY_UNAVAILABLE.clone(),
             _ => MODEL_NOT_REGISTERED.to_owned(),
-        }
+        })
     }
 
     /// Set the input and the output of each run on the current span, for the exporters that opt
@@ -152,11 +162,9 @@ impl AgentRunner for HelikonAgentRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         let span = tracing::Span::current();
         let tracer = langfuse_tracer();
-        let Some(model) = self.models.model(&spec.agent.model_id) else {
-            return RunOutput::of_end(RunEnd::Transient {
-                error: self.missing_model(),
-                retry_after: None,
-            });
+        let model = match self.model_of(&spec.agent) {
+            Ok(model) => model,
+            Err(error) => return RunOutput::of_end(RunEnd::Transient { error, retry_after: None }),
         };
         // The session reads the committed events here, before the run, so that the cache hint
         // knows where the stored history ends. The run reuses the same read. The read can wait on
@@ -248,8 +256,9 @@ impl AgentRunner for HelikonAgentRunner {
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
         let tracer = langfuse_tracer();
-        let Some(model) = self.models.model(&spec.agent.model_id) else {
-            return FlushEnd::Failed { error: self.missing_model() };
+        let model = match self.model_of(&spec.agent) {
+            Ok(model) => model,
+            Err(error) => return FlushEnd::Failed { error },
         };
         // The flush reads the whole stored history, also on the first run of a thread (the thread
         // can hold rows then). It stores no rows: the buffer of the session is dropped.

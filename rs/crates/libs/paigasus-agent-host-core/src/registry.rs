@@ -99,11 +99,27 @@ pub struct Page<T> {
     pub next_after: Option<Uuid>,
 }
 
+/// The organization whose agents a host serves (SMA-986 C13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServedOrg {
+    /// Every organization: a host with a static model list.
+    Any,
+    /// One organization: the org of the gateway API key of the live model catalog.
+    Only(Uuid),
+    /// The live model catalog does not know its org yet, so the host serves no agent.
+    Unknown,
+}
+
 /// The names of the models that a host serves now. The live model catalog (SMA-986) changes the
 /// set while the host runs, so a reader asks at each use and keeps no copy.
 pub trait ServedModels: Send + Sync {
     /// The names, sorted, with no duplicate.
     fn names(&self) -> Arc<[String]>;
+
+    /// The organization whose agents the host serves. The default is every organization.
+    fn org(&self) -> ServedOrg {
+        ServedOrg::Any
+    }
 }
 
 /// The served names, as a list.
