@@ -23,7 +23,8 @@ pub use take::TAKE_SQL;
 use take::{Taken, take, ttl_micros};
 
 /// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead
-/// event, the first replay of a dead event, the first memory write, the first operator timer change and the first lease takeover.
+/// event, the first replay of a dead event, the first memory write, the first operator timer
+/// change and the first lease takeover.
 pub fn prime_inbox_metrics() {
     InboxDeadReason::prime_all();
     EventReplayResult::prime_all();

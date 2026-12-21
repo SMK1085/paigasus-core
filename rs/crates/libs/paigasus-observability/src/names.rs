@@ -274,8 +274,8 @@ pub const AGENT_HOST_EVENT_REPLAYS_TOTAL: &str = "agent_host_event_replays_total
 /// each write. Labels: `action` (see [`MemoryEditAction`]) and `result` (see [`MemoryEditResult`]).
 /// No label holds a path. Primed at 0 for each pair.
 pub const AGENT_HOST_MEMORY_EDITS_TOTAL: &str = "agent_host_memory_edits_total";
-/// Operator changes of agent timers (pause, resume, cancel) that passed the access check. One
-/// count for each call. Labels: `action` (see [`TimerOperatorAction`]) and `result` (see
+/// Operator changes of agent timers (pause, resume, cancel). One count for each call, a refused
+/// caller included (`forbidden`). Labels: `action` (see [`TimerOperatorAction`]) and `result` (see
 /// [`TimerOperatorResult`]). No label holds a note, a cron text or a zone text. Primed at 0 for
 /// each pair.
 pub const AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL: &str = "agent_host_timer_operator_changes_total";
@@ -894,8 +894,8 @@ impl TimerOperatorAction {
     }
 }
 
-/// The `result` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`. A call that passed the access
-/// check counts exactly one result, so `ALL` lists every value and `prime_all` sets each series to 0.
+/// The `result` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`. Each call counts exactly one
+/// result, so `ALL` lists every value and `prime_all` sets each series to 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimerOperatorResult {
     /// The store changed the timer.
@@ -906,7 +906,8 @@ pub enum TimerOperatorResult {
     NotFound,
     /// The agent is archived.
     Archived,
-    /// The timer was not made by the agent, so the operator may not change it.
+    /// The access rule refused the caller (an API key, a caller with no right, or an unknown
+    /// inbox).
     Forbidden,
     /// The store failed.
     Error,

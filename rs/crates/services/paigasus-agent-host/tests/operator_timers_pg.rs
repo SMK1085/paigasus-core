@@ -33,6 +33,7 @@ struct Ib {
     id: InboxId,
     uuid: Uuid,
     agent: Uuid,
+    principal: Uuid,
 }
 
 async fn env() -> Option<Env> {
@@ -72,11 +73,13 @@ fn scheduler(env: &Env) -> PgScheduler {
 async fn new_inbox(env: &Env) -> Ib {
     let uuid = Uuid::new_v4();
     let agent = Uuid::new_v4();
-    support::inbox::insert_inbox(&env.db, env.org, uuid, agent, Uuid::new_v4()).await;
+    let principal = Uuid::new_v4();
+    support::inbox::insert_inbox(&env.db, env.org, uuid, agent, principal).await;
     Ib {
         id: InboxId::new(env.org, uuid),
         uuid,
         agent,
+        principal,
     }
 }
 
@@ -365,6 +368,7 @@ async fn a_timer_of_another_inbox_or_a_system_timer_is_not_found() {
         id: InboxId::new(env.org, Uuid::new_v4()),
         uuid: Uuid::new_v4(),
         agent: Uuid::new_v4(),
+        principal: Uuid::new_v4(),
     };
     assert_eq!(change(&env, &ghost, foreign, TimerChange::Pause).await, ChangeOutcome::NotFound);
     // The inbox of another org is not found.
@@ -372,6 +376,7 @@ async fn a_timer_of_another_inbox_or_a_system_timer_is_not_found() {
         id: InboxId::new(Uuid::new_v4(), ib.uuid),
         uuid: ib.uuid,
         agent: ib.agent,
+        principal: ib.principal,
     };
     let own = follow_up(&env, &ib, "agent", "active", -3600).await;
     assert_eq!(change(&env, &wrong_org, own, TimerChange::Pause).await, ChangeOutcome::NotFound);
@@ -591,4 +596,394 @@ async fn an_archive_and_a_resume_at_the_same_time() {
     archive.commit().await.expect("commit the archive");
     assert_eq!(resume.await.expect("join").expect("resume"), ChangeOutcome::Archived);
     assert_eq!(support::timer::timer_state(&env.db, id).await.status, "cancelled");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The operator methods (`OperatorAdmin::list_timers` and `OperatorAdmin::change_timer`)
+// ---------------------------------------------------------------------------------------------
+
+use async_trait::async_trait;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use paigasus_agent_host::adapters::iam::{CallerCredential, Iam};
+use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
+use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+use paigasus_agent_host::application::agents::AdminError;
+use paigasus_agent_host::application::auth::{Caller, CallerKind, MANAGE_AGENTS_ACTION};
+use paigasus_agent_host::application::operator::{Access, AccessRule, OperatorAdmin, OperatorMemory, TimerPage};
+use paigasus_agent_host_core::ids::PrincipalId;
+use paigasus_agent_host_core::memory::MemoryCaps;
+use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_agent_host_core::ports::{PrincipalCheck, PrincipalCheckError, RepositoryError};
+use paigasus_logging::test_support::capture_logs;
+use paigasus_observability::names;
+use support::stub_iam::StubIam;
+
+/// The note and the failure text that no admin answer and no log line may hold.
+const SECRET_NOTE: &str = "SECRET-NOTE";
+const SECRET_FAILURE: &str = "SECRET-FAILURE the zone is gone";
+
+fn oidc(principal: Uuid, org: Uuid) -> Caller {
+    Caller {
+        principal: PrincipalId::from_uuid(principal),
+        credential: CallerCredential::Bearer("token".to_owned()),
+        kind: CallerKind::Oidc {
+            member_orgs: vec![org],
+            issuer: String::new(),
+            authorized_party: None,
+        },
+    }
+}
+
+fn api_key(principal: Uuid, org: Uuid) -> Caller {
+    Caller {
+        principal: PrincipalId::from_uuid(principal),
+        credential: CallerCredential::ApiKey("key".to_owned()),
+        kind: CallerKind::ApiKey {
+            scope_prn: format!("prn:pgs:iam:::organization/{org}"),
+        },
+    }
+}
+
+fn owner_of(env: &Env, ib: &Ib) -> Caller {
+    oidc(ib.principal, env.org)
+}
+
+/// The operator API with no timer store.
+fn bare_ops(env: &Env, iam: StubIam, kinds: Option<Arc<dyn PrincipalCheck>>) -> OperatorAdmin {
+    let iam: Arc<dyn Iam> = Arc::new(iam);
+    let memory = OperatorMemory {
+        store: Arc::new(PgMemoryStore::new(env.db.clone())),
+        caps: MemoryCaps::default(),
+    };
+    OperatorAdmin::new(Arc::new(PgOperatorStore::new(env.db.clone())), AccessRule::new(iam, kinds), memory)
+}
+
+fn ops_with(env: &Env, iam: StubIam, kinds: Option<Arc<dyn PrincipalCheck>>) -> OperatorAdmin {
+    bare_ops(env, iam, kinds).with_timers(Arc::new(store(env)))
+}
+
+/// The operator API of an owner (a member with no role).
+fn owner_ops(env: &Env) -> OperatorAdmin {
+    ops_with(env, StubIam::unprovisioned().allowing(false), None)
+}
+
+/// The operator API of an admin of the org.
+fn admin_ops(env: &Env) -> OperatorAdmin {
+    ops_with(env, StubIam::unprovisioned().granting(env.org, &[MANAGE_AGENTS_ACTION]), None)
+}
+
+/// Every principal is a service account.
+struct ServiceAccounts;
+
+#[async_trait]
+impl PrincipalCheck for ServiceAccounts {
+    async fn check(&self, _principal: &PrincipalId, _org: Uuid) -> Result<PrincipalStanding, PrincipalCheckError> {
+        Ok(PrincipalStanding {
+            in_org: true,
+            active: true,
+            kind: PrincipalKind::ServiceAccount,
+        })
+    }
+}
+
+/// A timer store that always fails, with a secret in the cause.
+struct BrokenTimers;
+
+#[async_trait]
+impl OperatorTimerStore for BrokenTimers {
+    async fn list_timers(&self, _inbox: &InboxId, _filter: TimerFilter, _after: Option<Cursor>, _limit: u32) -> Result<Vec<OperatorTimerRow>, RepositoryError> {
+        Err(RepositoryError::Store(SECRET_NOTE.to_owned()))
+    }
+    async fn change_timer(&self, _inbox: &InboxId, _timer: TimerId, _change: TimerChange) -> Result<ChangeOutcome, RepositoryError> {
+        Err(RepositoryError::Store(SECRET_NOTE.to_owned()))
+    }
+}
+
+/// A live follow-up with the secret note and a failed follow-up with the secret failure text.
+async fn seed_secret_timers(env: &Env, ib: &Ib) -> (Uuid, Uuid) {
+    let live = follow_up(env, ib, "agent", "active", -3600).await;
+    let failed = follow_up(env, ib, "agent", "failed", 10).await;
+    exec(env, &format!("UPDATE timer SET failure = '{SECRET_FAILURE}' WHERE id = '{failed}'")).await;
+    (live, failed)
+}
+
+fn assert_private_removed(rows: &[&OperatorTimerRow], what: &str) {
+    for row in rows {
+        assert_eq!((row.note.as_deref(), row.failure.as_deref()), (None, None), "{what}: {row:?}");
+        let text = format!("{row:?}");
+        assert!(!text.contains(SECRET_NOTE) && !text.contains("SECRET-FAILURE"), "{what}: {text}");
+    }
+}
+
+/// The INFO, WARN and ERROR lines of the host, with no line of the database driver.
+fn host_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|l| (l.contains(" INFO ") || l.contains(" WARN ") || l.contains(" ERROR ")) && !l.contains("sqlx::"))
+        .collect()
+}
+
+async fn pause(ops: &OperatorAdmin, who: &Caller, ib: &Ib, id: Uuid) -> Result<OperatorTimerRow, AdminError> {
+    ops.change_timer(who, &ib.id, TimerId::from_uuid(id), TimerChange::Pause).await.map(|a| a.timer)
+}
+
+#[tokio::test]
+async fn an_admin_gets_no_note_and_no_failure() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let (live, failed) = seed_secret_timers(&env, &ib).await;
+    let admin = oidc(Uuid::new_v4(), env.org);
+    let ops = admin_ops(&env);
+
+    let (logs, guard) = capture_logs();
+    let live_page = ops.list_timers(&admin, &ib.id, TimerFilter::Live, 0, "").await.expect("admin live");
+    let failed_page = ops.list_timers(&admin, &ib.id, TimerFilter::Failed, 0, "").await.expect("admin failed");
+    let paused = ops.change_timer(&admin, &ib.id, TimerId::from_uuid(live), TimerChange::Pause).await.expect("admin pause");
+    let resumed = ops.change_timer(&admin, &ib.id, TimerId::from_uuid(live), TimerChange::Resume).await.expect("admin resume");
+    let cancelled = ops.change_timer(&admin, &ib.id, TimerId::from_uuid(live), TimerChange::Cancel).await.expect("admin cancel");
+    let refused = ops.change_timer(&admin, &ib.id, TimerId::from_uuid(failed), TimerChange::Resume).await;
+    let text = logs.text();
+    drop(guard);
+
+    for (page, want) in [(&live_page, live), (&failed_page, failed)] {
+        assert_eq!(page.access, Access::Admin);
+        assert_eq!(ids(&page.timers), vec![want]);
+    }
+    for answer in [&paused, &resumed, &cancelled] {
+        assert_eq!(answer.access, Access::Admin);
+    }
+    assert_eq!(
+        (paused.timer.status, resumed.timer.status, cancelled.timer.status),
+        (TimerStatus::Paused, TimerStatus::Active, TimerStatus::Cancelled)
+    );
+    let rows: Vec<&OperatorTimerRow> = live_page.timers.iter().chain(&failed_page.timers).chain([&paused.timer, &resumed.timer, &cancelled.timer]).collect();
+    assert_private_removed(&rows, "admin");
+    assert_eq!(refused.map(|a| a.timer.id), Err(AdminError::TimerNotActive));
+    let refused_text = format!("{:?} {:?}", AdminError::TimerNotActive, live_page);
+    assert!(!refused_text.contains(SECRET_NOTE) && !refused_text.contains("SECRET-FAILURE"), "{refused_text}");
+    for needle in [SECRET_NOTE, "SECRET-FAILURE", "check the build"] {
+        assert!(!text.contains(needle), "{needle} in the logs: {text}");
+    }
+
+    // The owner gets both private fields.
+    let owner = owner_of(&env, &ib);
+    let ops = owner_ops(&env);
+    let other = follow_up(&env, &ib, "agent", "active", -3600).await;
+    let page = ops.list_timers(&owner, &ib.id, TimerFilter::Live, 0, "").await.expect("owner live");
+    assert_eq!(page.access, Access::Owner);
+    assert_eq!(page.timers[0].note.as_deref(), Some("SECRET-NOTE check the build"));
+    let page = ops.list_timers(&owner, &ib.id, TimerFilter::Failed, 0, "").await.expect("owner failed");
+    assert_eq!(page.timers[0].failure.as_deref(), Some(SECRET_FAILURE));
+    let row = pause(&ops, &owner, &ib, other).await.expect("owner pause");
+    assert_eq!(row.note.as_deref(), Some("SECRET-NOTE check the build"));
+
+    // An admin of a service-account inbox gets both private fields.
+    let ops = ops_with(&env, StubIam::unprovisioned().granting(env.org, &[MANAGE_AGENTS_ACTION]), Some(Arc::new(ServiceAccounts)));
+    let page = ops.list_timers(&admin, &ib.id, TimerFilter::Failed, 0, "").await.expect("sa admin failed");
+    assert_eq!(page.access, Access::AdminServiceAccount);
+    assert_eq!(page.timers[0].failure.as_deref(), Some(SECRET_FAILURE));
+    let answer = ops.change_timer(&admin, &ib.id, TimerId::from_uuid(other), TimerChange::Resume).await.expect("sa admin resume");
+    assert_eq!(answer.access, Access::AdminServiceAccount);
+    assert_eq!(answer.timer.note.as_deref(), Some("SECRET-NOTE check the build"));
+}
+
+#[tokio::test]
+async fn an_api_key_is_refused_and_counts_forbidden() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let id = follow_up(&env, &ib, "agent", "active", -3600).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    names::TimerOperatorResult::prime_all();
+    let key = api_key(ib.principal, env.org);
+    let ops = owner_ops(&env);
+
+    assert_eq!(ops.list_timers(&key, &ib.id, TimerFilter::Live, 0, "").await.map(|_| ()), Err(AdminError::Forbidden));
+    for change in [TimerChange::Pause, TimerChange::Resume, TimerChange::Cancel] {
+        assert_eq!(
+            ops.change_timer(&key, &ib.id, TimerId::from_uuid(id), change).await.map(|_| ()),
+            Err(AdminError::Forbidden),
+            "{change:?}"
+        );
+    }
+    let series = timer_series(&recorder);
+    for action in ["pause", "resume", "cancel"] {
+        assert_eq!(series.get(&(action.to_owned(), "forbidden".to_owned())), Some(&1), "{action}: {series:?}");
+    }
+    assert_eq!(series.values().sum::<u64>(), 3, "{series:?}");
+    assert_eq!(support::timer::timer_state(&env.db, id).await.status, "active");
+}
+
+type Series = std::collections::BTreeMap<(String, String), u64>;
+
+fn timer_series(recorder: &DebuggingRecorder) -> Series {
+    let mut out = Series::new();
+    for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+        let DebugValue::Counter(n) = value else { continue };
+        if key.key().name() != names::AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL {
+            continue;
+        }
+        let label = |name: &str| key.key().labels().find(|l| l.key() == name).map(|l| l.value().to_owned()).unwrap_or_default();
+        *out.entry((label("action"), label("result"))).or_default() += n;
+    }
+    out
+}
+
+/// The status after a change, or the error.
+async fn try_change(ops: &OperatorAdmin, who: &Caller, inbox: &InboxId, id: Uuid, c: TimerChange) -> Result<TimerStatus, AdminError> {
+    ops.change_timer(who, inbox, TimerId::from_uuid(id), c).await.map(|a| a.timer.status)
+}
+
+/// Each path of `change_timer` counts exactly one result.
+#[tokio::test]
+async fn each_change_counts_its_result() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let gone = new_inbox(&env).await;
+    let now = db_now(&env).await;
+    let active = follow_up(&env, &ib, "agent", "active", -3600).await;
+    let doomed = schedule(&env, &ib, "paused", "0 9 * * *", "Mars/Base", now.to_zoned_datetime(TimeZone::UTC).datetime(), now).await;
+    let archived = follow_up(&env, &gone, "agent", "active", -3600).await;
+    exec(&env, &format!("UPDATE agent SET archived_at = now() WHERE id = '{}'", gone.agent)).await;
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    names::TimerOperatorResult::prime_all();
+    let ops = owner_ops(&env);
+    let owner = owner_of(&env, &ib);
+
+    // The four results of the store.
+    assert_eq!(try_change(&ops, &owner, &ib.id, active, TimerChange::Pause).await, Ok(TimerStatus::Paused));
+    assert_eq!(try_change(&ops, &owner, &ib.id, active, TimerChange::Pause).await, Err(AdminError::TimerNotActive));
+    assert_eq!(try_change(&ops, &owner, &ib.id, Uuid::new_v4(), TimerChange::Pause).await, Err(AdminError::NotFound));
+    let gone_owner = owner_of(&env, &gone);
+    assert_eq!(try_change(&ops, &gone_owner, &gone.id, archived, TimerChange::Pause).await, Err(AdminError::Archived));
+    // A resume that ends `failed` is a change.
+    assert_eq!(try_change(&ops, &owner, &ib.id, doomed, TimerChange::Resume).await, Ok(TimerStatus::Failed));
+    // The refused callers: an API key, a stranger, an unknown inbox.
+    assert_eq!(try_change(&ops, &api_key(ib.principal, env.org), &ib.id, active, TimerChange::Cancel).await, Err(AdminError::Forbidden));
+    assert_eq!(try_change(&ops, &oidc(Uuid::new_v4(), env.org), &ib.id, active, TimerChange::Cancel).await, Err(AdminError::Forbidden));
+    let ghost = InboxId::new(env.org, Uuid::new_v4());
+    assert_eq!(try_change(&ops, &owner, &ghost, active, TimerChange::Cancel).await, Err(AdminError::Forbidden));
+    // The errors: a store that fails, and a host with no timer store.
+    let broken = bare_ops(&env, StubIam::unprovisioned().allowing(false), None).with_timers(Arc::new(BrokenTimers));
+    assert_eq!(try_change(&broken, &owner, &ib.id, active, TimerChange::Resume).await, Err(AdminError::StoreUnavailable));
+    let bare = bare_ops(&env, StubIam::unprovisioned().allowing(false), None);
+    assert_eq!(try_change(&bare, &owner, &ib.id, active, TimerChange::Resume).await, Err(AdminError::Internal));
+
+    let got = timer_series(&recorder);
+    let mut want: Series = Series::new();
+    for action in ["pause", "resume", "cancel"] {
+        for result in ["changed", "not_active", "not_found", "archived", "forbidden", "error"] {
+            want.insert((action.to_owned(), result.to_owned()), 0);
+        }
+    }
+    for (action, result, n) in [
+        ("pause", "changed", 1),
+        ("pause", "not_active", 1),
+        ("pause", "not_found", 1),
+        ("pause", "archived", 1),
+        ("resume", "changed", 1),
+        ("cancel", "forbidden", 3),
+        ("resume", "error", 2),
+    ] {
+        want.insert((action.to_owned(), result.to_owned()), n);
+    }
+    assert_eq!(got, want, "each call counts exactly one result");
+}
+
+#[tokio::test]
+async fn each_write_logs_one_info_line() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let id = follow_up(&env, &ib, "agent", "active", -3600).await;
+    let owner = owner_of(&env, &ib);
+    let ops = owner_ops(&env);
+    for (change, action) in [(TimerChange::Pause, "PauseTimer"), (TimerChange::Resume, "ResumeTimer"), (TimerChange::Cancel, "CancelTimer")] {
+        let (logs, guard) = capture_logs();
+        let answer = ops.change_timer(&owner, &ib.id, TimerId::from_uuid(id), change).await.expect("change");
+        let text = logs.text();
+        drop(guard);
+        assert_eq!(answer.timer.note.as_deref(), Some("SECRET-NOTE check the build"), "the owner gets the note");
+        let lines = host_lines(&text);
+        assert_eq!(lines.len(), 1, "{text}");
+        let line = lines[0];
+        assert!(line.contains(" INFO "), "{line}");
+        assert!(line.contains(&format!("action=\"{action}\"")) || line.contains(&format!("action={action}")), "{line}");
+        assert!(line.contains(&owner.principal.as_prn().canonical()), "{line}");
+        assert!(line.contains(&ib.id.as_prn().canonical()), "{line}");
+        assert!(line.contains(&id.to_string()), "{line}");
+        assert!(!text.contains(SECRET_NOTE) && !text.contains("check the build"), "no note in the logs: {text}");
+    }
+    // A refused change writes no INFO line.
+    let (logs, guard) = capture_logs();
+    let _ = pause(&ops, &owner, &ib, id).await;
+    let text = logs.text();
+    drop(guard);
+    assert!(host_lines(&text).iter().all(|l| !l.contains(" INFO ")), "{text}");
+}
+
+#[tokio::test]
+async fn a_cursor_of_another_filter_is_refused() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let other = new_inbox(&env).await;
+    let base = db_now(&env).await.as_second();
+    let mut seeded = Vec::new();
+    for n in 0..3 {
+        let id = follow_up(&env, &ib, "agent", "active", -3600).await;
+        set_created(&env, id, base, 10 * (n + 1)).await;
+        seeded.push(id);
+    }
+    let admin = oidc(Uuid::new_v4(), env.org);
+    let ops = admin_ops(&env);
+
+    let first: TimerPage = ops.list_timers(&admin, &ib.id, TimerFilter::Live, 2, "").await.expect("first page");
+    assert_eq!(ids(&first.timers), seeded[..2].to_vec());
+    assert!(!first.next_page_token.is_empty(), "a next page");
+    let second = ops.list_timers(&admin, &ib.id, TimerFilter::Live, 2, &first.next_page_token).await.expect("second page");
+    assert_eq!(ids(&second.timers), seeded[2..].to_vec());
+    assert!(second.next_page_token.is_empty(), "the last page");
+
+    let token = &first.next_page_token;
+    assert_eq!(ops.list_timers(&admin, &ib.id, TimerFilter::Failed, 2, token).await.map(|_| ()), Err(AdminError::InvalidPageToken));
+    assert_eq!(ops.list_timers(&admin, &other.id, TimerFilter::Live, 2, token).await.map(|_| ()), Err(AdminError::InvalidPageToken));
+    assert_eq!(ops.list_timers(&admin, &ib.id, TimerFilter::Live, 2, "garbage").await.map(|_| ()), Err(AdminError::InvalidPageToken));
+    // A refused caller learns nothing from a bad token.
+    let stranger = oidc(Uuid::new_v4(), env.org);
+    assert_eq!(
+        owner_ops(&env).list_timers(&stranger, &ib.id, TimerFilter::Live, 2, "garbage").await.map(|_| ()),
+        Err(AdminError::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn a_page_size_out_of_range_is_invalid_pagination() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    for _ in 0..3 {
+        follow_up(&env, &ib, "agent", "active", -3600).await;
+    }
+    let owner = owner_of(&env, &ib);
+    let ops = owner_ops(&env);
+    assert_eq!(ops.list_timers(&owner, &ib.id, TimerFilter::Live, 0, "").await.expect("default").timers.len(), 3);
+    assert_eq!(ops.list_timers(&owner, &ib.id, TimerFilter::Live, 100, "").await.expect("max").timers.len(), 3);
+    assert_eq!(ops.list_timers(&owner, &ib.id, TimerFilter::Live, 1, "").await.expect("one").timers.len(), 1);
+    for size in [101, u32::MAX] {
+        assert_eq!(
+            ops.list_timers(&owner, &ib.id, TimerFilter::Live, size, "").await.map(|_| ()),
+            Err(AdminError::InvalidPagination),
+            "{size}"
+        );
+    }
+    // The access check comes first.
+    assert_eq!(
+        ops.list_timers(&api_key(ib.principal, env.org), &ib.id, TimerFilter::Live, 101, "").await.map(|_| ()),
+        Err(AdminError::Forbidden)
+    );
+    // A host with no timer store gives Internal after the access check.
+    let bare = bare_ops(&env, StubIam::unprovisioned().allowing(false), None);
+    assert_eq!(bare.list_timers(&owner, &ib.id, TimerFilter::Live, 0, "").await.map(|_| ()), Err(AdminError::Internal));
+    assert_eq!(
+        bare.list_timers(&api_key(ib.principal, env.org), &ib.id, TimerFilter::Live, 0, "").await.map(|_| ()),
+        Err(AdminError::Forbidden)
+    );
 }

@@ -23,7 +23,7 @@ pub use lists::{
 };
 pub use memory::{MemoryFileRow, MemoryFileView, MemoryListView, OperatorMemory};
 pub use replay::{ReplayCommand, ReplayResult, ReplayedView};
-pub use timers::{ChangeOutcome, OperatorTimerKind, OperatorTimerRow, OperatorTimerStore, TimerChange, TimerFilter};
+pub use timers::{ChangeOutcome, OperatorTimerKind, OperatorTimerRow, OperatorTimerStore, TimerAnswer, TimerChange, TimerFilter, TimerPage};
 
 /// The reads and the replay of the operator API.
 #[async_trait]
