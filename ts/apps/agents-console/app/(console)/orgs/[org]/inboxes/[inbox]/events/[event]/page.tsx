@@ -113,7 +113,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           )}
         </dd>
       </dl>
-      {access.owner && data.approvals && (summary.waitingOnApproval || runs[0]?.status === 'deferred') ? (
+      {access.owner && data.approvals && data.canApprove && (summary.waitingOnApproval || runs[0]?.status === 'deferred') ? (
         <p className="text-sm" data-testid="event-approvals-link">
           <Link prefetch={false} href={`${inboxPath(orgId, inboxId)}?tab=approvals`} className="underline">
             Go to the approvals of this inbox
@@ -131,7 +131,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             screened={summary.screened}
             owner={access.owner}
             archived={data.agentArchived}
-            approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
+            approvalsHref={data.canApprove ? `${inboxPath(orgId, inboxId)}?tab=approvals` : null}
             reloadHref={eventPath(orgId, inboxId, eventId)}
             openEventHref={null}
             describedBy="event-type event-received"

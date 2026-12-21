@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [Unreleased]
+
+### Changed
+
+- The event page and the replay progress show the link to the approvals only to an owner who can
+  decide. The agent host says this in the new field `caller_can_approve` of `GetOperatedInbox`: the
+  token must come from an approver client. An agent host that does not set the field keeps the
+  link. A direct visit to the approvals tab still explains why the owner cannot decide.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

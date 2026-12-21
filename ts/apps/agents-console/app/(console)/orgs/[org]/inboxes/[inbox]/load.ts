@@ -66,6 +66,8 @@ export type InboxHeader = {
   readonly agentLink: boolean;
   readonly principalPrn: string;
   readonly access: AccessView;
+  /** The host says that the caller can decide an approval of the inbox (lib/operated-inbox.ts). */
+  readonly canApprove: boolean;
   readonly deadEvents: string;
   readonly openApprovals: string;
 };
@@ -182,6 +184,7 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
       agentLink: await agentLink,
       principalPrn: inbox.principalPrn,
       access: accessOf(inbox.access),
+      canApprove: found.callerCanApprove,
       deadEvents: String(inbox.deadEvents),
       openApprovals: String(inbox.openApprovals),
     },

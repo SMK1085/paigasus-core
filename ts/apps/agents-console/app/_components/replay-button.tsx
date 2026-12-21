@@ -66,7 +66,8 @@ export type ReplayButtonProps = {
   /** The caller is the owner of the inbox, as the host says. */
   readonly owner: boolean;
   readonly archived: boolean;
-  readonly approvalsHref: string;
+  /** The link to the approvals of the inbox. `null`: the host says that the caller cannot decide an approval. */
+  readonly approvalsHref: string | null;
   /** This very page, with its page token. For a progress that ended dead again, where the filter still shows the event. */
   readonly reloadHref: string;
   /**

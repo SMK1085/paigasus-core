@@ -118,6 +118,12 @@ export type OpsOptions = {
   readonly memory?: readonly (readonly [path: string, content: string])[];
   /** A run of inbox A is active now: the list and each file say so. */
   readonly runActive?: boolean;
+  /**
+   * The token of the owner comes from an approver client of the host. GetOperatedInbox then sets
+   * `callerCanApprove`. `false`: the host hides each approval with APPROVER_CLIENT_REQUIRED, as the real host does.
+   * Default: not set, as an older host that does not know the field.
+   */
+  readonly approverClient?: boolean;
 };
 
 export type OpsCall = { readonly method: string; readonly at: number; readonly detail?: string };
@@ -297,7 +303,11 @@ export function createOps(options: OpsOptions = {}): Ops {
     createdAt: T0,
     expiresAt: FAR,
     access,
-    ...(sendsPrivate ? { approval: approvalFor(entry) } : { hidden: PendingApprovalHidden.NOT_OWNER }),
+    ...(!sendsPrivate
+      ? { hidden: PendingApprovalHidden.NOT_OWNER }
+      : owner && options.approverClient === false
+        ? { hidden: PendingApprovalHidden.APPROVER_CLIENT_REQUIRED }
+        : { approval: approvalFor(entry) }),
   });
   const operated = (inbox: 'A' | 'B'): Record<string, unknown> => ({
     inboxPrn: prnOf(inbox),
@@ -350,7 +360,8 @@ export function createOps(options: OpsOptions = {}): Ops {
       note('GetOperatedInbox');
       const inbox = inboxOf(req.inboxPrn);
       if (inbox === null) throw forbidden();
-      return { inbox: operated(inbox) };
+      // The real host: only the owner with a token of an approver client can approve. An admin never can.
+      return { inbox: operated(inbox), ...(options.approverClient === undefined ? {} : { callerCanApprove: owner && options.approverClient }) };
     },
     listInboxEvents: (req) => {
       note('ListInboxEvents');

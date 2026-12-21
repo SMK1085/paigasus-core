@@ -140,7 +140,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
                 events={content.section.value}
                 labels={labels}
                 reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
-                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived }}
+                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
               />
             )}
             <Pager label="Events pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
