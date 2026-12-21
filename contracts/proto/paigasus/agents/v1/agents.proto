@@ -791,6 +791,11 @@ message GetOperatedInboxRequest {
 // One inbox with its counts.
 message GetOperatedInboxResponse {
   OperatedInbox inbox = 1;
+  // True when the caller can decide the approvals of this inbox in the console. The caller must
+  // own the inbox, and the OIDC token must come from a client in `approvals.approver_clients`.
+  // False for an admin, also of a service-account inbox, and on a host with no approvals. A host
+  // older than this field does not set it, so a client must treat an absent value as not known.
+  optional bool caller_can_approve = 2;
 }
 
 // The request of ListInboxEvents.
