@@ -139,6 +139,12 @@ class Capability(betterproto2.Enum):
     is Postgres.
     """
 
+    AGENTS_TIMERS = 14
+    """
+    "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+    through OperatorService.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -156,6 +162,7 @@ class Capability(betterproto2.Enum):
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
+            14: "CAPABILITY_AGENTS_TIMERS",
         }
 
     @classmethod
@@ -175,6 +182,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
+            "CAPABILITY_AGENTS_TIMERS": 14,
         }
 
 
@@ -1186,6 +1194,13 @@ class ErrorReason(betterproto2.Enum):
     Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
     """
 
+    TIMER_NOT_ACTIVE = 936
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
+    FAILED_PRECONDITION. No metadata. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1334,6 +1349,7 @@ class ErrorReason(betterproto2.Enum):
             933: "ERROR_REASON_MEMORY_CONFLICT",
             934: "ERROR_REASON_INVALID_MEMORY_FILE",
             935: "ERROR_REASON_MEMORY_LIMIT_REACHED",
+            936: "ERROR_REASON_TIMER_NOT_ACTIVE",
         }
 
     @classmethod
@@ -1484,6 +1500,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MEMORY_CONFLICT": 933,
             "ERROR_REASON_INVALID_MEMORY_FILE": 934,
             "ERROR_REASON_MEMORY_LIMIT_REACHED": 935,
+            "ERROR_REASON_TIMER_NOT_ACTIVE": 936,
         }
 
 

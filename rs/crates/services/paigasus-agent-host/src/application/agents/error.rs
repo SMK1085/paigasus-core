@@ -110,6 +110,8 @@ pub enum AdminError {
     InvalidMemoryFile(FileRule),
     /// A memory limit refuses the change (SMA-799). The value is the limit only.
     MemoryLimit(MemoryLimit),
+    /// The timer is not in a status that allows the change. The answer holds no timer text.
+    TimerNotActive,
 }
 
 impl From<AuthError> for AdminError {

@@ -180,6 +180,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MEMORY_CONFLICT]: 'from-transport',
   [ErrorReason.INVALID_MEMORY_FILE]: 'from-transport',
   [ErrorReason.MEMORY_LIMIT_REACHED]: 'from-transport',
+  // A 409 as a failed precondition: the transport table's answer applies.
+  [ErrorReason.TIMER_NOT_ACTIVE]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
