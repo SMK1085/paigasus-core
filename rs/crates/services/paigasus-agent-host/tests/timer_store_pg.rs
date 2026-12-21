@@ -623,3 +623,84 @@ async fn the_lease_row_lock_serializes_apply_in() {
     r.expect("apply");
     assert_eq!(count(&env, &x, "").await, 1);
 }
+
+const IN_AN_HOUR: &str = "date_trunc('second', now() + interval '1 hour')";
+
+async fn pause(env: &Env, id: Uuid) {
+    env.db.execute_unprepared(&format!("UPDATE timer SET status = 'paused' WHERE id = '{id}'")).await.expect("pause");
+}
+
+#[tokio::test]
+async fn a_paused_timer_is_listed_and_counted() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let (a, p) = (Uuid::new_v4(), Uuid::new_v4());
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+
+    let live = env.store.list_live(&x.id, TimerOrigin::Agent).await.expect("list");
+    assert_eq!(live.len(), 2);
+    let paused = live.iter().find(|v| v.timer.id() == TimerId::from_uuid(p)).expect("the paused timer is listed");
+    assert_eq!(paused.timer.status(), TimerStatus::Paused);
+    assert_eq!(env.store.live_agent_ids(&x.id).await.expect("ids").len(), 2);
+}
+
+#[tokio::test]
+async fn a_paused_timer_counts_against_the_cap_at_apply() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let now = env.store.db_now().await.expect("now");
+    let (a, p) = (Uuid::new_v4(), Uuid::new_v4());
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+    let caps = TimerCaps {
+        max_active_per_inbox: 2,
+        ..TimerCaps::default()
+    };
+    let err = apply(&env, &x, &caps, ins(vec![follow_up(&x, TimerOrigin::Agent, hours(now, 3))])).await.expect_err("over the cap");
+    assert_eq!(err, ApplyError::CapExceeded { before: 2, after: 3, limit: 2 });
+}
+
+#[tokio::test]
+async fn apply_in_cancels_a_paused_timer() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let p = Uuid::new_v4();
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+    let report = apply(&env, &x, &TimerCaps::default(), cancel(p, TimerOrigin::Agent)).await.expect("apply");
+    assert_eq!(report.cancels, [(TimerId::from_uuid(p), CancelOutcome::Cancelled)]);
+    assert_eq!(support::timer::timer_state(&env.db, p).await.status, "cancelled");
+}
+
+#[tokio::test]
+async fn two_cancels_in_descending_id_order_both_apply() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, b, "agent", IN_AN_HOUR, "b").await;
+    let changes = TimerChanges {
+        inserts: vec![],
+        cancels: vec![(TimerId::from_uuid(b), TimerOrigin::Agent), (TimerId::from_uuid(a), TimerOrigin::Agent)],
+    };
+    let report = apply(&env, &x, &TimerCaps::default(), changes).await.expect("apply");
+    // The report follows the id order of the statements.
+    assert_eq!(report.cancels, [(TimerId::from_uuid(a), CancelOutcome::Cancelled), (TimerId::from_uuid(b), CancelOutcome::Cancelled)]);
+    assert_eq!(support::timer::timer_state(&env.db, a).await.status, "cancelled");
+    assert_eq!(support::timer::timer_state(&env.db, b).await.status, "cancelled");
+}

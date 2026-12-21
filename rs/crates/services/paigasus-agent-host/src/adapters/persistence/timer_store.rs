@@ -110,7 +110,7 @@ impl TimerRepository for PgTimerStore {
         let rows = self
             .db
             .query_all_raw(stmt(
-                &format!("SELECT {TIMER_COLUMNS} FROM timer t WHERE t.inbox_id = $1 AND t.origin = $2 AND t.status = 'active' ORDER BY t.next_fire_at, t.id"),
+                &format!("SELECT {TIMER_COLUMNS} FROM timer t WHERE t.inbox_id = $1 AND t.origin = $2 AND t.status IN ('active', 'paused') ORDER BY t.next_fire_at, t.id"),
                 vec![inbox.uuid().into(), origin.as_str().into()],
             ))
             .await
@@ -134,7 +134,7 @@ impl TimerRepository for PgTimerStore {
         let rows = self
             .db
             .query_all_raw(stmt(
-                "SELECT t.id FROM timer t WHERE t.inbox_id = $1 AND t.origin = 'agent' AND t.status = 'active' ORDER BY t.next_fire_at, t.id",
+                "SELECT t.id FROM timer t WHERE t.inbox_id = $1 AND t.origin = 'agent' AND t.status IN ('active', 'paused') ORDER BY t.next_fire_at, t.id",
                 vec![inbox.uuid().into()],
             ))
             .await
@@ -156,6 +156,13 @@ impl TimerRepository for PgTimerStore {
         let n: i64 = row.try_get("", "n").map_err(repo_err)?;
         u32::try_from(n).map_err(|e| RepositoryError::Store(e.to_string()))
     }
+}
+
+/// The cancels in ascending timer id order. The archive locks timer rows in id order too, so two
+/// transactions that cancel the same timers never wait on each other in a cycle.
+fn sorted_cancels(mut cancels: Vec<(TimerId, TimerOrigin)>) -> Vec<(TimerId, TimerOrigin)> {
+    cancels.sort_by_key(|(id, _)| id.uuid());
+    cancels
 }
 
 /// The work of `apply_in` on the savepoint. The caller releases or rolls it back.
@@ -182,17 +189,17 @@ async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps
     let before = active_agent_count(txn, inbox).await?;
 
     let mut report = ApplyReport::default();
-    for (id, origin) in &changes.cancels {
+    for (id, origin) in sorted_cancels(changes.cancels.clone()) {
         let done = txn
             .query_one_raw(stmt(
                 "UPDATE timer SET status = 'cancelled', updated_at = now() \
-                 WHERE id = $1 AND inbox_id = $2 AND origin = $3 AND status = 'active' RETURNING id",
+                 WHERE id = $1 AND inbox_id = $2 AND origin = $3 AND status IN ('active', 'paused') RETURNING id",
                 vec![id.uuid().into(), inbox.uuid().into(), origin.as_str().into()],
             ))
             .await
             .map_err(store_err)?;
         let outcome = if done.is_some() { CancelOutcome::Cancelled } else { CancelOutcome::NotActive };
-        report.cancels.push((*id, outcome));
+        report.cancels.push((id, outcome));
     }
 
     for t in &changes.inserts {
@@ -235,7 +242,7 @@ async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps
 async fn active_agent_count(txn: &DatabaseTransaction, inbox: &InboxId) -> Result<u32, ApplyError> {
     let row = txn
         .query_one_raw(stmt(
-            "SELECT count(*)::bigint AS n FROM timer WHERE inbox_id = $1 AND origin = 'agent' AND status = 'active'",
+            "SELECT count(*)::bigint AS n FROM timer WHERE inbox_id = $1 AND origin = 'agent' AND status IN ('active', 'paused')",
             vec![inbox.uuid().into()],
         ))
         .await
@@ -310,4 +317,21 @@ fn row_err(e: RowError) -> RepositoryError {
 
 fn store_err(e: impl ToString) -> ApplyError {
     ApplyError::Store(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::ids::TimerId;
+    use paigasus_agent_host_core::timer::TimerOrigin;
+    use uuid::Uuid;
+
+    use super::sorted_cancels;
+
+    #[test]
+    fn sorted_cancels_orders_by_the_timer_uuid() {
+        let a = TimerId::from_uuid(Uuid::from_u128(1));
+        let b = TimerId::from_uuid(Uuid::from_u128(2));
+        let sorted = sorted_cancels(vec![(b, TimerOrigin::Agent), (a, TimerOrigin::System)]);
+        assert_eq!(sorted, vec![(a, TimerOrigin::System), (b, TimerOrigin::Agent)]);
+    }
 }
