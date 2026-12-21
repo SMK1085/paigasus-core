@@ -176,6 +176,50 @@ describe('the agent detail page', () => {
     expect(methods()).toEqual(['GetAgent']);
   });
 
+  it('shows the definition and a section error, never forbidden(), when ListInboxes answers PermissionDenied', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry', 'agents.operations'] });
+    env.agents.setHandlers({
+      getAgent: () => ({ agent: agent() }),
+      listInboxes: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+      ...operatorHost({ inboxes: [] }),
+    });
+    const html = await renderPage();
+    expect(html).toContain('claude-sonnet-5-5');
+    expect(html).toContain('data-testid="section-error"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+    // A refused list gives no inbox to open, so the page asks no operator call.
+    expect(env.agents.operatorCalls).toEqual([]);
+  });
+
+  it('calls notFound() when the answer names another agent of the same organization', async () => {
+    env.agents.setHandlers({
+      getAgent: () => ({ agent: agent({ agentPrn: agentPrn(ORG, '0190a100-0000-7000-8000-0000000000a2'), name: 'other-agent-name' }) }),
+      listInboxes: () => ({ inboxes: [inbox('0190a1e0-0000-7000-8000-000000000001', PRINCIPAL_1)] }),
+    });
+    await expect(renderPage()).rejects.toThrow('called notFound()');
+    expect(methods()).toEqual(['GetAgent']);
+  });
+
+  it('writes no log line, and shows no agent text, for an agent of another organization', async () => {
+    const written: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent({ orgPrn: organizationPrn(OTHER_ORG), name: 'secret-agent-name', instructions: 'secret instructions' }) }) });
+    try {
+      await expect(renderPage()).rejects.toThrow('called notFound()');
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const log = written.join('');
+    expect(log).not.toContain('secret-agent-name');
+    expect(log).not.toContain('secret instructions');
+    expect(log).not.toContain('agents.call_failed');
+  });
+
   it('calls forbidden() for an unknown agent id', async () => {
     // No handler: the fake answers PermissionDenied with the reason `forbidden`, as the host does.
     await expect(renderPage()).rejects.toThrow('called forbidden()');

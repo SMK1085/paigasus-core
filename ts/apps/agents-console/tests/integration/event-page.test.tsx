@@ -270,7 +270,7 @@ describe('the checks of the event page', () => {
   });
 
   it('says that the host has no operations, with no call, for a host with only agents.registry', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     expect(await renderPage()).toContain('Inboxes are not configured on this host');
     expect(env.agents.operatorCalls).toEqual([]);
   });

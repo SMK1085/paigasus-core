@@ -1360,6 +1360,22 @@ mod tests {
         assert_eq!(other, [uuid::Uuid::from_u128(11)]);
     }
 
+    /// The approval desk and the operator API must share ONE `AccessRule`. It holds the cache of
+    /// the principal kinds and the limit of lookups per host. A second `AccessRule::new` call in
+    /// this file would give each service its own cache. This is a check of the source text, because
+    /// `boot` needs a live database and a live IAM link.
+    #[test]
+    fn main_makes_one_access_rule_and_hands_it_to_both_services() {
+        let source = include_str!("main.rs");
+        // The needles are built from parts, so this test does not count itself.
+        let make = concat!("AccessRule", "::new(");
+        let desk = concat!(".with_access_rule(", "Arc::clone(rule))");
+        let admin = concat!("OperatorAdmin", "::new(Arc::new(PgOperatorStore::new(db.clone())), Arc::clone(rule)");
+        assert_eq!(source.matches(make).count(), 1, "main.rs makes more than one AccessRule");
+        assert_eq!(source.matches(desk).count(), 1, "the approval desk does not take the shared rule, or the line format changed");
+        assert_eq!(source.matches(admin).count(), 1, "the operator API does not take the shared rule, or the line format changed");
+    }
+
     /// Spec §5.15: a worker pool with no dispatcher logs one warning at start. No other
     /// combination logs it.
     #[test]

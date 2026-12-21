@@ -4,7 +4,7 @@
 // own error:
 //   - "Needs attention": ListOperatedInboxes, with `agents.operations`.
 //   - "Agents": ListAgents, with `agents.registry`.
-// A host with only `agents.registry` (the released host 0.5.0) gets no call to OperatorService, and the
+// A host with only `agents.registry` (the released host 0.6.0) gets no call to OperatorService, and the
 // page has no attention section. The host answers PermissionDenied with the reason `forbidden` for a
 // user with no ReadAgents, and `invalid-cursor` for a page token that it refuses.
 import 'server-only';

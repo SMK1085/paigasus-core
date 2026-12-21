@@ -2,7 +2,7 @@
 
 {{/*
 The closed service-slug registry. parseServiceMap validates every PAIGASUS_SERVICES key against
-the TypeScript SERVICE_SLUGS and THROWS on an unknown one, in both consoles, at first request.
+the TypeScript SERVICE_SLUGS and THROWS on an unknown one, in every console, at first request.
 Keep this list equal to ts/packages/paigasus-discovery/src/core/state.ts.
 */}}
 {{- define "paigasus.serviceSlugs" -}}
@@ -72,7 +72,7 @@ template would fire only when that template happens to render first.
 {{- $slugs := splitList " " (include "paigasus.serviceSlugs" .) -}}
 {{- range $id, $z := .Values.zones -}}
 {{- if and $z.enabled (not (has $id $slugs)) -}}
-{{- fail (printf "zones.%s: \"%s\" is not a known service slug (expected one of %s). parseServiceMap would throw in BOTH consoles at first request." $id $id (join ", " $slugs)) -}}
+{{- fail (printf "zones.%s: \"%s\" is not a known service slug (expected one of %s). parseServiceMap would throw in EVERY console at first request." $id $id (join ", " $slugs)) -}}
 {{- end -}}
 {{- end -}}
 {{- $ingressEnabled := dig "enabled" true .Values.ingress -}}
@@ -115,7 +115,7 @@ Each enabled zone's basePath must be a legal, distinct path prefix.
 An empty path, or one without a leading `/`, renders an Ingress the API server rejects. A DUPLICATE
 path is worse and quieter: two rules claim the same prefix, one console becomes unreachable, and
 `PAIGASUS_ZONES` carries two zones on one path — which `zoneMapFromJson` refuses at first request,
-in BOTH consoles. The TypeScript already rejects it; the chart should never render it.
+in EVERY console. The TypeScript already rejects it; the chart should never render it.
 */}}
 {{- $seenPaths := dict -}}
 {{- range $id, $z := .Values.zones -}}
@@ -127,7 +127,7 @@ in BOTH consoles. The TypeScript already rejects it; the chart should never rend
 {{- fail (printf "zones.%s.basePath is %q: it must not end in \"/\" — canonicalBasePath in @paigasus/next-config refuses a trailing slash" $id $z.basePath) -}}
 {{- end -}}
 {{- if hasKey $seenPaths ($z.basePath | toString) -}}
-{{- fail (printf "zones.%s.basePath %q is already used by zone %q: two ingress rules would claim one prefix, one console would be unreachable, and zoneMapFromJson refuses a duplicate base path in both consoles" $id $z.basePath (index $seenPaths ($z.basePath | toString))) -}}
+{{- fail (printf "zones.%s.basePath %q is already used by zone %q: two ingress rules would claim one prefix, one console would be unreachable, and zoneMapFromJson refuses a duplicate base path in every console" $id $z.basePath (index $seenPaths ($z.basePath | toString))) -}}
 {{- end -}}
 {{- $_ := set $seenPaths ($z.basePath | toString) $id -}}
 {{- end -}}

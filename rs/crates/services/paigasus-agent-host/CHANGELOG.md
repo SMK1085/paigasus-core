@@ -10,20 +10,11 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
-### Added
+### Changed
 
-- The operator API of the agents console (SMA-799): the gRPC service `OperatorService` lists the
-  inboxes, events and runs of an organization, and it replays a dead event. `ApprovalService` has
-  the RPCs `ListPendingApprovals` and `DecidePendingApproval`. The capabilities are
-  `agents.operations` and `agents.approvals`. The migration `m0014` adds the dead reason and the
-  replay facts. See "Operator API" in the README.
-- The memory RPCs of `OperatorService` (SMA-799): `ListMemoryFiles`, `GetMemoryFile`,
-  `PutMemoryFile` and `DeleteMemoryFile`. Only the owner of an inbox, or an admin of a
-  service-account inbox, reads and changes the content. Another admin (the role `agent_admin`) sees
-  paths and sizes. The new reasons are `memory-conflict` (933), `invalid-memory-file` (934) and
-  `memory-limit-reached` (935). The new capability is `agents.memory` (number 13). The host reports
-  it when `grpc_addr` is set and `memory.backend` is `postgres`. The counter
-  `agent_host_memory_edits_total` counts the writes. No migration is in this change.
+- `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
+  worker reads the events of such an agent, so its dead events and open approvals can not clear.
+  The counts of such an inbox stay, and the list without the filter still shows it.
 
 ## [0.6.0] - 2026-12-19
 
@@ -32,6 +23,24 @@ manifest sets `publish = false`.
 - `GET /v1/service-info` reports `agents.registry` when `grpc_addr` is set (SMA-799). The agents
   console needs this capability. `grpc_addr` needs `[iam]`, with TLS for an address that is not
   loopback.
+- The operator API of the agents console (SMA-799). The gRPC service `OperatorService` lists the inboxes,
+  events and runs of an organization, and it replays a dead event. The list of inboxes has a
+  filter for inboxes that need attention. `ApprovalService` has the RPCs `ListPendingApprovals`
+  and `DecidePendingApproval`: the approval queue and the decision of a deferred call. The
+  capabilities are `agents.operations` (11) and `agents.approvals` (12). The new reasons are
+  `event-not-dead` (931) and `replay-ends-approval` (932). The counter
+  `agent_host_event_replays_total` counts the replays. The access rule decides who sees private
+  data of an inbox. The owner sees it. An admin sees it only for the inbox of a service account.
+  Another admin sees no private data. The content of an approval (the tool, the prompt and the
+  arguments) is absent for every admin. The migration `m0014` adds the dead reason and the replay
+  facts. See "Operator API" in the README.
+- The memory RPCs of `OperatorService` (SMA-799): `ListMemoryFiles`, `GetMemoryFile`, `PutMemoryFile` and
+  `DeleteMemoryFile`. Only the owner of an inbox, or an admin of a service-account inbox, reads
+  and changes the content. Another admin (the role `agent_admin`) sees paths and sizes. The new
+  reasons are `memory-conflict` (933), `invalid-memory-file` (934) and `memory-limit-reached`
+  (935). The new capability is `agents.memory` (number 13). The host reports it when `grpc_addr`
+  is set and `memory.backend` is `postgres`. The counter `agent_host_memory_edits_total` counts
+  the writes. These RPCs add no migration.
 - Deferred tool call approvals (SMA-795): the `[approvals]` section, the gRPC `ApprovalService`,
   the reply routes and the approval metrics.
 - `approvals.approver_clients` (required when `[approvals]` is set), step 2a of the reply, and the

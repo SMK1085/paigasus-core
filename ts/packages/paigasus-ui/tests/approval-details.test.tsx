@@ -81,3 +81,13 @@ describe('ApprovalDetails agent text layout', () => {
     for (const id of ['approval-agent', 'approval-tool', 'approval-prompt', 'approval-args']) expect(tag(id), id).toContain('unicode-bidi:isolate');
   });
 });
+
+describe('ApprovalDetails state row', () => {
+  it('shows the state by default', () => {
+    expect(renderToStaticMarkup(<ApprovalDetails approval={VIEW} />)).toContain('data-testid="approval-state">open<');
+  });
+
+  it('leaves out the state row when the caller passes showState false', () => {
+    expect(renderToStaticMarkup(<ApprovalDetails approval={VIEW} showState={false} />)).not.toContain('approval-state');
+  });
+});
