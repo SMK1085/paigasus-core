@@ -203,7 +203,7 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
         secrets: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients(base_url, Duration::from_secs(30)),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -219,7 +219,6 @@ fn app_for(scope: &str, base_url: &str, limits: Option<Arc<Limits>>, ti: Option<
             max_record_bytes: 16 * MIB,
             max_held_bytes: 32 * MIB,
         })),
-        anthropic: None,
         messages: None,
     })
 }
@@ -3092,7 +3091,6 @@ mod detectors {
 
         /// One request through `POST /v1/messages` of the stack, against an upstream that streams `calls`.
         async fn run_messages(s: &Stack, body: &str, calls: &[(&str, &str)]) -> Ex {
-            use paigasus_gateway::adapters::anthropic::AnthropicClient;
             use paigasus_gateway::adapters::http::MessagesSettings;
             use paigasus_gateway::config::AnthropicConfig;
 
@@ -3112,7 +3110,7 @@ mod detectors {
                 secrets: None,
                 agent_screen: None,
                 iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-                openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
+                clients: support::limits::clients_with(&mock.base_url, Duration::from_secs(30), Duration::from_secs(300), Some(cfg)),
                 max_request_bytes: MIB,
                 max_response_bytes: 33_554_432,
                 capabilities: Capabilities {
@@ -3124,7 +3122,6 @@ mod detectors {
                 tool_interception: s.ti.clone(),
                 tool_policy: s.tp.clone(),
                 responses: None,
-                anthropic: Some(Arc::new(AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds"))),
                 messages: Some(Arc::new(MessagesSettings {
                     max_request_bytes: 32 * MIB,
                     max_record_bytes: 8 * MIB,
@@ -3645,7 +3642,6 @@ mod detectors {
 /// call is blocked and never reaches the client.
 #[tokio::test]
 async fn the_anthropic_route_applies_the_request_policy() {
-    use paigasus_gateway::adapters::anthropic::AnthropicClient;
     use paigasus_gateway::adapters::http::MessagesSettings;
     use paigasus_gateway::config::AnthropicConfig;
 
@@ -3681,7 +3677,7 @@ async fn the_anthropic_route_applies_the_request_policy() {
         secrets: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(&mock.base_url, Duration::from_secs(30), Duration::from_secs(300), Some(cfg)),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -3693,7 +3689,6 @@ async fn the_anthropic_route_applies_the_request_policy() {
         tool_interception: cedar(),
         tool_policy: tool_policy(&dir, TenantMode::Enforce),
         responses: None,
-        anthropic: Some(Arc::new(AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds"))),
         messages: Some(Arc::new(MessagesSettings {
             max_request_bytes: 32 * MIB,
             max_record_bytes: 8 * MIB,

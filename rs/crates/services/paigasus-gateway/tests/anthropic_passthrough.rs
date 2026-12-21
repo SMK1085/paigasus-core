@@ -11,7 +11,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
 use paigasus_gateway::adapters::limits::MemoryLimitStore;
 use paigasus_gateway::application::limits::Limits;
@@ -21,7 +20,7 @@ use paigasus_logging::test_support::capture_logs;
 use secrecy::SecretString;
 use serde_json::Value;
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, openai, rules, sample};
+use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, rules, sample};
 use tower::ServiceExt;
 
 const MIB: usize = 1 << 20;
@@ -43,15 +42,14 @@ fn settings() -> MessagesSettings {
     }
 }
 
-fn anthropic(base_url: &str) -> AnthropicClient {
-    let cfg = AnthropicConfig {
+fn anthropic(base_url: &str) -> AnthropicConfig {
+    AnthropicConfig {
         base_url: base_url.to_owned(),
         api_key: SecretString::from(OPERATOR_KEY.to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
-    };
-    AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds")
+    }
 }
 
 fn app(base_url: &str, on: bool, limits: Option<Arc<Limits>>) -> Router {
@@ -63,7 +61,7 @@ fn app(base_url: &str, on: bool, limits: Option<Arc<Limits>>) -> Router {
         secrets: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(base_url, Duration::from_secs(30), Duration::from_secs(300), on.then(|| anthropic(base_url))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -75,7 +73,6 @@ fn app(base_url: &str, on: bool, limits: Option<Arc<Limits>>) -> Router {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: on.then(|| Arc::new(anthropic(base_url))),
         messages: on.then(|| Arc::new(settings())),
     })
 }

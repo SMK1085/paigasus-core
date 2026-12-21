@@ -199,7 +199,7 @@ impl Rig {
             secrets: None,
             agent_screen: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
-            openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+            clients: support::limits::clients(base_url, Duration::from_secs(30)),
             max_request_bytes: MIB,
             max_response_bytes: 33_554_432,
             capabilities: Capabilities {
@@ -215,7 +215,6 @@ impl Rig {
                 max_record_bytes: 16 * MIB,
                 max_held_bytes: 32 * MIB,
             })),
-            anthropic: None,
             messages: None,
         })
     }
@@ -629,7 +628,6 @@ async fn responses_a_local_shell_result_by_item_id_stays_in_the_session() {
 impl Rig {
     /// `send` for `POST /v1/messages`: the answer `body` is an Anthropic message.
     async fn send_messages(&self, principal: &str, body: &Value, answer: String) -> Sent {
-        use paigasus_gateway::adapters::anthropic::AnthropicClient;
         use paigasus_gateway::adapters::http::MessagesSettings;
         use paigasus_gateway::config::AnthropicConfig;
 
@@ -649,7 +647,7 @@ impl Rig {
             secrets: None,
             agent_screen: None,
             iam: ScopedIam::arc(principal, ORG_A_PRN),
-            openai: Arc::new(openai(&mock.base_url, Duration::from_secs(30))),
+            clients: support::limits::clients_with(&mock.base_url, Duration::from_secs(30), Duration::from_secs(300), Some(cfg)),
             max_request_bytes: MIB,
             max_response_bytes: 33_554_432,
             capabilities: Capabilities {
@@ -661,7 +659,6 @@ impl Rig {
             tool_interception: Some(Arc::clone(&self.ti)),
             tool_policy: Some(Arc::clone(&self.tp)),
             responses: None,
-            anthropic: Some(Arc::new(AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds"))),
             messages: Some(Arc::new(MessagesSettings {
                 max_request_bytes: 32 * MIB,
                 max_record_bytes: 8 * MIB,

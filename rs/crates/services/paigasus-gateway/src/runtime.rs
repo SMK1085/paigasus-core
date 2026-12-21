@@ -711,8 +711,39 @@ impl Default for DependencyResolve {
 /// config key and the position of the entry only, never the entry text or a host taken from it.
 async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
     let hosts = config.dependency_hosts().map_err(anyhow::Error::msg)?;
-    resolve_dependencies(&hosts, lookup, rules).await
+    resolve_dependencies(&hosts, lookup, rules, MCP_DEPENDENCIES).await
 }
+
+/// SMA-986: the upstream model clients and their pool. The guarded clients refuse the addresses of
+/// [`GatewayConfig::model_dependency_hosts`], resolved at boot as for the MCP clients.
+///
+/// # Errors
+///
+/// A dependency host that does not resolve, or a client that does not build (an unreadable extra CA
+/// bundle).
+pub async fn build_model_clients(config: &GatewayConfig) -> anyhow::Result<crate::adapters::upstream_pool::ModelClients> {
+    let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
+    let hosts = config.model_dependency_hosts().map_err(anyhow::Error::msg)?;
+    let deps = resolve_dependencies(&hosts, lookup.as_ref(), DependencyResolve::default(), MODEL_DEPENDENCIES).await?;
+    Ok(crate::adapters::upstream_pool::ModelClients::build(config, deps, lookup)?)
+}
+
+/// Who refuses the dependency addresses: the feature and the clients, for the error text.
+#[derive(Debug, Clone, Copy)]
+struct DependencyUse {
+    when: &'static str,
+    who: &'static str,
+}
+
+const MCP_DEPENDENCIES: DependencyUse = DependencyUse {
+    when: "[mcp] enabled = true",
+    who: "the MCP clients",
+};
+
+const MODEL_DEPENDENCIES: DependencyUse = DependencyUse {
+    when: "the model routes",
+    who: "the model clients",
+};
 
 /// The addresses of the dependency hosts. The hosts resolve concurrently; each lookup has its own
 /// time limit, and a failed lookup is tried again after a short wait.
@@ -723,15 +754,17 @@ async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_
 /// clients could not refuse it. The error and the log name the config key and the position of the
 /// entry only. A host can come from a part of a URL that holds a credential, so neither prints the
 /// host or the port.
-async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
+async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve, usage: DependencyUse) -> anyhow::Result<Vec<std::net::IpAddr>> {
     let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules))).await;
     let mut out = Vec::new();
     for (host, result) in hosts.iter().zip(results) {
         match result {
             Ok(ips) => out.extend(ips),
             Err(detail) => anyhow::bail!(
-                "[mcp] enabled = true: the dependency address {} does not resolve ({detail}); the MCP clients must refuse its addresses",
-                host.origin
+                "{}: the dependency address {} does not resolve ({detail}); {} must refuse its addresses",
+                usage.when,
+                host.origin,
+                usage.who
             ),
         }
     }
@@ -755,7 +788,7 @@ async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Look
             Ok(Err(e)) => last = e.to_string(),
             Err(_) => last = "lookup timed out".to_owned(),
         }
-        tracing::warn!(dependency = %dep.origin, attempt, "an MCP dependency host did not resolve: {last}");
+        tracing::warn!(dependency = %dep.origin, attempt, "a dependency host did not resolve: {last}");
     }
     Err(last)
 }
@@ -816,7 +849,7 @@ mod mcp_tests {
             failures: HashMap::from([("redis-a", 1)]),
             calls: Mutex::new(HashMap::new()),
         };
-        let ips = resolve_dependencies(&hosts(), &lookup, fast()).await.expect("the boot goes on");
+        let ips = resolve_dependencies(&hosts(), &lookup, fast(), MCP_DEPENDENCIES).await.expect("the boot goes on");
         assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
         assert_eq!(lookup.calls.lock().unwrap()["redis-a"], 2);
     }
@@ -827,7 +860,7 @@ mod mcp_tests {
             failures: HashMap::from([("redis-a", u32::MAX)]),
             calls: Mutex::new(HashMap::new()),
         };
-        let err = resolve_dependencies(&hosts(), &lookup, fast()).await.expect_err("the boot fails");
+        let err = resolve_dependencies(&hosts(), &lookup, fast(), MCP_DEPENDENCIES).await.expect_err("the boot fails");
         let text = err.to_string();
         assert!(text.contains("limits.redis_url (entry 1 of 1)"), "{text}");
         assert!(!text.contains("redis-a"), "the host is not printed: {text}");
@@ -882,7 +915,7 @@ mod mcp_tests {
     #[tokio::test]
     async fn a_lookup_that_hangs_times_out_and_fails_the_boot() {
         let started = tokio::time::Instant::now();
-        let err = resolve_dependencies(&hosts(), &Hangs, fast()).await.expect_err("the boot fails");
+        let err = resolve_dependencies(&hosts(), &Hangs, fast(), MCP_DEPENDENCIES).await.expect_err("the boot fails");
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2), "the hosts resolve concurrently, each with its own limit");
     }
@@ -890,7 +923,9 @@ mod mcp_tests {
     #[tokio::test]
     async fn literals_resolve_through_the_system_lookup() {
         let hosts = vec![dep("127.0.0.1", 6379, "a"), dep("::1", 4222, "b")];
-        let ips = resolve_dependencies(&hosts, &paigasus_net_guard::SystemLookup, fast()).await.expect("literals resolve");
+        let ips = resolve_dependencies(&hosts, &paigasus_net_guard::SystemLookup, fast(), MCP_DEPENDENCIES)
+            .await
+            .expect("literals resolve");
         assert_eq!(ips, vec!["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
     }
 }

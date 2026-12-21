@@ -20,7 +20,7 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, BlockCode, DecideFuture, DecidedCall, Decision, DecisionContext, Limits as CoreLimits, OnFailure, ToolCall, ToolCallDecider, ToolTurn};
 use serde_json::{Value, json};
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, openai, rules};
+use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, rules};
 use tower::ServiceExt;
 
 const MIB: usize = 1 << 20;
@@ -98,7 +98,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         secrets: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients(base_url, Duration::from_secs(30)),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -110,7 +110,6 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_interception: o.ti,
         tool_policy: None,
         responses: o.responses.map(Arc::new),
-        anthropic: None,
         messages: None,
     })
 }

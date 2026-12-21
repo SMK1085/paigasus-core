@@ -1065,6 +1065,24 @@ impl GatewayConfig {
     /// MCP clients could not refuse its addresses. The error names the config key and the position of the entry
     /// only, never the entry text.
     pub fn dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
+        self.dependency_hosts_except(&[], "[mcp] enabled = true", "the MCP clients")
+    }
+
+    /// SMA-986: the dependency hosts that the model clients refuse. The same list as
+    /// [`GatewayConfig::dependency_hosts`], less the LLM APIs that the gateway calls itself
+    /// (`upstream.openai.base_url`, `upstream.anthropic.base_url` and
+    /// `tool_policy.detectors.judge.base_url`): a model route of an org may use the same vendor.
+    ///
+    /// # Errors
+    ///
+    /// As [`GatewayConfig::dependency_hosts`].
+    pub fn model_dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
+        self.dependency_hosts_except(&MODEL_EGRESS_KEYS, "the model routes", "the model clients")
+    }
+
+    /// The dependency hosts less the entries of `skip`. `when` and `who` name the feature and the
+    /// clients in the error text.
+    fn dependency_hosts_except(&self, skip: &[&str], when: &str, who: &str) -> Result<Vec<DependencyHost>, String> {
         let mut urls: Vec<(&str, String, Option<u16>)> = vec![
             ("iam.grpc_addr", self.iam.grpc_addr.clone(), None),
             ("upstream.openai.base_url", self.upstream.openai.base_url.clone(), None),
@@ -1088,13 +1106,13 @@ impl GatewayConfig {
         urls.extend(self.decision_log.redis_url.iter().map(|u| ("decision_log.redis_url", u.expose_secret().to_string(), redis)));
         urls.extend(self.decision_log.nats.iter().map(|n| ("decision_log.nats.url", n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
+        urls.retain(|(key, _, _)| !skip.contains(key));
         let mut out: Vec<DependencyHost> = Vec::new();
         for (key, value, default_port) in &urls {
             // The value text never goes into an error or a log: a URL can hold a credential, and no redaction can
             // find a part of it.
             let origin = format!("{key} (entry 1 of 1)");
-            let (host, port) =
-                url_host_port(value, *default_port).ok_or_else(|| format!("[mcp] enabled = true: the dependency address {origin} has no host; the MCP clients must refuse its addresses"))?;
+            let (host, port) = url_host_port(value, *default_port).ok_or_else(|| format!("{when}: the dependency address {origin} has no host; {who} must refuse its addresses"))?;
             out.push(DependencyHost { host, port, origin });
         }
         out.sort_by(|a, b| (&a.host, a.port).cmp(&(&b.host, b.port)));
@@ -1102,6 +1120,9 @@ impl GatewayConfig {
         Ok(out)
     }
 }
+
+/// The LLM APIs that [`GatewayConfig::model_dependency_hosts`] leaves out.
+const MODEL_EGRESS_KEYS: [&str; 3] = ["upstream.openai.base_url", "upstream.anthropic.base_url", "tool_policy.detectors.judge.base_url"];
 
 /// One dependency host of [`GatewayConfig::dependency_hosts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4903,6 +4924,13 @@ mod tests {
         .map(|(h, p)| ((*h).to_string(), *p))
         .collect();
         assert_eq!(pairs(&cfg.dependency_hosts().expect("hosts")), want);
+        // SMA-986: the model clients refuse the same hosts, less the three LLM APIs.
+        let models: Vec<(String, u16)> = want
+            .iter()
+            .filter(|(h, _)| !matches!(h.as_str(), "api.anthropic.com" | "api.openai.com" | "judge.example"))
+            .cloned()
+            .collect();
+        assert_eq!(pairs(&cfg.model_dependency_hosts().expect("hosts")), models);
         // The default config lists IAM and OpenAI only.
         let plain = tp_load(valid_toml()).expect("loads").dependency_hosts().expect("hosts");
         assert_eq!(pairs(&plain), vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);

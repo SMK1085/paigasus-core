@@ -27,7 +27,6 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::Value;
 use support::judge_mock::{JudgeMock, JudgeReply};
-use support::limits::openai;
 use tonic::Status;
 use tower::ServiceExt;
 
@@ -121,7 +120,7 @@ async fn the_screen_route_answers_the_contract_request() {
         secrets: None,
         agent_screen: Some(screen),
         iam: Arc::new(FakeIam),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(10))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(10)),
         max_request_bytes: 4 << 20,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -133,7 +132,6 @@ async fn the_screen_route_answers_the_contract_request() {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     let route = ROUTE_FILE.trim_end();

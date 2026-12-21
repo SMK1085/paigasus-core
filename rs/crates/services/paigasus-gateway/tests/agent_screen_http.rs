@@ -32,7 +32,7 @@ use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResp
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::judge_mock::{JudgeMock, JudgeReply};
-use support::limits::{FixedClock, NOON, USAGE_BODY, at, openai, rules};
+use support::limits::{FixedClock, NOON, USAGE_BODY, at, rules};
 use tempfile::TempDir;
 use tonic::Status;
 use tower::ServiceExt;
@@ -265,7 +265,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         secrets: None,
         agent_screen: screen,
         iam,
-        openai: Arc::new(openai(upstream, Duration::from_secs(10))),
+        clients: support::limits::clients(upstream, Duration::from_secs(10)),
         max_request_bytes,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -277,7 +277,6 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     })
 }

@@ -13,7 +13,7 @@
 //!
 //! - **Egress hygiene (load-bearing):** only the raw body bytes go to the OpenAI client. The
 //!   caller's inbound headers never do. The caller's `Authorization: Bearer <paigasus-key>` must
-//!   never reach OpenAI. The client builds fresh upstream headers from its own real key. The
+//!   never reach OpenAI. The client builds fresh upstream headers with the key of the request. The
 //!   Anthropic client also gets the [`Forward`] value of the handler: the raw query and the
 //!   `anthropic-*` headers only (SMA-750 I2). The OpenAI routes pass an empty one.
 //! - The upstream response is forwarded verbatim: a full body (non-stream) or an UNBUFFERED SSE
@@ -46,9 +46,12 @@ use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
 use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamResponse};
+use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
+use crate::application::model_routes::UpstreamKey;
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::{CallerContext, Credential};
+use paigasus_iam_core::model_registry::ModelProvider;
 
 /// What the pipeline needs from a parsed request.
 pub struct RequestFacts {
@@ -123,13 +126,12 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         return GatewayError::StreamingDisabled.into_response();
     }
 
-    // SMA-750 § 5: the client of the endpoint's upstream. An Anthropic endpoint with no Anthropic
-    // client is an internal fault (boot validation makes it unreachable), refused before the
-    // limits so it uses no quota.
-    let client = match (endpoint.upstream, &state.anthropic) {
-        (Upstream::OpenAi(route), _) => Client::OpenAi(Arc::clone(&state.openai), route),
-        (Upstream::Anthropic(route), Some(anthropic)) => Client::Anthropic(Arc::clone(anthropic), route),
-        (Upstream::Anthropic(_), None) => return GatewayError::Internal.into_response(),
+    // SMA-750 § 5: the client of the endpoint's upstream, and (SMA-986) the key of the request.
+    // Until the routes of IAM give the key of each call, it is the configured `upstream.*.api_key`
+    // and the operator base URL. An Anthropic endpoint with no Anthropic key is an internal fault
+    // (boot validation makes it unreachable), refused before the limits so it uses no quota.
+    let Some((client, key)) = upstream_client(&state, &caller, endpoint.upstream) else {
+        return GatewayError::Internal.into_response();
     };
     // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
     // fault, refused before the limits so it uses no quota.
@@ -237,8 +239,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
     let result = match &client {
-        Client::OpenAi(openai, route) => openai.send(*route, body, read).await,
-        Client::Anthropic(anthropic, route) => anthropic.send(*route, Method::POST, body, read, &fwd).await,
+        Client::OpenAi(openai, route) => openai.send(*route, &key, body, read).await,
+        Client::Anthropic(anthropic, route) => anthropic.send(*route, &key, Method::POST, body, read, &fwd).await,
     };
 
     let (response, status) = match result {
@@ -455,10 +457,41 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     response
 }
 
-/// The client of one request's upstream, resolved before the limits.
+/// The client of one request's upstream, resolved before the limits. A copy of the pooled client
+/// (a `reqwest::Client` handle and the base URL); it holds no key.
 enum Client {
-    OpenAi(Arc<OpenAiClient>, UpstreamRoute),
-    Anthropic(Arc<AnthropicClient>, AnthropicRoute),
+    OpenAi(OpenAiClient, UpstreamRoute),
+    Anthropic(AnthropicClient, AnthropicRoute),
+}
+
+/// The client and the key of `upstream`, or `None` when the gateway cannot send there (no
+/// Anthropic key, a refused client, or a client of the other provider). A refusal is logged with
+/// its reason class only.
+///
+/// TRANSITIONAL (SMA-986): the key is the configured `upstream.*.api_key` and the client is the
+/// operator client (no base URL, `AddressClass::Global`). Task 19 selects the route of the call
+/// and maps a [`ClientRefused`](crate::adapters::upstream_pool::ClientRefused) to 503
+/// `model-credential-unavailable`.
+fn upstream_client(state: &AppState, caller: &CallerContext, upstream: Upstream) -> Option<(Client, UpstreamKey)> {
+    let provider = match upstream {
+        Upstream::OpenAi(_) => ModelProvider::OpenAi,
+        Upstream::Anthropic(_) => ModelProvider::Anthropic,
+    };
+    let key = state.clients.operator_key(provider)?.clone();
+    let org = crate::domain::org_of(&caller.scope_prn).unwrap_or(uuid::Uuid::nil());
+    let client = match state.clients.client_for(org, provider, None) {
+        Ok(client) => client,
+        Err(refused) => {
+            tracing::warn!(org = %org, provider = provider.as_str(), reason = refused.as_reason(), "the model client was refused");
+            return None;
+        }
+    };
+    let client = match (upstream, client.as_ref()) {
+        (Upstream::OpenAi(route), ProviderClient::OpenAi(c)) => Client::OpenAi(c.clone(), route),
+        (Upstream::Anthropic(route), ProviderClient::Anthropic(c)) => Client::Anthropic(c.clone(), route),
+        _ => return None,
+    };
+    Some((client, key))
 }
 
 /// The `content-type` of a forwarded non-2xx answer: the upstream's own, or `application/json`

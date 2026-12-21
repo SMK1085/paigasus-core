@@ -31,7 +31,7 @@ use paigasus_iam_core::tool_policy::{CatalogLimits, ImportFormat, parse_import};
 use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::{Value, json};
-use support::limits::{Sent, openai};
+use support::limits::Sent;
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
 use tonic::Status;
 use tower::ServiceExt;
@@ -222,7 +222,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: iam.clone(),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -234,7 +234,6 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     Harness { app, mock, iam, records }

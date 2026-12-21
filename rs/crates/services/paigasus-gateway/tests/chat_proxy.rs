@@ -36,7 +36,7 @@ use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_logging::test_support::capture_logs_at;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, Membership};
@@ -175,7 +175,16 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
         api_key: SecretString::from(REAL_KEY.to_string()),
         extra_ca_bundle_path: None,
     };
-    let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
+    let openai = ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(10),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(300),
+        },
+    )
+    .expect("clients build");
     let state = AppState {
         decision_trace: None,
         agent_export: None,
@@ -184,7 +193,7 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
         secrets: None,
         agent_screen: None,
         iam: Arc::new(fake),
-        openai: Arc::new(openai),
+        clients: Arc::new(openai),
         max_request_bytes,
         max_response_bytes: 33_554_432,
         capabilities: paigasus_gateway::service_info::Capabilities {
@@ -196,7 +205,6 @@ fn app_for_with_streaming(fake: FakeIam, base_url: String, max_request_bytes: us
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     };
     router(state)
@@ -723,7 +731,16 @@ async fn one_dpop_request_end_to_end() {
         api_key: SecretString::from(REAL_KEY.to_string()),
         extra_ca_bundle_path: None,
     };
-    let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
+    let openai = ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(10),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(300),
+        },
+    )
+    .expect("clients build");
     let app = router(AppState {
         decision_trace: None,
         agent_export: None,
@@ -732,7 +749,7 @@ async fn one_dpop_request_end_to_end() {
         secrets: None,
         agent_screen: None,
         iam: Arc::new(iam),
-        openai: Arc::new(openai),
+        clients: Arc::new(openai),
         max_request_bytes: ONE_MIB,
         max_response_bytes: 33_554_432,
         capabilities: paigasus_gateway::service_info::Capabilities {
@@ -744,7 +761,6 @@ async fn one_dpop_request_end_to_end() {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     let req = Request::builder()

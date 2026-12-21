@@ -21,3 +21,4 @@ pub mod nats;
 pub mod openai;
 pub mod policy_source;
 pub mod upstream;
+pub mod upstream_pool;

@@ -9,11 +9,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
-use paigasus_gateway::adapters::openai::OpenAiClient;
 use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
@@ -134,15 +132,11 @@ async fn serve() -> anyhow::Result<()> {
     let history_config = paigasus_gateway::adapters::history::history_config_in_use(config.tool_policy.enabled, config.tool_history.as_ref());
     let history = paigasus_gateway::adapters::history::build_tool_history(history_config, Arc::new(SystemClock), Arc::new(OsEntropy), runtime::history_digester(history_config)?).await?;
 
-    // Outbound clients. IAM connects lazily (a dead IAM does not block startup); the OpenAI client
-    // is built with the three split timeout budgets. Neither construction logs the key.
+    // Outbound clients. IAM connects lazily (a dead IAM does not block startup). SMA-986: the upstream
+    // model clients hold no key; each request brings one. Their guarded clients refuse the addresses
+    // of the gateway's own dependencies, which resolve here.
     let iam = IamClient::connect(&config.iam).await?;
-    let openai = OpenAiClient::new(
-        &config.upstream.openai,
-        Duration::from_secs(config.connect_timeout_secs),
-        Duration::from_secs(config.first_byte_timeout_secs),
-        Duration::from_secs(config.stream_idle_timeout_secs),
-    )?;
+    let clients = Arc::new(runtime::build_model_clients(&config).await?);
 
     // SMA-752 D19: the tool policy. Only after `validate` above (see `build_tool_policy`).
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
@@ -154,11 +148,10 @@ async fn serve() -> anyhow::Result<()> {
     let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
     let tool_policy = tool_policy_runtime.policy.clone();
 
-    // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
+    // SMA-750 D3, D4: the `/v1/messages` group (its client is in `clients`), only with
     // `[messages] enabled = true`. `validate` refuses that without `[upstream.anthropic]`.
-    let (anthropic, messages) = match (config.messages.enabled, config.upstream.anthropic.as_ref()) {
-        (true, Some(cfg)) => {
-            let client = AnthropicClient::new(cfg, Duration::from_secs(config.connect_timeout_secs), Duration::from_secs(config.stream_idle_timeout_secs))?;
+    let messages = match (config.messages.enabled, config.upstream.anthropic.as_ref()) {
+        (true, Some(_)) => {
             tracing::info!("the anthropic messages route is on (SMA-750)");
             let settings = MessagesSettings {
                 max_request_bytes: config.messages.max_request_bytes,
@@ -166,10 +159,10 @@ async fn serve() -> anyhow::Result<()> {
                 max_held_bytes: config.messages.max_held_bytes,
                 max_hold: Duration::from_secs(config.messages.max_hold_secs),
             };
-            (Some(Arc::new(client)), Some(Arc::new(settings)))
+            Some(Arc::new(settings))
         }
         (true, None) => anyhow::bail!("[messages] enabled = true needs [upstream.anthropic]"),
-        (false, _) => (None, None),
+        (false, _) => None,
     };
 
     // SMA-802: the tenant export route, only with `[decision_log.export]`. The client retries its first
@@ -219,7 +212,7 @@ async fn serve() -> anyhow::Result<()> {
         secrets: Some(secrets as Arc<dyn SecretResolver>),
         agent_screen: Some(agent_screen),
         iam,
-        openai: Arc::new(openai),
+        clients,
         max_request_bytes: config.max_request_bytes,
         max_response_bytes: config.max_response_bytes,
         capabilities: Capabilities::from_config(&config),
@@ -235,7 +228,6 @@ async fn serve() -> anyhow::Result<()> {
                 max_held_bytes: config.responses.max_held_bytes,
             })
         }),
-        anthropic,
         messages,
     };
     if config.dpop.enabled {

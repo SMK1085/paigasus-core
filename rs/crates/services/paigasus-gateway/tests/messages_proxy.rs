@@ -13,7 +13,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures::StreamExt;
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
@@ -29,7 +28,7 @@ use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResp
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, Sent, limits, openai, rules};
+use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, Sent, limits, rules};
 use tempfile::TempDir;
 use tonic::Status;
 use tower::ServiceExt;
@@ -110,15 +109,14 @@ fn settings() -> MessagesSettings {
     }
 }
 
-fn anthropic(base_url: &str, idle: Duration) -> AnthropicClient {
-    let cfg = AnthropicConfig {
+fn anthropic(base_url: &str) -> AnthropicConfig {
+    AnthropicConfig {
         base_url: base_url.to_owned(),
         api_key: SecretString::from(OPERATOR_KEY.to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
-    };
-    AnthropicClient::new(&cfg, Duration::from_secs(10), idle).expect("client builds")
+    }
 }
 
 /// The options of one test router.
@@ -158,7 +156,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         secrets: None,
         agent_screen: None,
         iam: o.iam,
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(base_url, Duration::from_secs(30), o.idle, o.messages.map(|_| anthropic(base_url))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -170,7 +168,6 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_interception: o.ti,
         tool_policy: o.tp,
         responses: None,
-        anthropic: o.messages.map(|_| Arc::new(anthropic(base_url, o.idle))),
         messages: o.messages.map(Arc::new),
     })
 }

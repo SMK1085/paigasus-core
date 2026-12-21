@@ -46,9 +46,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, http::StatusCode, routing::any, routing::get, routing::post};
 use serde_json::json;
 
-use crate::adapters::anthropic::AnthropicClient;
 use crate::adapters::iam::{Iam, IamError, IamHealth};
-use crate::adapters::openai::OpenAiClient;
 use crate::application::limits::Limits;
 
 /// Shared handler state: the IAM port (an `Arc<dyn Iam>` so tests inject a fake and the binary
@@ -58,8 +56,9 @@ use crate::application::limits::Limits;
 pub struct AppState {
     /// The IAM port the auth middleware queries (introspect + self-query authorize).
     pub iam: Arc<dyn Iam>,
-    /// The outbound OpenAI egress client (holds the real key; forwards raw request bytes).
-    pub openai: Arc<OpenAiClient>,
+    /// SMA-986: the upstream model clients and their pool. A client holds no key: each request
+    /// brings one.
+    pub clients: Arc<crate::adapters::upstream_pool::ModelClients>,
     /// Max inbound request-body size in bytes; an over-limit body is rejected by [`bytes::EnvelopeBytes`]
     /// with a `413` rendered inside the OpenAI envelope (SMA-588).
     pub max_request_bytes: usize,
@@ -88,10 +87,6 @@ pub struct AppState {
     /// SMA-769: the `POST /v1/responses` route, or `None` when `[responses] enabled = false`
     /// (D8). [`router`] mounts the route only when this is `Some`.
     pub responses: Option<Arc<ResponsesSettings>>,
-    /// SMA-750: the Anthropic egress client, or `None` when `[messages] enabled = false`.
-    /// `GatewayConfig::validate` refuses `[messages] enabled = true` without
-    /// `[upstream.anthropic]`, so `messages: Some` comes with `anthropic: Some`.
-    pub anthropic: Option<Arc<AnthropicClient>>,
     /// SMA-750 D4: the `/v1/messages` route group, or `None` when `[messages] enabled = false`.
     /// [`router`] mounts the group only when this is `Some`.
     pub messages: Option<Arc<MessagesSettings>>,
@@ -423,6 +418,7 @@ fn iam_not_ready() -> Response {
 mod tests {
     use super::*;
     use crate::adapters::iam::{CallerCredential, DpopContext, IamError};
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
     use crate::config::OpenAiConfig;
     use crate::debug_guard::assert_no_debug;
     use axum::body::Body;
@@ -581,13 +577,22 @@ mod tests {
 
     /// An OpenAI client that points nowhere in particular — the health/readiness routes never call
     /// the upstream, so it is only there to satisfy [`AppState`].
-    fn unused_openai() -> OpenAiClient {
+    fn unused_openai() -> ModelClients {
         let cfg = OpenAiConfig {
             base_url: "http://127.0.0.1:1".to_string(),
             api_key: SecretString::from("sk-unused".to_string()),
             extra_ca_bundle_path: None,
         };
-        OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+        ModelClients::operator(
+            &cfg,
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(1),
+                first_byte: Duration::from_secs(1),
+                stream_idle: Duration::from_secs(1),
+            },
+        )
+        .expect("clients build")
     }
 
     /// A test `AppState` over the given IAM port (the OpenAI client is never called by these routes).
@@ -600,7 +605,7 @@ mod tests {
             secrets: None,
             agent_screen: None,
             iam,
-            openai: Arc::new(unused_openai()),
+            clients: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities {
@@ -612,7 +617,6 @@ mod tests {
             tool_interception: None,
             tool_policy: None,
             responses: None,
-            anthropic: None,
             messages: None,
         }
     }

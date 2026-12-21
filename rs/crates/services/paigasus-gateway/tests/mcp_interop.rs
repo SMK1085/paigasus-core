@@ -30,7 +30,6 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::Value;
-use support::limits::openai;
 use testcontainers_modules::testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers_modules::testcontainers::core::{AccessMode, Host, IntoContainerPort, Mount, WaitFor};
 use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, ImageExt};
@@ -197,7 +196,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(OneCaller),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -209,7 +208,6 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.expect("bind 0.0.0.0");

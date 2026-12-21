@@ -34,7 +34,9 @@ use super::error::GatewayError;
 use super::pipeline::record_upstream_call;
 use crate::adapters::anthropic::AnthropicRoute;
 use crate::adapters::upstream::{Read, UpstreamError, UpstreamResponse};
+use crate::adapters::upstream_pool::ProviderClient;
 use crate::domain::{CallerContext, Credential};
+use paigasus_iam_core::model_registry::ModelProvider;
 
 /// What differs between the two routes.
 struct Call {
@@ -103,16 +105,26 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
         // Unreachable in practice: the auth middleware always attaches a CallerContext.
         return GatewayError::Internal.into_response();
     };
-    // Boot validation makes a missing client unreachable; it is refused before the limits.
-    let Some(client) = state.anthropic.as_ref() else {
+    // Boot validation makes a missing Anthropic key unreachable; it is refused before the limits.
+    // SMA-986 TRANSITIONAL: the operator key and client, until Task 19 selects the route of the call.
+    let Some(key) = state.clients.operator_key(ModelProvider::Anthropic).cloned() else {
         return GatewayError::Internal.into_response();
+    };
+    let org = crate::domain::org_of(&caller.scope_prn).unwrap_or(uuid::Uuid::nil());
+    let client = match state.clients.client_for(org, ModelProvider::Anthropic, None).as_deref() {
+        Ok(ProviderClient::Anthropic(client)) => client.clone(),
+        Ok(ProviderClient::OpenAi(_)) => return GatewayError::Internal.into_response(),
+        Err(refused) => {
+            tracing::warn!(org = %org, reason = refused.as_reason(), "the model client was refused");
+            return GatewayError::Internal.into_response();
+        }
     };
     // SMA-759: the answer is read with the `[messages]` hold cap. The routes are mounted only
     // with `[messages]` on, so a missing table is an internal fault, refused before the limits.
     let Some(max_bytes) = state.messages.as_ref().map(|m| m.max_held_bytes) else {
         return GatewayError::Internal.into_response();
     };
-    let fwd = client.forward(headers, query);
+    let fwd = state.clients.anthropic_forward(headers, query);
 
     // D11: one unit of the request rate; no token is charged (the guard drops with no charge).
     let mut guard = match &state.limits {
@@ -131,7 +143,7 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
     }
 
     let started = Instant::now();
-    let (response, status) = match client.send(route, method, body, Read::Full { max_bytes }, &fwd).await {
+    let (response, status) = match client.send(route, &key, method, body, Read::Full { max_bytes }, &fwd).await {
         Ok(UpstreamResponse::Full { status, head, body }) => {
             record_upstream_call(status, started, endpoint);
             let mut resp = with_upstream_content_type(status, &head, Body::from(body));
@@ -216,10 +228,10 @@ mod tests {
     use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
     use secrecy::SecretString;
 
-    use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute};
+    use crate::adapters::anthropic::AnthropicRoute;
     use crate::adapters::http::AppState;
     use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-    use crate::adapters::openai::OpenAiClient;
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
     use crate::config::{AnthropicConfig, OpenAiConfig};
     use crate::domain::{CallerContext, Credential};
 
@@ -295,7 +307,18 @@ mod tests {
             secrets: None,
             agent_screen: None,
             iam: Arc::new(UnusedIam),
-            openai: Arc::new(OpenAiClient::new(&openai, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")),
+            clients: Arc::new(
+                ModelClients::operator(
+                    &openai,
+                    Some(&anthropic),
+                    UpstreamTimeouts {
+                        connect: Duration::from_secs(1),
+                        first_byte: Duration::from_secs(1),
+                        stream_idle: Duration::from_secs(1),
+                    },
+                )
+                .expect("clients build"),
+            ),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities {
@@ -307,7 +330,6 @@ mod tests {
             tool_interception: None,
             tool_policy: None,
             responses: None,
-            anthropic: Some(Arc::new(AnthropicClient::new(&anthropic, Duration::from_secs(1), Duration::from_secs(1)).expect("client builds"))),
             messages: None,
         };
         let caller = CallerContext {
