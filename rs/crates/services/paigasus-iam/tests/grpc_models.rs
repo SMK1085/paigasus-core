@@ -487,6 +487,25 @@ async fn a_gateway_service_principal_can_call_get_model_routes() {
 }
 
 #[tokio::test]
+async fn get_model_routes_carries_the_state_of_each_model() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let cred = c.put_model_credential(authed(put_cred(&org, "main"), &env.admin)).await.unwrap().into_inner().credential.unwrap();
+    c.put_model(authed(put_model(&org, "on", &cred.id), &env.admin)).await.unwrap();
+    let off = pb::PutModelRequest {
+        state: pb::ModelState::Disabled as i32,
+        ..put_model(&org, "off", &cred.id)
+    };
+    c.put_model(authed(off, &env.admin)).await.unwrap();
+    let (_, key) = support::gateway_reader_key(&env.state, &Prn::parse(&env.admin_prn).unwrap()).await;
+    let routes = c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org }, &key)).await.unwrap().into_inner();
+    let state_of = |name: &str| routes.models.iter().find(|m| m.name == name).map(|m| m.state);
+    assert_eq!(state_of("on"), Some(pb::ModelState::Active as i32));
+    assert_eq!(state_of("off"), Some(pb::ModelState::Disabled as i32));
+}
+
+#[tokio::test]
 async fn put_then_list_credentials_returns_the_hint_and_the_generation_and_no_blob() {
     let Some(env) = setup(true).await else { return };
     let mut c = env.client();

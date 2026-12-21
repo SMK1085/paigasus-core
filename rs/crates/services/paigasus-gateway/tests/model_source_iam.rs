@@ -150,6 +150,9 @@ async fn an_unknown_model_state_and_a_foreign_owner_are_decode_errors() {
         (|r: &mut pb::GetModelRoutesResponse| r.models[0].state = pb::ModelState::Unspecified as i32) as fn(&mut pb::GetModelRoutesResponse),
         |r| r.models[0].scope_prn = org_prn(Uuid::from_u128(1)),
         |r| r.models[0].created_at = None,
+        |r| r.credentials[0].state = pb::ModelState::Unspecified as i32,
+        |r| r.credentials[0].scope_prn = org_prn(Uuid::from_u128(1)),
+        |r| r.grants[0].grantee_prn = project_prn(Uuid::from_u128(1), id(60)),
     ] {
         let iam = FakeModelIam::start().await;
         let mut r = response();
