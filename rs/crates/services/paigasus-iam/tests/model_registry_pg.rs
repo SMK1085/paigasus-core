@@ -597,10 +597,74 @@ async fn route_set_lists_the_parent_team_of_each_project_that_owns_a_model_or_re
 #[tokio::test]
 async fn debug_of_a_credential_row_does_not_show_the_blob() {
     let mut c = cred_row(0xc1, OwnerScope::Org, "main", RecordState::Active);
+    // Fixed times: the text is the same on every run.
+    let at = chrono::DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+    c.created_at = at;
+    c.updated_at = at;
     c.sealed = Some(vec![0xde, 0xad, 0xbe, 0xef, 0x07]);
     let text = format!("{c:?}");
-    assert!(text.contains("<sealed 5 bytes>"), "{text}");
-    for leak in ["222", "173", "190", "239", "de, ad", "0xde"] {
+    assert!(text.contains("sealed: <sealed 5 bytes>"), "{text}");
+    for leak in ["[222, 173, 190, 239, 7]", "222, 173", "de, ad", "dead", "0xde"] {
         assert!(!text.contains(leak), "{leak} in {text}");
     }
+}
+
+#[tokio::test]
+async fn route_set_leaves_out_models_and_grants_of_archived_projects_and_of_projects_in_an_archived_team() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    // PROJECT (0x41) is in TEAM. Project 0x42 is in TEAM2. Project 0x43 is in TEAM.
+    for (p, team, slug) in [(0x42u32, TEAM2, "p2"), (0x43, TEAM, "p3")] {
+        let p = uid(p);
+        ok(
+            &db,
+            &format!(
+                r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
+                   VALUES ('{p}', '{team}', '{ORG}', 'prn:pgs:iam:::project/{p}', '{slug}', '{slug}', 'active', now(), now())"#
+            ),
+        )
+        .await;
+    }
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "main", RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa1, OwnerScope::Org, "fast", 0xc1, RecordState::Active)).await;
+    for (n, p) in [(0xc2u32, 0x41u32), (0xc3, 0x42), (0xc4, 0x43)] {
+        put_credential(&db, &repo, &cred_row(n, OwnerScope::Project(id(p)), &format!("k{n}"), RecordState::Active)).await;
+        put_model(&db, &repo, &model_row(n + 0x10, OwnerScope::Project(id(p)), &format!("m{p}"), n, RecordState::Active)).await;
+    }
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    for (b, p) in [(0xb1u32, 0x41u32), (0xb2, 0x42), (0xb3, 0x43)] {
+        let g = GrantRow {
+            id: id(b),
+            org: org_id(),
+            model_id: id(0xa1),
+            grantee: Grantee::Project(id(p)),
+            created_at: Utc::now(),
+            created_by: "u".to_string(),
+        };
+        assert!(repo.insert_grant_in(&*tx, &g).await.unwrap());
+    }
+    tx.commit().await.unwrap();
+
+    let (set, _) = repo.route_set(org_id()).await.unwrap();
+    assert_eq!((set.models.len(), set.grants.len()), (4, 3));
+
+    // An archived project: its model and the grant to it are left out.
+    ok(&db, &format!(r#"UPDATE "project" SET status = 'archived' WHERE id = '{}'"#, uid(0x43))).await;
+    let (set, _) = repo.route_set(org_id()).await.unwrap();
+    assert!(set.models.iter().all(|m| m.name != "m67"), "{:?}", set.models.iter().map(|m| &m.name).collect::<Vec<_>>());
+    assert_eq!(set.models.len(), 3);
+    assert_eq!(set.grants.len(), 2);
+    assert!(set.grants.iter().all(|g| g.grantee != Grantee::Project(id(0x43))));
+
+    // An archived team: the projects in it go too, though their own status is active.
+    ok(&db, &format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#)).await;
+    let (set, _) = repo.route_set(org_id()).await.unwrap();
+    assert!(set.models.iter().all(|m| m.owner != OwnerScope::Project(id(0x42))));
+    assert_eq!(set.models.len(), 2);
+    assert_eq!(set.grants.len(), 1);
+    assert_eq!(set.grants[0].grantee, Grantee::Project(id(0x41)));
 }

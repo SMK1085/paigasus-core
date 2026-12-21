@@ -22,7 +22,10 @@ use paigasus_iam_core::model_registry::{
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QueryResult, QuerySelect, Statement, Value};
+use sea_orm::{
+    AccessMode, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IsolationLevel, PaginatorTrait, QueryFilter, QueryOrder, QueryResult, QuerySelect,
+    Statement, TransactionTrait, Value,
+};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -421,9 +424,11 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
                  AND COALESCE(p.status, 'active') <> 'archived' AND COALESCE(pt.status, 'active') <> 'archived'"
             )
         };
+        // One read-only snapshot, so that a concurrent write cannot give a skewed set.
+        let txn = self.db.begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly)).await.map_err(map_err)?;
         let credentials = cred::Entity::find()
             .from_raw_sql(stmt(format!("SELECT r.* {}", live("model_credential")), vec![org.into()]))
-            .all(&self.db)
+            .all(&txn)
             .await
             .map_err(map_err)?;
         let model_sql = MODEL_COLS.replace("m.", "r.");
@@ -468,21 +473,29 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             });
         }
         let model_ids: std::collections::HashSet<Uuid> = models.iter().map(|m| m.id).collect();
-        let grants: Vec<RouteGrant> = grant::Entity::find()
-            .filter(grant::Column::OrgId.eq(org))
-            .all(&self.db)
+        // A grant to an archived team or project is left out, with the grants of a model that is not in the set.
+        let grant_rows = txn
+            .query_all_raw(stmt(
+                "SELECT r.model_id, r.team_id, r.project_id \
+                 FROM model_grant r \
+                 LEFT JOIN \"team\" t ON t.id = r.team_id \
+                 LEFT JOIN \"project\" p ON p.id = r.project_id \
+                 LEFT JOIN \"team\" pt ON pt.id = p.team_id \
+                 WHERE r.org_id = $1 AND COALESCE(t.status, 'active') <> 'archived' \
+                 AND COALESCE(p.status, 'active') <> 'archived' AND COALESCE(pt.status, 'active') <> 'archived'"
+                    .to_string(),
+                vec![org.into()],
+            ))
             .await
-            .map_err(map_err)?
-            .into_iter()
-            .map(to_grant)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|g| model_ids.contains(&g.model_id))
-            .map(|g| RouteGrant {
-                model_id: g.model_id,
-                grantee: g.grantee,
-            })
-            .collect();
+            .map_err(map_err)?;
+        let mut grants = Vec::new();
+        for r in &grant_rows {
+            let model_id: Uuid = r.try_get("", "model_id").map_err(map_err)?;
+            if model_ids.contains(&model_id) {
+                let grantee = grantee_of(r.try_get("", "team_id").map_err(map_err)?, r.try_get("", "project_id").map_err(map_err)?)?;
+                grants.push(RouteGrant { model_id, grantee });
+            }
+        }
 
         // The parent team of each project that owns a model or receives a grant.
         let mut projects: Vec<Uuid> = models.iter().filter_map(|m| if let OwnerScope::Project(p) = m.owner { Some(p) } else { None }).collect();
