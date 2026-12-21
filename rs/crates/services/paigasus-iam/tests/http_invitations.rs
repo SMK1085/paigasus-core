@@ -197,34 +197,3 @@ async fn the_error_reasons_are_on_the_wire() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], "invalid-email");
 }
-
-#[tokio::test]
-async fn create_is_refused_when_no_issuer_accepts_invitations() {
-    let Some(h) = harness_with_config(|cfg| cfg.authn.issuers[0].accept_invitations = Some(false)).await else {
-        return;
-    };
-    let (status, body) = h.create("anna@example.com", Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], "invitations-unavailable");
-    let (_, listed) = h.list(Some(&h.admin)).await;
-    assert!(listed.as_array().unwrap().is_empty(), "{listed}");
-}
-
-/// Without the policy bump of the first login, this request is decided with the policy snapshot
-/// from before the grant, and it answers 403.
-#[tokio::test]
-async fn the_first_request_of_an_invited_person_is_authorized() {
-    let Some(h) = harness().await else { return };
-    let body = json!({"node_prn": h.org_prn, "email": "anna@example.com", "role_key": "org_admin"});
-    let (status, created) = send(&h.app, "POST", "/v1/invitations", Some(body), Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let uri = format!("/v1/memberships?node={}", h.org_prn);
-    // The request of the admin loads the current policy snapshot. So a stale one is possible.
-    let (status, body) = send(&h.app, "GET", &uri, None, Some(&h.admin)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-
-    let person = h.idp.bearer_with("anna", Some("anna@example.com"), "paigasus", 3600, json!({"email_verified": true}));
-    let (status, body) = send(&h.app, "GET", &uri, None, Some(&person)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(h.state.authn.introspect(&person).await.unwrap().role_grants.iter().any(|g| g.role_key == "org_admin"));
-}

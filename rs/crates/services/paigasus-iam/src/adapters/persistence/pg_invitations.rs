@@ -115,13 +115,6 @@ const FROM_SQL: &str = r#"FROM invitation i
   LEFT JOIN "team" t ON t.id = i.team_id
   LEFT JOIN "project" p ON p.id = i.project_id"#;
 
-/// The statement of `live` and `live_in`. `lock` adds `FOR UPDATE OF i`, which locks the
-/// invitation rows only. The joined node rows stay unlocked.
-fn live_sql(lock: bool) -> String {
-    let lock = if lock { " FOR UPDATE OF i" } else { "" };
-    format!("{SELECT_SQL} {FROM_SQL} WHERE i.email_key = $1 AND i.failure IS NULL AND i.expires_at > $2 ORDER BY i.id{lock}")
-}
-
 #[derive(Debug, FromQueryResult)]
 struct InvitationRow {
     id: Uuid,
@@ -213,14 +206,6 @@ impl InvitationStore for PgInvitationStore {
             .collect()
     }
 
-    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        let found = InvitationRow::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres, live_sql(false), [email_key.into(), now.into()]))
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
-        found.into_iter().map(InvitationRow::into_invitation).collect()
-    }
-
     async fn lock_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<(), RepositoryError> {
         let txn = recover_txn(tx)?;
         txn.execute_raw(Statement::from_sql_and_values(
@@ -231,15 +216,6 @@ impl InvitationStore for PgInvitationStore {
         .await
         .map_err(map_err)?;
         Ok(())
-    }
-
-    async fn live_in(&self, tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        let txn = recover_txn(tx)?;
-        let found = InvitationRow::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres, live_sql(true), [email_key.into(), now.into()]))
-            .all(txn)
-            .await
-            .map_err(map_err)?;
-        found.into_iter().map(InvitationRow::into_invitation).collect()
     }
 
     async fn user_has_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
@@ -346,23 +322,6 @@ impl InvitationStore for PgInvitationStore {
             DbBackend::Postgres,
             "DELETE FROM invitation WHERE id IN (SELECT id FROM invitation WHERE expires_at < $1 ORDER BY id FOR UPDATE SKIP LOCKED)",
             [retention_cutoff(now).into()],
-        ))
-        .await
-        .map_err(map_err)?;
-        Ok(())
-    }
-
-    async fn set_failure_in(&self, tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError> {
-        let txn = recover_txn(tx)?;
-        // `user_exists` is computed, never stored. Its key would fail `ck_invitation_failure` and
-        // abort the transaction, so it is refused here, before the statement.
-        if failure == InvitationFailure::UserExists {
-            return Err(corrupt("user_exists is never stored"));
-        }
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "UPDATE invitation SET failure = $2 WHERE id = $1",
-            [id.into(), failure.as_str().into()],
         ))
         .await
         .map_err(map_err)?;

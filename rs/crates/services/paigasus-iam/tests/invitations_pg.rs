@@ -106,17 +106,24 @@ fn invitation(email: &str, node: &TenancyNodeRef, role_key: &str, created_at: Da
     }
 }
 
-/// Inserts the rows in one committed transaction. A row with a `failure` gets it by `set_failure_in`.
+/// Writes a `failure` key with SQL. The store has no method for it since SMA-974.
+async fn set_failure(db: &DatabaseConnection, id: Uuid, failure: InvitationFailure) {
+    raw(db, format!("UPDATE invitation SET failure = '{}' WHERE id = '{id}'", failure.as_str())).await.unwrap();
+}
+
+/// Inserts the rows in one committed transaction. A row with a `failure` gets it by `set_failure`.
 async fn put(db: &DatabaseConnection, store: &PgInvitationStore, rows: &[Invitation]) {
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     for row in rows {
+        // `insert_in` never writes a failure.
         store.insert_in(&*tx, row).await.unwrap();
-        // `insert_in` never writes a failure. Only `set_failure_in` does.
-        if let Some(failure) = row.failure {
-            store.set_failure_in(&*tx, row.id, failure).await.unwrap();
-        }
     }
     tx.commit().await.unwrap();
+    for row in rows {
+        if let Some(failure) = row.failure {
+            set_failure(db, row.id, failure).await;
+        }
+    }
 }
 
 async fn seed_user(db: &DatabaseConnection, email: &str) {
@@ -262,9 +269,10 @@ async fn a_non_ascii_email_keeps_its_non_ascii_letters_in_the_key() {
     let row = invitation("ÄNNA@X.io", &tree.org, "org_member", Utc::now());
     put(&db, &store, std::slice::from_ref(&row)).await;
     assert!(scalar_bool(&db, "SELECT email = 'ÄNNA@X.io' AND email_key = 'Änna@x.io' AS v FROM invitation").await);
-    let found = store.live("Änna@x.io", Utc::now()).await.unwrap();
-    assert_eq!(found.iter().map(|i| (i.id, i.email.as_str())).collect::<Vec<_>>(), vec![(row.id, "ÄNNA@X.io")]);
-    assert!(store.live("änna@x.io", Utc::now()).await.unwrap().is_empty(), "the key does not lower a non-ASCII letter");
+    assert!(
+        !scalar_bool(&db, "SELECT email_key = 'änna@x.io' AS v FROM invitation").await,
+        "the key does not lower a non-ASCII letter"
+    );
 }
 
 #[tokio::test]
@@ -437,47 +445,6 @@ async fn purge_skips_a_row_that_another_transaction_locks() {
 }
 
 #[tokio::test]
-async fn live_excludes_an_expired_and_a_failed_row() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let live = invitation("a@x.io", &tree.org, "org_member", now);
-    let mut failed = invitation("a@x.io", &tree.team, "team_member", now);
-    failed.failure = Some(InvitationFailure::Internal);
-    let expired = invitation("a@x.io", &tree.project, "project_member", now - TimeDelta::days(20));
-    let other = invitation("b@x.io", &tree.org, "org_member", now);
-    put(&db, &store, &[live.clone(), failed, expired.clone(), other]).await;
-    let ids = |rows: Vec<Invitation>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
-    assert_eq!(ids(store.live("a@x.io", now).await.unwrap()), vec![live.id]);
-    // At the exact expiry time the row is not live.
-    assert!(store.live("a@x.io", live.expires_at).await.unwrap().is_empty());
-    assert_eq!(
-        ids(store.live("a@x.io", expired.expires_at - TimeDelta::seconds(1)).await.unwrap()).len(),
-        2,
-        "live reads by the time that the caller gives"
-    );
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert_eq!(ids(store.live_in(&*tx, "a@x.io", now).await.unwrap()), vec![live.id]);
-}
-
-#[tokio::test]
-async fn live_in_returns_rows_in_id_order() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let mut rows = vec![
-        invitation("a@x.io", &tree.org, "org_member", now),
-        invitation("a@x.io", &tree.team, "team_member", now),
-        invitation("a@x.io", &tree.project, "project_member", now),
-    ];
-    // Insert in descending id order, so that the order of the result needs the ORDER BY.
-    rows.sort_by_key(|r| std::cmp::Reverse(r.id));
-    put(&db, &store, &rows).await;
-    rows.sort_by_key(|r| r.id);
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    let got: Vec<Uuid> = store.live_in(&*tx, "a@x.io", now).await.unwrap().into_iter().map(|r| r.id).collect();
-    assert_eq!(got, rows.iter().map(|r| r.id).collect::<Vec<_>>());
-}
-
-#[tokio::test]
 async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
@@ -494,19 +461,6 @@ async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
     assert!(store.find(live.id).await.unwrap().is_some(), "a live row stays");
     assert!(store.find(expired.id).await.unwrap().is_none());
     assert!(store.find(failed.id).await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn set_failure_in_stores_the_key_and_refuses_user_exists_before_the_statement() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let row = invitation("a@x.io", &tree.org, "org_member", Utc::now());
-    put(&db, &store, std::slice::from_ref(&row)).await;
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.set_failure_in(&*tx, row.id, InvitationFailure::UserExists).await.is_err());
-    // The refusal sent no statement, so the transaction still works.
-    store.set_failure_in(&*tx, row.id, InvitationFailure::InviterNotPermitted).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(store.find(row.id).await.unwrap().unwrap().failure, Some(InvitationFailure::InviterNotPermitted));
 }
 
 #[tokio::test]
@@ -668,32 +622,6 @@ async fn list_breaks_a_created_at_tie_by_id() {
     assert_eq!(got, rows.iter().map(|r| r.id).collect::<Vec<_>>());
 }
 
-#[tokio::test]
-async fn live_in_takes_row_locks() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let row = invitation("a@x.io", &tree.org, "org_member", now);
-    put(&db, &store, std::slice::from_ref(&row)).await;
-    let uow = SeaOrmUnitOfWork::new(db.clone());
-    let first = uow.begin().await.unwrap();
-    assert_eq!(store.live_in(&*first, "a@x.io", now).await.unwrap().len(), 1);
-    let second = uow.begin().await.unwrap();
-    let (store2, id) = (store.clone(), row.id);
-    let delete = tokio::spawn(async move {
-        let deleted = store2.delete_in(&*second, id).await.unwrap();
-        (second, deleted)
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(!delete.is_finished(), "the delete must wait for the row lock of live_in");
-    first.commit().await.unwrap();
-    let (second, deleted) = tokio::time::timeout(std::time::Duration::from_secs(10), delete)
-        .await
-        .expect("the delete must end after the commit")
-        .unwrap();
-    assert!(deleted);
-    second.commit().await.unwrap();
-}
-
 /// Two creates, for the emails `a` and `b`. Each has an old row (past the retention) that the
 /// other's `purge_in` can take: the `a` row at the org of `a`, the `b` row at the team of `b`.
 /// `holder` locks the `a` row first, so that the purge of the first create skips it and the purge
@@ -802,7 +730,6 @@ async fn two_creates_at_once_give_one_invite() {
     let admin = support::provision_platform_admin(&state, &token).await;
     let admin = Prn::parse(&admin).unwrap();
     let org = support::seed_org_ref(&db).await;
-    let store = PgInvitationStore::new(db.clone());
     for round in 0..5 {
         let email = format!("race{round}@x.io");
         let (node, upper) = (org.canonical(), email.to_uppercase());
@@ -814,7 +741,7 @@ async fn two_creates_at_once_give_one_invite() {
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
         let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
         assert_eq!(*loser, TenancyError::InvitationAlreadyExists, "round {round}");
-        assert_eq!(store.live(&email, Utc::now()).await.unwrap().len(), 1, "round {round}");
+        assert_eq!(count(&db).await, round + 1, "round {round}");
     }
 }
 
@@ -923,8 +850,8 @@ async fn set_link_in_moves_expires_at_and_clears_failure() {
     let now = Utc::now();
     let row = invitation("a@x.io", &tree.org, "org_member", now);
     put(&db, &store, std::slice::from_ref(&row)).await;
+    set_failure(&db, row.id, InvitationFailure::Internal).await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    store.set_failure_in(&*tx, row.id, InvitationFailure::Internal).await.unwrap();
     let later = now + TimeDelta::days(30);
     assert!(store.set_link_in(&*tx, row.id, &link(3, now), later).await.unwrap());
     tx.commit().await.unwrap();
@@ -981,4 +908,46 @@ async fn is_member_and_has_grant_see_exactly_one_node() {
     assert!(store.has_grant_in(&*tx, &principal, "org_member", &tree.org).await.unwrap());
     assert!(!store.has_grant_in(&*tx, &principal, "org_member", &tree.team).await.unwrap());
     assert!(!store.has_grant_in(&*tx, &principal, "team_member", &tree.org).await.unwrap());
+}
+
+/// SMA-974: a first login applies no invite. The person signs in with a verified email that has an
+/// open invite. The login creates the user. It writes no membership and no grant, and the invite
+/// stays pending with the same link.
+#[tokio::test]
+async fn an_open_invite_does_nothing_at_the_first_login() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::authenticate_token::Provisioning;
+    use paigasus_iam_core::InvitationState;
+
+    // No `setup()`: `AppState::new` seeds the starter roles itself.
+    let Some((_node, db)) = support::start_migrated_postgres().await else { return };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.expect("AppState::new");
+    let tree = seed_tree(&db).await;
+    let store = PgInvitationStore::new(db.clone());
+    let now = Utc::now();
+    let mut row = invitation("first@example.com", &tree.org, "org_member", now);
+    row.link = Some(link(7, now));
+    put(&db, &store, std::slice::from_ref(&row)).await;
+
+    let token = idp.bearer_with("first@example.com", Some("first@example.com"), "paigasus", 3600, serde_json::json!({"email_verified": true}));
+    let person = state.authn.resolve(&token, Provisioning::Enabled).await.expect("the first login succeeds");
+
+    let id = person.principal_id.uuid();
+    for table in ["membership", "role_grant"] {
+        let n = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT count(*) AS n FROM {table} WHERE principal_id = '{id}'")))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<i64>("", "n")
+            .unwrap();
+        assert_eq!(n, 0, "the first login wrote a row in {table}");
+    }
+    let after = store.find(row.id).await.unwrap().expect("the invite stays");
+    assert_eq!(after.link, row.link, "the link is unchanged");
+    assert_eq!(after.failure, None, "the login did not fail the invite");
+    // The person's user now exists, so the list shows the invite as `UserExists`. Without that,
+    // the invite is pending: the first login changed no other state of the row.
+    assert_eq!(after.state(false, Utc::now()), InvitationState::Pending);
 }

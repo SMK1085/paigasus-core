@@ -18,7 +18,6 @@ use metrics::counter;
 use paigasus_observability::names;
 
 use crate::application::dpop::{DpopProofVerifier, DpopRequest};
-use crate::application::first_login::FirstLogin;
 use crate::application::log_rate_limit::{LOG_RATE_LIMIT_INTERVAL, LogRateLimiter};
 
 /// Whether `resolve` may just-in-time provision an unknown `(issuer, subject)` identity.
@@ -166,9 +165,6 @@ pub struct AuthenticateToken<A, E, P, M, I, C> {
     /// SMA-700: the DPoP proof verifier, or `None` when `authn.dpop.enabled` is false. An `Arc`,
     /// so every `AppState` clone shares the one replay store behind it (D3).
     dpop: Option<Arc<DpopProofVerifier>>,
-    /// SMA-930: the write of a first login, which also applies the invites of the email. `None`
-    /// means a plain `ExternalIdentityRepository::provision`. `AppState::new` always sets it.
-    first_login: Option<Arc<dyn FirstLogin>>,
 }
 
 impl<A, E, P, M, I, C> AuthenticateToken<A, E, P, M, I, C>
@@ -194,7 +190,6 @@ where
             provisioning_log: Arc::new(LogRateLimiter::new(LOG_RATE_LIMIT_INTERVAL)),
             not_provisioned_log: Arc::new(LogRateLimiter::new(LOG_RATE_LIMIT_INTERVAL)),
             dpop: None,
-            first_login: None,
         }
     }
 
@@ -309,14 +304,6 @@ where
         self
     }
 
-    /// SMA-930: attaches the first-login write that applies the invites. `AppState::new` calls this
-    /// in all cases.
-    #[must_use]
-    pub fn with_first_login(mut self, first_login: Arc<dyn FirstLogin>) -> Self {
-        self.first_login = Some(first_login);
-        self
-    }
-
     /// Whether DPoP is on: `AuthEnforce` accepts the follow-up scheme only then.
     #[must_use]
     pub fn dpop_enabled(&self) -> bool {
@@ -353,9 +340,9 @@ where
     /// Just-in-time provisioning (§6.2). `email` is required (absent, or unparseable ->
     /// `ProvisioningFailed(MissingEmail)`); `display_name` is the `name` claim, falling back
     /// to the email's local part; `locale`/`zoneinfo` pass through untouched. One call to
-    /// `FirstLogin::provision` spans principal + user + external_identity, and the pending invites
-    /// of the email (SMA-930), in a single transaction (D9). A lost race re-reads the winner's row
-    /// and proceeds with it (`adopt_winner`) — no orphan principal/user. The race has two forms:
+    /// `ExternalIdentityRepository::provision` spans principal + user + external_identity in a
+    /// single transaction (D9). A first login applies no invite (SMA-974). A lost race re-reads the winner's row
+    /// and proceeds with it — no orphan principal/user. The race has two forms:
     /// `Conflict(ExternalIdentityExists)`, and `Conflict(EmailTaken)` with the identity present at
     /// the re-read (SMA-698 D1). No auto-linking by email (D5): an email conflict with the identity absent fails provisioning.
     async fn jit_provision(&self, claims: &ValidatedClaims) -> Result<PrincipalId, AuthnError> {
@@ -382,14 +369,10 @@ where
             updated_at: now,
         };
 
-        let written = match &self.first_login {
-            Some(first_login) => first_login.provision(&principal, &user, &identity, claims.email_verification).await,
-            None => self.identities.provision(&principal, &user, &identity).await,
-        };
-        match written {
+        match self.identities.provision(&principal, &user, &identity).await {
             Ok(()) => Ok(principal_id),
             Err(RepositoryError::Conflict(ConflictKind::ExternalIdentityExists)) => match self.identities.find_by_issuer_subject(&claims.issuer, &claims.subject).await.map_err(backend)? {
-                Some(winner) => Ok(self.adopt_winner(winner).await),
+                Some(winner) => Ok(winner.principal_id),
                 None => Err(AuthnError::Backend(Box::<dyn std::error::Error + Send + Sync>::from(
                     "external identity vanished after a provisioning conflict",
                 ))),
@@ -401,22 +384,13 @@ where
             // the winner has already committed, the loser's insert fails at once. The re-read is
             // correct in both cases: it always finds the winner's row.
             Err(RepositoryError::Conflict(ConflictKind::EmailTaken)) => match self.identities.find_by_issuer_subject(&claims.issuer, &claims.subject).await.map_err(backend)? {
-                Some(winner) => Ok(self.adopt_winner(winner).await),
+                Some(winner) => Ok(winner.principal_id),
                 // Not a race: another identity has the email. This repeats at every request of the
                 // person, so it must not bump the policy generation (SMA-930).
                 None => Err(self.provisioning_failed(&claims.issuer, JitFailure::EmailConflict)),
             },
             Err(other) => Err(backend(other)),
         }
-    }
-
-    /// The loser of a first-login race goes on as the winner's principal. It waits for
-    /// `FirstLogin::lost_race` first, so that this request already sees the winner's new roles.
-    async fn adopt_winner(&self, winner: ExternalIdentity) -> PrincipalId {
-        if let Some(first_login) = &self.first_login {
-            first_login.lost_race().await;
-        }
-        winner.principal_id
     }
 
     /// The only way a JIT failure arm builds its error (SMA-698 spec 4.2). It counts the failure,
@@ -1928,76 +1902,6 @@ mod tests {
         let text = logs.text();
         assert!(jit_lines(&text).is_empty(), "a lost race writes no helper line:\n{text}");
         assert_eq!(jit_series(&snapshotter.snapshot().into_vec()), 0, "a lost race is not counted");
-    }
-
-    // ---- SMA-930: the loser of a first-login race --------------------------------------------
-
-    /// A first login that always ends in `conflict`. With a `winner`, the winner's identity is in
-    /// the store at the re-read. `lost_races` counts the finished `lost_race` calls.
-    struct ConflictingFirstLogin {
-        store: AuthnStore,
-        conflict: ConflictKind,
-        winner: Option<ExternalIdentity>,
-        lost_races: Arc<AtomicUsize>,
-    }
-
-    #[async_trait]
-    impl FirstLogin for ConflictingFirstLogin {
-        async fn provision(&self, _principal: &Principal, _user: &User, _identity: &ExternalIdentity, _email: paigasus_iam_core::EmailVerification) -> Result<(), RepositoryError> {
-            if let Some(winner) = &self.winner {
-                let key = (winner.issuer.as_str().to_string(), winner.subject.clone());
-                self.store.identities.lock().unwrap().insert(key, winner.clone());
-            }
-            Err(RepositoryError::Conflict(self.conflict))
-        }
-
-        async fn lost_race(&self) {
-            // The count comes after a suspension, so a caller that does not wait leaves it at 0.
-            tokio::task::yield_now().await;
-            self.lost_races.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// Resolves one first request that ends in `conflict`. Answers the result and the number of
-    /// finished `lost_race` calls.
-    async fn resolve_with_conflict(conflict: ConflictKind, winner: Option<PrincipalId>) -> (Result<AuthnPrincipal, AuthnError>, usize) {
-        let store = AuthnStore::default();
-        seed_user(&store, 44, "racer.sma930@example.com");
-        let lost_races = Arc::new(AtomicUsize::new(0));
-        let first_login = ConflictingFirstLogin {
-            store: store.clone(),
-            conflict,
-            winner: winner.map(|principal_id| ExternalIdentity {
-                id: Uuid::from_u128(4444),
-                principal_id,
-                issuer: Issuer::parse(ISSUER).unwrap(),
-                subject: "sub-930-race".into(),
-                created_at: epoch(),
-                updated_at: epoch(),
-            }),
-            lost_races: lost_races.clone(),
-        };
-        let uc = jit_use_case(FakeAuthenticator::ok(claims(ISSUER, "sub-930-race", Some("racer.sma930@example.com"), None)), &store).with_first_login(Arc::new(first_login));
-        let resolved = uc.resolve("token", Provisioning::Enabled).await;
-        (resolved, lost_races.load(Ordering::SeqCst))
-    }
-
-    #[tokio::test]
-    async fn the_race_loser_bumps_one_time_before_it_returns_the_winner() {
-        for conflict in [ConflictKind::ExternalIdentityExists, ConflictKind::EmailTaken] {
-            let (resolved, lost_races) = resolve_with_conflict(conflict, Some(principal_id(44))).await;
-            assert_eq!(resolved.unwrap().principal_id, principal_id(44), "{conflict:?}");
-            assert_eq!(lost_races, 1, "{conflict:?}");
-        }
-    }
-
-    /// The email belongs to another identity. This answer repeats at every request of the person.
-    #[tokio::test]
-    async fn an_email_of_another_identity_causes_no_bump() {
-        let (resolved, lost_races) = resolve_with_conflict(ConflictKind::EmailTaken, None).await;
-        let err = resolved.unwrap_err();
-        assert!(matches!(err, AuthnError::ProvisioningFailed(ProvisioningDefect::EmailConflict)), "{err:?}");
-        assert_eq!(lost_races, 0);
     }
 
     // ---- SMA-707: the JIT-disabled refusal line ----------------------------------------------

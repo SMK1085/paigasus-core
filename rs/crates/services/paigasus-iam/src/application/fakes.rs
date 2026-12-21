@@ -23,8 +23,8 @@ use paigasus_iam_core::{
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{
-    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationLink, InvitationStore, InvitationView, Issuer, LinkHash,
-    UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, InvitationView, Issuer, LinkHash, UserBatchQuery, UserDirectory,
+    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use std::any::Any;
@@ -1956,19 +1956,6 @@ impl InvitationStore for InMemoryInvitations {
             .collect())
     }
 
-    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        let mut rows: Vec<Invitation> = self
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|i| i.email.match_key() == email_key && i.failure.is_none() && i.expires_at > now)
-            .cloned()
-            .collect();
-        rows.sort_by_key(|i| i.id);
-        Ok(rows)
-    }
-
     async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
         self.record("lock_email_in");
         let arrived = self.arrivals.lock().unwrap().pop_front();
@@ -1977,11 +1964,6 @@ impl InvitationStore for InMemoryInvitations {
             clock.set(later);
         }
         Ok(())
-    }
-
-    async fn live_in(&self, _tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        self.record("live_in");
-        self.live(email_key, now).await
     }
 
     async fn user_has_email_in(&self, _tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
@@ -2023,14 +2005,6 @@ impl InvitationStore for InMemoryInvitations {
         self.record("purge_in");
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         self.rows.lock().unwrap().retain(|i| i.expires_at >= cutoff);
-        Ok(())
-    }
-
-    async fn set_failure_in(&self, _tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError> {
-        self.record("set_failure_in");
-        for row in self.rows.lock().unwrap().iter_mut().filter(|i| i.id == id) {
-            row.failure = Some(failure);
-        }
         Ok(())
     }
 

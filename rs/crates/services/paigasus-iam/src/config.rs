@@ -198,25 +198,34 @@ pub struct IssuerConfig {
     /// is refused as `NotAnAccessToken`. For Zitadel, use `["jti"]` (SMA-731 spec § 3, F1).
     #[serde(default)]
     pub access_token_required_claims: Vec<String>,
-    /// Whether a first login of this issuer can accept an invitation (SMA-930 § 8.1). Not set
-    /// means `true` when IAM has exactly one issuer, else `false`. See
-    /// [`AuthnConfig::invitation_issuers`].
+    /// Deprecated since IAM 0.8.0 (SMA-974). It has no effect: a first login accepts no invite,
+    /// and a person accepts an invite on the accept page. The setting still parses, so an old
+    /// config file starts. `AppState::new` warns when it is set. A later release removes it.
     #[serde(default)]
     pub accept_invitations: Option<bool>,
-    /// Treat an absent `email_verified` claim as verified (SMA-930 § 8.1). Set it only for a
-    /// provider that never sends the claim and where a person cannot choose their own email.
+    /// Deprecated since IAM 0.8.0 (SMA-974). It has no effect: an absent `email_verified` claim is
+    /// unknown. The setting still parses. `AppState::new` warns when it is `true`. A later release
+    /// removes it.
     #[serde(default)]
     pub assume_email_verified: bool,
 }
 
 impl AuthnConfig {
-    /// The issuers whose first logins can accept an invite (SMA-930 § 8.1). An issuer needs JIT
-    /// on. An unset `accept_invitations` is `true` only when IAM has exactly one issuer in total.
-    /// The total counts every configured issuer, with JIT on or off.
+    /// `(issuer, setting)` for each deprecated setting that is set: `accept_invitations` when it
+    /// is `Some(_)`, and `assume_email_verified` when it is `true`. Issuer order, then
+    /// `accept_invitations` before `assume_email_verified`.
     #[must_use]
-    pub fn invitation_issuers(&self) -> Vec<&IssuerConfig> {
-        let default = self.issuers.len() == 1;
-        self.issuers.iter().filter(|issuer| issuer.jit_provisioning && issuer.accept_invitations.unwrap_or(default)).collect()
+    pub fn deprecated_invitation_settings(&self) -> Vec<(&str, &'static str)> {
+        let mut out = Vec::new();
+        for issuer in &self.issuers {
+            if issuer.accept_invitations.is_some() {
+                out.push((issuer.issuer.as_str(), "accept_invitations"));
+            }
+            if issuer.assume_email_verified {
+                out.push((issuer.issuer.as_str(), "assume_email_verified"));
+            }
+        }
+        out
     }
 }
 
@@ -1960,7 +1969,7 @@ mod tests {
         });
     }
 
-    fn invitation_authn(issuers: Vec<(Option<bool>, bool)>) -> AuthnConfig {
+    fn deprecated_authn(issuers: Vec<(Option<bool>, bool)>) -> AuthnConfig {
         AuthnConfig {
             leeway_secs: 60,
             http_timeout_secs: 5,
@@ -1977,54 +1986,69 @@ mod tests {
             issuers: issuers
                 .into_iter()
                 .enumerate()
-                .map(|(index, (accept_invitations, jit_provisioning))| IssuerConfig {
+                .map(|(index, (accept_invitations, assume_email_verified))| IssuerConfig {
                     issuer: format!("https://idp{index}.example.com"),
                     audiences: vec!["paigasus".to_string()],
-                    jit_provisioning,
+                    jit_provisioning: true,
                     id_token_marker_claims: Vec::new(),
                     access_token_required_claims: Vec::new(),
                     accept_invitations,
-                    assume_email_verified: false,
+                    assume_email_verified,
                 })
                 .collect(),
         }
     }
 
-    fn invitation_issuer_names(authn: &AuthnConfig) -> Vec<&str> {
-        authn.invitation_issuers().into_iter().map(|issuer| issuer.issuer.as_str()).collect()
+    #[test]
+    fn deprecated_invitation_settings_lists_only_set_values() {
+        let authn = deprecated_authn(vec![(Some(false), false)]);
+        assert_eq!(authn.deprecated_invitation_settings(), vec![("https://idp0.example.com", "accept_invitations")]);
+        let authn = deprecated_authn(vec![(None, true)]);
+        assert_eq!(authn.deprecated_invitation_settings(), vec![("https://idp0.example.com", "assume_email_verified")]);
+        assert!(deprecated_authn(vec![(None, false)]).deprecated_invitation_settings().is_empty());
+        let both = deprecated_authn(vec![(Some(true), true), (None, false), (None, true)]);
+        assert_eq!(
+            both.deprecated_invitation_settings(),
+            vec![
+                ("https://idp0.example.com", "accept_invitations"),
+                ("https://idp0.example.com", "assume_email_verified"),
+                ("https://idp2.example.com", "assume_email_verified"),
+            ]
+        );
     }
 
     #[test]
-    fn one_issuer_accepts_invitations_by_default() {
-        assert_eq!(invitation_authn(vec![(None, true)]).invitation_issuers().len(), 1);
-    }
-
-    #[test]
-    fn two_issuers_accept_none_by_default() {
-        assert_eq!(invitation_authn(vec![(None, true), (None, true)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn the_default_counts_issuers_with_jit_off_too() {
-        // One issuer with JIT on and one with JIT off are two issuers: the default is false.
-        assert_eq!(invitation_authn(vec![(None, true), (None, false)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn an_explicit_true_accepts_with_two_issuers() {
-        let authn = invitation_authn(vec![(Some(true), true), (None, true)]);
-        assert_eq!(invitation_issuer_names(&authn), vec!["https://idp0.example.com"]);
-    }
-
-    #[test]
-    fn an_explicit_false_refuses_with_one_issuer() {
-        assert_eq!(invitation_authn(vec![(Some(false), true)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn jit_off_never_accepts() {
-        assert_eq!(invitation_authn(vec![(Some(true), false)]).invitation_issuers().len(), 0);
-        assert_eq!(invitation_authn(vec![(None, false)]).invitation_issuers().len(), 0);
+    fn the_deprecated_settings_still_parse() {
+        // The TOML form.
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file(
+                "iam.toml",
+                &format!(
+                    "[[authn.issuers]]\nissuer = \"https://idp.example.test\"\naudiences = [\"paigasus\"]\naccept_invitations = false\nassume_email_verified = true\n\n[api_keys]\npepper = \"{}\"",
+                    valid_pepper_b64()
+                ),
+            )?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(cfg.authn.issuers[0].accept_invitations, Some(false));
+            assert!(cfg.authn.issuers[0].assume_email_verified);
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
+        // The inline form that charts/paigasus renders into IAM_AUTHN__ISSUERS.
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_API_KEYS__PEPPER", valid_pepper_b64());
+            jail.set_env(
+                "IAM_AUTHN__ISSUERS",
+                r#"[{issuer="https://idp.example.test/realms/paigasus",audiences=["paigasus-console"],assume_email_verified=true,accept_invitations=true}]"#,
+            );
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert!(cfg.authn.issuers[0].assume_email_verified);
+            assert_eq!(cfg.authn.issuers[0].accept_invitations, Some(true));
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
     }
 
     #[test]
@@ -2035,25 +2059,6 @@ mod tests {
             let cfg: IamConfig = IamConfig::figment().extract()?;
             assert_eq!(cfg.authn.issuers[0].accept_invitations, None);
             assert!(!cfg.authn.issuers[0].assume_email_verified);
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn issuers_env_in_the_chart_form_parses_assume_email_verified() {
-        // The inline form that charts/paigasus renders into IAM_AUTHN__ISSUERS with
-        // oidc.assumeEmailVerified set (SMA-930 § 8.1).
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
-            jail.set_env("IAM_API_KEYS__PEPPER", valid_pepper_b64());
-            jail.set_env(
-                "IAM_AUTHN__ISSUERS",
-                r#"[{issuer="https://idp.example.test/realms/paigasus",audiences=["paigasus-console"],assume_email_verified=true}]"#,
-            );
-            let cfg: IamConfig = IamConfig::figment().extract()?;
-            assert!(cfg.authn.issuers[0].assume_email_verified);
-            assert_eq!(cfg.authn.issuers[0].accept_invitations, None);
-            assert!(cfg.validate().is_ok());
             Ok(())
         });
     }

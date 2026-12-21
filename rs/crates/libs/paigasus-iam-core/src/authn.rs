@@ -83,16 +83,14 @@ impl fmt::Debug for Jkt {
     }
 }
 
-/// Whether the IdP vouches for the email of a token (SMA-930 § 8.1). Only `Verified` lets a first
-/// login accept an invite.
+/// Whether the IdP vouches for the email of a token (SMA-930 § 8.1). No issuer setting changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailVerification {
-    /// The token says `email_verified` is true, or the claim is absent and the issuer setting
-    /// `assume_email_verified` is on.
+    /// The token says `email_verified` is true.
     Verified,
     /// The claim is present with any other value, `null` included.
     NotVerified,
-    /// The claim is absent and the issuer setting is off.
+    /// The claim is absent.
     Unknown,
 }
 
