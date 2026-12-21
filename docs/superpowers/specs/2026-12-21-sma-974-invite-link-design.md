@@ -154,7 +154,7 @@ give it, and the email checks. The changes:
   message in § 9.3 names all four causes.)
 - An expired row: `invitation-expired`.
 - **The answer:** the node kind and display name, the name of the parent org for a team or a project,
-  the role display name, the display name of the inviter (a user's display name, or the name of a
+  the `role_key` (IAM has no role display name; the console prints the label), the display name of the inviter (a user's display name, or the name of a
   service account), the invited email, `expires_at`, and
   `email_matches` (bool) for the caller.
 - The invited email is in the answer. The person has the link from the admin, and the admin knew the
@@ -229,7 +229,7 @@ commit still gives the access.
 ### 8.6 Capabilities
 
 - `iam.invitations` is now always on. It no longer depends on an issuer.
-- A new capability `iam.invitation_links` says that IAM has the calls of § 8. The new console shows
+- A new capability `iam.invitation.links` says that IAM has the calls of § 8. The new console shows
   the invite controls and the accept page only when it is present. With an older IAM, the console
   hides the invite controls.
 
@@ -311,9 +311,10 @@ bob@example.com   [Org member]  Expires 2 Jan 2027     No link yet       Make li
   yet. The builder checks that nothing redirects a user with no membership away from it. (My call.)
 - **The token in the login flow.** `returnTo` carries `/invite/<token>` into the query string of
   `/auth/login`. The builder checks that the console keeps `returnTo` in its own login state cookie and
-  does not send it to the identity provider. If it does send it, the accept page first stores the
-  token in a short-lived, HTTP-only cookie and uses a `returnTo` of `/invite` without the token. The
-  console must not log the query string of `/auth/login` either. (My call.)
+  does not send it to the identity provider. Checked during planning: `handleLogin` stores `returnTo`
+  in the login transaction of the session store, and the identity provider gets only `state`
+  (`paigasus-auth/src/http/routes.ts:170-229`). So no cookie fallback is needed. The ingress access log
+  still holds the path with the token; the runbook says so.
 - The page sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, so the token does not
   leave through the `Referer` header or a cache.
 - The server component calls `PreviewInvitation`. The token never goes to client JavaScript except as
@@ -387,8 +388,10 @@ it again." (My call: a person who logged in first and lost the link knows what t
 - **IAM 0.8.0 and IAM console 0.10.0.** The release note says: upgrade IAM before the console; during
   a rolling update an old replica can still apply an invite at a first login, as in 0.7.0; send no
   link before every replica has the new version.
-- Update `CHANGELOG.md` of both, `docs/ops/RUNBOOK-chart.md` (the deprecated settings) and the IAM
-  README (the invite section).
+- Update `CHANGELOG.md` of both and `docs/ops/RUNBOOK-chart.md` (the deprecated settings, the invite
+  flow). The IAM crate has no README.
+- The version bumps to 0.8.0 and 0.10.0 go in the separate release PR, as usual. This PR writes the
+  changelog entries under `[Unreleased]`.
 - `buf breaking` must pass: the change only adds fields, RPCs and values.
 - After this ships, close SMA-974 and tell the homelab session about the Zitadel steps of § 10.
 
