@@ -138,3 +138,11 @@ pub async fn lock_lease_row(txn: &DatabaseTransaction, inbox: Uuid) {
     .await
     .expect("lock lease row");
 }
+
+/// Sets the status of one timer row. `status` is a status word, such as `paused`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn set_timer_status(db: &DatabaseConnection, id: Uuid, status: &str) {
+    db.execute_unprepared(&format!("UPDATE timer SET status = {} WHERE id = '{id}'", literal(status)))
+        .await
+        .expect("set timer status");
+}

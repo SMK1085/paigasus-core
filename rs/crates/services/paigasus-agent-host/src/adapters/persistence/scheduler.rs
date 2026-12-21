@@ -496,14 +496,22 @@ fn transient(message: &str) -> RepositoryError {
 
 fn plan_category(e: PlanError) -> Fail {
     Fail::permanent(match e {
-        PlanError::Walk(WalkError::BoundExceeded { .. }) => "walk bound exceeded",
-        PlanError::Walk(WalkError::Tz(_)) => "unknown time zone",
-        PlanError::Walk(WalkError::Cron(_)) => "invalid cron",
+        PlanError::Walk(w) => walk_category(&w),
     })
 }
 
+/// The `failure` category of a walk error. The scheduler and the operator resume write the same
+/// category for the same error.
+pub(crate) fn walk_category(e: &WalkError) -> &'static str {
+    match e {
+        WalkError::BoundExceeded { .. } => "walk bound exceeded",
+        WalkError::Tz(_) => "unknown time zone",
+        WalkError::Cron(_) => "invalid cron",
+    }
+}
+
 /// The `failure` text: a fixed category, at most 500 characters, no control character.
-fn failure_text(category: &str) -> String {
+pub(crate) fn failure_text(category: &str) -> String {
     category.chars().filter(|c| !c.is_control()).take(500).collect()
 }
 
