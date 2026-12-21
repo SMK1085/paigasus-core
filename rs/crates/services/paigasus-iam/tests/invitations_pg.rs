@@ -11,7 +11,8 @@ use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::pg_invitations::{USER_EXISTS_JOIN_SQL, USER_HAS_EMAIL_SQL};
 use paigasus_iam::adapters::persistence::{Migrator, PgInvitationStore, SeaOrmUnitOfWork};
 use paigasus_iam_core::{
-    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationFailure, InvitationStore, NodeStatus, PrincipalId, ProjectId, RepositoryError, TenancyNodeRef, UnitOfWork,
+    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationFailure, InvitationLink, InvitationStore, LinkHash, NodeStatus, PrincipalId, ProjectId, RepositoryError,
+    TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
@@ -101,14 +102,19 @@ fn invitation(email: &str, node: &TenancyNodeRef, role_key: &str, created_at: Da
         created_at,
         expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
         failure: None,
+        link: None,
     }
 }
 
-/// Inserts the rows in one committed transaction.
+/// Inserts the rows in one committed transaction. A row with a `failure` gets it by `set_failure_in`.
 async fn put(db: &DatabaseConnection, store: &PgInvitationStore, rows: &[Invitation]) {
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     for row in rows {
         store.insert_in(&*tx, row).await.unwrap();
+        // `insert_in` never writes a failure. Only `set_failure_in` does.
+        if let Some(failure) = row.failure {
+            store.set_failure_in(&*tx, row.id, failure).await.unwrap();
+        }
     }
     tx.commit().await.unwrap();
 }
@@ -810,4 +816,169 @@ async fn two_creates_at_once_give_one_invite() {
         assert_eq!(*loser, TenancyError::InvitationAlreadyExists, "round {round}");
         assert_eq!(store.live(&email, Utc::now()).await.unwrap().len(), 1, "round {round}");
     }
+}
+
+fn link(byte: u8, at: DateTime<Utc>) -> InvitationLink {
+    InvitationLink {
+        hash: LinkHash::new(vec![byte; 32]),
+        created_at: at,
+    }
+}
+
+async fn text(db: &DatabaseConnection, sql: &str) -> Option<String> {
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<Option<String>>("", "v")
+        .unwrap()
+}
+
+/// A database with every migration before m0023.
+async fn before_m0023() -> Option<(testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>, DatabaseConnection)> {
+    let (node, db) = support::start_raw_postgres().await?;
+    let before = Migrator::migrations().iter().position(|m| m.name() == "m0023_invitation_link").expect("m0023 is registered");
+    Migrator::up(&db, Some(u32::try_from(before).unwrap())).await.expect("the migrations before m0023 must apply");
+    Some((node, db))
+}
+
+#[tokio::test]
+async fn m0023_clears_the_failure_of_a_0_7_0_row() {
+    let Some((_node, db)) = before_m0023().await else { return };
+    for role in ["org_member"] {
+        seed_role(&db, role).await;
+    }
+    let org = support::seed_org_ref(&db).await;
+    let id = new_id();
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO invitation (id, email, email_key, org_id, role_key, invited_by, created_at, expires_at, failure)
+               VALUES ('{id}', 'a@x.io', 'a@x.io', '{}', 'org_member', 'prn:pgs:iam:::principal/{id}', now(), now() + interval '1 day', 'email_not_verified')"#,
+            org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    Migrator::up(&db, None).await.expect("m0023 must apply");
+    assert_eq!(text(&db, "SELECT failure AS v FROM invitation").await, None);
+    assert!(scalar_bool(&db, "SELECT link_hash IS NULL AND link_created_at IS NULL AS v FROM invitation").await);
+}
+
+#[tokio::test]
+async fn m0023_down_and_up_again() {
+    let Some((_node, db, _store, _tree)) = setup().await else { return };
+    let has_cols = "SELECT (SELECT count(*) FROM information_schema.columns WHERE table_name = 'invitation' AND column_name IN ('link_hash', 'link_created_at')) = 2 AS v";
+    assert!(scalar_bool(&db, has_cols).await);
+    Migrator::down(&db, Some(1)).await.expect("m0023 down");
+    assert!(!scalar_bool(&db, has_cols).await);
+    assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NULL AS v").await);
+    Migrator::up(&db, Some(1)).await.expect("m0023 up again");
+    assert!(scalar_bool(&db, has_cols).await);
+    assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NOT NULL AS v").await);
+}
+
+#[tokio::test]
+async fn find_by_link_hash_finds_only_the_current_hash() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(1, now), row.expires_at).await.unwrap());
+    tx.commit().await.unwrap();
+    let found = store.find_by_link_hash(&link(1, now).hash).await.unwrap().expect("the first hash finds the row");
+    assert_eq!(found.id, row.id);
+    assert_eq!(found.link, Some(link(1, now)));
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(2, now), row.expires_at).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(store.find_by_link_hash(&link(1, now).hash).await.unwrap().is_none());
+    assert_eq!(store.find_by_link_hash(&link(2, now).hash).await.unwrap().map(|i| i.id), Some(row.id));
+}
+
+#[tokio::test]
+async fn a_second_row_with_the_same_link_hash_is_refused() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let mut a = invitation("a@x.io", &tree.org, "org_member", now);
+    a.link = Some(link(5, now));
+    let mut b = invitation("b@x.io", &tree.org, "org_member", now);
+    b.link = Some(link(5, now));
+    put(&db, &store, &[a]).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.insert_in(&*tx, &b).await.is_err(), "the unique index must refuse the same hash");
+}
+
+#[tokio::test]
+async fn set_link_in_reports_false_for_a_missing_row() {
+    let Some((_node, db, store, _tree)) = setup().await else { return };
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(!store.set_link_in(&*tx, Uuid::from_u128(42), &link(1, Utc::now()), Utc::now()).await.unwrap());
+}
+
+#[tokio::test]
+async fn set_link_in_moves_expires_at_and_clears_failure() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    store.set_failure_in(&*tx, row.id, InvitationFailure::Internal).await.unwrap();
+    let later = now + TimeDelta::days(30);
+    assert!(store.set_link_in(&*tx, row.id, &link(3, now), later).await.unwrap());
+    tx.commit().await.unwrap();
+    let got = store.find(row.id).await.unwrap().unwrap();
+    assert_eq!(got.failure, None);
+    assert_eq!(got.expires_at.timestamp_micros(), later.timestamp_micros());
+    assert_eq!(got.link.map(|l| l.hash), Some(link(3, now).hash));
+}
+
+#[tokio::test]
+async fn lock_in_returns_none_for_a_deleted_row() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let row = invitation("a@x.io", &tree.org, "org_member", Utc::now());
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert_eq!(store.lock_in(&*tx, row.id).await.unwrap().map(|i| i.id), Some(row.id));
+    assert!(store.delete_in(&*tx, row.id).await.unwrap());
+    assert!(store.lock_in(&*tx, row.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn is_member_and_has_grant_see_exactly_one_node() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let person = new_id();
+    support::seed_bare_principal_row(&db, person).await;
+    let principal = PrincipalId::from_uuid(person);
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO membership (id, principal_id, org_id, created_at) VALUES ('{}', '{person}', '{}', now())"#,
+            new_id(),
+            tree.org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO role_grant (id, principal_id, role_key, scope_kind, scope_node_prn, scope_org_id, linked_policy_id, created_at)
+               VALUES ('{}', '{person}', 'org_member', 'organization', '{}', '{}', 'grant:x', now())"#,
+            new_id(),
+            tree.org.canonical(),
+            tree.org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(store.is_member(&principal, &tree.org).await.unwrap());
+    assert!(!store.is_member(&principal, &tree.team).await.unwrap());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.is_member_in(&*tx, &principal, &tree.org).await.unwrap());
+    assert!(!store.is_member_in(&*tx, &principal, &tree.team).await.unwrap(), "an org membership is not a team membership");
+    assert!(store.has_grant_in(&*tx, &principal, "org_member", &tree.org).await.unwrap());
+    assert!(!store.has_grant_in(&*tx, &principal, "org_member", &tree.team).await.unwrap());
+    assert!(!store.has_grant_in(&*tx, &principal, "team_member", &tree.org).await.unwrap());
 }

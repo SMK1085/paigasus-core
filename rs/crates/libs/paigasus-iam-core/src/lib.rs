@@ -34,7 +34,9 @@ pub use authz::{
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
-pub use invitation::{INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationFailure, InvitationState, InvitationView};
+pub use invitation::{
+    INVITATION_LINK_HASH_PREFIX, INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationFailure, InvitationLink, InvitationState, InvitationView, LinkHash, LinkToken,
+};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
     IdentityLinkStore, InvitationStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox,

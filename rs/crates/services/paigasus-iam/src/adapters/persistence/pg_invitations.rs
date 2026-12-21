@@ -27,7 +27,9 @@ use super::map_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
-use paigasus_iam_core::{Email, INVITATION_RETENTION_DAYS, Invitation, InvitationFailure, InvitationStore, InvitationView, NodeStatus, PrincipalId, RepositoryError, TenancyNodeRef, Transaction};
+use paigasus_iam_core::{
+    Email, INVITATION_RETENTION_DAYS, Invitation, InvitationFailure, InvitationLink, InvitationStore, InvitationView, LinkHash, NodeStatus, PrincipalId, RepositoryError, TenancyNodeRef, Transaction,
+};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult, Statement};
 use uuid::Uuid;
@@ -84,6 +86,11 @@ fn node_columns(node: &TenancyNodeRef) -> (Option<Uuid>, Option<Uuid>, Option<Uu
     }
 }
 
+/// The statement of `is_member` and `is_member_in`: a membership of exactly this node.
+fn is_member_sql(node: &TenancyNodeRef) -> String {
+    format!("SELECT EXISTS (SELECT 1 FROM membership WHERE principal_id = $1 AND {} = $2) AS present", node_column_name(node))
+}
+
 fn node_column_name(node: &TenancyNodeRef) -> &'static str {
     match node {
         TenancyNodeRef::Organization(_) => "org_id",
@@ -100,7 +107,7 @@ fn parse_node(prn: &str) -> Result<TenancyNodeRef, RepositoryError> {
 }
 
 /// The columns of `invitation`, with the PRN of its node. Shared by every read.
-const SELECT_SQL: &str = r#"SELECT i.id, i.email, i.role_key, i.invited_by, i.created_at, i.expires_at, i.failure,
+const SELECT_SQL: &str = r#"SELECT i.id, i.email, i.role_key, i.invited_by, i.created_at, i.expires_at, i.failure, i.link_hash, i.link_created_at,
        COALESCE(o.prn, t.prn, p.prn) AS node_prn"#;
 
 const FROM_SQL: &str = r#"FROM invitation i
@@ -124,6 +131,8 @@ struct InvitationRow {
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     failure: Option<String>,
+    link_hash: Option<Vec<u8>>,
+    link_created_at: Option<DateTime<Utc>>,
     node_prn: Option<String>,
 }
 
@@ -133,6 +142,14 @@ impl InvitationRow {
         let failure = match self.failure {
             None => None,
             Some(key) => Some(InvitationFailure::parse(&key).ok_or_else(|| corrupt("a stored failure key is unknown"))?),
+        };
+        let link = match (self.link_hash, self.link_created_at) {
+            (None, None) => None,
+            (Some(hash), Some(created_at)) => Some(InvitationLink {
+                hash: LinkHash::new(hash),
+                created_at,
+            }),
+            _ => return Err(corrupt("a row holds half a link")),
         };
         let invited_by = Prn::parse(&self.invited_by).map(PrincipalId::from_prn).map_err(|_| corrupt("a stored inviter prn is invalid"))?;
         Ok(Invitation {
@@ -144,6 +161,7 @@ impl InvitationRow {
             created_at: self.created_at,
             expires_at: self.expires_at,
             failure,
+            link,
         })
     }
 }
@@ -299,7 +317,9 @@ impl InvitationStore for PgInvitationStore {
             invited_by: Set(invitation.invited_by.canonical()),
             created_at: Set(invitation.created_at),
             expires_at: Set(invitation.expires_at),
-            failure: Set(invitation.failure.map(|f| f.as_str().to_string())),
+            failure: Set(None),
+            link_hash: Set(invitation.link.as_ref().map(|l| l.hash.as_bytes().to_vec())),
+            link_created_at: Set(invitation.link.as_ref().map(|l| l.created_at)),
         };
         rows::Entity::insert(row).exec_without_returning(txn).await.map_err(map_err)?;
         Ok(())
@@ -353,5 +373,79 @@ impl InvitationStore for PgInvitationStore {
         let txn = recover_txn(tx)?;
         let res = rows::Entity::delete_by_id(id).exec(txn).await.map_err(map_err)?;
         Ok(res.rows_affected > 0)
+    }
+
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError> {
+        let sql = format!("{SELECT_SQL} {FROM_SQL} WHERE i.link_hash = $1");
+        let row = InvitationRow::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres, sql, [hash.as_bytes().to_vec().into()]))
+            .one(&self.db)
+            .await
+            .map_err(map_err)?;
+        row.map(InvitationRow::into_invitation).transpose()
+    }
+
+    async fn lock_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let sql = format!("{SELECT_SQL} {FROM_SQL} WHERE i.id = $1 FOR UPDATE OF i");
+        let row = InvitationRow::find_by_statement(Statement::from_sql_and_values(DbBackend::Postgres, sql, [id.into()]))
+            .one(txn)
+            .await
+            .map_err(map_err)?;
+        row.map(InvitationRow::into_invitation).transpose()
+    }
+
+    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let res = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "UPDATE invitation SET link_hash = $2, link_created_at = $3, expires_at = $4, failure = NULL WHERE id = $1",
+                [id.into(), link.hash.as_bytes().to_vec().into(), link.created_at.into(), expires_at.into()],
+            ))
+            .await
+            .map_err(map_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                is_member_sql(node),
+                [principal.uuid().into(), node.resource_uuid().into()],
+            ))
+            .await
+            .map_err(map_err)?
+            .ok_or_else(|| corrupt("the membership lookup returned no row"))?;
+        row.try_get::<bool>("", "present").map_err(map_err)
+    }
+
+    async fn is_member_in(&self, tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                is_member_sql(node),
+                [principal.uuid().into(), node.resource_uuid().into()],
+            ))
+            .await
+            .map_err(map_err)?
+            .ok_or_else(|| corrupt("the membership lookup returned no row"))?;
+        row.try_get::<bool>("", "present").map_err(map_err)
+    }
+
+    async fn has_grant_in(&self, tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT EXISTS (SELECT 1 FROM role_grant WHERE principal_id = $1 AND role_key = $2 AND scope_node_prn = $3) AS present",
+                [principal.uuid().into(), role_key.into(), node.canonical().into()],
+            ))
+            .await
+            .map_err(map_err)?
+            .ok_or_else(|| corrupt("the grant lookup returned no row"))?;
+        row.try_get::<bool>("", "present").map_err(map_err)
     }
 }

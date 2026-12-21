@@ -226,6 +226,7 @@ impl InvitationService {
             created_at: now,
             expires_at: now + TimeDelta::days(INVITATION_TTL_DAYS),
             failure: None,
+            link: None,
         };
         // On `Conflict(InvitationExists)` the transaction is aborted. `?` drops it: a rollback.
         self.invitations.insert_in(&*tx, &invitation).await?;
@@ -372,6 +373,7 @@ mod tests {
                 created_at,
                 expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
                 failure,
+                link: None,
             }
         }
     }

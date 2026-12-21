@@ -23,8 +23,8 @@ use paigasus_iam_core::{
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{
-    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationStore, InvitationView, Issuer, UserBatchQuery, UserDirectory,
-    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationLink, InvitationStore, InvitationView, Issuer, LinkHash,
+    UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use std::any::Any;
@@ -1869,6 +1869,8 @@ pub struct InMemoryInvitations {
     lose_next_delete: Arc<AtomicBool>,
     arrivals: Arc<Mutex<VecDeque<Invitation>>>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
+    member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
+    grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
 }
 
 impl InMemoryInvitations {
@@ -1879,6 +1881,16 @@ impl InMemoryInvitations {
 
     pub fn seed(&self, invitation: Invitation) {
         self.rows.lock().unwrap().push(invitation);
+    }
+
+    /// Makes `is_member` and `is_member_in` answer `true` for exactly this node.
+    pub fn seed_member(&self, principal: PrincipalId, node: TenancyNodeRef) {
+        self.member_seeds.lock().unwrap().push((principal, node));
+    }
+
+    /// Makes `has_grant_in` answer `true` for exactly this role at exactly this node.
+    pub fn seed_grant(&self, principal: PrincipalId, role_key: &str, node: TenancyNodeRef) {
+        self.grant_seeds.lock().unwrap().push((principal, role_key.to_string(), node));
     }
 
     /// Every stored row, in insert order.
@@ -1992,7 +2004,9 @@ impl InvitationStore for InMemoryInvitations {
         if rows.iter().any(|i| i.node == invitation.node && i.email.match_key() == invitation.email.match_key()) {
             return Err(RepositoryError::Conflict(ConflictKind::InvitationExists));
         }
-        rows.push(invitation.clone());
+        let mut row = invitation.clone();
+        row.failure = None;
+        rows.push(row);
         Ok(())
     }
 
@@ -2030,6 +2044,39 @@ impl InvitationStore for InMemoryInvitations {
         let before = rows.len();
         rows.retain(|i| i.id != id);
         Ok(rows.len() < before)
+    }
+
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError> {
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.link.as_ref().is_some_and(|l| l.hash == *hash)).cloned())
+    }
+
+    async fn lock_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
+        self.record("lock_in");
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
+    }
+
+    async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError> {
+        self.record("set_link_in");
+        let mut rows = self.rows.lock().unwrap();
+        let Some(row) = rows.iter_mut().find(|i| i.id == id) else { return Ok(false) };
+        row.link = Some(link.clone());
+        row.expires_at = expires_at;
+        row.failure = None;
+        Ok(true)
+    }
+
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        Ok(self.member_seeds.lock().unwrap().iter().any(|(p, n)| p == principal && n == node))
+    }
+
+    async fn is_member_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("is_member_in");
+        self.is_member(principal, node).await
+    }
+
+    async fn has_grant_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("has_grant_in");
+        Ok(self.grant_seeds.lock().unwrap().iter().any(|(p, r, n)| p == principal && r == role_key && n == node))
     }
 }
 

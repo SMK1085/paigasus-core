@@ -548,6 +548,7 @@ mod tests {
             created_at,
             expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
             failure: None,
+            link: None,
         }
     }
 

@@ -8,7 +8,7 @@ use crate::audit::{AuditEntry, AuditFilter};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
-use crate::invitation::{Invitation, InvitationFailure, InvitationView};
+use crate::invitation::{Invitation, InvitationFailure, InvitationLink, InvitationView, LinkHash};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -740,6 +740,18 @@ pub trait InvitationStore: Send + Sync {
     async fn set_failure_in(&self, tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError>;
     /// Whether a row was deleted.
     async fn delete_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
+    /// The invitation whose current link has this hash. A replaced link finds nothing. Reads the pool.
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError>;
+    /// The row with FOR UPDATE. `None` when it is gone.
+    async fn lock_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
+    /// Writes the link, `expires_at` and `failure = NULL`. `false` when no row has the id.
+    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError>;
+    /// Whether the principal has a membership of exactly this node. Reads the pool.
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
+    /// `is_member` on the caller's transaction.
+    async fn is_member_in(&self, tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
+    /// Whether the principal has a grant of this role at exactly this node.
+    async fn has_grant_in(&self, tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
 }
 
 #[cfg(test)]
