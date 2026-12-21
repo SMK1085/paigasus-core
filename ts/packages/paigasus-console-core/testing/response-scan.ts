@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Collects every response that a page receives, for the leak scan of tests/e2e/token-leak.spec.ts
-// (ADR-0017). It buffers every streaming response (a same-origin RSC GET, and a Server Action POST)
-// through `page.route`, so the scan does not depend on Playwright keeping a streamed body: a streamed
-// answer can arrive with `bodySize: -1`, and `response.body()` then rejects or hangs under load.
+// Collects every response that a page receives, for the leak scans of the console e2e suites
+// (ADR-0017): the token-leak and admin-privacy specs of agents-console, and the token-leak and API key
+// specs of gateway-console. The subpath `@paigasus/console-core/testing/playwright` exports it. It is
+// not in `./testing`, because only a Playwright test can use it. The Playwright import is a type
+// import, so this package needs `@playwright/test` only to type-check.
+//
+// It buffers every streaming response (a same-origin RSC GET, and a Server Action POST) through
+// `page.route`, so the scan does not depend on Playwright keeping a streamed body: a streamed answer
+// can arrive with `bodySize: -1`, and `response.body()` then rejects or hangs under load.
 // `page.route` fetches those responses, reads their text in this process, and fulfils each request
-// with the same bytes. The POST branch holds the Server Action results of the replay, the progress ask and the
-// decision, so they are in the scan.
+// with the same bytes. The POST branch holds the Server Action results, so they are in the scan.
 //
 // The scan never uses `networkidle`. `finish()` waits, with a bounded poll, until every request that
 // started while it recorded has a response or has failed, and the stream was quiet for QUIESCE_MS. A page
 // that never goes quiet, or a request that never answers, fails the test and does not hang.
+// tests/e2e/response-scan.spec.ts of agents-console proves that wait in a real browser.
 import type { Page, Request, Response } from '@playwright/test';
-import { errorNameOf } from '@paigasus/console-core/testing';
+import { errorNameOf } from './unread';
 
 /** The scan counts as quiet after this long with no request, response or failure. */
 export const QUIESCE_MS = 500;

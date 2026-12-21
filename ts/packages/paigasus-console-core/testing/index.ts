@@ -8,8 +8,9 @@
 // The src/ rule — every file imports 'server-only' — has
 // ONE exception: src/global.d.ts declares a type only and imports nothing, so it carries no
 // 'server-only' import either, harmlessly, since a .d.ts emits no runtime code. What actually keeps
-// a client bundle safe is the package's `exports` map (only '.' and './testing' are reachable, so no
-// deep import can reach an unguarded module) together with src/index.ts's own 'server-only' import.
+// a client bundle safe is the package's `exports` map (only '.', './testing' and
+// './testing/playwright' are reachable, so no deep import can reach an unguarded module) together
+// with src/index.ts's own 'server-only' import.
 // The per-file rule is defence in depth on top of that, not the guard itself.
 export { buildDevEnv, DEV_ZONES, type DevEnvInput } from './dev-env';
 export { DEV_AGENTS_DESCRIPTOR, DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devAgentsWorld, devWorld } from './dev-world';
