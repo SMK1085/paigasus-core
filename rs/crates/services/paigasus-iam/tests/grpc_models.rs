@@ -38,28 +38,76 @@ const PK1: [u8; 32] = [
 
 // --- the proto walk (no Docker) ------------------------------------------------------------------
 
-/// Every message type that `root` reaches through its fields, as full names.
-fn reachable(set: &prost_types::FileDescriptorSet, root: &str, out: &mut HashSet<String>) {
-    if !out.insert(root.to_owned()) {
-        return;
+type Messages<'a> = std::collections::HashMap<String, &'a prost_types::DescriptorProto>;
+
+/// Every message type of the set by full name (`.pkg.Outer.Inner`), nested types and map entries
+/// included.
+fn index_messages(set: &prost_types::FileDescriptorSet) -> Messages<'_> {
+    fn add<'a>(out: &mut Messages<'a>, prefix: &str, m: &'a prost_types::DescriptorProto) {
+        let name = format!("{prefix}.{}", m.name());
+        for n in &m.nested_type {
+            add(out, &name, n);
+        }
+        out.insert(name, m);
     }
+    let mut out = Messages::new();
     for file in &set.file {
-        let pkg = file.package();
         for m in &file.message_type {
-            if format!(".{pkg}.{}", m.name()) == root {
-                for f in &m.field {
-                    if f.type_name().starts_with('.') && f.r#type() == prost_types::field_descriptor_proto::Type::Message {
-                        reachable(set, f.type_name(), out);
-                    }
-                }
+            add(&mut out, &format!(".{}", file.package()), m);
+        }
+    }
+    out
+}
+
+/// Walks every message that `root` reaches (through nested types and map values too) and returns
+/// the reached full names. Fails on a type it cannot inspect.
+fn reachable(msgs: &Messages<'_>, root: &str, out: &mut HashSet<String>) -> Result<(), String> {
+    if !out.insert(root.to_owned()) {
+        return Ok(());
+    }
+    // The one external type of the set. It is a leaf with no secret.
+    if root == ".google.protobuf.Timestamp" {
+        return Ok(());
+    }
+    let m = msgs.get(root).ok_or_else(|| format!("cannot inspect the message type {root}"))?;
+    for f in &m.field {
+        match f.r#type() {
+            prost_types::field_descriptor_proto::Type::Message | prost_types::field_descriptor_proto::Type::Group => reachable(msgs, f.type_name(), out)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The A1 rules for one response type. `allow_sealed` is true for `GetModelRoutes` only.
+fn check_response(msgs: &Messages<'_>, method: &str, output: &str, allow_sealed: bool) -> Result<HashSet<String>, String> {
+    let mut reach = HashSet::new();
+    reachable(msgs, output, &mut reach)?;
+    if reach.contains(".paigasus.iam.v1.ModelCredentialSecret") {
+        return Err(format!("{method} reaches ModelCredentialSecret"));
+    }
+    if !allow_sealed && reach.contains(".paigasus.iam.v1.SealedSource") {
+        return Err(format!("{method} reaches SealedSource"));
+    }
+    for name in &reach {
+        // `reachable` refused every type it cannot inspect, so a miss here is the Timestamp leaf.
+        let Some(m) = msgs.get(name.as_str()) else { continue };
+        for f in &m.field {
+            if matches!(f.name(), "value" | "secret" | "key" | "api_key") {
+                return Err(format!("{method}: {name}.{} is a secret field name", f.name()));
+            }
+            if f.r#type() == prost_types::field_descriptor_proto::Type::Bytes && name != ".paigasus.iam.v1.SealedSource" {
+                return Err(format!("{method}: {name}.{} is a bytes field outside SealedSource", f.name()));
             }
         }
     }
+    Ok(reach)
 }
 
 #[test]
 fn no_model_service_response_can_carry_a_clear_secret() {
     let set = prost_types::FileDescriptorSet::decode(pb::FILE_DESCRIPTOR_SET).expect("the descriptor set decodes");
+    let msgs = index_messages(&set);
     let service = set
         .file
         .iter()
@@ -67,45 +115,76 @@ fn no_model_service_response_can_carry_a_clear_secret() {
         .find(|s| s.name() == "ModelService")
         .expect("ModelService is in the descriptor set");
     assert_eq!(service.method.len(), 12);
-    let mut checked = 0;
     for method in &service.method {
-        let output = method.output_type().to_owned();
-        let mut reach = HashSet::new();
-        reachable(&set, &output, &mut reach);
-        assert!(!reach.contains(".paigasus.iam.v1.ModelCredentialSecret"), "{} reaches ModelCredentialSecret", method.name());
-        let sealed_ok = method.name() == "GetModelRoutes";
-        if sealed_ok {
+        let routes = method.name() == "GetModelRoutes";
+        let reach = check_response(&msgs, method.name(), method.output_type(), routes).unwrap_or_else(|e| panic!("{e}"));
+        if routes {
             assert!(reach.contains(".paigasus.iam.v1.SealedSource"), "the walk must descend to the nested messages");
         }
-        assert!(sealed_ok || !reach.contains(".paigasus.iam.v1.SealedSource"), "{} reaches SealedSource", method.name());
-        for file in &set.file {
-            let pkg = file.package();
-            for m in &file.message_type {
-                if !reach.contains(&format!(".{pkg}.{}", m.name())) {
-                    continue;
-                }
-                for f in &m.field {
-                    assert!(
-                        !matches!(f.name(), "value" | "secret" | "key" | "api_key"),
-                        "{}: {}.{} is a secret field name",
-                        method.name(),
-                        m.name(),
-                        f.name()
-                    );
-                    let is_bytes = f.r#type() == prost_types::field_descriptor_proto::Type::Bytes;
-                    assert!(
-                        !is_bytes || m.name() == "SealedSource",
-                        "{}: {}.{} is a bytes field outside SealedSource",
-                        method.name(),
-                        m.name(),
-                        f.name()
-                    );
-                }
-            }
-        }
-        checked += 1;
     }
-    assert_eq!(checked, 12);
+}
+
+/// The walk bites: a nested type, a map value and an unknown type are each refused.
+#[test]
+fn the_response_walk_refuses_a_nested_bytes_field_a_nested_secret_name_and_an_unknown_type() {
+    use prost_types::field_descriptor_proto::Type;
+    use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet};
+    let field = |name: &str, ty: Type, type_name: &str| FieldDescriptorProto {
+        name: Some(name.to_owned()),
+        r#type: Some(ty as i32),
+        type_name: (!type_name.is_empty()).then(|| type_name.to_owned()),
+        ..Default::default()
+    };
+    let msg = |name: &str, fields: Vec<FieldDescriptorProto>, nested: Vec<DescriptorProto>| DescriptorProto {
+        name: Some(name.to_owned()),
+        field: fields,
+        nested_type: nested,
+        ..Default::default()
+    };
+    let build_with = |inner_fields: Vec<FieldDescriptorProto>, with_map: bool| {
+        // Outer { Inner inner; map<string, Inner> by_name } with Inner and the entry nested.
+        let mut fields = vec![field("inner", Type::Message, ".t.Outer.Inner")];
+        let mut nested = vec![msg("Inner", inner_fields, vec![])];
+        if with_map {
+            fields.push(field("by_name", Type::Message, ".t.Outer.ByNameEntry"));
+            nested.push(msg("ByNameEntry", vec![field("k", Type::String, ""), field("v", Type::Message, ".t.Outer.Inner")], vec![]));
+        }
+        let outer = msg("Outer", fields, nested);
+        FileDescriptorSet {
+            file: vec![FileDescriptorProto {
+                package: Some("t".to_owned()),
+                message_type: vec![outer],
+                ..Default::default()
+            }],
+        }
+    };
+    let build = |f: Vec<FieldDescriptorProto>| build_with(f, false);
+    // A nested bytes field.
+    let set = build(vec![field("blob", Type::Bytes, "")]);
+    let err = check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err();
+    assert!(err.contains("bytes field outside SealedSource"), "{err}");
+    // A nested field with a secret name.
+    let set = build(vec![field("api_key", Type::String, "")]);
+    assert!(check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err().contains("secret field name"));
+    // A clean nested type passes.
+    let set = build(vec![field("ok", Type::String, "")]);
+    check_response(&index_messages(&set), "M", ".t.Outer", false).expect("a clean nested type passes");
+    // A map value type is walked: a nested bytes field behind a map is refused.
+    let set = build_with(vec![field("blob", Type::Bytes, "")], true);
+    let reach = check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err();
+    assert!(reach.contains("bytes field outside SealedSource"), "{reach}");
+    let set = build_with(vec![field("ok", Type::String, "")], true);
+    let reach = check_response(&index_messages(&set), "M", ".t.Outer", false).expect("clean");
+    assert!(reach.contains(".t.Outer.ByNameEntry"), "the map entry type is walked");
+    // A type that the set does not hold.
+    let set = FileDescriptorSet {
+        file: vec![FileDescriptorProto {
+            package: Some("t".to_owned()),
+            message_type: vec![msg("Outer", vec![field("x", Type::Message, ".t.Missing")], vec![])],
+            ..Default::default()
+        }],
+    };
+    assert!(check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err().contains("cannot inspect"));
 }
 
 // --- the Docker harness --------------------------------------------------------------------------
@@ -260,6 +339,24 @@ async fn the_capability_is_off_without_the_key_file_and_the_rpcs_say_capability_
         .unwrap_err();
     assert_eq!(err, TenancyError::Internal);
     assert!(svc.list_credentials(&actor, &scope).await.unwrap().is_empty(), "no row was stored");
+}
+
+/// `iam.models` is in the served descriptor exactly when the key file is set.
+#[tokio::test]
+async fn the_service_info_advertises_iam_models_only_with_the_key_file() {
+    use paigasus_proto::paigasus::common::v1::GetServiceInfoRequest;
+    use paigasus_proto::paigasus::common::v1::service_info_service_client::ServiceInfoServiceClient;
+    for with_key in [true, false] {
+        let Some(env) = setup(with_key).await else { return };
+        let info = ServiceInfoServiceClient::new(env.ch.clone())
+            .get_service_info(authed(GetServiceInfoRequest {}, &env.admin))
+            .await
+            .expect("the descriptor")
+            .into_inner()
+            .service_info
+            .expect("a descriptor");
+        assert_eq!(info.capabilities.iter().any(|c| c == "iam.models"), with_key, "{:?}", info.capabilities);
+    }
 }
 
 #[tokio::test]

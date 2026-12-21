@@ -210,6 +210,10 @@ mod tests {
         assert!(production.contains("if config.tool_policies.enabled {"), "the probe must run only when the toggle is on");
         assert!(production.contains("policy_compiler::probe(&config.tool_policies)"), "main.rs must probe the compiler at boot");
         assert!(production.contains(".with_tool_policies("), "main.rs must hand the probe result to AppState::with_tool_policies");
+        assert!(
+            production.contains(".with_models("),
+            "main.rs must call AppState::with_models, or every ModelService RPC answers capability-disabled"
+        );
     }
 
     /// SMA-571 D8: service registration must live at exactly ONE site. tonic's `Router` keeps its
