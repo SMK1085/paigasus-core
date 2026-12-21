@@ -6,13 +6,21 @@ use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-use super::{CallerScope, Grantee, OwnerScope, RouteCredential, RouteModel, RouteSet};
+use super::{CallerScope, Grantee, OwnerScope, RecordState, RouteCredential, RouteModel, RouteSet};
 
-/// A model with its credential.
+/// A model with its credential. A disabled model stays in the set so that it shadows the lower
+/// levels (C23). The consumer lists only active models and treats a disabled hit as not found.
 #[derive(Clone, Copy, Debug)]
 pub struct Resolved<'a> {
     pub model: &'a RouteModel,
     pub credential: &'a RouteCredential,
+}
+
+impl Resolved<'_> {
+    /// True when the model is active.
+    pub fn is_active(&self) -> bool {
+        self.model.state == RecordState::Active
+    }
 }
 
 /// The models that `caller` can use, by model name.
@@ -24,7 +32,8 @@ pub struct Resolved<'a> {
 ///   granted to `p`, then the models of `p`.
 ///
 /// A grant to a team does not reach the projects of the team (C22). A model with no credential
-/// in the set is left out.
+/// in the set is left out. A model whose credential has another owner scope is left out too, and
+/// its name is not served from a lower level (fail closed, C21).
 pub fn resolve(set: &RouteSet, caller: CallerScope) -> BTreeMap<&str, Resolved<'_>> {
     let mut out = BTreeMap::new();
     match caller {
@@ -51,8 +60,16 @@ fn granted(set: &RouteSet, model_id: Uuid, grantee: Grantee) -> bool {
 
 fn add<'a>(out: &mut BTreeMap<&'a str, Resolved<'a>>, set: &'a RouteSet, keep: impl Fn(&RouteModel) -> bool) {
     for model in set.models.iter().filter(|m| keep(m)) {
-        if let Some(credential) = set.credentials.iter().find(|c| c.id == model.credential_id) {
-            out.insert(model.name.as_str(), Resolved { model, credential });
+        match set.credentials.iter().find(|c| c.id == model.credential_id) {
+            Some(credential) if credential.owner == model.owner => {
+                out.insert(model.name.as_str(), Resolved { model, credential });
+            }
+            // The credential has another owner scope: fail closed. The name is not served from a
+            // lower level either.
+            Some(_) => {
+                out.remove(model.name.as_str());
+            }
+            None => {}
         }
     }
 }
@@ -67,7 +84,6 @@ mod tests {
     use crate::model_registry::{ModelProvider, Prices, RecordState, RouteGrant};
 
     struct Fx {
-        org: Uuid,
         t: Uuid,
         p: Uuid,
         t2: Uuid,
@@ -78,7 +94,6 @@ mod tests {
     fn fx() -> Fx {
         let (org, t, p, t2, p2) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4), Uuid::from_u128(5));
         Fx {
-            org,
             t,
             p,
             t2,
@@ -113,6 +128,7 @@ mod tests {
                 name: name.to_owned(),
                 vendor_model: name.to_owned(),
                 credential_id: cred,
+                state: RecordState::Active,
                 max_output_tokens: 10,
                 context_window_tokens: 100,
                 prices: Prices::default(),
@@ -136,7 +152,6 @@ mod tests {
         f.model(OwnerScope::Team(f.t), "c");
         f.model(OwnerScope::Project(f.p), "d");
         assert_eq!(f.keys(CallerScope::Org), ["a", "b"]);
-        assert_eq!(f.set.org, f.org);
     }
 
     #[test]
@@ -248,5 +263,55 @@ mod tests {
         f.grant(a, Grantee::Project(f.p2));
         assert!(f.keys(CallerScope::Team(f.t)).is_empty());
         assert!(f.keys(CallerScope::Project(f.p)).is_empty());
+    }
+
+    fn set_state(f: &mut Fx, id: Uuid, state: RecordState) {
+        f.set.models.iter_mut().find(|m| m.id == id).unwrap().state = state;
+    }
+
+    #[test]
+    fn a_disabled_team_model_hides_a_granted_org_model_of_the_same_name() {
+        let mut f = fx();
+        let org_m = f.model(OwnerScope::Org, "gpt-4o");
+        let team_m = f.model(OwnerScope::Team(f.t), "gpt-4o");
+        f.grant(org_m, Grantee::Team(f.t));
+        set_state(&mut f, team_m, RecordState::Disabled);
+        let r = resolve(&f.set, CallerScope::Team(f.t));
+        assert_eq!(r["gpt-4o"].model.owner, OwnerScope::Team(f.t));
+        assert_eq!(r["gpt-4o"].model.state, RecordState::Disabled);
+        assert!(!r["gpt-4o"].is_active());
+    }
+
+    #[test]
+    fn a_disabled_project_model_hides_team_and_org_models_of_the_same_name() {
+        let mut f = fx();
+        let org_m = f.model(OwnerScope::Org, "gpt-4o");
+        let team_m = f.model(OwnerScope::Team(f.t), "gpt-4o");
+        let proj_m = f.model(OwnerScope::Project(f.p), "gpt-4o");
+        f.grant(org_m, Grantee::Project(f.p));
+        f.grant(team_m, Grantee::Project(f.p));
+        set_state(&mut f, proj_m, RecordState::Disabled);
+        let r = resolve(&f.set, CallerScope::Project(f.p));
+        assert_eq!(r["gpt-4o"].model.owner, OwnerScope::Project(f.p));
+        assert!(!r["gpt-4o"].is_active());
+    }
+
+    #[test]
+    fn is_active_is_true_for_an_active_model() {
+        let mut f = fx();
+        f.model(OwnerScope::Org, "a");
+        assert!(resolve(&f.set, CallerScope::Org)["a"].is_active());
+    }
+
+    #[test]
+    fn a_model_whose_credential_has_another_owner_is_left_out_and_still_shadows() {
+        let mut f = fx();
+        let org_m = f.model(OwnerScope::Org, "gpt-4o");
+        let team_m = f.model(OwnerScope::Team(f.t), "gpt-4o");
+        f.grant(org_m, Grantee::Team(f.t));
+        let cred = f.set.models.iter().find(|m| m.id == team_m).unwrap().credential_id;
+        f.set.credentials.iter_mut().find(|c| c.id == cred).unwrap().owner = OwnerScope::Org;
+        // Fail closed: the name is not served from the lower level either.
+        assert!(f.keys(CallerScope::Team(f.t)).is_empty());
     }
 }

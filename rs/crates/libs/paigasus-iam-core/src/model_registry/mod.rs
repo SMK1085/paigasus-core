@@ -115,6 +115,7 @@ pub struct RouteModel {
     pub name: String,
     pub vendor_model: String,
     pub credential_id: Uuid,
+    pub state: RecordState,
     pub max_output_tokens: u32,
     pub context_window_tokens: u32,
     pub prices: Prices,
