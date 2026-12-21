@@ -98,6 +98,8 @@ impl Drop for CancelGuard {
 struct MockState {
     response: MockResponse,
     recorded: Mutex<Option<RecordedRequest>>,
+    /// Every request, oldest first (SMA-986: a test of two orgs reads each header).
+    history: Mutex<Vec<RecordedRequest>>,
     requests: AtomicUsize,
     /// Body bytes the chunked mode yielded into the response body stream.
     written: Arc<AtomicUsize>,
@@ -191,6 +193,7 @@ impl MockOpenAi {
         let state = Arc::new(MockState {
             response,
             recorded: Mutex::new(None),
+            history: Mutex::new(Vec::new()),
             requests: AtomicUsize::new(0),
             written: Arc::new(AtomicUsize::new(0)),
         });
@@ -222,19 +225,26 @@ impl MockOpenAi {
     pub fn recorded(&self) -> Option<RecordedRequest> {
         self.state.recorded.lock().expect("recorded lock not poisoned").clone()
     }
+
+    /// Every request the mock recorded, oldest first.
+    pub fn all_recorded(&self) -> Vec<RecordedRequest> {
+        self.state.history.lock().expect("history lock not poisoned").clone()
+    }
 }
 
 /// Records the inbound request, then answers per the configured [`MockResponse`]. `Bytes` is the
 /// body-consuming extractor, so it comes last.
 async fn handle(State(state): State<Arc<MockState>>, method: axum::http::Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     state.requests.fetch_add(1, Ordering::SeqCst);
-    *state.recorded.lock().expect("recorded lock not poisoned") = Some(RecordedRequest {
+    let rec = RecordedRequest {
         headers: headers.clone(),
         body: body.clone(),
         path: uri.path().to_owned(),
         method: method.to_string(),
         query: uri.query().map(str::to_owned),
-    });
+    };
+    state.history.lock().expect("history lock not poisoned").push(rec.clone());
+    *state.recorded.lock().expect("recorded lock not poisoned") = Some(rec);
 
     match &state.response {
         MockResponse::JsonWithHeaders { status, content_type, headers, body } => {
