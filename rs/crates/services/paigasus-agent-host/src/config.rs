@@ -3754,10 +3754,6 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
             jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
             jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
-            // The chart file still holds the removed `[[models]]` table, and no `[iam]` section,
-            // until the chart task changes it (SMA-986). Cut the table and add `[iam]` here, so
-            // that the rest of the file keeps its check.
-            let text = format!("{}{IAM}", text.split("[[models]]").next().expect("split gives one part"));
             jail.create_file("agent-host.toml", &text)?;
             let cfg = Config::load()?;
             assert_eq!(cfg.validate(), Ok(()));

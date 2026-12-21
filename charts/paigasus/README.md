@@ -174,13 +174,11 @@ holding the full base URL of an existing backend elsewhere (the same shape as `p
 
 **This applies to every zone except `iam`.** `zones.iam.backend.deploy=false` is refused: `PAIGASUS_IAM_GRPC_URL` is built from the chart-managed IAM Service, so an external IAM would leave every console pointing at a Service that does not exist. An external IAM needs its own values key, and that is not in this chart yet.
 
-**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction: `GatewayConfig::validate` hard-fails on an empty `upstream.openai.api_key`, and `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Rendering that Deployment would produce a pod that cannot boot.
+**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction: `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Rendering that Deployment would produce a pod that cannot boot.
 
 The `gateway` zone ships with `backend.deploy: false` because the gateway backend cannot
 currently be deployed safely by this chart:
 
-- `GatewayConfig::validate` hard-fails boot on an empty `upstream.openai.api_key`
-  (`rs/crates/services/paigasus-gateway/src/config.rs:278`).
 - `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host
   (`rs/crates/services/paigasus-gateway/src/config.rs:209-222`), so an in-cluster
   gateway-to-IAM gRPC link needs a TLS design this chart does not yet have.
@@ -427,6 +425,23 @@ them.
 `tests/refusals.sh` holds the five refusals and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
+## The model credential public key (`iam.modelCredentials`)
+
+IAM stores the vendor key of an organization as a sealed blob. The gateway holds the private key.
+IAM needs the matching public key to seal a new vendor key.
+
+- `iam.modelCredentials.recipientPublicKeySecret` is the name of an existing Secret. The Secret
+  has the key `public-key`. The value is 32 raw bytes: the X25519 public key of the gateway.
+- The chart mounts the Secret in the IAM pod at `/run/secrets/paigasus/model-recipient/public-key`.
+  It sets `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
+- The value is optional. When it is empty, the chart mounts nothing, and IAM does not offer
+  `iam.models`.
+- IAM reads the file one time at boot. After an in-place change of the Secret, change
+  `iam.modelCredentials.secretVersion`. The IAM pod then restarts.
+
+The agent host gets its models from IAM (ModelService). `agentHost.configToml` must not hold
+`[[models]]`. The chart refuses it (R6b). `[gateway]` needs `[iam]` in the same file.
+
 ## The agent host (`agentHost`)
 
 `agentHost` deploys `paigasus-agent-host`. It is not a zone. It has no console and no route, and it
@@ -520,7 +535,10 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   value with no scheme is also checked.
 - R5. The ServiceMonitor is on, and `configToml` sets `metrics.addr` or `metrics.enabled = false`.
 - R6. `gateway.apiKeySecret` is set, and `configToml` sets `gateway.api_key_file`, or has no
-  `gateway.base_url`, or has no `[[models]]` entry.
+  `gateway.base_url`.
+- R6b. `configToml` has a `[[models]]` table. The agent host reads its models from IAM
+  (ModelService) and does not boot with `[[models]]`. A comment that names `[[models]]` is not
+  refused.
 - R7. `terminationGracePeriodSeconds` is not larger than `outbox.send_timeout_secs` + 12. The
   default send timeout is 30 s.
 - R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label
