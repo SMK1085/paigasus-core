@@ -784,7 +784,7 @@ m0014 does not start, for the same reason as with m0013.
    row. The dead reason and the replay facts are lost.
 3. The block deletes the m0014 row of `agent_host_migrations`.
 
-If you also roll back m0013, run this block first. The m0013 block sets events to `dead`. It
+If m0015 is applied, roll it back first with its own block. If you also roll back m0013, run this block first. The m0013 block sets events to `dead`. It
 needs no m0014 column, and it leaves `dead_reason` empty.
 
 The sidecar of the older release needs the last migration that is still applied:
