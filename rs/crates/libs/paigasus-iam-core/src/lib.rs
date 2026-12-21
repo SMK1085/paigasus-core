@@ -24,7 +24,7 @@ pub mod value;
 pub use api_key::{ApiKey, ApiKeyDefect, ApiKeyId, ApiKeyStatus, NewApiKey, ParsedToken, display_prefix, format_token, parse_token};
 pub use audit::{AuditEntry, AuditFilter, AuditOutcome};
 pub use authn::{
-    AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenScheme,
+    AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenEmail, TokenScheme,
     ValidatedClaims,
 };
 pub use authz::retirement::{GrantRef, RetireOutcome, StoredPolicy, StoredRole, SurvivingGrants, SystemRowRetirer};

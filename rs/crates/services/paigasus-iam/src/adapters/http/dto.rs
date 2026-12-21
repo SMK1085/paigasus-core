@@ -488,6 +488,7 @@ impl From<PrincipalContext> for IntrospectResponseDto {
                 subject,
                 expires_at,
                 authorized_party,
+                ..
             } => (issuer.as_str().to_string(), subject, expires_at, authorized_party.filter(|party| !party.is_empty())),
             Credential::ApiKey { .. } => {
                 debug_assert!(false, "token introspection resolved an ApiKey credential; only Oidc is reachable here");
@@ -1179,6 +1180,7 @@ mod tests {
                     subject: "subject-51".to_string(),
                     expires_at,
                     authorized_party: None,
+                    email: paigasus_iam_core::TokenEmail::absent(),
                 },
             },
             memberships: Vec::new(),

@@ -7,7 +7,7 @@
 
 use paigasus_iam_core::{
     Authenticator, AuthnError, AuthnPrincipal, AuthzError, Clock, ConflictKind, Credential, Email, ExternalIdentity, ExternalIdentityRepository, IdGenerator, Issuer, MembershipRepository, Principal,
-    PrincipalContext, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, ProvisioningDefect, RepositoryError, RoleGrantRef, RoleGrantStore, TokenDefect, TokenScheme, User,
+    PrincipalContext, PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, ProvisioningDefect, RepositoryError, RoleGrantRef, RoleGrantStore, TokenDefect, TokenEmail, TokenScheme, User,
     ValidatedClaims,
 };
 use std::collections::HashMap;
@@ -245,6 +245,10 @@ where
                 subject: claims.subject,
                 expires_at: claims.expires_at,
                 authorized_party: claims.authorized_party,
+                email: TokenEmail {
+                    email: claims.email,
+                    verification: claims.email_verification,
+                },
             },
         })
     }
@@ -1172,6 +1176,7 @@ mod tests {
                 subject: "sub-1".into(),
                 expires_at: epoch(),
                 authorized_party: None,
+                email: TokenEmail::absent(),
             },
         };
 

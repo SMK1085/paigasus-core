@@ -64,6 +64,8 @@ pub struct TenancyStore {
     /// SMA-930: the `principal.status` column, read by [`InMemoryTenancyPrincipals`]. A principal
     /// with no entry is `Active`.
     pub principal_statuses: Arc<Mutex<HashMap<Uuid, PrincipalStatus>>>,
+    /// SMA-974: the `user` rows that [`InMemoryTenancyPrincipals::find_user`] reads.
+    pub users: Arc<Mutex<HashMap<Uuid, User>>>,
 }
 
 /// In-memory `OrganizationRepository` fake, faithful to the port's doc contracts:
@@ -768,15 +770,18 @@ pub struct InMemoryTenancyPrincipals(pub TenancyStore);
 #[async_trait]
 impl PrincipalRepository for InMemoryTenancyPrincipals {
     async fn create_user(&self, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
     async fn create_user_in(&self, _tx: &dyn Transaction, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
-    async fn find_user(&self, _id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+    async fn find_user(&self, id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
+        let Some(user) = self.0.users.lock().unwrap().get(&id.uuid()).cloned() else {
+            return Ok(None);
+        };
+        Ok(self.find_principal(id).await?.map(|principal| (principal, user)))
     }
 
     async fn find_principal(&self, id: &PrincipalId) -> Result<Option<Principal>, RepositoryError> {
@@ -1856,6 +1861,7 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
 
 /// A clock and the time that it takes at the next `lock_node_in`.
 type ClockStep = (FixedClock, DateTime<Utc>);
+type LockRenew = (InvitationLink, DateTime<Utc>);
 
 /// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
 /// status. A row lives in one `Vec`, and `calls()` lists the names of the `_in` methods that were
@@ -1868,6 +1874,8 @@ pub struct InMemoryInvitations {
     lose_next_delete: Arc<AtomicBool>,
     lose_next_set_link: Arc<AtomicBool>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
+    lock_renew: Arc<Mutex<Option<LockRenew>>>,
+    node_lock_answer: Arc<Mutex<Option<Option<NodeStatus>>>>,
     member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
     grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
 }
@@ -1909,7 +1917,19 @@ impl InMemoryInvitations {
         self.lose_next_set_link.store(true, Ordering::SeqCst);
     }
 
-    /// The next `lock_node_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    /// The next `lock_in` renews the row with `link` and `expires_at` before it answers, as when
+    /// another admin renewed the invite between the service's read and its lock (SMA-974).
+    pub fn renew_at_next_row_lock(&self, link: InvitationLink, expires_at: DateTime<Utc>) {
+        *self.lock_renew.lock().unwrap() = Some((link, expires_at));
+    }
+
+    /// The next `lock_node_in` answers `status`, as when an archive or a delete committed between
+    /// the lock-free read of the service and its lock (SMA-974).
+    pub fn answer_next_node_lock(&self, status: Option<NodeStatus>) {
+        *self.node_lock_answer.lock().unwrap() = Some(status);
+    }
+
+    /// The next `lock_in` or `lock_node_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
     pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
         *self.lock_clock.lock().unwrap() = Some((clock, later));
     }
@@ -1946,6 +1966,9 @@ impl InvitationStore for InMemoryInvitations {
         self.record("lock_node_in");
         if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
             clock.set(later);
+        }
+        if let Some(answer) = self.node_lock_answer.lock().unwrap().take() {
+            return Ok(answer);
         }
         Ok(match node {
             TenancyNodeRef::Organization(id) => InMemoryOrgs(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
@@ -1995,6 +2018,15 @@ impl InvitationStore for InMemoryInvitations {
 
     async fn lock_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
         self.record("lock_in");
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        if let Some((link, expires_at)) = self.lock_renew.lock().unwrap().take()
+            && let Some(row) = self.rows.lock().unwrap().iter_mut().find(|i| i.id == id)
+        {
+            row.link = Some(link);
+            row.expires_at = expires_at;
+        }
         Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
     }
 

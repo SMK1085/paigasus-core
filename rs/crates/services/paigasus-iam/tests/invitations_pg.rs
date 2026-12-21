@@ -626,7 +626,8 @@ async fn purge_then_delete_dead_deadlocks_two_creates() {
     assert!(r1.is_err() || r2.is_err(), "the reversed order must make Postgres abort one create");
 }
 
-/// Two `CreateInvitation` calls for one email and node at once: the unique index gives one invite. The loser gets `invitation-already-exists`, never a backend error.
+/// Two `CreateInvitation` calls for one email and node at once: the unique index gives one
+/// invite. The loser gets `invitation-already-exists`, never a backend error.
 #[tokio::test]
 async fn two_creates_at_once_give_one_invite() {
     use paigasus_iam::adapters::http::AppState;
@@ -865,4 +866,385 @@ async fn an_open_invite_does_nothing_at_the_first_login() {
     let listed = state.invitations.list(&admin, &org.canonical(), Page::new(None, None).unwrap()).await.unwrap();
     let listed = listed.iter().find(|i| i.id == row.id).expect("the list holds the invite");
     assert_eq!(listed.state(Utc::now()), InvitationState::Pending);
+}
+
+/// The preview and the accept of an invite link against real Postgres (SMA-974). Each test drives
+/// the real `AppState`: `state.invitations` makes the invite, and `state.authn.resolve(token,
+/// Provisioning::Enabled)` is the login of the person, as in the middleware. The real Cedar
+/// authorizer decides on the inviter.
+mod accept {
+    use super::*;
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::authenticate_token::Provisioning;
+    use paigasus_iam::application::error::TenancyError;
+    use paigasus_iam_core::{AccessRequest, Action, AuthnPrincipal, Authorizer, Effect, RequestContext};
+    use serde_json::json;
+    use std::time::Duration;
+    use support::MockIdp;
+
+    /// The rounds of a race test.
+    const ROUNDS: u32 = 20;
+
+    struct Harness {
+        _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+        db: DatabaseConnection,
+        state: AppState,
+        idp: MockIdp,
+        admin: Prn,
+        tree: Tree,
+    }
+
+    /// A fresh database with a platform admin, one organization, one team and one project.
+    async fn harness() -> Option<Harness> {
+        let (node, db) = support::start_migrated_postgres().await?;
+        let idp = support::start_mock_idp().await;
+        let state = AppState::new(db.clone(), &support::test_config(&idp)).await.expect("AppState::new");
+        let admin = support::provision_platform_admin(&state, &idp.bearer("admin", Some("admin@example.com"), "paigasus", 3600)).await;
+        let tree = seed_tree(&db).await;
+        Some(Harness {
+            _node: node,
+            db,
+            state,
+            idp,
+            admin: Prn::parse(&admin).unwrap(),
+            tree,
+        })
+    }
+
+    async fn n(db: &DatabaseConnection, from: &str) -> i64 {
+        let row = db.query_one_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT count(*) AS n FROM {from}"))).await;
+        row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
+    }
+
+    /// Runs `side` after a head start of the other side that grows with the round. So the two
+    /// sides overlap at a different point in each round, and each side wins some rounds.
+    async fn after_head_start<T>(round: u32, side: impl Future<Output = T>) -> T {
+        tokio::time::sleep(Duration::from_micros(u64::from(round) * 500)).await;
+        side.await
+    }
+
+    impl Harness {
+        /// A token of `email`. `verified` is the claim `email_verified`, or absent. The subject is the email.
+        fn token(&self, email: &str, verified: Option<bool>) -> String {
+            match verified {
+                Some(v) => self.idp.bearer_with(email, Some(email), "paigasus", 3600, json!({"email_verified": v})),
+                None => self.idp.bearer(email, Some(email), "paigasus", 3600),
+            }
+        }
+
+        async fn login(&self, email: &str) -> AuthnPrincipal {
+            self.login_with(email, Some(true)).await
+        }
+
+        async fn login_with(&self, email: &str, verified: Option<bool>) -> AuthnPrincipal {
+            self.state.authn.resolve(&self.token(email, verified), Provisioning::Enabled).await.expect("login")
+        }
+
+        /// An invite made by the platform admin. Returns the id and the token text.
+        async fn invite(&self, node: &TenancyNodeRef, email: &str, role_key: &str) -> (Uuid, String) {
+            self.invite_by(&self.admin, node, email, role_key).await
+        }
+
+        async fn invite_by(&self, inviter: &Prn, node: &TenancyNodeRef, email: &str, role_key: &str) -> (Uuid, String) {
+            let issued = self.state.invitations.create(inviter, &node.canonical(), email, role_key).await.expect("create an invite");
+            (issued.invitation.id, issued.token.as_str().to_string())
+        }
+
+        /// A person with a role at one node, as an inviter. Returns the PRN.
+        async fn inviter_with(&self, email: &str, node: &TenancyNodeRef, role_key: &str) -> Prn {
+            let person = self.login(email).await;
+            support::seed_org_role(&self.state, &person.principal_id.canonical(), &node.canonical(), role_key).await;
+            person.principal_id.prn().clone()
+        }
+
+        async fn grants(&self, person: &AuthnPrincipal) -> Vec<(String, String)> {
+            let grants = self.state.role_grant_store.list_by_principal(&person.principal_id).await.unwrap();
+            let mut pairs: Vec<_> = grants.into_iter().map(|g| (g.role_key, g.scope.canonical_prn())).collect();
+            pairs.sort();
+            pairs
+        }
+
+        async fn membership_nodes(&self, person: &AuthnPrincipal) -> i64 {
+            n(&self.db, &format!("membership WHERE principal_id = '{}'", person.principal_id.uuid())).await
+        }
+
+        async fn row(&self, id: Uuid) -> Option<Invitation> {
+            PgInvitationStore::new(self.db.clone()).find(id).await.unwrap()
+        }
+
+        async fn may_read(&self, person: &AuthnPrincipal, node: &TenancyNodeRef) -> bool {
+            let TenancyNodeRef::Organization(org) = node else { unreachable!() };
+            let request = AccessRequest {
+                principal: person.principal_id.prn().clone(),
+                action: Action::GetOrganization,
+                resource: org.prn().clone(),
+                context: RequestContext::empty(),
+            };
+            self.state.authz.is_authorized(&request).await.unwrap().effect == Effect::Allow
+        }
+
+        fn org_uuid(&self) -> Uuid {
+            self.tree.org.resource_uuid()
+        }
+    }
+
+    #[tokio::test]
+    async fn accept_an_org_a_team_and_a_project_invite() {
+        let Some(h) = harness().await else { return };
+        let person = h.login("anna@example.com").await;
+        assert!(!h.may_read(&person, &h.tree.org).await);
+        let (_, project) = h.invite(&h.tree.project, "anna@example.com", "project_member").await;
+        let (_, team) = h.invite(&h.tree.team, "anna@example.com", "team_admin").await;
+        let (_, org) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        for (token, node) in [(&org, &h.tree.org), (&team, &h.tree.team), (&project, &h.tree.project)] {
+            assert_eq!(&h.state.invitation_accept.accept(&person, token).await.unwrap(), node);
+        }
+        assert_eq!(h.membership_nodes(&person).await, 3);
+        let mut expected = vec![
+            ("org_member".to_string(), h.tree.org.canonical()),
+            ("project_member".to_string(), h.tree.project.canonical()),
+            ("team_admin".to_string(), h.tree.team.canonical()),
+        ];
+        expected.sort();
+        assert_eq!(h.grants(&person).await, expected);
+        assert_eq!(count(&h.db).await, 0);
+        assert!(h.may_read(&person, &h.tree.org).await, "the next request sees the role");
+
+        let who = person.principal_id.canonical();
+        let own = format!("actor_prn = '{who}' AND detail::jsonb->>'source' = 'invitation'");
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND {own}")).await, 3);
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'GrantRole' AND {own}")).await, 3);
+        assert_eq!(
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+            3
+        );
+        assert_eq!(n(&h.db, &format!("membership WHERE principal_id = '{}' AND created_by = '{who}'", person.principal_id.uuid())).await, 3);
+        assert_eq!(n(&h.db, "event_outbox WHERE event_type = 'iam.membership.attached'").await, 3);
+        assert_eq!(n(&h.db, "event_outbox WHERE event_type = 'iam.role.granted'").await, 3);
+    }
+
+    #[tokio::test]
+    async fn an_org_admins_team_invite_attaches_the_org_membership() {
+        let Some(h) = harness().await else { return };
+        let boss = h.inviter_with("boss@example.com", &h.tree.org, "org_admin").await;
+        let (_, token) = h.invite_by(&boss, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        h.state.invitation_accept.accept(&person, &token).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 2, "the org and the team");
+        assert_eq!(
+            n(
+                &h.db,
+                &format!("membership WHERE principal_id = '{}' AND org_id = '{}' AND team_id IS NULL", person.principal_id.uuid(), h.org_uuid())
+            )
+            .await,
+            1
+        );
+        assert_eq!(h.grants(&person).await, vec![("team_member".to_string(), h.tree.team.canonical())], "no org role");
+    }
+
+    #[tokio::test]
+    async fn a_team_admins_invite_for_a_non_member_is_refused_and_kept() {
+        let Some(h) = harness().await else { return };
+        let lead = h.inviter_with("lead@example.com", &h.tree.team, "team_admin").await;
+        let (id, token) = h.invite_by(&lead, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        let before = h.row(id).await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &token).await.unwrap_err(), TenancyError::InvitationOrgMembershipRequired);
+        assert_eq!(h.row(id).await, before, "the invite stays");
+        assert_eq!(h.membership_nodes(&person).await, 0);
+        assert!(h.grants(&person).await.is_empty());
+        assert_eq!(
+            n(
+                &h.db,
+                "audit_log WHERE action = 'AcceptInvitation' AND outcome = 'denied' AND detail::jsonb->>'reason' = 'invitation-org-membership-required'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_team_admins_invite_for_an_org_member_works() {
+        let Some(h) = harness().await else { return };
+        let lead = h.inviter_with("lead@example.com", &h.tree.team, "team_admin").await;
+        let (_, token) = h.invite_by(&lead, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        support::seed_member(&h.db, &person.principal_id.canonical(), &h.tree.org).await;
+        h.state.invitation_accept.accept(&person, &token).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 2, "the old org membership and the new team membership");
+        assert_eq!(h.grants(&person).await, vec![("team_member".to_string(), h.tree.team.canonical())]);
+        assert_eq!(count(&h.db).await, 0);
+    }
+
+    #[tokio::test]
+    async fn accept_by_a_member_who_has_the_role_is_a_no_op_that_deletes_the_row() {
+        let Some(h) = harness().await else { return };
+        let person = h.login("anna@example.com").await;
+        let (_, first) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        h.state.invitation_accept.accept(&person, &first).await.unwrap();
+        let (id, second) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        h.state.invitation_accept.accept(&person, &second).await.expect("an existing membership and role are no error");
+        assert!(h.row(id).await.is_none());
+        assert_eq!(h.membership_nodes(&person).await, 1);
+        assert_eq!(h.grants(&person).await.len(), 1);
+        let who = person.principal_id.canonical();
+        assert_eq!(
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+            2
+        );
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND actor_prn = '{who}'")).await, 1);
+    }
+
+    #[tokio::test]
+    async fn each_refusal_leaves_the_row_unchanged() {
+        let Some(h) = harness().await else { return };
+        let boss = h.inviter_with("boss@example.com", &h.tree.org, "org_admin").await;
+        let (id, token) = h.invite_by(&boss, &h.tree.org, "anna@example.com", "org_member").await;
+        let anna = h.login("anna@example.com").await;
+        let before = h.row(id).await.expect("the row");
+
+        let refusals = async |who: &AuthnPrincipal, reason: &str| {
+            let err = h.state.invitation_accept.accept(who, &token).await.unwrap_err();
+            assert_eq!(err.code(), reason);
+            assert_eq!(h.row(id).await.as_ref(), Some(&before), "{reason}: the row changed");
+            assert_eq!(h.membership_nodes(who).await, 0, "{reason}");
+            assert!(h.grants(who).await.is_empty(), "{reason}");
+            let audited = format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'denied' AND detail::jsonb->>'reason' = '{reason}'");
+            assert_eq!(n(&h.db, &audited).await, 1, "{reason}");
+        };
+
+        // Another person, with a verified email.
+        let bob = h.login("bob@example.com").await;
+        refusals(&bob, "invitation-email-mismatch").await;
+        // The right person, with a token that the IdP does not vouch for.
+        let unverified = h.login_with("anna@example.com", Some(false)).await;
+        refusals(&unverified, "invitation-email-not-verified").await;
+        // The inviter loses the admin role.
+        for grant in h.state.role_grant_store.list_by_principal(&PrincipalId::from_prn(boss.clone())).await.unwrap() {
+            h.state.role_grant_store.revoke(grant.id).await.unwrap();
+        }
+        refusals(&anna, "invitation-inviter-not-permitted").await;
+        // The org is archived.
+        h.state.orgs.archive(h.org_uuid(), &PrincipalId::from_prn(h.admin.clone())).await.expect("archive the org");
+        refusals(&anna, "invitation-node-archived").await;
+    }
+
+    #[tokio::test]
+    async fn renew_then_the_old_token_is_invalid() {
+        let Some(h) = harness().await else { return };
+        let (id, old) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        let renewed = h.state.invitations.renew(&h.admin, id).await.unwrap();
+        let person = h.login("anna@example.com").await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &old).await.unwrap_err(), TenancyError::InvitationInvalid);
+        assert_eq!(h.state.invitation_accept.preview(&person, &old).await.unwrap_err(), TenancyError::InvitationInvalid);
+        assert!(h.row(id).await.is_some());
+        h.state.invitation_accept.accept(&person, renewed.token.as_str()).await.unwrap();
+    }
+
+    /// The renew of an invite whose node is archived is refused, as the create is. Nothing changes.
+    #[tokio::test]
+    async fn renew_on_an_archived_node_is_forbidden() {
+        let Some(h) = harness().await else { return };
+        let (id, token) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        let before = h.row(id).await.expect("the row");
+        h.state.orgs.archive(h.org_uuid(), &PrincipalId::from_prn(h.admin.clone())).await.expect("archive the org");
+        assert_eq!(h.state.invitations.renew(&h.admin, id).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.row(id).await, Some(before), "the link and the expiry are unchanged");
+        assert_eq!(n(&h.db, "audit_log WHERE action = 'RenewInvitationLink' AND outcome = 'committed'").await, 0);
+        let person = h.login("anna@example.com").await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &token).await.unwrap_err(), TenancyError::InvitationNodeArchived);
+    }
+
+    /// 20 rounds. Exactly one of the two wins. The accept wins with the whole access, or the
+    /// cancel wins and the person has nothing.
+    #[tokio::test]
+    async fn accept_and_cancel_at_once_agree() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("cancel{round}@example.com");
+            let person = h.login(&email).await;
+            let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
+            let (accepted, cancelled) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.cancel(&h.admin, id)),);
+            assert!(h.row(id).await.is_none(), "round {round}: the row is gone");
+            match (&accepted, &cancelled) {
+                (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
+                    assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
+                }
+                (Err(TenancyError::InvitationInvalid), Ok(())) => {
+                    assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
+                    assert!(h.grants(&person).await.is_empty(), "round {round}");
+                }
+                other => panic!("round {round}: the two sides disagree: {other:?}"),
+            }
+        }
+    }
+
+    /// 20 rounds. The accept wins and the renew finds no row, or the renew wins and the old token is invalid.
+    #[tokio::test]
+    async fn accept_and_renew_at_once_agree() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("renew{round}@example.com");
+            let person = h.login(&email).await;
+            let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
+            let (accepted, renewed) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.renew(&h.admin, id)),);
+            match (&accepted, &renewed) {
+                (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
+                    assert!(h.row(id).await.is_none(), "round {round}");
+                }
+                (Err(TenancyError::InvitationInvalid), Ok(issued)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
+                    assert!(h.grants(&person).await.is_empty(), "round {round}");
+                    h.state.invitation_accept.accept(&person, issued.token.as_str()).await.expect("the new token works");
+                }
+                other => panic!("round {round}: the two sides disagree: {other:?}"),
+            }
+        }
+    }
+
+    /// 20 rounds. Two accepts of one token: one wins with one set of rows, and the other is invalid.
+    #[tokio::test]
+    async fn two_accepts_at_once_give_one_winner() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("twice{round}@example.com");
+            let person = h.login(&email).await;
+            let (_, token) = h.invite(&h.tree.team, &email, "team_member").await;
+            let (a, b) = tokio::join!(
+                h.state.invitation_accept.accept(&person, &token),
+                after_head_start(round, h.state.invitation_accept.accept(&person, &token))
+            );
+            let results = [a, b];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
+            let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+            assert_eq!(*loser, TenancyError::InvitationInvalid, "round {round}");
+            assert_eq!(h.membership_nodes(&person).await, 2, "round {round}: the org and the team, once");
+            assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
+            let who = person.principal_id.canonical();
+            assert_eq!(
+                n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'committed' AND actor_prn = '{who}'")).await,
+                1,
+                "round {round}"
+            );
+        }
+    }
+
+    /// A row of version 0.7.0 has no link and may hold a `failure` key. A renew gives it a link, and the person can accept it.
+    #[tokio::test]
+    async fn a_0_7_0_row_gets_a_link_and_can_be_accepted() {
+        let Some(h) = harness().await else { return };
+        let store = PgInvitationStore::new(h.db.clone());
+        let mut row = invitation("anna@example.com", &h.tree.org, "org_member", Utc::now());
+        row.invited_by = PrincipalId::from_prn(h.admin.clone());
+        put(&h.db, &store, std::slice::from_ref(&row)).await;
+        set_failure(&h.db, row.id, "node_archived").await;
+        let renewed = h.state.invitations.renew(&h.admin, row.id).await.unwrap();
+        let person = h.login("anna@example.com").await;
+        h.state.invitation_accept.accept(&person, renewed.token.as_str()).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 1);
+        assert_eq!(h.grants(&person).await, vec![("org_member".to_string(), h.tree.org.canonical())]);
+        assert_eq!(count(&h.db).await, 0);
+    }
 }

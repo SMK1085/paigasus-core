@@ -84,6 +84,7 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
+use crate::application::invitation_accept::{InvitationAcceptDeps, InvitationAcceptService};
 use crate::application::invitation_links::LinkIssuer;
 use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
@@ -291,6 +292,9 @@ pub struct AppState {
     /// `DELETE /v1/invitations/{id}` and the three `InvitationService` RPCs call through this. It
     /// authorizes each call itself, with no `enforce_tenancy` gate.
     pub invitations: InvitationService,
+    /// The preview and the accept of an invite link (SMA-974). It authorizes the caller itself:
+    /// only a human user with an OIDC token may call, and the token of the link is the permission.
+    pub invitation_accept: InvitationAcceptService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a
     /// `PolicySvc` method: it drives the privileged `SystemRowRetirer` port, which bypasses
@@ -983,6 +987,25 @@ impl AppState {
         // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create, the renew and
         // the cancel with their audit record on the shared `audit_log` handle. SMA-974: the link
         // token uses the entropy and the keyed hasher of the API keys, with its own hash prefix.
+        let links = LinkIssuer::new(Arc::new(OsRngKeyEntropy), Arc::new(api_key_hasher.clone()));
+        // SMA-974: the accept writes the membership, the role, their events and their audit
+        // records, and bumps the policy generation after the commit, as `RoleService` does.
+        let invitation_accept = InvitationAcceptService::new(InvitationAcceptDeps {
+            authorize: authorize.clone(),
+            nodes: tenancy_nodes.clone(),
+            invitations: invitation_store.clone(),
+            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
+            service_accounts: Arc::new(PgServiceAccountRepository::new(db.clone())),
+            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
+            grants: role_grant_store.clone(),
+            links: links.clone(),
+            uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            outbox: Arc::new(PgOutbox::new(cfg.outbox.wake_on_commit)),
+            audit: audit_log.clone(),
+            gen_bumper: role_gen_bumper.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+        });
         let invitations = InvitationService::new(InvitationDeps {
             authorize: authorize.clone(),
             nodes: tenancy_nodes,
@@ -991,7 +1014,7 @@ impl AppState {
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
             clock: Arc::new(SystemClock),
-            links: LinkIssuer::new(Arc::new(OsRngKeyEntropy), Arc::new(api_key_hasher.clone())),
+            links,
         });
 
         if !authz_cfg.enforce_tenancy {
@@ -1029,6 +1052,7 @@ impl AppState {
             user_identities,
             user_directory,
             invitations,
+            invitation_accept,
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,
