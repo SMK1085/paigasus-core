@@ -108,6 +108,9 @@ pub struct AppState {
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
+    /// SMA-986: where the model routes of an organization come from (IAM). `main` always sets it.
+    /// The route cache of a later task replaces this field.
+    pub model_source: Option<Arc<dyn crate::domain::model_routes::ModelRouteSource>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -590,6 +593,7 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            model_source: None,
             agent_screen: None,
             iam,
             openai: Arc::new(unused_openai()),

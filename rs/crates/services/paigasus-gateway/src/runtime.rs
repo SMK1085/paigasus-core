@@ -32,6 +32,7 @@ use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
+use crate::adapters::model_source::iam::IamModelRouteSource;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
@@ -55,6 +56,13 @@ use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
+
+/// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
+/// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
+pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crate::domain::model_routes::ModelRouteSource>> {
+    let credential_file = config.iam.service_credential_file.clone().expect("GatewayConfig::validate requires iam.service_credential_file");
+    Ok(Arc::new(IamModelRouteSource::new(build_channel(&config.iam)?, credential_file)))
+}
 
 /// D16: how long shutdown waits for in-flight limit charges.
 pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);

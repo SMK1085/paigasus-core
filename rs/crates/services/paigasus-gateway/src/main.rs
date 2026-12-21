@@ -210,6 +210,7 @@ async fn serve() -> anyhow::Result<()> {
         decision_trace,
         agent_export,
         mcp,
+        model_source: Some(runtime::build_model_source(&config)?),
         agent_screen: Some(agent_screen),
         iam,
         openai: Arc::new(openai),

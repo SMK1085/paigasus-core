@@ -87,9 +87,12 @@ paigasus-service-info = { workspace = true }
 paigasus-tls = { workspace = true }
 # `domain::resolve_org` (SMA-635) parses and builds org PRNs with the kernel `Prn` API. The
 # `tool-policy` feature (SMA-752) brings Cedar into the gateway ON PURPOSE (ADR-0027 (e)): the tool
-# policy evaluates Cedar here, also through gateway-core. paigasus-iam-core stays out: the gateway
-# needs none of its IAM model.
+# policy evaluates Cedar here, also through gateway-core. SMA-986: the gateway now links paigasus-iam-core for
+# the model registry route set.
 paigasus-kernel = { workspace = true, features = ["tool-policy"] }
+# SMA-986: `domain::model_routes` and `adapters::model_source::iam` name the route set of the model registry
+# (`RouteSet`, `CallerScope`) and the price parser. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
+paigasus-iam-core = { workspace = true }
 # SMA-986: `main.rs` loads the HPKE private keys of the model credentials (`KeyRing::load`). `{ workspace = true }`,
 # so `moon.yml` hand-declares the `dependsOn` edge.
 paigasus-model-seal = { workspace = true }
@@ -163,8 +166,6 @@ testcontainers-modules = { version = "0.15", default-features = false, features 
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 figment = { workspace = true, features = ["test"] }
 # SMA-756 Task 15: `tests/mcp_export.rs` feeds the export to `tool_policy::parse_import`, the parser of `ImportTools`.
-# Dev-only: the gateway binary does not link iam-core. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
-paigasus-iam-core = { workspace = true }
 # `src/adapters/http/mod.rs`'s health unit tests and `tests/chat_proxy.rs`'s integration tests
 # both drive the router via `ServiceExt::oneshot` (no real listener).
 tower = { workspace = true, features = ["util"] }

@@ -16,6 +16,7 @@ pub mod iam;
 pub mod judge;
 pub mod limits;
 pub mod mcp;
+pub mod model_source;
 pub mod nats;
 pub mod openai;
 pub mod policy_source;

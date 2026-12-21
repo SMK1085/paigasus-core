@@ -16,6 +16,7 @@ pub mod judge_mock;
 pub mod limits;
 pub mod limits_contract;
 pub mod mcp_mock;
+pub mod model_iam;
 pub mod webhook_mock;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
