@@ -182,6 +182,10 @@ enum Capability {
   // OperatorService (SMA-799). Present only when the gRPC listener is served and the memory backend
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
+
+  // "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
+  // grant models to teams and projects (SMA-986).
+  CAPABILITY_IAM_MODELS = 14;
 }
 
 message GetServiceInfoRequest {}

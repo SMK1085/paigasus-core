@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package paigasus.iam.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Per-organization models and vendor keys (BYOK).
+//
+// `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
+// sealed before it is stored. No response carries a secret or a sealed blob, except
+// `GetModelRoutes`, which is for the gateway and the agent host only.
+service ModelService {
+  rpc PutModelCredential(PutModelCredentialRequest) returns (PutModelCredentialResponse);
+  rpc ReplaceModelCredentialSecret(ReplaceModelCredentialSecretRequest) returns (ReplaceModelCredentialSecretResponse);
+  rpc DeleteModelCredential(DeleteModelCredentialRequest) returns (DeleteModelCredentialResponse);
+  rpc ListModelCredentials(ListModelCredentialsRequest) returns (ListModelCredentialsResponse);
+  rpc PutModel(PutModelRequest) returns (PutModelResponse);
+  rpc DeleteModel(DeleteModelRequest) returns (DeleteModelResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc PutModelGrant(PutModelGrantRequest) returns (PutModelGrantResponse);
+  rpc DeleteModelGrant(DeleteModelGrantRequest) returns (DeleteModelGrantResponse);
+  rpc ListModelGrants(ListModelGrantsRequest) returns (ListModelGrantsResponse);
+  rpc ListAvailableModels(ListAvailableModelsRequest) returns (ListAvailableModelsResponse);
+  rpc GetModelRoutes(GetModelRoutesRequest) returns (GetModelRoutesResponse);
+}
+
+enum ModelProvider {
+  MODEL_PROVIDER_UNSPECIFIED = 0;
+  MODEL_PROVIDER_ANTHROPIC = 1;
+  MODEL_PROVIDER_OPENAI = 2;
+  MODEL_PROVIDER_OPENAI_COMPATIBLE = 3;
+}
+
+enum ModelState {
+  MODEL_STATE_UNSPECIFIED = 0;
+  MODEL_STATE_ACTIVE = 1;
+  MODEL_STATE_DISABLED = 2;
+}
+
+enum SecretSourceKind {
+  SECRET_SOURCE_KIND_UNSPECIFIED = 0;
+  SECRET_SOURCE_KIND_SEALED = 1;
+}
+
+message ModelCredentialSecret {
+  oneof source {
+    string value = 1;
+  }
+  reserved 2, 3;
+}
+
+message SealedSource {
+  bytes blob = 1;
+}
+
+// Metadata only. Never a secret or a blob.
+message ModelCredential {
+  string id = 1;
+  string scope_prn = 2;
+  string name = 3;
+  ModelProvider provider = 4;
+  optional string base_url = 5;
+  ModelState state = 6;
+  SecretSourceKind source_kind = 7;
+  string secret_hint = 8;
+  int64 generation = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message ModelPrices {
+  optional string input = 1;
+  optional string output = 2;
+  optional string cache_read = 3;
+  optional string cache_write = 4;
+}
+
+message Model {
+  string id = 1;
+  string scope_prn = 2;
+  string name = 3;
+  string credential_id = 4;
+  string vendor_model = 5;
+  ModelState state = 6;
+  uint32 max_output_tokens = 7;
+  uint32 context_window_tokens = 8;
+  ModelPrices prices = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message ModelGrant {
+  string model_id = 1;
+  string grantee_prn = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message PutModelCredentialRequest {
+  string scope_prn = 1;
+  string name = 2;
+  ModelProvider provider = 3;
+  optional string base_url = 4;
+  ModelState state = 5;
+  ModelCredentialSecret secret = 6;
+}
+
+message PutModelCredentialResponse {
+  ModelCredential credential = 1;
+  bool created = 2;
+}
+
+message ReplaceModelCredentialSecretRequest {
+  string scope_prn = 1;
+  string name = 2;
+  ModelCredentialSecret secret = 3;
+  optional ModelProvider provider = 4;
+  optional string base_url = 5;
+  bool clear_base_url = 6;
+}
+
+message ReplaceModelCredentialSecretResponse {
+  ModelCredential credential = 1;
+}
+
+message DeleteModelCredentialRequest {
+  string scope_prn = 1;
+  string name = 2;
+}
+
+message DeleteModelCredentialResponse {
+  bool deleted = 1;
+}
+
+message ListModelCredentialsRequest {
+  string scope_prn = 1;
+}
+
+message ListModelCredentialsResponse {
+  repeated ModelCredential credentials = 1;
+}
+
+message PutModelRequest {
+  string scope_prn = 1;
+  string name = 2;
+  string credential_id = 3;
+  string vendor_model = 4;
+  ModelState state = 5;
+  uint32 max_output_tokens = 6;
+  uint32 context_window_tokens = 7;
+  ModelPrices prices = 8;
+}
+
+message PutModelResponse {
+  Model model = 1;
+  bool created = 2;
+}
+
+message DeleteModelRequest {
+  string scope_prn = 1;
+  string name = 2;
+}
+
+message DeleteModelResponse {
+  bool deleted = 1;
+}
+
+message ListModelsRequest {
+  string scope_prn = 1;
+}
+
+message ListModelsResponse {
+  repeated Model models = 1;
+}
+
+message PutModelGrantRequest {
+  string model_id = 1;
+  string grantee_prn = 2;
+}
+
+message PutModelGrantResponse {
+  ModelGrant grant = 1;
+  bool created = 2;
+}
+
+message DeleteModelGrantRequest {
+  string model_id = 1;
+  string grantee_prn = 2;
+}
+
+message DeleteModelGrantResponse {
+  bool deleted = 1;
+}
+
+message ListModelGrantsRequest {
+  oneof subject {
+    string model_id = 1;
+    string grantee_prn = 2;
+  }
+}
+
+message ListModelGrantsResponse {
+  repeated ModelGrant grants = 1;
+}
+
+// OIDC caller only. An API key uses its own scope.
+message ListAvailableModelsRequest {
+  string scope_prn = 1;
+}
+
+message AvailableModel {
+  string name = 1;
+  ModelProvider provider = 2;
+  uint32 max_output_tokens = 3;
+  uint32 context_window_tokens = 4;
+  string owner_scope_prn = 5;
+}
+
+message ListAvailableModelsResponse {
+  repeated AvailableModel models = 1;
+}
+
+message GetModelRoutesRequest {
+  string org_prn = 1;
+}
+
+message RouteCredential {
+  string id = 1;
+  string scope_prn = 2;
+  ModelProvider provider = 3;
+  optional string base_url = 4;
+  ModelState state = 5;
+  int64 generation = 6;
+  oneof source {
+    SealedSource sealed = 7;
+  }
+}
+
+message RouteModel {
+  string id = 1;
+  string scope_prn = 2;
+  string name = 3;
+  string vendor_model = 4;
+  string credential_id = 5;
+  ModelPrices prices = 6;
+  google.protobuf.Timestamp created_at = 7;
+  uint32 max_output_tokens = 8;
+  uint32 context_window_tokens = 9;
+}
+
+message ProjectParent {
+  string project_id = 1;
+  string team_id = 2;
+}
+
+message GetModelRoutesResponse {
+  repeated RouteCredential credentials = 1;
+  repeated RouteModel models = 2;
+  repeated ModelGrant grants = 3;
+  repeated ProjectParent project_parents = 4;
+}

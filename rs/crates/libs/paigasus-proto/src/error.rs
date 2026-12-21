@@ -242,6 +242,20 @@ mod tests {
         "user-already-exists",
         "invitation-already-exists",
         "invitations-unavailable",
+        // IAM models and vendor keys (BYOK)
+        "model-name-invalid",
+        "model-limit-exceeded",
+        "model-credential-limit-exceeded",
+        "model-duplicate-name",
+        "model-credential-in-use",
+        "model-credential-not-found",
+        "model-base-url-invalid",
+        "model-credential-source-unsupported",
+        "model-secret-too-large",
+        "model-grant-invalid",
+        "model-grant-limit-exceeded",
+        "model-credential-scope-mismatch",
+        "model-field-invalid",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -281,6 +295,12 @@ mod tests {
         "mcp-upstream-unavailable",
         "mcp-upstream-unauthorized",
         "mcp-protocol-unsupported",
+        // Gateway models (BYOK)
+        "model-scope-invalid",
+        "model-not-configured",
+        "model-protocol-mismatch",
+        "model-credential-disabled",
+        "model-credential-unavailable",
         // Shared
         "internal",
         "invalid-request-body",
@@ -318,6 +338,8 @@ mod tests {
         "memory-conflict",
         "invalid-memory-file",
         "memory-limit-reached",
+        "model-registry-unavailable",
+        "model-provider-unsupported",
     ];
 
     #[test]
@@ -329,7 +351,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 144, "the registry should hold 144 reasons");
+        assert_eq!(actual.len(), 164, "the registry should hold 164 reasons");
     }
 
     #[test]
