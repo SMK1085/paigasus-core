@@ -250,6 +250,8 @@ message RouteModel {
   google.protobuf.Timestamp created_at = 7;
   uint32 max_output_tokens = 8;
   uint32 context_window_tokens = 9;
+  // A disabled model stays in the route set: it shadows the same name at the lower levels.
+  ModelState state = 10;
 }
 
 message ProjectParent {

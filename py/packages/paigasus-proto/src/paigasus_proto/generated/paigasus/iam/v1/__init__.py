@@ -5208,6 +5208,13 @@ class RouteModel(betterproto2.Message):
 
     context_window_tokens: "int" = betterproto2.field(9, betterproto2.TYPE_UINT32)
 
+    state: "ModelState" = betterproto2.field(
+        10, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)
+    )
+    """
+    A disabled model stays in the route set: it shadows the same name at the lower levels.
+    """
+
 
 default_message_pool.register_message("paigasus.iam.v1", "RouteModel", RouteModel)
 

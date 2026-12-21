@@ -258,6 +258,7 @@ pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<
                 created_at: Some(convert::ts(m.created_at)),
                 max_output_tokens: m.max_output_tokens,
                 context_window_tokens: m.context_window_tokens,
+                state: state_to_pb(m.state),
             })
             .collect(),
         grants: set
