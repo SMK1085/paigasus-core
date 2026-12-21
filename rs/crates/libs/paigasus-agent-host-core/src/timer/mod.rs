@@ -19,7 +19,7 @@ mod workspace;
 pub use changes::{ApplyError, ApplyReport, CancelOutcome, TimerCaps, TimerChanges};
 pub(crate) use cron::instant_after;
 pub use cron::{CIVIL_GAP_WINDOW_DAYS, CronSchedule, CronScheduleError, CronSyntaxError, Resolution, WALK_BOUND, WalkError};
-pub use plan::{FirePlan, Next, PlanError, plan_fire};
+pub use plan::{FirePlan, Next, PlanError, ResumeError, ResumePlan, plan_fire, plan_resume};
 pub use text::{cancelled_text, follow_up_set_text, list_text, schedule_set_text};
 pub use tool::{TimerToolName, TimerToolReply, run_tool};
 pub use tz::BundledTzResolver;
