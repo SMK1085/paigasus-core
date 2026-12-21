@@ -25,6 +25,7 @@
 
 pub mod credentials;
 mod events;
+pub mod grants;
 #[expect(clippy::module_inception, reason = "the plan names this file models/models.rs")]
 pub mod models;
 pub mod sealer;
