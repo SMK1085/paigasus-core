@@ -26,8 +26,11 @@
 //!
 //! - **Runner.** `tracing` caches callsite interest for the whole process. A thread with no
 //!   subscriber could cache "never" for a callsite that a capture on another thread needs. The
-//!   capture functions now install a global registry that records nothing, so this no longer
-//!   happens under `cargo test`. The repo's Moon `test` task and CI use `cargo nextest`.
+//!   capture functions install a global registry that records nothing. The race is gone only
+//!   after the first capture call in the process. A thread that logs before that call can still
+//!   cache "never". A call of [`crate::init`] after a capture has no effect and gives no error,
+//!   because the global subscriber is already set. The repo's Moon `test` task and CI use
+//!   `cargo nextest`.
 //! - The text of [`capture_logs`] and [`capture_logs_at`] is the `fmt` text format with no ANSI
 //!   escapes. It is NOT the JSON line format that [`crate::init`] writes in production.
 //!   [`capture_json`] uses the production stack and the production JSON format. Use it when a
