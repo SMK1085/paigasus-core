@@ -455,7 +455,9 @@ export function createOps(options: OpsOptions = {}): Ops {
       note('DecidePendingApproval', `${req.approvalId}:${String(req.decision)}`);
       await waitAtGate('decide');
       const entry = approvals.find((candidate) => candidate.id === req.approvalId);
-      if (!owner) throw agentsError(Code.PermissionDenied, 'approval-forbidden');
+      // The real host refuses a token that is not from an approver client before it records anything.
+      // It gives the same PermissionDenied as a non-owner. An absent option keeps the default: approve.
+      if (!owner || options.approverClient === false) throw agentsError(Code.PermissionDenied, 'approval-forbidden');
       if (entry === undefined || req.inboxPrn !== prnOf(entry.inbox)) throw agentsError(Code.NotFound, 'approval-not-found');
       if (entry.state === 'ended' || (entry.state === 'decided' && entry.decision !== req.decision)) throw agentsError(Code.FailedPrecondition, 'approval-closed');
       entry.state = 'decided';
