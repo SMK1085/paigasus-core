@@ -669,7 +669,7 @@ async fn a_boot_without_approvals_serves_the_operator_service_and_reports_three_
     let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
     assert_eq!(
         json["capabilities"],
-        serde_json::json!(["agents.registry", "agents.operations", "agents.memory"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers"]),
         "log:\n{}",
         child.tail()
     );
@@ -743,7 +743,7 @@ async fn a_boot_with_approvals_reports_four_capabilities_and_serves_the_queue() 
 
     assert_eq!(
         service_info_capabilities(port, TOKEN).await,
-        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.timers"]),
         "log:\n{}",
         child.tail()
     );

@@ -3161,6 +3161,10 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /** Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+ may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+ refusals.
+*/
         pub async fn replay_inbox_event(
             &mut self,
             request: impl tonic::IntoRequest<super::ReplayInboxEventRequest>,
@@ -3332,6 +3336,110 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn list_timers(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListTimersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListTimersResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/ListTimers",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.agents.v1.OperatorService", "ListTimers"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn pause_timer(
+            &mut self,
+            request: impl tonic::IntoRequest<super::PauseTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PauseTimerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/PauseTimer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.agents.v1.OperatorService", "PauseTimer"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn resume_timer(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ResumeTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResumeTimerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/ResumeTimer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.agents.v1.OperatorService", "ResumeTimer"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn cancel_timer(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CancelTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CancelTimerResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.OperatorService/CancelTimer",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("paigasus.agents.v1.OperatorService", "CancelTimer"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -3383,6 +3491,10 @@ pub mod operator_service_server {
             tonic::Response<super::GetInboxEventResponse>,
             tonic::Status,
         >;
+        /** Sets a dead event to pending again. The owner of the inbox and an admin of the organization
+ may call it. The reason `event-not-dead` and the reason `replay-ends-approval` are possible
+ refusals.
+*/
         async fn replay_inbox_event(
             &self,
             request: tonic::Request<super::ReplayInboxEventRequest>,
@@ -3423,6 +3535,34 @@ pub mod operator_service_server {
             request: tonic::Request<super::DeleteMemoryFileRequest>,
         ) -> std::result::Result<
             tonic::Response<super::DeleteMemoryFileResponse>,
+            tonic::Status,
+        >;
+        async fn list_timers(
+            &self,
+            request: tonic::Request<super::ListTimersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListTimersResponse>,
+            tonic::Status,
+        >;
+        async fn pause_timer(
+            &self,
+            request: tonic::Request<super::PauseTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::PauseTimerResponse>,
+            tonic::Status,
+        >;
+        async fn resume_timer(
+            &self,
+            request: tonic::Request<super::ResumeTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResumeTimerResponse>,
+            tonic::Status,
+        >;
+        async fn cancel_timer(
+            &self,
+            request: tonic::Request<super::CancelTimerRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CancelTimerResponse>,
             tonic::Status,
         >;
     }
@@ -3956,6 +4096,186 @@ pub mod operator_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteMemoryFileSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/ListTimers" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListTimersSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::ListTimersRequest>
+                    for ListTimersSvc<T> {
+                        type Response = super::ListTimersResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListTimersRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::list_timers(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListTimersSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/PauseTimer" => {
+                    #[allow(non_camel_case_types)]
+                    struct PauseTimerSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::PauseTimerRequest>
+                    for PauseTimerSvc<T> {
+                        type Response = super::PauseTimerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::PauseTimerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::pause_timer(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = PauseTimerSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/ResumeTimer" => {
+                    #[allow(non_camel_case_types)]
+                    struct ResumeTimerSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::ResumeTimerRequest>
+                    for ResumeTimerSvc<T> {
+                        type Response = super::ResumeTimerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ResumeTimerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::resume_timer(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResumeTimerSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.OperatorService/CancelTimer" => {
+                    #[allow(non_camel_case_types)]
+                    struct CancelTimerSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::CancelTimerRequest>
+                    for CancelTimerSvc<T> {
+                        type Response = super::CancelTimerResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CancelTimerRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::cancel_timer(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CancelTimerSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -25,6 +25,7 @@ use paigasus_agent_host::adapters::http::service_info::Served;
 use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+use paigasus_agent_host::adapters::persistence::operator_timer_store::PgOperatorTimerStore;
 use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::auth::MANAGE_AGENTS_ACTION;
 use paigasus_agent_host::application::operator::{AccessRule, OperatorAdmin, OperatorMemory};
@@ -32,6 +33,7 @@ use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::memory::{Expected, MemoryCaps, MemoryScope, checked_put};
 use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
 use paigasus_agent_host_core::ports::{MemoryStore, PrincipalCheck, PrincipalCheckError};
+use paigasus_agent_host_core::timer::{BundledTzResolver, WALK_BOUND};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
 use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
@@ -70,6 +72,10 @@ struct Seed {
     event: Uuid,
     run: Uuid,
     approval: Uuid,
+    /// The timers of the inbox: one active, one paused, one failed, all of origin `agent`.
+    active_timer: Uuid,
+    paused_timer: Uuid,
+    failed_timer: Uuid,
     tag: &'static str,
 }
 
@@ -79,6 +85,9 @@ const I1: Seed = Seed {
     event: u(0x5001),
     run: u(0x6001),
     approval: u(0x1001),
+    active_timer: u(0x7001),
+    paused_timer: u(0x7002),
+    failed_timer: u(0x7003),
     tag: "I1",
 };
 const I2: Seed = Seed {
@@ -87,6 +96,9 @@ const I2: Seed = Seed {
     event: u(0x5002),
     run: u(0x6002),
     approval: u(0x1002),
+    active_timer: u(0x7101),
+    paused_timer: u(0x7102),
+    failed_timer: u(0x7103),
     tag: "I2",
 };
 
@@ -111,6 +123,12 @@ const PUT_CONTENT: &str = "PUT-CONTENT-NEW";
 /// The first version that the memory sequence gives. It has seven digits, so a scan for a version in
 /// the bytes of an answer cannot match a count or a size by chance.
 const VERSION_FLOOR: i64 = 4_242_000;
+
+/// The one `system` timer of `I1`. The operator API never shows it and never changes it.
+const SYSTEM_TIMER: Uuid = u(0x7fff);
+
+/// The private columns of a timer row.
+const TIMER_SECRETS: [&str; 2] = ["timer-note", "timer-failure"];
 
 const EVENT_SECRETS: [&str; 5] = ["SUBJECT", "DATA", "LASTERR", "OUT", "RUNERR"];
 const APPROVAL_SECRETS: [&str; 3] = ["TOOL", "PROMPT", "ARGS"];
@@ -193,8 +211,43 @@ async fn seed(db: &DatabaseConnection, s: &Seed, principal: Uuid) {
     .await;
 }
 
+/// The timer rows of the seed: per inbox one active, one paused and one failed row of origin
+/// `agent`, and one `system` row in `I1`. Each row holds the secret note, the failed row also the
+/// secret failure text. The rows are one second apart, so that the order is fixed.
+async fn seed_timers(db: &DatabaseConnection) {
+    for (seed, offset) in [(&I1, 0), (&I2, 10)] {
+        for (id, status, age) in [(seed.active_timer, "active", 1), (seed.paused_timer, "paused", 2), (seed.failed_timer, "failed", 3)] {
+            let failure = (status == "failed").then(|| secret("timer-failure", seed));
+            exec(
+                db,
+                "INSERT INTO timer (id, inbox_id, kind, origin, status, note, failure, scheduled_at, next_fire_at, created_at) \
+                 VALUES ($1, $2, 'follow_up', 'agent', $3, $4, $5, date_trunc('second', now()), date_trunc('second', now() + interval '1 day'), \
+                         date_trunc('second', now()) - make_interval(secs => $6))",
+                [
+                    id.into(),
+                    seed.inbox.into(),
+                    status.into(),
+                    secret("timer-note", seed).into(),
+                    failure.into(),
+                    f64::from(age + offset).into(),
+                ],
+            )
+            .await;
+        }
+    }
+    exec(
+        db,
+        "INSERT INTO timer (id, inbox_id, kind, origin, status, note, scheduled_at, next_fire_at) \
+         VALUES ($1, $2, 'follow_up', 'system', 'active', 'system note', date_trunc('second', now()), date_trunc('second', now() + interval '1 day'))",
+        [SYSTEM_TIMER.into(), I1.inbox.into()],
+    )
+    .await;
+}
+
 /// Put the writable rows back: the event is dead again, the approval is open again.
 async fn reset(db: &DatabaseConnection) {
+    db.execute_unprepared("DELETE FROM timer").await.expect("delete timers");
+    seed_timers(db).await;
     // A decision makes one new event that resumes the run. The next cell must not see it.
     db.execute_unprepared(&format!("DELETE FROM inbox_event WHERE id NOT IN ('{}', '{}')", I1.event, I2.event))
         .await
@@ -245,7 +298,8 @@ async fn effects(db: &DatabaseConnection, versions: &[String; 2]) -> String {
         "SELECT coalesce(string_agg(principal_id::text || ':' || files::text || '/' || bytes::text, ',' ORDER BY agent_id), '') AS v FROM memory_scope",
     )
     .await;
-    format!("{rows}~{files}~{scopes}")
+    let timers = text(db, "SELECT string_agg(right(id::text, 4) || '=' || status, ',' ORDER BY id) AS v FROM timer").await;
+    format!("{rows}~{files}~{scopes}~{timers}")
 }
 
 impl Fixture {
@@ -281,9 +335,30 @@ fn memory_state(change: Option<(&str, Option<&str>)>) -> String {
     format!("{}~{}", files.join(","), scopes.into_iter().map(|(_, s)| s).collect::<Vec<_>>().join(","))
 }
 
+/// The timer rows as `effects` prints them. `change` is the new status of one timer id (the last
+/// four hex digits), or `None` for a cell that wrote nothing.
+fn timer_state(change: Option<(&str, &str)>) -> String {
+    let rows = [
+        ("7001", "active"),
+        ("7002", "paused"),
+        ("7003", "failed"),
+        ("7101", "active"),
+        ("7102", "paused"),
+        ("7103", "failed"),
+        ("7fff", "active"),
+    ];
+    rows.iter()
+        .map(|(id, status)| match change {
+            Some((changed, new)) if changed == *id => format!("{id}={new}"),
+            _ => format!("{id}={status}"),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// The whole `effects` text of a cell that wrote nothing.
 fn untouched() -> String {
-    format!("{ROWS_UNTOUCHED}~{}", memory_state(None))
+    format!("{ROWS_UNTOUCHED}~{}~{}", memory_state(None), timer_state(None))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,9 +426,13 @@ enum Rpc {
     GetMemory,
     PutMemory,
     DeleteMemory,
+    ListTimers,
+    PauseTimer,
+    ResumeTimer,
+    CancelTimer,
 }
 
-const RPCS: [Rpc; 14] = [
+const RPCS: [Rpc; 18] = [
     Rpc::ListInboxes,
     Rpc::GetInbox,
     Rpc::ListEvents,
@@ -368,7 +447,13 @@ const RPCS: [Rpc; 14] = [
     Rpc::GetMemory,
     Rpc::PutMemory,
     Rpc::DeleteMemory,
+    Rpc::ListTimers,
+    Rpc::PauseTimer,
+    Rpc::ResumeTimer,
+    Rpc::CancelTimer,
 ];
+
+const TIMER_WRITES: [Rpc; 3] = [Rpc::PauseTimer, Rpc::ResumeTimer, Rpc::CancelTimer];
 
 const MEMORY_RPCS: [Rpc; 4] = [Rpc::ListMemory, Rpc::GetMemory, Rpc::PutMemory, Rpc::DeleteMemory];
 
@@ -380,6 +465,9 @@ struct Target {
     approval: String,
     agent: String,
     path: String,
+    /// The timer that a pause or a cancel names, and the timer that a resume names.
+    active_timer: String,
+    paused_timer: String,
     label: &'static str,
 }
 
@@ -390,6 +478,8 @@ fn target(seed: &Seed) -> Target {
         approval: seed.approval.to_string(),
         agent: agent_prn(seed.agent),
         path: memory_path(seed.tag),
+        active_timer: seed.active_timer.to_string(),
+        paused_timer: seed.paused_timer.to_string(),
         label: seed.tag,
     }
 }
@@ -401,6 +491,8 @@ fn unknown_inbox() -> Target {
         approval: I1.approval.to_string(),
         agent: agent_prn(u(0xc999)),
         path: memory_path(I1.tag),
+        active_timer: I1.active_timer.to_string(),
+        paused_timer: I1.paused_timer.to_string(),
         label: "unknown inbox",
     }
 }
@@ -420,6 +512,26 @@ fn foreign_event() -> Target {
         event: I2.event.to_string(),
         approval: I2.approval.to_string(),
         label: "event of another inbox",
+        ..target(&I1)
+    }
+}
+
+/// An inbox that exists, with the timer ids of another inbox.
+fn foreign_timer() -> Target {
+    Target {
+        active_timer: I2.active_timer.to_string(),
+        paused_timer: I2.paused_timer.to_string(),
+        label: "timer of another inbox",
+        ..target(&I1)
+    }
+}
+
+/// An inbox that exists, with the id of its `system` timer.
+fn system_timer() -> Target {
+    Target {
+        active_timer: SYSTEM_TIMER.to_string(),
+        paused_timer: SYSTEM_TIMER.to_string(),
+        label: "system timer",
         ..target(&I1)
     }
 }
@@ -491,6 +603,7 @@ async fn fixture() -> Option<Fixture> {
     let (node, _url, db) = migrated_postgres().await?;
     seed(&db, &I1, OWNER).await;
     seed(&db, &I2, SERVICE_ACCOUNT).await;
+    seed_timers(&db).await;
     exec(&db, "SELECT setval('memory_file_version_seq', $1)", [VERSION_FLOOR.into()]).await;
     let memory = Arc::new(PgMemoryStore::new(db.clone()));
     let versions = [seed_memory(&memory, &I1, OWNER).await, seed_memory(&memory, &I2, SERVICE_ACCOUNT).await];
@@ -526,14 +639,17 @@ async fn fixture() -> Option<Fixture> {
     let kinds: Arc<dyn PrincipalCheck> = Arc::new(Kinds);
     let operator_slot = OperatorGrpcSlot::default();
     operator_slot
-        .install(Arc::new(OperatorAdmin::new(
-            Arc::new(PgOperatorStore::new(db.clone())),
-            AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
-            OperatorMemory {
-                store: memory.clone(),
-                caps: host_caps(),
-            },
-        )))
+        .install(Arc::new(
+            OperatorAdmin::new(
+                Arc::new(PgOperatorStore::new(db.clone())),
+                AccessRule::new(Arc::clone(&iam), Some(Arc::clone(&kinds))),
+                OperatorMemory {
+                    store: memory.clone(),
+                    caps: host_caps(),
+                },
+            )
+            .with_timers(Arc::new(PgOperatorTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new()), WALK_BOUND))),
+        ))
         .unwrap();
     let approval_slot = ApprovalGrpcSlot::default();
     approval_slot
@@ -806,6 +922,70 @@ impl Fixture {
                     Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
                 }
             }
+            Rpc::ListTimers => {
+                // The live list, then the failed list. The bytes hold both, so that the scan
+                // sees the failure text too. A refusal of the first call is the answer.
+                let mut bytes = Vec::new();
+                let mut label = None;
+                for filter in [pb::TimerListFilter::Live, pb::TimerListFilter::Failed] {
+                    let m = pb::ListTimersRequest {
+                        inbox_prn: t.inbox.clone(),
+                        filter: filter.into(),
+                        ..Default::default()
+                    };
+                    match self.op.list_timers(req(m, who)).await {
+                        Ok(r) => {
+                            let r = r.into_inner();
+                            label.get_or_insert_with(|| access_label(r.access()).to_owned());
+                            bytes.extend(r.encode_to_vec());
+                        }
+                        Err(e) => return (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+                    }
+                }
+                (Ok(vec![label.expect("a label")]), bytes)
+            }
+            Rpc::PauseTimer => match self
+                .op
+                .pause_timer(req(
+                    pb::PauseTimerRequest {
+                        inbox_prn: t.inbox.clone(),
+                        timer_id: t.active_timer.clone(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => (Ok(vec!["changed".to_owned()]), r.into_inner().encode_to_vec()),
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::ResumeTimer => match self
+                .op
+                .resume_timer(req(
+                    pb::ResumeTimerRequest {
+                        inbox_prn: t.inbox.clone(),
+                        timer_id: t.paused_timer.clone(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => (Ok(vec!["changed".to_owned()]), r.into_inner().encode_to_vec()),
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
+            Rpc::CancelTimer => match self
+                .op
+                .cancel_timer(req(
+                    pb::CancelTimerRequest {
+                        inbox_prn: t.inbox.clone(),
+                        timer_id: t.active_timer.clone(),
+                    },
+                    who,
+                ))
+                .await
+            {
+                Ok(r) => (Ok(vec!["changed".to_owned()]), r.into_inner().encode_to_vec()),
+                Err(e) => (Err(refusal(&e)), format!("{e:?}").into_bytes()),
+            },
             Rpc::Decide => match self
                 .ap
                 .decide_pending_approval(req(
@@ -891,8 +1071,12 @@ fn expected(rpc: Rpc, who: Who, t: &Target) -> Exp {
         }
         _ => {
             // Every other RPC names an inbox.
-            let known = matches!(inbox, "I1" | "I2" | "unknown event" | "event of another inbox");
-            let inbox = if matches!(inbox, "unknown event" | "event of another inbox") { "I1" } else { inbox };
+            let known = matches!(inbox, "I1" | "I2" | "unknown event" | "event of another inbox" | "timer of another inbox" | "system timer");
+            let inbox = if matches!(inbox, "unknown event" | "event of another inbox" | "timer of another inbox" | "system timer") {
+                "I1"
+            } else {
+                inbox
+            };
             let Some(access) = known.then(|| access_to(who, inbox)).flatten() else {
                 return Err(refused);
             };
@@ -914,6 +1098,11 @@ fn expected(rpc: Rpc, who: Who, t: &Target) -> Exp {
                 Rpc::GetMemory => Ok(vec![access]),
                 Rpc::PutMemory => Ok(vec!["put"]),
                 Rpc::DeleteMemory => Ok(vec!["deleted"]),
+                // The owner and every admin may list and change. A timer of another inbox and a
+                // `system` timer give NotFound, after the access check.
+                Rpc::ListTimers => Ok(vec![access]),
+                Rpc::PauseTimer | Rpc::ResumeTimer | Rpc::CancelTimer if matches!(t.label, "timer of another inbox" | "system timer") => Err(NOT_FOUND),
+                Rpc::PauseTimer | Rpc::ResumeTimer | Rpc::CancelTimer => Ok(vec!["changed"]),
                 Rpc::ListApprovalsInbox => Ok(vec![match access {
                     "Owner" if who == Who::WrongClient => "Owner/hidden:ApproverClientRequired",
                     "Owner" => "Owner/approval",
@@ -945,7 +1134,7 @@ fn describe(rpc: Rpc, who: Who, t: &Target) -> String {
 async fn the_access_matrix_holds_for_every_rpc_and_caller() {
     let Some(mut f) = fixture().await else { return };
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-    let targets = [target(&I1), target(&I2), unknown_inbox(), unknown_event(), foreign_event()];
+    let targets = [target(&I1), target(&I2), unknown_inbox(), unknown_event(), foreign_event(), foreign_timer(), system_timer()];
     let mut owner_bytes: Vec<u8> = Vec::new();
     let mut admin_bytes: Vec<u8> = Vec::new();
     let mut wrong_client_bytes: Vec<u8> = Vec::new();
@@ -962,6 +1151,9 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 // RPCs that read it. Another RPC would repeat the cell of I1.
                 let by_id = matches!(rpc, Rpc::GetEvent | Rpc::Replay | Rpc::Decide);
                 if matches!(t.label, "unknown event" | "event of another inbox") && !by_id {
+                    continue;
+                }
+                if matches!(t.label, "timer of another inbox" | "system timer") && !TIMER_WRITES.contains(&rpc) {
                     continue;
                 }
                 f.restore().await;
@@ -995,7 +1187,16 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                     (Rpc::DeleteMemory, true, tag) => memory_state(Some((tag, None))),
                     _ => memory_state(None),
                 };
-                let want_effect = format!("{rows}~{memory}");
+                let timers = match (rpc, ok, t.label) {
+                    (Rpc::PauseTimer, true, "I1") => timer_state(Some(("7001", "paused"))),
+                    (Rpc::PauseTimer, true, "I2") => timer_state(Some(("7101", "paused"))),
+                    (Rpc::ResumeTimer, true, "I1") => timer_state(Some(("7002", "active"))),
+                    (Rpc::ResumeTimer, true, "I2") => timer_state(Some(("7102", "active"))),
+                    (Rpc::CancelTimer, true, "I1") => timer_state(Some(("7001", "cancelled"))),
+                    (Rpc::CancelTimer, true, "I2") => timer_state(Some(("7101", "cancelled"))),
+                    _ => timer_state(None),
+                };
+                let want_effect = format!("{rows}~{memory}~{timers}");
                 if wrote != want_effect {
                     failures.push(format!("{}: the rows are {wrote}, expected {want_effect}", describe(rpc, who, t)));
                 }
@@ -1047,7 +1248,7 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
                 // asserted too, so the capture is proven live for this very line.
                 let own_decision = who == Who::Owner && rpc == Rpc::Decide && ok;
                 for seed in [&I1, &I2] {
-                    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+                    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()).chain(TIMER_SECRETS.iter()) {
                         let s = secret(kind, seed);
                         let found = cell_logs.contains(&s);
                         let allowed = own_decision && *kind == "TOOL" && seed.tag == "I1";
@@ -1069,7 +1270,7 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
 
     // The scan. The owner sees every secret of the inbox I1, so the scan finds them.
     let owner_text = String::from_utf8_lossy(&owner_bytes).into_owned();
-    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()).chain(TIMER_SECRETS.iter()) {
         let s = secret(kind, &I1);
         assert!(owner_text.contains(&s), "the scan must find {s} in the answers of the owner");
     }
@@ -1085,12 +1286,12 @@ async fn the_access_matrix_holds_for_every_rpc_and_caller() {
     }
     // The admin sees no secret of a person's inbox, at any RPC.
     let admin_text = String::from_utf8_lossy(&admin_bytes).into_owned();
-    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()) {
+    for kind in EVENT_SECRETS.iter().chain(APPROVAL_SECRETS.iter()).chain(TIMER_SECRETS.iter()) {
         let s = secret(kind, &I1);
         assert!(!admin_text.contains(&s), "{s} reached the admin");
     }
     // The admin of a service-account inbox gets the owner view, but no approval content.
-    for kind in EVENT_SECRETS {
+    for kind in EVENT_SECRETS.iter().chain(TIMER_SECRETS.iter()) {
         let s = secret(kind, &I2);
         assert!(admin_text.contains(&s), "the admin of the service-account inbox must see {s}");
     }
@@ -1148,6 +1349,10 @@ async fn an_iam_outage_gives_unavailable_and_never_a_shorter_list() {
         (Rpc::PutMemory, Who::Admin, &t1, Err(unavailable)),
         (Rpc::DeleteMemory, Who::Admin, &t1, Err(unavailable)),
         (Rpc::GetMemory, Who::Member, &t1, Err(unavailable)),
+        (Rpc::ListTimers, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::PauseTimer, Who::Admin, &t1, Err(unavailable)),
+        (Rpc::ResumeTimer, Who::Member, &t1, Err(unavailable)),
+        (Rpc::CancelTimer, Who::Admin, &t1, Err(unavailable)),
         // The decision has no self-query: the owner decides, the admin is refused.
         (Rpc::Decide, Who::Admin, &t1, Err(APPROVAL_FORBIDDEN)),
         (Rpc::Decide, Who::Owner, &t1, Ok(vec!["decided"])),
@@ -1278,6 +1483,8 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         approval: "not-a-uuid".to_owned(),
         agent: "not-a-prn".to_owned(),
         path: "not-a-path".to_owned(),
+        active_timer: "not-a-uuid".to_owned(),
+        paused_timer: "not-a-uuid".to_owned(),
         label: "bad ids",
     };
     let leaks = |bytes: &[u8]| {
@@ -1297,6 +1504,10 @@ async fn a_bad_id_does_not_answer_before_the_caller_is_checked() {
         Rpc::GetMemory,
         Rpc::PutMemory,
         Rpc::DeleteMemory,
+        Rpc::ListTimers,
+        Rpc::PauseTimer,
+        Rpc::ResumeTimer,
+        Rpc::CancelTimer,
     ] {
         let refused = if rpc == Rpc::Decide { APPROVAL_FORBIDDEN } else { FORBIDDEN };
         for (who, want) in [(Who::NoCredential, UNAUTHENTICATED), (Who::Marked, refused), (Who::MarkedAnonymous, refused), (Who::ApiKey, refused)] {
@@ -1512,4 +1723,112 @@ async fn an_empty_version_is_refused_after_the_access_check() {
         .expect_err("an empty version is refused");
     assert_eq!(refusal(&delete), (Code::InvalidArgument, "invalid-agent-field".to_owned()));
     assert_eq!(f.effects().await, untouched(), "a refused delete wrote a row");
+}
+
+/// One malformed timer id with a VALID inbox PRN. The owner learns that the id is malformed, with
+/// no copy of it. An API key gets `forbidden` before the id is read. A UUID in upper case parses.
+#[tokio::test]
+async fn a_malformed_timer_id_is_refused_by_itself() {
+    let Some(mut f) = fixture().await else { return };
+    let good = target(&I1);
+    for rpc in TIMER_WRITES {
+        let bad = Target {
+            active_timer: "not-a-uuid".to_owned(),
+            paused_timer: "not-a-uuid".to_owned(),
+            label: "bad id",
+            ..good.clone()
+        };
+        let (seen, bytes) = f.call(rpc, Who::Owner, &bad).await;
+        let (code, _) = seen.expect_err("a bad id is refused");
+        assert_eq!(code, Code::InvalidArgument, "{}", describe(rpc, Who::Owner, &bad));
+        assert!(!String::from_utf8_lossy(&bytes).contains("not-a-uuid"), "the answer repeats the bad id");
+        let (seen, bytes) = f.call(rpc, Who::ApiKey, &bad).await;
+        assert_eq!(seen, Err((FORBIDDEN.0, FORBIDDEN.1.to_owned())), "{}", describe(rpc, Who::ApiKey, &bad));
+        assert!(!String::from_utf8_lossy(&bytes).contains("not-a-uuid"));
+        assert_eq!(f.effects().await, untouched(), "a refused write wrote a row: {rpc:?}");
+    }
+    // The same cell with a good id, in upper case, works.
+    f.restore().await;
+    let upper = Target {
+        active_timer: I1.active_timer.to_string().to_uppercase(),
+        ..good.clone()
+    };
+    let (seen, _) = f.call(Rpc::PauseTimer, Who::Owner, &upper).await;
+    assert_eq!(seen, Ok(vec!["changed".to_owned()]));
+}
+
+/// A write on a timer that is not in a status that allows it gives `timer-not-active`, and the
+/// row stays as it is.
+#[tokio::test]
+async fn a_write_on_a_done_timer_is_timer_not_active() {
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    exec(&f.db, "UPDATE timer SET status = 'done' WHERE id = $1", [I1.active_timer.into()]).await;
+    for rpc in [Rpc::PauseTimer, Rpc::CancelTimer] {
+        let (seen, bytes) = f.call(rpc, Who::Owner, &t).await;
+        assert_eq!(seen, Err((Code::FailedPrecondition, "timer-not-active".to_owned())), "{rpc:?}");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!TIMER_SECRETS.iter().any(|k| text.contains(&secret(k, &I1))), "the refusal holds a private text");
+    }
+    let status = text(&f.db, &format!("SELECT status AS v FROM timer WHERE id = '{}'", I1.active_timer)).await;
+    assert_eq!(status, "done");
+}
+
+/// The list: the default filter is live, the filter `failed` shows the failed row with its
+/// failure text for the owner and without it for an admin of a person's inbox, a page of one row
+/// has a token, and the fields of a row cross the wire.
+#[tokio::test]
+async fn the_timer_list_filters_pages_and_hides_private_fields() {
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    let list = |filter: pb::TimerListFilter, size: u32, token: String| pb::ListTimersRequest {
+        inbox_prn: t.inbox.clone(),
+        filter: filter.into(),
+        page_size: size,
+        page_token: token,
+    };
+    let ids = |r: &pb::ListTimersResponse| r.timers.iter().map(|x| x.timer_id.clone()).collect::<Vec<_>>();
+
+    let live =
+        f.op.list_timers(req(list(pb::TimerListFilter::Unspecified, 0, String::new()), Who::Owner))
+            .await
+            .expect("live")
+            .into_inner();
+    assert_eq!(ids(&live), vec![I1.active_timer.to_string(), I1.paused_timer.to_string()], "the default is live, newest first");
+    let active = &live.timers[0];
+    assert_eq!(active.status(), pb::TimerStatus::Active);
+    assert_eq!(active.kind(), pb::TimerKind::FollowUp);
+    assert_eq!(active.note.as_deref(), Some(secret("timer-note", &I1).as_str()));
+    assert!(active.cron.is_none() && active.tz.is_none() && active.last_fired_at.is_none());
+    assert!(active.created_at.is_some() && active.scheduled_at.is_some() && active.next_fire_at.is_some());
+    assert_eq!(live.timers[1].status(), pb::TimerStatus::Paused);
+
+    let failed =
+        f.op.list_timers(req(list(pb::TimerListFilter::Failed, 0, String::new()), Who::Owner))
+            .await
+            .expect("failed")
+            .into_inner();
+    assert_eq!(ids(&failed), vec![I1.failed_timer.to_string()]);
+    assert_eq!(failed.timers[0].status(), pb::TimerStatus::Failed);
+    assert_eq!(failed.timers[0].failure.as_deref(), Some(secret("timer-failure", &I1).as_str()));
+
+    let admin =
+        f.op.list_timers(req(list(pb::TimerListFilter::Failed, 0, String::new()), Who::Admin))
+            .await
+            .expect("admin")
+            .into_inner();
+    assert_eq!(ids(&admin), vec![I1.failed_timer.to_string()]);
+    assert!(admin.timers[0].note.is_none() && admin.timers[0].failure.is_none());
+    assert_eq!(admin.access(), pb::InboxAccess::Admin);
+
+    let first = f.op.list_timers(req(list(pb::TimerListFilter::Live, 1, String::new()), Who::Owner)).await.expect("page 1").into_inner();
+    assert_eq!(ids(&first), vec![I1.active_timer.to_string()]);
+    assert!(!first.next_page_token.is_empty());
+    let second =
+        f.op.list_timers(req(list(pb::TimerListFilter::Live, 1, first.next_page_token), Who::Owner))
+            .await
+            .expect("page 2")
+            .into_inner();
+    assert_eq!(ids(&second), vec![I1.paused_timer.to_string()]);
+    assert!(second.next_page_token.is_empty());
 }

@@ -13,8 +13,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use paigasus_agent_host_core::ids::TimerId;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::memory::{Expected, MemoryVersion};
+use paigasus_agent_host_core::timer::TimerStatus;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::operator_service_server::{OperatorService, OperatorServiceServer};
 use tonic::{Request, Response, Status};
@@ -26,7 +28,10 @@ use crate::adapters::http::service_info::Served;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::auth::Caller;
-use crate::application::operator::{Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, RunScope, RunView, refuse_api_key};
+use crate::application::operator::{
+    Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, OperatorTimerKind, OperatorTimerRow, RunScope, RunView, TimerChange, TimerFilter,
+    refuse_api_key,
+};
 
 impl GrpcAdmin for OperatorAdmin {
     const SERVICE: &'static str = "OperatorService";
@@ -56,6 +61,53 @@ fn inbox_of(raw: &str) -> Result<InboxId, AdminError> {
 
 fn event_of(raw: &str) -> Result<Uuid, AdminError> {
     Uuid::parse_str(raw).map_err(|_| invalid("event_id"))
+}
+
+fn timer_of(raw: &str) -> Result<TimerId, AdminError> {
+    Uuid::parse_str(raw).map(TimerId::from_uuid).map_err(|_| invalid("timer_id"))
+}
+
+/// `UNSPECIFIED` is the default, which is `live`. A number outside the enum is refused.
+fn timer_filter(number: i32) -> Result<TimerFilter, AdminError> {
+    match pb::TimerListFilter::try_from(number) {
+        Ok(pb::TimerListFilter::Unspecified | pb::TimerListFilter::Live) => Ok(TimerFilter::Live),
+        Ok(pb::TimerListFilter::Failed) => Ok(TimerFilter::Failed),
+        Err(_) => Err(invalid("filter")),
+    }
+}
+
+fn timer_status_number(status: TimerStatus) -> pb::TimerStatus {
+    match status {
+        TimerStatus::Active => pb::TimerStatus::Active,
+        TimerStatus::Paused => pb::TimerStatus::Paused,
+        TimerStatus::Done => pb::TimerStatus::Done,
+        TimerStatus::Cancelled => pb::TimerStatus::Cancelled,
+        TimerStatus::Failed => pb::TimerStatus::Failed,
+    }
+}
+
+/// The proto timer. The application removed the note and the failure text for an admin of a
+/// person's inbox, so the fields are copied as they are.
+fn timer_message(row: &OperatorTimerRow) -> pb::OperatorTimer {
+    pb::OperatorTimer {
+        timer_id: row.id.uuid().to_string(),
+        kind: match row.kind {
+            OperatorTimerKind::FollowUp => pb::TimerKind::FollowUp,
+            OperatorTimerKind::Schedule => pb::TimerKind::Schedule,
+        }
+        .into(),
+        status: timer_status_number(row.status).into(),
+        created_at: Some(timestamp(row.created_at)),
+        scheduled_at: Some(timestamp(row.scheduled_at)),
+        next_fire_at: Some(timestamp(row.next_fire_at)),
+        last_fired_at: row.last_fired_at.map(timestamp),
+        fire_count: row.fire_count,
+        fire_attempts: row.fire_attempts,
+        cron: row.cron.clone(),
+        tz: row.tz.clone(),
+        note: row.note.clone(),
+        failure: row.failure.clone(),
+    }
 }
 
 fn timestamp(time: jiff::Timestamp) -> prost_types::Timestamp {
@@ -155,6 +207,10 @@ fn run_message(view: &RunView) -> pb::OperatorRun {
         final_output: run.final_output.clone(),
         error: run.error.clone(),
     }
+}
+
+fn answer_message(answer: &crate::application::operator::TimerAnswer) -> (Option<pb::OperatorTimer>, i32) {
+    (Some(timer_message(&answer.timer)), access_number(answer.access).into())
 }
 
 impl OperatorGrpcSlot {
@@ -317,6 +373,55 @@ impl OperatorService for OperatorGrpcSlot {
             let inbox = inbox_of(&m.inbox_prn)?;
             admin.delete_memory(&caller, &inbox, &m.path, &m.version).await?;
             Ok(pb::DeleteMemoryFileResponse {})
+        })
+        .await
+    }
+
+    async fn list_timers(&self, request: Request<pb::ListTimersRequest>) -> Result<Response<pb::ListTimersResponse>, Status> {
+        self.serve("ListTimers", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let filter = timer_filter(m.filter)?;
+            let page = admin.list_timers(&caller, &inbox, filter, m.page_size, &m.page_token).await?;
+            Ok(pb::ListTimersResponse {
+                timers: page.timers.iter().map(timer_message).collect(),
+                next_page_token: page.next_page_token,
+                access: access_number(page.access).into(),
+            })
+        })
+        .await
+    }
+
+    /// The three writes parse the inbox, then the id. Both come after the refusal of an API key.
+    /// The error of a bad id names the field and not the text.
+    async fn pause_timer(&self, request: Request<pb::PauseTimerRequest>) -> Result<Response<pb::PauseTimerResponse>, Status> {
+        self.serve("PauseTimer", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let timer = timer_of(&m.timer_id)?;
+            let answer = admin.change_timer(&caller, &inbox, timer, TimerChange::Pause).await?;
+            let (timer, access) = answer_message(&answer);
+            Ok(pb::PauseTimerResponse { timer, access })
+        })
+        .await
+    }
+
+    async fn resume_timer(&self, request: Request<pb::ResumeTimerRequest>) -> Result<Response<pb::ResumeTimerResponse>, Status> {
+        self.serve("ResumeTimer", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let timer = timer_of(&m.timer_id)?;
+            let answer = admin.change_timer(&caller, &inbox, timer, TimerChange::Resume).await?;
+            let (timer, access) = answer_message(&answer);
+            Ok(pb::ResumeTimerResponse { timer, access })
+        })
+        .await
+    }
+
+    async fn cancel_timer(&self, request: Request<pb::CancelTimerRequest>) -> Result<Response<pb::CancelTimerResponse>, Status> {
+        self.serve("CancelTimer", request, |admin, caller, m| async move {
+            let inbox = inbox_of(&m.inbox_prn)?;
+            let timer = timer_of(&m.timer_id)?;
+            let answer = admin.change_timer(&caller, &inbox, timer, TimerChange::Cancel).await?;
+            let (timer, access) = answer_message(&answer);
+            Ok(pb::CancelTimerResponse { timer, access })
         })
         .await
     }

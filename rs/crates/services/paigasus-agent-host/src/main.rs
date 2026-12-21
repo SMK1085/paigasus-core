@@ -68,6 +68,7 @@ use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+use paigasus_agent_host::adapters::persistence::operator_timer_store::PgOperatorTimerStore;
 use paigasus_agent_host::adapters::persistence::pending_calls::PgApprovalFacts;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
@@ -944,7 +945,6 @@ async fn boot(
             (None, None, None, None)
         }
     };
-    // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
     let scheduler: Option<Arc<dyn Scheduler>> = if config.timers.enabled {
         let tz = Arc::new(BundledTzResolver::new());
         Some(Arc::new(PgScheduler::new(db.clone(), tz, config.timers.scheduler_settings())))
@@ -996,7 +996,9 @@ async fn boot(
     };
     let (approvals, operator) = match &iam {
         Some(iam) => {
-            let (desk, admin) = wire_access_rule(iam, principals.clone(), desk, Arc::new(PgOperatorStore::new(db.clone())), operator_memory);
+            // The agent timers of the operator API use Postgres only, with the walk bound of the scheduler.
+            let timers = PgOperatorTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new()), config.timers.scheduler_settings().walk_bound);
+            let (desk, admin) = wire_access_rule(iam, principals.clone(), desk, Arc::new(PgOperatorStore::new(db.clone())), operator_memory, Some(Arc::new(timers)));
             (desk, Some(admin))
         }
         None => (None, None),

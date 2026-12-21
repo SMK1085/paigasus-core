@@ -15,6 +15,8 @@ __all__ = (
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
     "BasicKind",
+    "CancelTimerRequest",
+    "CancelTimerResponse",
     "Channel",
     "ChannelKind",
     "ClientAuth",
@@ -88,14 +90,19 @@ __all__ = (
     "ListPendingApprovalsResponse",
     "ListRunsRequest",
     "ListRunsResponse",
+    "ListTimersRequest",
+    "ListTimersResponse",
     "MemoryFileSummary",
     "OAuthClientCredentialsKind",
     "OAuthRefreshKind",
     "OperatedInbox",
     "OperatorRun",
     "OperatorServiceStub",
+    "OperatorTimer",
     "OutboxItem",
     "OutboxMessage",
+    "PauseTimerRequest",
+    "PauseTimerResponse",
     "PendingApproval",
     "PendingApprovalHidden",
     "PromptCache",
@@ -112,12 +119,16 @@ __all__ = (
     "ReplaceCredentialSecretResponse",
     "ReplayInboxEventRequest",
     "ReplayInboxEventResponse",
+    "ResumeTimerRequest",
+    "ResumeTimerResponse",
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
     "StaticHeaderKind",
     "TimerFired",
     "TimerKind",
+    "TimerListFilter",
     "TimerOrigin",
+    "TimerStatus",
     "UpdateAgentRequest",
     "UpdateAgentResponse",
     "UpdateCredentialRequest",
@@ -547,6 +558,43 @@ class TimerKind(betterproto2.Enum):
         }
 
 
+class TimerListFilter(betterproto2.Enum):
+    """
+    The timers that ListTimers shows.
+    """
+
+    UNSPECIFIED = 0
+    """
+    The same as TIMER_LIST_FILTER_LIVE.
+    """
+
+    LIVE = 1
+    """
+    The timers with the status active or paused.
+    """
+
+    FAILED = 2
+    """
+    The timers with the status failed.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TIMER_LIST_FILTER_UNSPECIFIED",
+            1: "TIMER_LIST_FILTER_LIVE",
+            2: "TIMER_LIST_FILTER_FAILED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TIMER_LIST_FILTER_UNSPECIFIED": 0,
+            "TIMER_LIST_FILTER_LIVE": 1,
+            "TIMER_LIST_FILTER_FAILED": 2,
+        }
+
+
 class TimerOrigin(betterproto2.Enum):
     """
     Who made a timer.
@@ -578,6 +626,61 @@ class TimerOrigin(betterproto2.Enum):
             "TIMER_ORIGIN_UNSPECIFIED": 0,
             "TIMER_ORIGIN_AGENT": 1,
             "TIMER_ORIGIN_SYSTEM": 2,
+        }
+
+
+class TimerStatus(betterproto2.Enum):
+    """
+    The status of an agent timer.
+    """
+
+    UNSPECIFIED = 0
+
+    ACTIVE = 1
+    """
+    The timer waits to fire.
+    """
+
+    PAUSED = 2
+    """
+    An operator paused the timer. It does not fire.
+    """
+
+    DONE = 3
+    """
+    The timer fired and has no next firing.
+    """
+
+    CANCELLED = 4
+    """
+    A cancel ended the timer.
+    """
+
+    FAILED = 5
+    """
+    The timer cannot fire again.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "TIMER_STATUS_UNSPECIFIED",
+            1: "TIMER_STATUS_ACTIVE",
+            2: "TIMER_STATUS_PAUSED",
+            3: "TIMER_STATUS_DONE",
+            4: "TIMER_STATUS_CANCELLED",
+            5: "TIMER_STATUS_FAILED",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "TIMER_STATUS_UNSPECIFIED": 0,
+            "TIMER_STATUS_ACTIVE": 1,
+            "TIMER_STATUS_PAUSED": 2,
+            "TIMER_STATUS_DONE": 3,
+            "TIMER_STATUS_CANCELLED": 4,
+            "TIMER_STATUS_FAILED": 5,
         }
 
 
@@ -804,6 +907,45 @@ class BasicKind(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "BasicKind", BasicKind)
+
+
+@dataclass(eq=False, repr=False)
+class CancelTimerRequest(betterproto2.Message):
+    """
+    The request of CancelTimer.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    timer_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The ID of the timer, as a UUID.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CancelTimerRequest", CancelTimerRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class CancelTimerResponse(betterproto2.Message):
+    """
+    The timer after the cancel.
+    """
+
+    timer: "OperatorTimer | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "CancelTimerResponse", CancelTimerResponse
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -2161,6 +2303,65 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListTimersRequest(betterproto2.Message):
+    """
+    The request of ListTimers.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The PRN of the inbox.
+    """
+
+    filter: "TimerListFilter" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: TimerListFilter(0)
+    )
+    """
+    The default is live.
+    """
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+    """
+    The most timers in one page. 0 gives the default. A value over the host limit is refused.
+    """
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The value of `next_page_token` of the page before. Empty for the first page.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListTimersRequest", ListTimersRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListTimersResponse(betterproto2.Message):
+    """
+    One page of timers, newest first.
+    """
+
+    timers: "list[OperatorTimer]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    Empty when this is the last page.
+    """
+
+    access: "InboxAccess" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListTimersResponse", ListTimersResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class MemoryFileSummary(betterproto2.Message):
     """
     The path and the size of one memory file. An admin can read both.
@@ -2310,6 +2511,89 @@ default_message_pool.register_message("paigasus.agents.v1", "OperatorRun", Opera
 
 
 @dataclass(eq=False, repr=False)
+class OperatorTimer(betterproto2.Message):
+    """
+    One agent timer as the operator sees it. The fields `note` and `failure` are private. They are
+    absent for an admin of a person's inbox.
+    """
+
+    timer_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The ID of the timer, as a hyphenated UUID.
+    """
+
+    kind: "TimerKind" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: TimerKind(0)
+    )
+
+    status: "TimerStatus" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: TimerStatus(0)
+    )
+
+    created_at: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    scheduled_at: "datetime.datetime | None" = betterproto2.field(
+        5,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    next_fire_at: "datetime.datetime | None" = betterproto2.field(
+        6,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    last_fired_at: "datetime.datetime | None" = betterproto2.field(
+        7,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    Not set when the timer never fired.
+    """
+
+    fire_count: "int" = betterproto2.field(8, betterproto2.TYPE_UINT64)
+
+    fire_attempts: "int" = betterproto2.field(9, betterproto2.TYPE_UINT32)
+
+    cron: "str | None" = betterproto2.field(10, betterproto2.TYPE_STRING, optional=True)
+    """
+    The cron text, as stored. Only a schedule has it.
+    """
+
+    tz: "str | None" = betterproto2.field(11, betterproto2.TYPE_STRING, optional=True)
+    """
+    The time zone text, as stored. Only a schedule has it.
+    """
+
+    note: "str | None" = betterproto2.field(12, betterproto2.TYPE_STRING, optional=True)
+    """
+    Private.
+    """
+
+    failure: "str | None" = betterproto2.field(
+        13, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    Private. The reason that a failed timer failed.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "OperatorTimer", OperatorTimer
+)
+
+
+@dataclass(eq=False, repr=False)
 class OutboxItem(betterproto2.Message):
     """
     One message in a digest.
@@ -2379,6 +2663,45 @@ class OutboxMessage(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "OutboxMessage", OutboxMessage
+)
+
+
+@dataclass(eq=False, repr=False)
+class PauseTimerRequest(betterproto2.Message):
+    """
+    The request of PauseTimer.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    timer_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The ID of the timer, as a UUID.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PauseTimerRequest", PauseTimerRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class PauseTimerResponse(betterproto2.Message):
+    """
+    The timer after the pause.
+    """
+
+    timer: "OperatorTimer | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "PauseTimerResponse", PauseTimerResponse
 )
 
 
@@ -2704,6 +3027,45 @@ class ReplayInboxEventResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ReplayInboxEventResponse", ReplayInboxEventResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResumeTimerRequest(betterproto2.Message):
+    """
+    The request of ResumeTimer.
+    """
+
+    inbox_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    timer_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The ID of the timer, as a UUID.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ResumeTimerRequest", ResumeTimerRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResumeTimerResponse(betterproto2.Message):
+    """
+    The timer after the resume. A schedule that cannot be computed gives the status failed.
+    """
+
+    timer: "OperatorTimer | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+    access: "InboxAccess" = betterproto2.field(
+        2, betterproto2.TYPE_ENUM, default_factory=lambda: InboxAccess(0)
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ResumeTimerResponse", ResumeTimerResponse
 )
 
 
@@ -3607,6 +3969,92 @@ class OperatorServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.OperatorService/DeleteMemoryFile",
             message,
             DeleteMemoryFileResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_timers(
+        self,
+        message: "ListTimersRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListTimersResponse":
+        """
+        Lists the agent timers of an inbox, newest first. The owner and an admin may call it. The
+        fields `note` and `failure` are private: they are absent for an admin of a person's inbox.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ListTimers",
+            message,
+            ListTimersResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def pause_timer(
+        self,
+        message: "PauseTimerRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "PauseTimerResponse":
+        """
+        Pauses an active timer. Same callers as ListTimers. The reason `timer-not-active` is a
+        possible refusal.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/PauseTimer",
+            message,
+            PauseTimerResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def resume_timer(
+        self,
+        message: "ResumeTimerRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ResumeTimerResponse":
+        """
+        Resumes a paused timer. Same callers and refusals as PauseTimer.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/ResumeTimer",
+            message,
+            ResumeTimerResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def cancel_timer(
+        self,
+        message: "CancelTimerRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "CancelTimerResponse":
+        """
+        Cancels an active or paused timer. Same callers and refusals as PauseTimer.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.OperatorService/CancelTimer",
+            message,
+            CancelTimerResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,
