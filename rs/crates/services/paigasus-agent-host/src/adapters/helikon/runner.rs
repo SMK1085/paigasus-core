@@ -47,7 +47,7 @@ pub struct HelikonAgentRunner {
     policy: Arc<ToolCallPolicy>,
     /// Set the input and the output of a run on the run span (spec §7.4, R11). Off by default.
     content_capture: bool,
-    /// The live model catalog (SMA-986). `None` for a host with a static model list.
+    /// The live model catalog (SMA-986). `None` for a host with no `[gateway]`: it runs only the test model `scripted`.
     catalog: Option<Arc<ModelCatalog>>,
 }
 

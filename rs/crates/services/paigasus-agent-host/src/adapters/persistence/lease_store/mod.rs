@@ -45,7 +45,7 @@ pub const CANDIDATE_LIMIT: u64 = 8;
 
 /// The join that keeps an inbox of an active agent whose model this host serves (SMA-852 §6.8).
 /// `$alias` is the alias of the `inbox` table, and `$models` is the placeholder of the model ids.
-/// `$org` is the placeholder of the served org: NULL serves every org, and a uuid serves only the
+/// `$org` is the placeholder of the served org: NULL serves every org (only a host with no `[gateway]` binds it, for the test model `scripted`), and a uuid serves only the
 /// agents of that org (the host org of the live model catalog, SMA-986 C13).
 /// The join reads `agent` and takes no lock on it: the `FOR NO KEY UPDATE OF i` clause of
 /// `CANDIDATES_SQL` names the inbox alias only. An archived agent, or an agent whose model is not

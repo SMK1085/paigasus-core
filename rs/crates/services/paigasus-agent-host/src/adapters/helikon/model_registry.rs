@@ -130,7 +130,8 @@ impl ModelRegistry {
         Arc::clone(&self.snapshot().names)
     }
 
-    /// `true` when `register` or `register_with_limits` added `id`, not the catalog.
+    /// `true` when `register` or `register_with_limits` added `id`, not the catalog. Only the test
+    /// model `scripted` is such a model.
     #[must_use]
     pub fn is_fixed(&self, id: &str) -> bool {
         self.snapshot().fixed.contains_key(id)

@@ -102,7 +102,7 @@ pub struct Page<T> {
 /// The organization whose agents a host serves (SMA-986 C13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ServedOrg {
-    /// Every organization: a host with a static model list.
+    /// Every organization. Only a host with no `[gateway]` uses it: the test model `scripted`.
     Any,
     /// One organization: the org of the gateway API key of the live model catalog.
     Only(Uuid),
@@ -129,7 +129,7 @@ impl std::fmt::Debug for dyn ServedModels {
     }
 }
 
-/// A fixed list. The tests and a host with a static model list use it.
+/// A fixed list. The tests use it. It serves every organization, as a host with no `[gateway]` does.
 impl ServedModels for Vec<String> {
     fn names(&self) -> Arc<[String]> {
         Arc::from(self.as_slice())
@@ -146,7 +146,7 @@ pub struct GatewayModels(GatewaySource);
 enum GatewaySource {
     #[default]
     None,
-    /// The names of `[[models]]`.
+    /// A fixed list of names. The tests use it.
     Fixed(Arc<[String]>),
     /// The names that a live source serves at the time of each call (SMA-986).
     Served(Arc<dyn ServedModels>),
