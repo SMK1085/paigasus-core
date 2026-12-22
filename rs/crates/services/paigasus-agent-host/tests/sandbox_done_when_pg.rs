@@ -270,7 +270,8 @@ impl Harness {
             iam,
             _iam_task: iam_task,
             server,
-            org: Uuid::new_v4(),
+            // The org of the gateway key of the fake IAM: the host takes only its agents (SMA-986).
+            org: support::fake_iam::HOST_ORG,
             agent: Uuid::new_v4(),
             dir,
             sockets,
@@ -385,6 +386,13 @@ impl Harness {
         let mut proc = Proc::spawn(cmd, log.clone(), port);
         self.host_logs.push(log);
         proc.wait_ready("the agent host").await;
+        // The host takes only the agents of the org of its gateway key (SMA-986 C13), and it logs
+        // this error at boot for each other agent. Fail now: else the run waits for RUN_BUDGET.
+        assert!(
+            !proc.text().contains("an active agent is in another org than the host key"),
+            "the agent of the test is outside the host org, so no run starts; log:\n{}",
+            proc.tail()
+        );
         proc
     }
 
