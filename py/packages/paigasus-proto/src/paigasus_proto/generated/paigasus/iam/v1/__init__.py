@@ -4076,6 +4076,10 @@ class ModelCredential(betterproto2.Message):
     base_url: "str | None" = betterproto2.field(
         5, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+    itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+    """
 
     state: "ModelState" = betterproto2.field(
         6, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)
@@ -4409,6 +4413,10 @@ class PutModelCredentialRequest(betterproto2.Message):
     base_url: "str | None" = betterproto2.field(
         4, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+    itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+    """
 
     state: "ModelState" = betterproto2.field(
         5, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)
@@ -4847,6 +4855,10 @@ class ReplaceModelCredentialSecretRequest(betterproto2.Message):
     base_url: "str | None" = betterproto2.field(
         5, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+    itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+    """
 
     clear_base_url: "bool" = betterproto2.field(6, betterproto2.TYPE_BOOL)
 
@@ -5164,6 +5176,10 @@ class RouteCredential(betterproto2.Message):
     base_url: "str | None" = betterproto2.field(
         4, betterproto2.TYPE_STRING, optional=True
     )
+    """
+    The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+    itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+    """
 
     state: "ModelState" = betterproto2.field(
         5, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)

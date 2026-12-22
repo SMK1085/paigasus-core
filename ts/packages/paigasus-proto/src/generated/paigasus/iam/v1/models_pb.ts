@@ -83,6 +83,9 @@ export type ModelCredential = Message<"paigasus.iam.v1.ModelCredential"> & {
   provider: ModelProvider;
 
   /**
+   * The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+   * itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+   *
    * @generated from field: optional string base_url = 5;
    */
   baseUrl?: string | undefined;
@@ -271,6 +274,9 @@ export type PutModelCredentialRequest = Message<"paigasus.iam.v1.PutModelCredent
   provider: ModelProvider;
 
   /**
+   * The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+   * itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+   *
    * @generated from field: optional string base_url = 4;
    */
   baseUrl?: string | undefined;
@@ -347,6 +353,9 @@ export type ReplaceModelCredentialSecretRequest = Message<"paigasus.iam.v1.Repla
   provider?: ModelProvider | undefined;
 
   /**
+   * The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+   * itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+   *
    * @generated from field: optional string base_url = 5;
    */
   baseUrl?: string | undefined;
@@ -840,6 +849,9 @@ export type RouteCredential = Message<"paigasus.iam.v1.RouteCredential"> & {
   provider: ModelProvider;
 
   /**
+   * The origin and an optional path prefix, with no /v1 segment. The gateway adds /v1/...
+   * itself. IAM refuses a path that ends in /v1 (model-base-url-invalid).
+   *
    * @generated from field: optional string base_url = 4;
    */
   baseUrl?: string | undefined;
