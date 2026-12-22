@@ -318,7 +318,10 @@ impl InvitationAcceptService {
         let stamp = Stamp::new(now, person.clone());
         let corr = self.deps.ids.new_correlation_id();
         // A team or a project needs the org membership first. No org role comes with it.
-        if let Some(org) = parent_org(&row.node) {
+        // A person who passed step 6 by membership already has it. The attach of the team or the
+        // project locks that row and refuses when a concurrent detach removed it, so the accept
+        // never restores a membership that an admin removed.
+        if !org_by_membership && let Some(org) = parent_org(&row.node) {
             self.attach_missing(&*tx, person, row, &org, &stamp, corr).await?;
         }
         self.attach_missing(&*tx, person, row, &row.node, &stamp, corr).await?;
