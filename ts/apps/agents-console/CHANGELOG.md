@@ -17,6 +17,9 @@ A maintainer writes this file by hand. The version source is the `version` field
   the agent host gives with `GetAgentOptions`. The link needs the capability `agents.authoring` of
   the host and the permission `ManageAgents`. The role Agent admin is required to create an agent.
   The button **Bind inbox** on the agent page binds an inbox to you or to a service account.
+- Create agent offers the four timer tools when the host has the capability `agents.timers` (#697).
+  A text says which timer tools belong together. A wrong set gives an error at the Tools field. A
+  taken name gives an error at the Name field, and the form keeps the name while a create runs.
 - The Timers tab of an inbox (SMA-963). The owner of the inbox and an admin list the live timers and
   the failed timers of the agent. They pause, resume and cancel a timer. The tab needs the
   capability `agents.timers` of the agent host. Without it, the tab is absent, and `?tab=timers`
@@ -26,6 +29,9 @@ A maintainer writes this file by hand. The version source is the `version` field
 - A timer of an archived agent has no button, and the page says that the agent is archived.
 - A change that finds the timer not live (`timer-not-active`) or not found reloads the list with the
   same filter and page, and shows a notice. A cancel needs a confirmation.
+- The Timers panel keeps its rows and notices when an older answer arrives after a newer change
+  (#699). A failed reload shows its notice with the action `Load the list`.
+- A dialog keeps a margin on a narrow screen (#697).
 
 ## [0.6.0] - 2026-12-21
 
