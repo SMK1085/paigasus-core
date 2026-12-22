@@ -5,8 +5,10 @@
 //!
 //! An agent makes a schedule in a run of the real worker. The run commit writes the timer in step
 //! 5c. The inbox owner lists the timer through the real gRPC `OperatorService` and pauses it. A
-//! scheduler pass with the row due does not fire it. The owner resumes it. A scheduler pass at the
-//! next slot fires it once, and the timer moves to the slot after.
+//! scheduler pass with the row due does not fire it. The owner resumes it, and the resume sets the
+//! next slot after the database time. The test cannot move the database clock, so it moves the row
+//! back one day. A scheduler pass then fires the slot one day before the resumed slot, once, and the
+//! timer moves to the resumed slot.
 #![cfg(feature = "test-model")]
 
 mod support;
@@ -67,14 +69,21 @@ const MODEL: &str = "scripted";
 /// The four timer tools. A definition lists them as one set.
 const TIMER_TOOLS: [&str; 4] = ["schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
 
-/// The schedule that the agent makes: each day at 09:00 UTC.
-const CRON: &str = "0 9 * * *";
+/// The zone and the note of the schedule that the agent makes. The cron is one fixed hour each
+/// day; [`far_hour`] picks the hour at the start of the test.
 const ZONE: &str = "UTC";
 const NOTE: &str = "send the daily report";
 
-/// The seconds of 09:00 in a UTC day, and the seconds of one day.
-const NINE_UTC_SECS: i64 = 9 * 3600;
+/// The seconds of one hour and of one day.
+const HOUR_SECS: i64 = 3600;
 const DAY_SECS: i64 = 86_400;
+
+/// The UTC hour that is 12 hours after the hour of `now_secs`. The next slot of a daily schedule
+/// at this hour is then between 11 and 12 hours after `now_secs`. Thus the slot of the resume
+/// cannot pass while the test runs, and the fire at step 5 cannot walk to the next day.
+fn far_hour(now_secs: i64) -> i64 {
+    (now_secs.rem_euclid(DAY_SECS) / HOUR_SECS + 12) % 24
+}
 
 /// The longest wait for one serve of the worker.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -283,9 +292,11 @@ async fn an_agent_schedule_is_paused_and_resumed_by_the_owner() {
     };
     let inbox_prn = r.inbox_prn();
     let sched = scheduler(&r.db);
+    let hour = far_hour(r.db_now_secs().await);
+    let cron = format!("0 {hour} * * *");
 
     // Step 1: the scripted model calls `create_schedule`. The run completes and commits the timer.
-    let model = ScriptedModel::new(vec![vec![("s1".into(), "create_schedule".into(), json!({"cron": CRON, "tz": ZONE, "note": NOTE}))]]);
+    let model = ScriptedModel::new(vec![vec![("s1".into(), "create_schedule".into(), json!({"cron": cron, "tz": ZONE, "note": NOTE}))]]);
     assert_eq!(r.serve(model).await, LeaseEnd::Released);
     assert_eq!(r.n("SELECT count(*) AS n FROM run WHERE inbox_id = '$INBOX' AND status = 'completed'").await, 1, "the run is completed");
 
@@ -305,11 +316,12 @@ async fn an_agent_schedule_is_paused_and_resumed_by_the_owner() {
     assert_eq!(listed.timers.len(), 1, "one timer: {listed:?}");
     let timer = &listed.timers[0];
     assert_eq!((timer.kind(), timer.status()), (pb::TimerKind::Schedule, pb::TimerStatus::Active));
-    assert_eq!((timer.cron.as_deref(), timer.tz.as_deref(), timer.note.as_deref()), (Some(CRON), Some(ZONE), Some(NOTE)));
+    assert_eq!((timer.cron.as_deref(), timer.tz.as_deref(), timer.note.as_deref()), (Some(cron.as_str()), Some(ZONE), Some(NOTE)));
     let timer_id = timer.timer_id.clone();
     assert_eq!(r.n(&format!("SELECT count(*) AS n FROM timer WHERE id = '{timer_id}' AND origin = 'agent'")).await, 1);
 
     // Step 3: the owner pauses the timer. With the row due, a scheduler pass does not fire it.
+    // The row also gets two fire attempts, so that step 4 proves that the resume sets them to 0.
     let paused =
         r.op.pause_timer(as_user(
             pb::PauseTimerRequest {
@@ -323,15 +335,20 @@ async fn an_agent_schedule_is_paused_and_resumed_by_the_owner() {
         .into_inner();
     assert_eq!(paused.timer.as_ref().expect("the paused timer").status(), pb::TimerStatus::Paused);
     r.make_due(&timer_id).await;
+    r.db.execute_unprepared(&format!("UPDATE timer SET fire_attempts = 2 WHERE id = '{timer_id}'"))
+        .await
+        .expect("give the paused timer two fire attempts");
     assert_eq!(
-        r.n(&format!("SELECT count(*) AS n FROM timer WHERE id = '{timer_id}' AND status = 'paused'")).await,
+        r.n(&format!("SELECT count(*) AS n FROM timer WHERE id = '{timer_id}' AND status = 'paused' AND fire_attempts = 2"))
+            .await,
         1,
         "the row is paused"
     );
     assert_eq!(sched.fire_due(10).await.expect("the pass"), 0, "a paused timer does not fire");
     assert_eq!(r.timer_events(&timer_id).await, 0, "no timer event");
 
-    // Step 4: the owner resumes the timer. The next fire is a 09:00 UTC slot after the database time.
+    // Step 4: the owner resumes the timer. The fire attempts go back to 0 (spec §5.3). The next
+    // fire is the next slot of the schedule after the database time, 11 to 12 hours later.
     let resumed =
         r.op.resume_timer(as_user(
             pb::ResumeTimerRequest {
@@ -348,12 +365,14 @@ async fn an_agent_schedule_is_paused_and_resumed_by_the_owner() {
     assert_eq!((resumed.status(), resumed.fire_attempts), (pb::TimerStatus::Active, 0));
     let slot = secs(resumed.next_fire_at.as_ref(), "next fire");
     assert!(slot > now, "the next fire {slot} is after the database time {now}");
-    assert!(slot - now <= DAY_SECS, "the next fire {slot} is the next slot after {now}");
-    assert_eq!(slot.rem_euclid(DAY_SECS), NINE_UTC_SECS, "the next fire is a 09:00 UTC instant");
+    assert!(slot - now <= 12 * HOUR_SECS, "the next fire {slot} is the next slot after {now}");
+    assert!(slot - now > 10 * HOUR_SECS, "the next fire {slot} is far from {now}");
+    assert_eq!(slot.rem_euclid(DAY_SECS), hour * HOUR_SECS, "the next fire is at the hour of the cron");
     assert_eq!(secs(resumed.scheduled_at.as_ref(), "scheduled time"), slot, "the timer is scheduled at the slot");
 
-    // Step 5: the row goes back one day, so the database clock is past its slot. A scheduler pass
-    // fires it once at that slot, and the timer moves to the next slot, the one that the resume set.
+    // Step 5: the test cannot move the database clock, so the row goes back one day. Its slot is
+    // then the slot one day before the resumed slot, and the database clock is past it. A scheduler
+    // pass fires that slot once, and the timer moves to the next slot, the one that the resume set.
     r.make_due(&timer_id).await;
     let due_slot = slot - DAY_SECS;
     assert_eq!(sched.fire_due(10).await.expect("the pass"), 1, "the resumed timer fires");
