@@ -97,6 +97,39 @@ describe('editRoles', () => {
     expect(writes()).toEqual([]);
   });
 
+  it.each([
+    ['a role that the form does not have', ['org_member', 'agent_admin'], ['org_member']],
+    ['a form role that is gone', ['org_member'], ['org_member', 'agent_admin']],
+  ])('refuses_a_save_with_no_change_when_IAM_holds_%s', async (_label, stored, shown) => {
+    world(stored.map((key) => grant(key)));
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(shown, shown));
+
+    if (result.ok) throw new Error('expected a conflict');
+    expect(result.error.presentation).toBe('conflict');
+    expect(consoleRuleOf(result.error)).toBe('roles-changed');
+    expect(writes()).toEqual([]);
+  });
+
+  it('saves_the_undo_after_the_conflict', async () => {
+    world([grant('org_member'), grant('agent_admin')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['org_member', 'agent_admin'], ['org_member']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['revoke agent_admin']);
+  });
+
+  it.each([
+    ['IAM holds one that the form does not show', ['mcp_user', 'future_role'], ['mcp_user']],
+    ['the form shows one that IAM does not hold', ['mcp_user'], ['mcp_user', 'future_role']],
+  ])('keeps_a_save_with_no_change_ok_for_an_unknown_role_when_%s', async (_label, stored, shown) => {
+    world(stored.map((key) => grant(key)));
+
+    expect(await editRoles(deps(), input(shown, shown))).toEqual({ ok: true });
+  });
+
   it('writes_each_role_once_for_repeated_entries', async () => {
     world([grant('org_member')]);
     const writes = writesSince();

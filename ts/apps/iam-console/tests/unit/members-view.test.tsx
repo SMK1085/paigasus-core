@@ -364,19 +364,6 @@ describe('MembersView, a failed role save', () => {
     expect(alerts()).toEqual([]);
   });
 
-  it('shows_an_error_that_arrives_after_the_user_closed_the_dialog', async () => {
-    const answer: { give?: (state: ActionState) => void } = {};
-    vi.mocked(editRolesAction)
-      .mockClear()
-      .mockImplementation(() => new Promise<ActionState>((resolve) => (answer.give = resolve)));
-    const user = userEvent.setup();
-    render(element(WITH_ANN));
-    await saveRolesOf(user, 'Ann Lee');
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    answer.give?.({ ok: false, error: PARTIAL });
-    await waitFor(expectTheErrorOfAnn);
-  });
-
   it.each([
     ['a_successful_save_of_another_member', 'Bob Ray', { ok: true } as const],
     ['a_new_save_of_the_same_member', 'Ann Lee', { ok: true } as const],

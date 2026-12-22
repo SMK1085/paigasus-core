@@ -9,7 +9,7 @@ import 'server-only';
 import { z } from 'zod';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { callIam, invalidFormInput, prnField, resultUnknown, type ActionResult, type IamClients } from '@paigasus/console-core';
-import { checkLastAdmin, readGrants, resolveTarget } from './commands';
+import { checkLastAdmin, readGrants, resolveTarget, rolesChangedError } from './commands';
 import { GRANTABLE_ROLES } from './role-table';
 import { CONSOLE_PARTIAL_KEY, LEVEL_ROLE_KEYS } from './roles';
 
@@ -57,6 +57,12 @@ export async function editRoles(deps: { readonly authz: Pick<IamClients['authz']
   }
 
   const held = new Set(read.value.map((grant) => grant.roleKey));
+  // A save with no change says "these are the roles". That is false when they changed in the meantime, for
+  // example by a save whose answer the user did not get. Only the roles of the table count: the dialog
+  // cannot change another role, so a conflict for one would never end.
+  if (add.length === 0 && remove.length === 0 && offered.some((key) => held.has(key) !== input.selected.includes(key))) {
+    return { ok: false, error: rolesChangedError() };
+  }
   const revokes = read.value.filter((grant) => remove.includes(grant.roleKey));
   // The sort is stable: it only moves the admin grant to the end.
   revokes.sort((a, b) => Number(a.roleKey === adminKey) - Number(b.roleKey === adminKey));

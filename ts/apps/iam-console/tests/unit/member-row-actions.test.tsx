@@ -417,6 +417,60 @@ describe('Edit roles', () => {
   });
 });
 
+type User = ReturnType<typeof userEvent.setup>;
+
+/** Each way that a user can close a dialog. */
+const CLOSE_WAYS: [string, (user: User) => Promise<void>][] = [
+  ['Cancel', (user) => user.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ['Escape', (user) => user.keyboard('{Escape}')],
+  ['the close button', (user) => user.click(screen.getByRole('button', { name: 'Close' }))],
+  ['a click outside', (user) => user.click(document.querySelector<HTMLElement>('[data-state="open"].fixed.inset-0') ?? document.body)],
+];
+
+/**
+ * A first save that waits for `finish`. A later save ends at once: React holds all later transitions until a
+ * pending action ends, so a test must leave none open.
+ */
+function held(): { readonly action: ReturnType<typeof vi.fn<Action>>; finish: (state: ActionState) => void } {
+  let resolve: (state: ActionState) => void = () => undefined;
+  const action = stub().mockImplementationOnce(() => new Promise<ActionState>((done) => (resolve = done)));
+  return { action, finish: (state) => resolve(state) };
+}
+
+describe('Edit roles, closing', () => {
+  // The I1 scenario: IAM commits, the answer hangs, and the user tries to close and open again.
+  it.each(CLOSE_WAYS)('%s_does_not_close_during_a_save_and_the_late_unknown_result_reaches_the_dialog', async (_label, close) => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const save_ = held();
+    const mounted = mount(view({ grants: grantsOf('org_member') }), save_.action, NOOP, ORG_NODE);
+    await openEditRoles(user);
+    await user.click(box('Agent admin'));
+    await save(user);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+    await close(user);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    save_.finish({ ok: false, error: { ...consoleError('', 'late'), presentation: 'degraded', metadata: { consolePartial: 'unknown' } } });
+    await screen.findByTestId('form-error');
+    mounted.refresh(view({ grants: grantsOf('org_member', 'agent_admin') }));
+    expect(checkedRoles()).toEqual(['Org member', 'Agent admin']);
+    await user.click(box('Agent admin'));
+    await save(user);
+    await waitFor(() => expect(save_.action).toHaveBeenCalledTimes(2));
+    expect(posted(save_.action.mock.calls[1]?.[1], 'base')).toEqual(['agent_admin', 'org_member']);
+    expect(posted(save_.action.mock.calls[1]?.[1], 'selected')).toEqual(['org_member']);
+  });
+
+  it.each(CLOSE_WAYS)('%s_closes_a_dialog_with_no_save', async (_label, close) => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    mount(view());
+    await openEditRoles(user);
+    await close(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+});
+
 describe('MemberRowActions', () => {
   it('shows_edit_roles_and_remove_by_the_affordances', async () => {
     const user = userEvent.setup();

@@ -84,6 +84,12 @@ export function lastAdminError(level: NodeLevel): PaigasusError {
   return withRule(error, 'last-admin');
 }
 
+/** The save had no change, but the person now holds other roles than the form showed. Nothing was written. */
+export function rolesChangedError(): PaigasusError {
+  const error = neverReachedIam({ presentation: 'conflict', message: MEMBERS_COPY.rolesChanged, transport: { kind: 'http', status: 409 } });
+  return withRule(error, 'roles-changed');
+}
+
 /** The session did not name the caller, so a self-removal cannot be told apart. Nothing was written. */
 function callerUnknown(): PaigasusError {
   const error = neverReachedIam({ presentation: 'generic', message: MEMBERS_COPY.callerUnknown, transport: { kind: 'http', status: 422 } });

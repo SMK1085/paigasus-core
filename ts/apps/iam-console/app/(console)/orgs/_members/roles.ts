@@ -45,8 +45,8 @@ export function userStatusLabel(status: string): string | null {
 
 /** The metadata key that marks an error the console made itself (plan D6). */
 export const CONSOLE_RULE_KEY = 'consoleRule';
-export type ConsoleRule = 'last-admin' | 'role-not-given' | 'member-exists-role-not-given' | 'too-many-grants' | 'caller-unknown' | 'invite-gone' | 'invite-forbidden';
-const CONSOLE_RULES: readonly string[] = ['last-admin', 'role-not-given', 'member-exists-role-not-given', 'too-many-grants', 'caller-unknown', 'invite-gone', 'invite-forbidden'];
+export type ConsoleRule = 'last-admin' | 'role-not-given' | 'member-exists-role-not-given' | 'too-many-grants' | 'caller-unknown' | 'invite-gone' | 'invite-forbidden' | 'roles-changed';
+const CONSOLE_RULES: readonly string[] = ['last-admin', 'role-not-given', 'member-exists-role-not-given', 'too-many-grants', 'caller-unknown', 'invite-gone', 'invite-forbidden', 'roles-changed'];
 
 export function consoleRuleOf(error: PaigasusError): ConsoleRule | null {
   const value = error.metadata[CONSOLE_RULE_KEY];
@@ -63,6 +63,7 @@ export function consoleRuleMessage(error: PaigasusError): string | undefined {
   if (rule === 'caller-unknown') return MEMBERS_COPY.callerUnknown;
   if (rule === 'invite-gone') return error.message;
   if (rule === 'invite-forbidden') return MEMBERS_COPY.inviteForbidden;
+  if (rule === 'roles-changed') return MEMBERS_COPY.rolesChanged;
   return undefined;
 }
 
@@ -107,6 +108,7 @@ export const MEMBERS_COPY = {
   rowDisappears: 'This row disappears from the list.',
   partlyChanged: 'Some roles were changed.',
   mayHaveChanged: 'Some roles may have changed.',
+  rolesChanged: 'The roles changed in the meantime. Nothing was saved.',
   saveFailedFor: (name: string, reason: string): string => `The save of the roles of ${name} failed. ${reason}`,
   closeDialog: 'The roles are not available. Close this dialog.',
   moreRoles: (labels: readonly string[]): string => `+${String(labels.length)} more ${labels.length === 1 ? 'role' : 'roles'}: ${labels.join(', ')}`,

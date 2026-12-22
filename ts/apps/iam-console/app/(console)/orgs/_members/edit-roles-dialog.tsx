@@ -13,7 +13,7 @@ import type { MemberRowView } from './load';
 import type { RowAffordances } from './model';
 import { roleSaveErrorText, useRoleSaves } from './role-save-failures';
 import { GRANTABLE_ROLES, orderRoles } from './role-table';
-import { AGENT_HOST_ROLE, LEVEL_ROLE_KEYS, MEMBERS_COPY, displayName, roleLabel, rolesMayHaveChanged, rolesPartlyChanged, type NodeLevel } from './roles';
+import { AGENT_HOST_ROLE, LEVEL_ROLE_KEYS, MEMBERS_COPY, consoleRuleOf, displayName, roleLabel, rolesMayHaveChanged, rolesPartlyChanged, type NodeLevel } from './roles';
 import { useCloseOnSuccess } from './use-close-on-success';
 
 type Locks = Pick<RowAffordances, 'adminLocked' | 'hostRoleLocked'>;
@@ -78,13 +78,15 @@ export function EditRolesDialog({ opening, row, node, action, onClose }: Props):
   // The roles of the opening. A refresh of the page under the dialog must not change them: a newer list
   // would revoke a role that another admin gave and that the user never saw.
   const [draft, setDraft] = useState<Draft>(() => draftOf(row, node.level, null, null));
-  // A stopped save wrote some roles, or it lost the answer to a write. `base` is then perhaps not true. A
-  // save from it could write nothing and report a success. Start again from the refreshed page: the new held
-  // roles are `base` and the selection. Until they arrive, no save is possible. They do not arrive when the
-  // page cannot read the roles.
-  // The new base is safe only because Next commits the action result and the page payload of its
-  // revalidation together: a `row` that is not `sentRow` is then not older than the writes of the save.
-  const stale = state?.ok === false && (rolesPartlyChanged(state.error) || rolesMayHaveChanged(state.error)) && draft.settled !== state;
+  // A stopped save wrote some roles, or it lost the answer to a write, or the command found other roles than
+  // the form showed. `base` is then perhaps not true. A save from it could write nothing and report a
+  // success. Start again from the refreshed page: the new held roles are `base` and the selection. Until they
+  // arrive, no save is possible. They do not arrive when the page cannot read the roles.
+  // Next commits the action result and the page payload of its revalidation together, so a `row` that is
+  // not `sentRow` shows each CONFIRMED write of the save. It does not have to show a write with an unknown
+  // result: after a client timeout, IAM can still commit after the page read. The command then refuses a
+  // later save with no change, so that the user cannot get a false success.
+  const stale = state?.ok === false && (rolesPartlyChanged(state.error) || rolesMayHaveChanged(state.error) || consoleRuleOf(state.error) === 'roles-changed') && draft.settled !== state;
   if (stale && row !== draft.sentRow && row.actions.editRoles) setDraft(draftOf(row, node.level, draft.sentRow, state));
   const { base, selected, locks } = draft;
   const locked = pending || stale;
@@ -94,7 +96,17 @@ export function EditRolesDialog({ opening, row, node, action, onClose }: Props):
   const adminKey = LEVEL_ROLE_KEYS[node.level].admin;
   const error = state?.ok === false ? state.error : null;
   return (
-    <DialogContent>
+    // While a save runs, nothing closes the dialog: a new opening would start from the roles before the save.
+    // `pending` ends together with the new page.
+    <DialogContent
+      closeDisabled={pending}
+      onEscapeKeyDown={(event) => {
+        if (pending) event.preventDefault();
+      }}
+      onInteractOutside={(event) => {
+        if (pending) event.preventDefault();
+      }}
+    >
       <DialogHeader>
         <DialogTitle>Edit roles</DialogTitle>
         <DialogDescription>{`Edit the roles of ${name} on ${node.name}.`}</DialogDescription>
@@ -132,7 +144,7 @@ export function EditRolesDialog({ opening, row, node, action, onClose }: Props):
           {stuck ? <p>{MEMBERS_COPY.closeDialog}</p> : null}
         </div>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
+          <button type="button" onClick={onClose} disabled={pending} className={SECONDARY_BUTTON_CLASS}>
             Cancel
           </button>
           <button type="submit" disabled={locked} className={PRIMARY_BUTTON_CLASS}>

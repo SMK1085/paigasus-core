@@ -79,8 +79,8 @@ No tier needs Docker or a live service.
 
 - The attach form takes a raw principal PRN: IAM has no user lookup RPC.
 - `mayI()` fails open: when `IsAuthorized` fails, a button shows, and IAM then denies the action.
-- Only the screen protects a held `agent_host` role. **Edit roles** locks it in the dialog, and
-  **Remove** does not show for its holder. The two commands do not check it, and IAM lets an org admin
+- Only the screen protects a held `agent_host` role. For a caller who is not a platform admin, **Edit
+  roles** locks it in the dialog, and **Remove** does not show for its holder. The two commands do not check it, and IAM lets an org admin
   revoke it. So after a failed permission read, an org admin can revoke `agent_host`, and cannot grant
   it again.
 - The e2e tier runs one zone. A two-zone test belongs to SMA-513.
