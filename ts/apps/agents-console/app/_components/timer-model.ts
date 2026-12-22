@@ -126,10 +126,13 @@ function lateChange(state: PanelState, event: Extract<PanelEvent, { type: 'answe
  */
 function staleList(state: PanelState, event: Extract<PanelEvent, { type: 'listed' }>): PanelState {
   const { result, cause } = event;
-  const ends = cause !== 'asked' && state.reloading;
+  // Only a reload (not an asked read) can end with the refusal notice of its cause.
+  const refusal: TimerNotice | null = cause === 'asked' ? null : { kind: cause };
   const session = result.kind === 'relogin' || result.kind === 'bad-token';
+  const ends = refusal !== null && state.reloading;
   if (!ends && !session) return state;
-  const notice: TimerNotice = session ? (result.kind === 'relogin' ? { kind: 'relogin' } : { kind: 'bad-token' }) : { kind: cause === 'asked' ? 'not-active' : cause };
+  const notice: TimerNotice | null = session ? (result.kind === 'relogin' ? { kind: 'relogin' } : { kind: 'bad-token' }) : refusal;
+  if (notice === null) return state;
   return ends ? { ...state, busy: null, reloading: false, notice } : { ...state, notice };
 }
 
