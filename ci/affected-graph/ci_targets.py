@@ -10,7 +10,7 @@
 # resolves to nothing, including the MIXED case where real targets surround one dead entry
 # (`moon ci :promtool :bogus-target :actionlint` -> "Resolved targets: 1", rc 0). So a typo'd or
 # renamed entry in `T` was a silent no-op on every PR. (`moon run` does exit 1, but the only
-# `moon run "${T[@]}"` path is the initial-push fallback nobody exercises.)
+# `moon run --plan …` path is the initial-push fallback nobody exercises.)
 #
 # Follows ci/affected-graph/cargo_moon_parity.py's conventions: rc 0/1/2, a `--self-test` negative
 # control wired into run.sh's `--negative-control` branch, and never parsing moon.yml.
@@ -76,37 +76,45 @@ T_ARRAY_RE = re.compile(r"^[ \t]*T=\((.*?)\)[ \t]*$", re.MULTILINE)
 # thing someone wrote". There is no clever spelling of a string that is not that string.
 #
 # Copied VERBATIM from .github/workflows/ci.yml, indentation included — re-verify against the real
-# file (`awk '/^ *T=\(/{f=1;next} f&&c<8{print;c++}' .github/workflows/ci.yml`, anchored on the
+# file (`awk '/^ *T=\(/{f=1;next} f&&c<10{print;c++}' .github/workflows/ci.yml`, anchored on the
 # `T=(…)` line rather than a hardcoded line range so it cannot rot when the file shifts) before
 # editing this tuple; do not hand-format an entry. Same rule ci/actionlint/run.sh's
 # T_INVOCATION_ALLOWLIST states for itself, and keeping both pins on that one rule is what makes
 # co-updating them mechanical.
 #
 # CO-UPDATE SITES (SMA-554 §6). An edit to these lines touches FOUR places, not one:
-#   1. .github/workflows/ci.yml:236-243                      — the block itself
-#   2. ci/actionlint/run.sh, T_INVOCATION_ALLOWLIST          — check 8b's exact-literal pin
+#   1. .github/workflows/ci.yml, after the `T=(…)` line      — the block itself
+#   2. ci/actionlint/run.sh, T_INVOCATION_ALLOWLIST and
+#      PLAN_INVOCATION_ALLOWLIST                             — check 8b's exact-literal pins
 #   3. ci/actionlint/run.sh, block_execution_verdict         — check 8d's derived expectation
 #   4. this tuple
 # Checks 8b and 8d are NOT redundant with this one and must not be deleted on the grounds that
-# ci_targets.py now pins the same lines: 8d EXECUTES the block against a stubbed `moon` on four
-# GitHub event paths, which is the control that closes an in-bash `if false; then … fi` wrap (it
+# ci_targets.py now pins the same lines: 8d EXECUTES the block against stubs of `python3` and
+# `moon` on four GitHub event paths, which is the control that closes an in-bash `if false; then … fi` wrap (it
 # carries a fixture for that construction). It does NOT see a step-level `if: ${{ false }}` on the
 # step itself: `extract_moon_step_block` skips every step key that is not `run:` while seeking the
 # block, so a step-level `if:` leaves the extracted block byte-identical and 8d reports clean on
-# all four event paths. Nothing in this repo closes that case today (L2). This tuple is a second,
-# independently-scheduled opinion.
+# all four event paths. ci/ci-shards/shards.py closes that case since SMA-1018: it rejects any
+# `if:` on this step. This tuple is a second, independently-scheduled opinion.
+#
+# SMA-1018: `T` goes to the plan writer, and Moon reads the plan. So the `--write-plan` line is the
+# only line that hands `T` over, and each Moon line must carry `--plan`. The `rm` line stops a
+# report or a plan that the cache restored from passing as the one of this run.
+# <!-- moon-diagnosis:ok --> The `rm` line names Moon's report file only to delete it.
 #
 # The `T=(…)` line directly above the block is deliberately NOT part of this tuple: every new
 # `repo:*` gate appends to it, so including it would red this gate on the single most routine edit
 # in the repo, and C1-C3 already assert the array's contents. It is used as the ANCHOR instead.
 MOON_CI_BRANCH_BLOCK = (
+    "          rm -f .moon/cache/ciReport.json .moon/cache/ci-plan.json",
+    '          python3 ci/ci-shards/shards.py --write-plan .moon/cache/ci-plan.json --shard "$SHARD" "${T[@]}"',
     '          if [ "$EVENT" = "pull_request" ]; then',
-    '            moon ci "${T[@]}" --base origin/main --include-relations',
+    '            moon ci --plan .moon/cache/ci-plan.json --base origin/main --include-relations',
     "          elif [ -n \"${BEFORE:-}\" ] && ! grep -qE '^0+$' < <(printf '%s' \"$BEFORE\"); then",
-    '            moon ci "${T[@]}" --base "$BEFORE" --include-relations',
+    '            moon ci --plan .moon/cache/ci-plan.json --base "$BEFORE" --include-relations',
     "          else",
     "            # Initial push with no usable base — run the whole graph to warm caches.",
-    '            moon run "${T[@]}"',
+    "            moon run --plan .moon/cache/ci-plan.json",
     "          fi",
 )
 
@@ -870,9 +878,9 @@ def _expected_tailwind_lines(app):
 # substring test would report the file as wired after the call had been deleted. The third,
 # fourth, fifth and sixth entries, the `done < <(...)` lines closing check 8's, check 8b's, check
 # 8c's and check 8d's production `while` loops, are unambiguous the same way: `ci_target_floor_
-# verdict`, `invocation_allowlist_verdict`, `affected_graph_wiring_verdict` and
+# verdict`, `all_invocation_verdicts`, `affected_graph_wiring_verdict` and
 # `block_execution_verdict` are each also invoked from inside their own self-test fixtures (e.g.
-# `ci_target_floor_verdict "$tmp"` / `invocation_allowlist_verdict "$tmp" "$skip"` /
+# `ci_target_floor_verdict "$tmp"` / `all_invocation_verdicts "$tmp" "$skip"` /
 # `affected_graph_wiring_verdict "$tmp"` / `block_execution_verdict "$tmp"`), but none of those
 # calls is the whole `done < <(...)` line that schedules the PRODUCTION run, so a whole-line match
 # cannot confuse them. The third entry closed fix-wave finding I1 (the reviewer deleted that exact
@@ -947,11 +955,11 @@ ACTIONLINT_SH_CALL_SITES = (
     # I1 one check later: deleting the whole "# Check 8b ..." block from run.sh left the full gate
     # at rc 0 and this gate PASSing, because invocation_allowlist_self_test still calls the
     # FUNCTION; only this line proves it is also applied to the real ci.yml. Whole-line matched
-    # for the same reason as the entry above it: `invocation_allowlist_verdict` also appears inside
-    # the self-test fixtures (`invocation_allowlist_verdict "$tmp" "$skip"` and
-    # `invocation_allowlist_verdict /nonexistent/ci.yml`), so a substring test would be satisfied
+    # for the same reason as the entry above it: `all_invocation_verdicts` also appears inside
+    # the self-test fixtures (`all_invocation_verdicts "$tmp" "$skip"` and
+    # `all_invocation_verdicts /nonexistent/ci.yml`), so a substring test would be satisfied
     # by those and survive deleting this exact line.
-    'done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")',
+    'done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")',
     # Check 8c's production call site (SMA-542 residual closure, PR 150 follow-up) — the reverse
     # pin: repo:actionlint's own check that ci/affected-graph/run.sh still invokes THIS gate
     # (RUN_SH_CALL_SITES, above). Same shape as the two entries above it: `affected_graph_wiring_
@@ -1975,7 +1983,7 @@ def _block_anchor(lines):
     through parse_t.
 
     Anchoring is what closes the DECOY family: without it, A searches the whole file, so a verbatim
-    copy of the eight lines pasted into an unrelated step satisfies the pin while the real step is
+    copy of the ten lines pasted into an unrelated step satisfies the pin while the real step is
     rewritten into forms MOON_CI_LINE_RE does not count. A decoy cannot bring its own `T=` anchor
     along — a second one makes parse_t red instead (SMA-554 D7/E7).
 
@@ -1993,7 +2001,7 @@ def check_invocation(ci_yml_text):
 
     Two independent assertions, both returned as rows:
 
-      A — the eight lines of MOON_CI_BRANCH_BLOCK appear as a consecutive, in-order,
+      A — the ten lines of MOON_CI_BRANCH_BLOCK appear as a consecutive, in-order,
           byte-identical run beginning immediately after the sole `T=(…)` line.
       B — the whole file carries exactly EXPECTED_MOON_CI_INVOCATIONS command-position
           `moon ci` lines.
@@ -2004,18 +2012,18 @@ def check_invocation(ci_yml_text):
     THIS REVERSES SMA-541's explicit decision that "argument ORDER is not the property worth
     pinning". Under an exact literal, order, inter-word spacing, trailing comments, trailing
     whitespace and indentation are all pinned. That reversal costs less than it reads: check 8b in
-    ci/actionlint/run.sh already matches each `"${T[@]}"`-carrying line against an exact allowlist,
-    so a reordered or multi-space invocation is red in this repository today. What changes here is
+    ci/actionlint/run.sh already matches each line that carries `"${T[@]}"` or ` --plan ` against an
+    exact allowlist, so a reordered or multi-space invocation is red in this repository today. What changes here is
     one gate's fixtures, not the repo's behaviour (SMA-554 E3).
 
     What this does NOT prove is that the block EXECUTES. An `if false; then … fi` wrap leaves all
-    eight lines byte-identical and the count at 2; check 8d (ci/actionlint/run.sh,
-    block_execution_verdict) is the control that closes it, by executing the block against a
-    stubbed `moon` on four GitHub event paths. A step-level `if: ${{ false }}` on the step itself
+    ten lines byte-identical and the count at 2; check 8d (ci/actionlint/run.sh,
+    block_execution_verdict) is the control that closes it, by executing the block against
+    stubs of `python3` and `moon` on four GitHub event paths. A step-level `if: ${{ false }}` on the step itself
     leaves the block byte-identical too, but 8d does NOT see it: its `extract_moon_step_block`
     skips every step key that is not `run:` while seeking the block, so the extracted text is
-    unchanged and 8d reports clean on all four event paths. Nothing in this repo closes that case
-    today — see L2 in the spec and L10 in the SMA-541 spec. Do not delete 8d on the grounds that
+    unchanged and 8d reports clean on all four event paths. ci/ci-shards/shards.py closes that case
+    (SMA-1018): it rejects any `if:` on this step. Do not delete 8d on the grounds that
     this function pins the same lines; it remains the control for the in-bash wrap.
 
     Lines are split on "\\n" rather than with .splitlines(), which also splits on \\x0b, \\x0c,
@@ -2732,7 +2740,8 @@ def self_test():
         red(label, step(canonical_block.replace(old, new), prologue, epilogue))
         clean(f"{label}/twin", step(canonical_block, prologue, epilogue))
 
-    pr_line = '            moon ci "${T[@]}" --base origin/main --include-relations'
+    rm_line, plan_line = MOON_CI_BRANCH_BLOCK[:2]
+    pr_line = '            moon ci --plan .moon/cache/ci-plan.json --base origin/main --include-relations'
 
     # 18 — the canonical block at its anchor. A TAUTOLOGY by construction: it is built from the
     # constant the check compares against, so it cannot fail while the check is coherent. Its
@@ -2741,15 +2750,27 @@ def self_test():
     clean("canonical", step(canonical_block))
 
     # 1-5 — the four bypasses SMA-541's regex was defeated by, each verified real at the time.
-    mutate("subsetted", '"${T[@]}" --base origin/main', '"${T[@]:0:5}" --base origin/main')
-    mutate("leading-flag", pr_line, '            moon ci --base origin/main "${T[@]:0:5}"')
+    mutate("subsetted", '"${T[@]}"', '"${T[@]:0:5}"')
+    mutate("leading-flag", '--shard "$SHARD" "${T[@]}"', '"${T[@]:0:5}" --shard "$SHARD"')
     mutate("echo-prefixed", pr_line, "            echo " + pr_line.strip())
-    mutate("multi-space", pr_line, '            moon    ci "${T[@]:0:5}" --base origin/main')
+    mutate("echo-prefixed-plan", plan_line, "          echo " + plan_line.strip())
+    mutate("multi-space", plan_line, plan_line.replace("python3 ", "python3    ").replace("T[@]", "T[@]:0:5"))
     mutate("trailing-comment", pr_line, pr_line + '  # restore "${T[@]}" later')
 
     # 6-7 — expansions that leave `T` itself perfectly correct.
-    mutate("unquoted-T", 'moon ci "${T[@]}" --base origin/main', "moon ci $T --base origin/main")
-    mutate("bypasses-T", 'moon ci "${T[@]}" --base origin/main', "moon ci :build --base origin/main")
+    mutate("unquoted-T", '"${T[@]}"', "$T")
+    mutate("bypasses-T", '"${T[@]}"', ":build")
+
+    # SMA-1018 — the plan. A Moon line without `--plan` ignores the split, and a wrong shard name
+    # or a deleted plan step gives the wrong job or an old plan.
+    for index, line in enumerate(MOON_CI_BRANCH_BLOCK):
+        if " --plan " in line:
+            mutate(f"no-plan-{index}", line, line.replace(" --plan .moon/cache/ci-plan.json", ""))
+    if sum(" --plan " in line for line in MOON_CI_BRANCH_BLOCK) != 3:
+        failures.append("check_invocation: expected 3 Moon lines with ` --plan ` in the block")
+    mutate("constant-shard", '"$SHARD"', "rest")
+    mutate("no-rm-line", rm_line + "\n", "")
+    mutate("no-write-plan-line", plan_line + "\n", "")
 
     # 8 — a deleted invocation. Reds under BOTH assertions, which is the point: the issue's sketch
     # believed only the counter could see this, and the block pin sees it too (SMA-554 E2).
@@ -2763,7 +2784,7 @@ def self_test():
     # compares: calling check_invocation a second time could only show the two calls agree, which
     # is true of any input and would leave these two rows unable to say WHICH assertion fired.
     for label, extra in (
-        ("third-invocation", '          moon ci "${T[@]}" --base origin/main --include-relations'),
+        ("third-invocation", "          " + pr_line.strip()),
         ("dead-branch-subset", '          moon ci "${T[@]:0:5}" --base origin/main'),
     ):
         text = step(canonical_block, epilogue=extra + "\n")
@@ -2784,16 +2805,16 @@ def self_test():
     # 13 — E3's three reversals. These asserted CLEAN before SMA-554 and now assert RED. That is
     # deliberate, not a regression: SMA-541 reasoned "argument ORDER is not the property worth
     # pinning", which is true of a shape rule and false of an exact literal. It costs less than it
-    # reads — check 8b in ci/actionlint/run.sh matches each `"${T[@]}"`-carrying line against an
-    # exact allowlist, so all three are ALREADY red in this repository (SMA-554 E3). Kept as
+    # reads — check 8b in ci/actionlint/run.sh matches each such line against an exact allowlist, so
+    # all three are ALREADY red in this repository (SMA-554 E3). Kept as
     # inverted fixtures rather than deleted so the reversal cannot be re-litigated as a bug.
-    mutate("reordered-canonical", pr_line, '            moon ci --base origin/main "${T[@]}" --include-relations')
-    mutate("multi-space-intact", pr_line, '            moon    ci "${T[@]}" --base origin/main --include-relations')
+    mutate("reordered-canonical", pr_line, '            moon ci --base origin/main --plan .moon/cache/ci-plan.json --include-relations')
+    mutate("multi-space-intact", pr_line, pr_line.replace("moon ci", "moon    ci"))
     mutate("comment-on-correct-line", pr_line, pr_line + "  # PR path")
 
     # 15-16 — the DECOY family, which is why assertion A is anchored (D7). Both keep a verbatim
-    # copy of the eight lines somewhere in the file; neither may satisfy the pin.
-    decoy = step(canonical_block.replace('"${T[@]}" --base origin/main', '"${T[@]:0:5}" --base origin/main'),
+    # copy of the ten lines somewhere in the file; neither may satisfy the pin.
+    decoy = step(canonical_block.replace('"${T[@]}"', '"${T[@]:0:5}"'),
                  epilogue=canonical_block + "\n")
     red("decoy-copy-elsewhere", decoy)
     # ...and it must be A that fires, not B. The decoy copy pushes the count to 4, so a `red()`
@@ -2943,9 +2964,9 @@ def self_test():
         # exactly like the two entries above.
         "done < <(ci_target_floor_verdict .github/workflows/ci.yml)\n"
         # Check 8b's production call site (SMA-542 CodeRabbit round 4, finding C1) — same shape,
-        # same reason: `invocation_allowlist_verdict` is also called from inside its own self-test
+        # same reason: `all_invocation_verdicts` is also called from inside its own self-test
         # fixtures, so this MUST be whole-line matched too.
-        'done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")\n'
+        'done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")\n'
         # Check 8c's production call site (SMA-542 residual closure, PR 150 follow-up) — same
         # shape again: `affected_graph_wiring_verdict` is also called from inside its own
         # self-test fixture, so this MUST be whole-line matched too.
@@ -3190,7 +3211,7 @@ def self_test():
     # this gate PASSing, because invocation_allowlist_self_test still calls the FUNCTION. Only the
     # production `done < <(...)` line proves it is also applied to the real ci.yml.
     no_check8b_call = wired_actionlint.replace(
-        'done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")\n', ""
+        'done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")\n', ""
     )
     if not check_self_invocation(wired, scripts, no_check8b_call, wired_release_parity, wired_workflow_credentials, wired_release_plan, wired_ruff, wired_next_public_free, wired_helm_render, wired_moon_diagnosis, wired_next_env, wired_wasm_lockstep):
         failures.append(
@@ -3281,8 +3302,8 @@ def self_test():
             "check_self_invocation: an INDENTED check-8 call site satisfied the column-0 pin"
         )
     indented_check8b_call = wired_actionlint.replace(
-        'done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")\n',
-        '  done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")\n',
+        'done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")\n',
+        '  done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")\n',
     )
     if not check_self_invocation(wired, scripts, indented_check8b_call, wired_release_parity, wired_workflow_credentials, wired_release_plan, wired_ruff, wired_next_public_free, wired_helm_render, wired_moon_diagnosis, wired_next_env, wired_wasm_lockstep):
         failures.append(
@@ -4486,11 +4507,12 @@ def collect_findings(tasks, t_targets, raw_tasks, scripts, ci_yml, doc_targets, 
          "`.github/workflows/ci.yml`'s `moon ci` branch block no longer matches the exact literal\n"
          "    pinned as `MOON_CI_BRANCH_BLOCK` in ci/affected-graph/ci_targets.py, or the file\n"
          "    carries a `moon ci` invocation outside it. Every other check asserts what is IN `T`;\n"
-         "    this one asserts `T` is what runs.\n"
+         "    this one asserts that `T` goes into the plan and that Moon runs that plan.\n"
          "    If the edit was DELIBERATE, it has FOUR co-update sites and all four must move\n"
          "    together (SMA-554):\n"
          "      1. .github/workflows/ci.yml               — the block itself\n"
-         "      2. ci/actionlint/run.sh                   — T_INVOCATION_ALLOWLIST (check 8b)\n"
+         "      2. ci/actionlint/run.sh                   — T_INVOCATION_ALLOWLIST and\n"
+         "                                                  PLAN_INVOCATION_ALLOWLIST (check 8b)\n"
          "      3. ci/actionlint/run.sh                   — block_execution_verdict (check 8d)\n"
          "      4. ci/affected-graph/ci_targets.py        — MOON_CI_BRANCH_BLOCK\n"
          "    Copy the lines VERBATIM from ci.yml, indentation included; do not hand-format them.\n"

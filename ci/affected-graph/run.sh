@@ -198,14 +198,17 @@ assert_task_case_ci() {
 # What carries the cascade remains `@group(upstreams)`, asserted by the *_ci task cases and by
 # cargo_moon_parity.py's A6. Re-run this A/B on the next moon bump.
 #
-# Match only the actual command invocations — `moon ci "${T[@]}" ...` — NOT the job/step `name:`
-# fields or the comments that also contain the words "moon ci" (matching those would false-FAIL;
-# renaming the job away from "moon ci" would also break the `CI / moon ci` required status check).
+# Match only the actual command invocations, at command position, NOT the job/step `name:` fields or
+# the comments that also contain the words "moon ci" (matching those would false-FAIL; renaming the
+# job away from "moon ci" would also break the `moon ci` required status check). The count is exact:
+# a pattern that stops matching one of the two real lines must red, not check only the other one.
 assert_include_relations() {
-  local invocations bad
-  invocations="$(grep -nE 'moon ci +"' "$CI_YML" || true)"
-  if [ -z "$invocations" ]; then
-    echo "FAIL  [ci-include-relations] no 'moon ci \"\${T[@]}\"' invocation found in ci.yml" >&2
+  local invocations bad count
+  invocations="$(grep -nE '^[[:blank:]]*moon ci ' "$CI_YML" || true)"
+  count="$(printf '%s' "$invocations" | grep -c '^' || true)"
+  if [ "$count" != 2 ]; then
+    echo "FAIL  [ci-include-relations] found $count 'moon ci ' command lines in ci.yml, expected 2" >&2
+    [ -z "$invocations" ] || printf '%s\n' "$invocations" >&2
     return 1
   fi
   bad="$(printf '%s\n' "$invocations" | grep -v -- '--include-relations' || true)"

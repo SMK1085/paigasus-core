@@ -297,6 +297,8 @@ a gate. Do not copy it here.
   its only failures. Under Homebrew bash 5.3.15 it deadlocks too (0.20 s of CPU in 420 s). On the
   same day `/opt/homebrew/bin/bash ci/publish-metadata/run.sh --negative-control` also hung (0.01 s
   of CPU in 300 s, after its categories self-test), although SMA-645 recorded a pass for it.
+  Since SMA-1018 the two false `cargo-lock-step` rows are gone: `--self-test` passes (rc 0) under
+  `/bin/bash` 3.2.57, so there every FAIL row is a finding.
   The affected-graph suite (`ci/affected-graph/run.sh`) is the
   opposite case: it needs system `/bin/bash` 3.2, because bash 5.3.15 deadlocks on a `while read`
   fed by a here-string over roughly 512 bytes on this class of machine. Keep both facts together:

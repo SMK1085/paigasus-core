@@ -158,6 +158,12 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   scheduled file — see `ci/actionlint/README.md`'s Limitations section (L6) for what residual
   still remains (a single combined edit deleting both gates' own call sites at once, the same
   bounded shape as the `T`-array cycle above).
+- **CI runs the tasks of `T` in five parallel jobs (SMA-1018).** `ci/ci-shards/README.md` has the
+  steps. To move a heavy suite to another job, edit `SHARDS` in `ci/ci-shards/shards.py`. A new
+  project or task needs no edit: it goes to the `rest` job. A change of the Moon block in `ci.yml`
+  must change four places together: `ci.yml`, `MOON_CI_BRANCH_BLOCK` in
+  `ci/affected-graph/ci_targets.py`, the two allowlists of check 8b, and
+  `block_execution_verdict` (check 8d) in `ci/actionlint/run.sh`. Check 8g pins the shard check step.
 - **Standing rule: A new gate of this shape carries five registry obligations. Not all five are
   self-enforcing — the `repo:ruff-ci` entry below holds the measured list.**
   `repo:workflow-credentials` (SMA-593) asserts that no `pull_request`/`pull_request_target`
