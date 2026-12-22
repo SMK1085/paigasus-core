@@ -311,6 +311,11 @@ async fn a_refused_body_does_not_echo_the_secret() {
 }
 
 /// A `tracing` subscriber that keeps every event, with its field values, as text.
+///
+/// This test does not use `paigasus_logging::test_support` on purpose. That helper captures the
+/// formatted log lines, and a span adds its fields to a line only when an event occurs in it. This
+/// subscriber records the fields of each span when the span starts and when it records a value,
+/// also when the span emits no event. So the no-secret check also covers the span fields.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<String>>);
 
