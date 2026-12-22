@@ -201,3 +201,5 @@ options in the gates) is a separate PR.
 - R3. `rest` can become the slowest job. If it does, the clippy tasks are the next split.
 - R4. The job limit of the GitHub account can make shards wait when several PRs run at once.
 - R5. The rollback is one revert, because the required check name does not change.
+
+<!-- moon-diagnosis:ok -->

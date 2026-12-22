@@ -186,3 +186,5 @@ Each of these must raise `PlanError`, and the message must name the item: an unk
 - [ ] **Step 3: Red and cancelled.** On the scratch branch, a failing test in `paigasus-egress-proxy` must make `moon ci` red. Cancel one shard of another run: `moon ci` must be red.
 - [ ] **Step 4: Measure** one full run without a Rust cache on the scratch PR: wall time, time of each shard, disk use, Moon cache sizes. Put the numbers in the PR body, also when they are worse than the estimate. Close the scratch PR and delete its branch.
 - [ ] **Step 5: After the merge:** measure the first `sharded` Rust entry, the next warm run, and the compile time of the heavy shards (risk R2). Then propose the final timeout.
+
+<!-- moon-diagnosis:ok -->
