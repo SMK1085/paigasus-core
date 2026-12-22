@@ -324,7 +324,16 @@ impl InvitationAcceptService {
         if !org_by_membership && let Some(org) = parent_org(&row.node) {
             self.attach_missing(&*tx, person, row, &org, &stamp, corr).await?;
         }
-        self.attach_missing(&*tx, person, row, &row.node, &stamp, corr).await?;
+        match self.attach_missing(&*tx, person, row, &row.node, &stamp, corr).await {
+            Ok(()) => {}
+            // A detach that commits between the check above and this attach: the attach refuses without the org
+            // membership. It is the same refusal as above, so it writes the same `Denied` record.
+            Err(TenancyError::MissingOrgMembership) => {
+                drop(tx);
+                return Err(self.deny(person, row, TenancyError::InvitationOrgMembershipRequired).await);
+            }
+            Err(error) => return Err(error),
+        }
         self.grant_missing(&*tx, person, row, &stamp, corr).await?;
         // `lock_in` holds the row, so no cancel or renew can have taken it.
         if !invitations.delete_in(&*tx, row.id).await? {
@@ -1160,6 +1169,23 @@ mod tests {
             assert_eq!(f.uow.commits(), 1, "only the Denied record commits");
             f.assert_no_access();
         }
+    }
+
+    /// A detach commits after the membership check and before the attach of the team. The attach refuses with
+    /// `MissingOrgMembership`. The accept maps it to the same refusal and writes one `Denied` record.
+    #[tokio::test]
+    async fn an_org_detach_during_the_team_attach_is_refused_with_a_denied_record() {
+        let f = fixture();
+        let row = f.invite(f.team_node(), "team_member");
+        f.allow_rights(&f.team_node(), "team_member");
+        f.invites.seed_member(person(), f.org_node());
+        assert_eq!(f.svc.accept(&f.anna(), token().as_str()).await.unwrap_err(), TenancyError::InvitationOrgMembershipRequired);
+        assert_eq!(f.invites.all(), vec![row]);
+        let records = f.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!((records[0].action.as_str(), records[0].outcome), ("AcceptInvitation", AuditOutcome::Denied));
+        assert_eq!(records[0].detail["reason"], "invitation-org-membership-required");
+        f.assert_no_access();
     }
 
     /// An admin detaches the person from the org after step 6 passed by membership. The accept
