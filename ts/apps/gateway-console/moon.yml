@@ -463,19 +463,27 @@ tasks:
       # because workspace profiles and inherited dependency features there change the built
       # binary without touching Cargo.lock. The binary itself cannot go stale the same way,
       # because `paigasus-gateway-rs:e2e-bin` is never cached (built fresh every run).
-      # One exception: `paigasus-iam-core` is in the gateway's `fileGroups.upstreams` but absent
-      # here on purpose. It is only a dev-dependency of gateway-core (the parity replay), and the
-      # gateway binary does not link it.
+      # One exception: `paigasus-test-docker` is in the gateway's `fileGroups.upstreams` but absent
+      # here on purpose. It is a dev-dependency only, and the gateway binary does not link it.
+      # SMA-986: the gateway binary links `paigasus-iam-core` and `paigasus-model-seal` now.
       - '/rs/crates/services/paigasus-gateway/src/**/*'
       - '/rs/crates/services/paigasus-gateway/Cargo.toml'
       - '/rs/Cargo.toml'
       - '/rs/Cargo.lock'
       - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
       - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
+      - '/rs/crates/libs/paigasus-iam-core/src/**/*'
+      - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
       - '/rs/crates/libs/paigasus-kernel/src/**/*'
       - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
       - '/rs/crates/libs/paigasus-logging/src/**/*'
       - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+      - '/rs/crates/libs/paigasus-model-seal/src/**/*'
+      - '/rs/crates/libs/paigasus-model-seal/Cargo.toml'
+      - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
+      - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+      - '/rs/crates/libs/paigasus-net-guard/src/**/*'
+      - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
       - '/rs/crates/libs/paigasus-observability/src/**/*'
       - '/rs/crates/libs/paigasus-observability/Cargo.toml'
       - '/rs/crates/libs/paigasus-proto-derive/src/**/*'
