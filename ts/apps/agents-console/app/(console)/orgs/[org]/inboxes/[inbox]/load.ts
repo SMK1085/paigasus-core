@@ -9,7 +9,7 @@
 // component by mistake. An IAM outage on the host is an `error` of the section, never an empty list.
 import 'server-only';
 import { approvalFailureOf, organizationPrn, parseAgentPrn } from '@paigasus/console-core';
-import { InboxEventStatus } from '@paigasus/sdk/agents';
+import { InboxEventStatus, TimerListFilter } from '@paigasus/sdk/agents';
 import type { PaigasusError } from '@paigasus/sdk/errors';
 import { agentClient, approvalClient, callAgents, operatorClient } from '../../../../../../lib/agents';
 import { agentsCapabilities } from '../../../../../../lib/capabilities';
@@ -23,20 +23,26 @@ import {
   toMemoryListView,
   toPendingView,
   toRunView,
+  toTimerListView,
   type AccessView,
   type EventSummaryView,
   type MemoryListView,
   type PendingApprovalView,
   type RunView,
+  type TimerListView,
 } from '../../../../../../lib/operator-view';
-import type { EventFilter, InboxTab } from '../../../../../_components/inbox-tabs';
+import type { EventFilter, InboxTab, TimerFilter } from '../../../../../_components/inbox-tabs';
 
 export function tabOf(raw: string | null): InboxTab {
-  return raw === 'runs' || raw === 'approvals' || raw === 'memory' ? raw : 'events';
+  return raw === 'runs' || raw === 'approvals' || raw === 'timers' || raw === 'memory' ? raw : 'events';
 }
 
 export function filterOf(raw: string | null): EventFilter {
   return raw === 'pending' || raw === 'done' ? raw : 'dead';
+}
+
+export function timerFilterOf(raw: string | null): TimerFilter {
+  return raw === 'failed' ? raw : 'live';
 }
 
 const STATUS: Readonly<Record<EventFilter, InboxEventStatus>> = {
@@ -56,6 +62,7 @@ export type TabContent =
   | { readonly tab: 'events'; readonly filter: EventFilter; readonly section: Section<EventSummaryView[]> }
   | { readonly tab: 'runs'; readonly section: Section<RunView[]> }
   | { readonly tab: 'approvals'; readonly section: Section<PendingApprovalView[]> }
+  | { readonly tab: 'timers'; readonly filter: TimerFilter; readonly section: Section<TimerListView> }
   | { readonly tab: 'memory'; readonly section: Section<MemoryListView> };
 
 export type InboxHeader = {
@@ -73,7 +80,15 @@ export type InboxHeader = {
 };
 
 export type InboxPage =
-  | { readonly kind: 'ok'; readonly header: InboxHeader; readonly labels: ReadonlyMap<string, string>; readonly content: TabContent; readonly registry: boolean; readonly memory: boolean }
+  | {
+      readonly kind: 'ok';
+      readonly header: InboxHeader;
+      readonly labels: ReadonlyMap<string, string>;
+      readonly content: TabContent;
+      readonly registry: boolean;
+      readonly memory: boolean;
+      readonly timers: boolean;
+    }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'no-operations' }
   | { readonly kind: 'not-found' }
@@ -100,7 +115,7 @@ async function section<R, V>(call: Promise<{ ok: true; value: R } | { ok: false;
   return { kind: 'error', error: result.error };
 }
 
-export async function loadInbox(input: { orgId: string; inboxId: string; tab: InboxTab; filter: EventFilter; pageToken: string }): Promise<InboxPage> {
+export async function loadInbox(input: { orgId: string; inboxId: string; tab: InboxTab; filter: EventFilter; timerFilter: TimerFilter; pageToken: string }): Promise<InboxPage> {
   const caps = await agentsCapabilities();
   if (!caps.reachable) return { kind: 'unavailable' };
   if (!caps.operations) return { kind: 'no-operations' };
@@ -109,7 +124,8 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
   const { inbox, prn } = found;
   // A host without `agents.memory` has no Memory tab: `?tab=memory` shows Events, as an unknown tab does.
   // This comes before any list call, so the host gets no memory call.
-  const tab: InboxTab = input.tab === 'memory' && !caps.memory ? 'events' : input.tab;
+  // The same holds for `?tab=timers` on a host without `agents.timers`.
+  const tab: InboxTab = (input.tab === 'memory' && !caps.memory) || (input.tab === 'timers' && !caps.timers) ? 'events' : input.tab;
   const client = await operatorClient();
   // The principal of the inbox is known now, so its label loads while the tab loads.
   const principalLabel = principalLabels([inbox.principalPrn], input.orgId);
@@ -139,6 +155,18 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
         callAgents('ListRuns', () => client.listRuns({ scope: { case: 'inboxPrn', value: prn }, pageSize: PAGE_SIZE, pageToken: input.pageToken })),
         // A run of another inbox is a host defect. The page drops it.
         (value) => ({ value: value.runs.filter((run) => run.inboxPrn === prn).map((run) => toRunView(run, { maxText: RUN_TEXT_LIST_MAX })), nextPageToken: value.nextPageToken }),
+      ),
+    };
+  } else if (tab === 'timers') {
+    const filter = input.timerFilter;
+    content = {
+      tab: 'timers',
+      filter,
+      section: await section(
+        callAgents('ListTimers', () =>
+          client.listTimers({ inboxPrn: prn, filter: filter === 'failed' ? TimerListFilter.FAILED : TimerListFilter.LIVE, pageSize: PAGE_SIZE, pageToken: input.pageToken }),
+        ),
+        (value) => ({ value: toTimerListView(value), nextPageToken: value.nextPageToken }),
       ),
     };
   } else if (tab === 'memory') {
@@ -175,6 +203,7 @@ export async function loadInbox(input: { orgId: string; inboxId: string; tab: In
     kind: 'ok',
     registry: caps.registry,
     memory: caps.memory,
+    timers: caps.timers,
     labels,
     content,
     header: {
