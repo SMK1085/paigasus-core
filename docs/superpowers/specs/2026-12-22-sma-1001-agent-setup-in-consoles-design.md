@@ -223,7 +223,8 @@ Egress domains (optional), one per line
   is available for this organization, and it shows no form. With `gateway_org_taken`, the page shows the text
   of `gateway-org-taken` and no form.
 - **Tools:** checkboxes with the tools of the host. None is selected at the start (my call). The Create
-  agent page hides the four timer tools until the Timers tab of SMA-963 exists.
+  agent page offers the four timer tools only when the host has `agents.timers` (the Timers tab of
+  SMA-963).
 - **Egress domains:** shown only when the host has a limit. One domain on each line. The console splits
   on LF or CRLF, trims lines, and drops empty lines and repeats. The host checks the patterns.
 - The action takes one plain argument from controlled inputs, as `putMemoryFileAction` does. A form

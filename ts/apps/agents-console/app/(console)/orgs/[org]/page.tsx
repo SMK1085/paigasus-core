@@ -20,7 +20,7 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { Link, EmptyState, Pager } from '@paigasus/ui';
+import { Link, EmptyState, Pager, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
 import { AgentsUnavailable } from '../../../_components/agents-unavailable';
 import { AttentionTable } from '../../../_components/attention-table';
@@ -138,7 +138,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
           </p>
           {canCreate ? (
             <p className="text-sm">
-              <Link prefetch={false} href={newAgentPath(orgId)} className="hover:underline">
+              <Link prefetch={false} href={newAgentPath(orgId)} className={`${PRIMARY_BUTTON_CLASS} inline-block`}>
                 Create agent
               </Link>
             </p>
