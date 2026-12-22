@@ -6,7 +6,7 @@
 
 mod support;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::{Migrator, PgInvitationStore, SeaOrmUnitOfWork};
 use paigasus_iam_core::{
@@ -658,7 +658,8 @@ async fn two_creates_at_once_give_one_invite() {
 fn link(byte: u8, at: DateTime<Utc>) -> InvitationLink {
     InvitationLink {
         hash: LinkHash::new(vec![byte; 32]),
-        created_at: at,
+        // PostgreSQL stores microseconds, so a whole-link comparison needs the same precision.
+        created_at: at.trunc_subsecs(6),
     }
 }
 

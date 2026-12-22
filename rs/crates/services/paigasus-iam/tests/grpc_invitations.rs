@@ -548,6 +548,7 @@ async fn the_token_is_not_in_any_log_line_or_audit_record() {
     h.accept(&token, &anna).await.unwrap();
 
     let log_text = logs.text();
+    assert!(!log_text.is_empty(), "the log capture recorded nothing, so the absence of the token proves nothing");
     let audit = h.text("SELECT coalesce(string_agg(row_to_json(a)::text, E'\\n'), '') FROM audit_log a").await;
     let events = h.text("SELECT coalesce(string_agg(row_to_json(e)::text, E'\\n'), '') FROM event_outbox e").await;
     assert!(audit.contains("AcceptInvitation") || audit.contains("invitation"), "the audit rows exist: {audit}");
