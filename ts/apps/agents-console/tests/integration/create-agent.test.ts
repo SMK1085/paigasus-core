@@ -255,7 +255,7 @@ describe('the create page', () => {
   it('has no form with no model', async () => {
     env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, models: [] }) });
     const html = await renderPage();
-    expect(html).toContain('No model is available for this organization. The agent host uses only the Anthropic models of one organization in IAM.');
+    expect(html).toContain('No model is available for this organization. Ask an operator to check the models of the agent host.');
     expect(html).not.toContain('<form');
   });
 

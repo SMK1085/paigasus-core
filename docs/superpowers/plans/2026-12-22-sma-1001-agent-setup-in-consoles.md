@@ -343,7 +343,7 @@
 | the link on the organization page | It shows with `agents.authoring` and `ManageAgents`. It is hidden without either one. |
 | the options answer | The select has the models. The checkboxes have the tools, and none is checked. |
 | no egress limit | No egress field. With a limit, the text lists the patterns. |
-| no model | "No model is available for this organization. The agent host uses only the Anthropic models of one organization in IAM." and no form |
+| no model | "No model is available for this organization. Ask an operator to check the models of the agent host." and no form |
 | `gatewayOrgTaken` | "Another organization already uses the models of this host." and no form |
 | `forbidden` | the 403 page |
 | no capability, and an `Unimplemented` answer | the `AgentsUnavailable` text |

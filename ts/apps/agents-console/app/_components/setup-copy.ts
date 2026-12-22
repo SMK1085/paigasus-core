@@ -4,8 +4,11 @@
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
 import type { AgentField } from '../(console)/orgs/[org]/agents/setup-state';
 
-/** The host gives no model: it has none in IAM, none is large enough, or this is not its organization. */
-export const NO_MODEL_TEXT = 'No model is available for this organization. The agent host uses only the Anthropic models of one organization in IAM.';
+/**
+ * The host gives no model. There are several causes: no model gateway, no usable model, a model that is
+ * too small for the default policy, or another organization. So the text names none of them.
+ */
+export const NO_MODEL_TEXT = 'No model is available for this organization. Ask an operator to check the models of the agent host.';
 
 /** The refusals of Create agent. */
 export const CREATE_FAILURE_COPY = {
