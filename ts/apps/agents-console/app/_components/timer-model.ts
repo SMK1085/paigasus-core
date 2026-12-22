@@ -188,7 +188,11 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       // A "Load the list" read never ends an open change: it must not clear `busy` or its guard.
       if (event.cause === 'asked' && state.busy !== null) return state;
       // A change answer that replaced a row after this read began is newer than the read: drop the read.
-      if ((event.startedAt ?? 0) < state.changedAt) return state;
+      if ((event.startedAt ?? 0) < state.changedAt) {
+        // The answer of the CURRENT reload ends that reload, though newer rows are on screen: the controls come back.
+        if (event.cause !== 'asked' && state.reloading) return { ...state, busy: null, reloading: false };
+        return state;
+      }
       const { result, cause } = event;
       const done = { ...state, busy: null, reloading: false };
       if (result.kind === 'ok') {

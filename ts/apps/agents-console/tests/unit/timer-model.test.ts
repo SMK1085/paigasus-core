@@ -383,4 +383,16 @@ describe('panelReducer', () => {
     const gone = view({ timerId: 'gone', status: 'paused' });
     expect(panelReducer(second, { type: 'answered', seq: 1, at: 1, result: changed(gone, 'pause') })).toBe(second);
   });
+
+  it('a render during a reload makes the reload answer stale and still ends the reload', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 1, result: { kind: 'not-active' } });
+    expect(answered.reloading).toBe(true);
+    const rendered = panelReducer(answered, { type: 'rendered', timers: [B], at: 3 });
+    const listed = panelReducer(rendered, { type: 'listed', seq: 1, startedAt: 2, cause: 'not-active', result: okList([A]) });
+    expect(listed.busy).toBeNull();
+    expect(listed.reloading).toBe(false);
+    expect(listed.timers).toEqual([B]);
+    expect(listed.notice).toBeNull();
+  });
 });
