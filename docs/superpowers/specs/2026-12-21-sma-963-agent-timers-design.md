@@ -245,8 +245,10 @@ archive locks):
 **Resume.** A new core function next to `plan_fire`, for example `plan_resume(&Timer, now,
 walk_bound) -> Result<ResumePlan, ResumeError>`, with unit tests on fixed times:
 
-- `now` is the database `now()` of the resume transaction, because the database clock decides what
-  is due (README). The host clock is not used.
+- `now` is the database `clock_timestamp()`, read after the agent lock and the timer lock, because
+  the database clock decides what is due (README). It is not `now()`, the start of the
+  transaction: a slot that passes while the resume waits for a lock would then look future and
+  fire, but a missed slot must not fire. The host clock is not used.
 - A follow-up keeps `scheduled_at` and sets `next_fire_at = scheduled_at`. A past time fires at the
   next scheduler tick. **[799]**
 - A schedule keeps its stored `next_slot` when the instant of that slot is after `now`: that slot
@@ -383,8 +385,9 @@ Support triage · inbox of ana@example.com                          You are the 
   the page shows no action. After a `timer-not-active` answer the page reloads the list and says
   that the timer could not change and the list shows its current state.
 - **What a pause does.** The page and the runbook say that an agent can cancel a paused timer and
-  make a new one. The stop that the agent cannot undo is a definition edit that removes the timer
-  tools, or an archive.
+  make a new one. An archive stops the existing timers, and the agent cannot undo it. A definition
+  edit that removes the timer tools stops only new timer calls: the existing timers keep their
+  status and fire until an operator pauses or cancels them, or until an archive.
 - **Admin.** The note and the failure text show "Only the owner can see this".
 - **Untrusted text.** The note, the failure text and the cron text are plain text, with no HTML or
   Markdown rendering. **[799]**
@@ -457,11 +460,14 @@ pages within the rules above, and the time format on the page.
 - **Agents can wake themselves.** The creation budget and the cap limit it. A definition must list
   the tools. The operator can pause and cancel.
 - **An agent can undo a pause.** It can cancel a paused timer and make the same schedule again,
-  within the cap and the budget. The list text asks it not to. The stop that it cannot undo is a
-  definition edit or an archive. This follows from the [799] rule that the agent can cancel a paused
-  timer.
+  within the cap and the budget. The list text asks it not to. An archive is the stop that it
+  cannot undo: it cancels the existing timers. A definition edit that removes the timer tools stops
+  only new timer calls. The existing timers fire until an operator pauses or cancels them, or until
+  an archive. This follows from the [799] rule that the agent can cancel a paused timer.
 - **A paused timer holds a slot of the cap.** An agent whose paused timers fill the cap cannot make a
-  new timer until it cancels one, or the operator resumes or cancels one. The refusal text says why.
+  new timer until a timer is cancelled, by the agent or by the operator. Only a cancel frees a slot:
+  a resume does not, because a paused timer counts against the cap (§5.2). The refusal text says
+  why.
 - **A resume of a past follow-up fires at once.** The page says this before the operator resumes.
 
 ## 11. Review record

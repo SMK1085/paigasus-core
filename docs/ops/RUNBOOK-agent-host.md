@@ -1085,8 +1085,10 @@ SELECT org_id, id, name FROM agent WHERE archived_at IS NULL AND tools && ARRAY[
 ```
 
 Before the console is deployed, the query must return no row. A row means that an agent can wake
-itself, and no console shows its timers. Remove the timer tools from that definition, or deploy the
-console.
+itself, and no console shows its timers. Deploy the console, or remove the timer tools from that
+definition. A removal stops only new timer calls. The existing timers of the agent keep firing. To
+stop them, pause or cancel each one with `PauseTimer` or `CancelTimer` (see "Pause, resume or
+cancel an agent timer"), or archive the agent.
 
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0015`. The block sets each
 `paused` timer to `cancelled`. The README also holds an optional statement that cancels the active
