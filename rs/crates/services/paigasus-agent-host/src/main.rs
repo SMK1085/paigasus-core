@@ -590,7 +590,6 @@ fn worker_pool_task(
         max_open_per_inbox: a.max_open_per_inbox,
         facts: Arc::new(PgApprovalFacts::new(db.clone())),
     });
-    // The committer also runs the resolution step of a deferred thread (spec §6.11).
     // One read of the timer caps: the committer and the timer tools of a run must use the same
     // value, else a change that the tool accepted fails the commit at every attempt (spec §4.2).
     // The timer tools of a run and the committer share one timer store.
@@ -610,6 +609,7 @@ fn worker_pool_task(
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: committer.clone(),
+        // The committer also runs the resolution step of a deferred thread (spec §6.11).
         resolutions: committer,
         sandbox,
         resolver: Arc::new(resolver),

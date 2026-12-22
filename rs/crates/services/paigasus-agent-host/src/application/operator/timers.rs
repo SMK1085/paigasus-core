@@ -153,7 +153,24 @@ fn visible(mut row: OperatorTimerRow, access: Access) -> OperatorTimerRow {
     row
 }
 
+/// The answer for a failed timer store. It logs one ERROR line with a fixed text and no cause,
+/// because a cause can hold a note, a failure text, a cron text or a zone text.
+fn timer_store_failed(error: RepositoryError) -> AdminError {
+    match error {
+        RepositoryError::Store(_) => {
+            tracing::error!("the operator timer store failed");
+            AdminError::StoreUnavailable
+        }
+        RepositoryError::NotFound => {
+            tracing::error!("the operator timer store returned NotFound");
+            AdminError::Internal
+        }
+    }
+}
+
 /// The result label of a finished change. Every path of a change counts exactly one result.
+/// The ruling: a refused caller (`Forbidden`, `InvalidToken`) counts as `forbidden`; every other
+/// error (an IAM outage, a store failure) counts as `error`.
 fn result_of(outcome: &Result<TimerAnswer, AdminError>) -> TimerOperatorResult {
     match outcome {
         Ok(_) => TimerOperatorResult::Changed,
@@ -185,7 +202,7 @@ impl OperatorAdmin {
         let size = page_size_of(page_size)?;
         let scope = cursor::scope("timers", &[&inbox.org().to_string(), &inbox.uuid().to_string(), filter.word()]);
         let after = cursor::decode(page_token, &scope)?;
-        let mut rows = timers.list_timers(inbox, filter, after, size + 1).await?;
+        let mut rows = timers.list_timers(inbox, filter, after, size + 1).await.map_err(timer_store_failed)?;
         let next = trim_page(&mut rows, size, &scope, |row| (row.created_at, row.id.uuid()));
         Ok(TimerPage {
             access,
@@ -218,7 +235,7 @@ impl OperatorAdmin {
         refuse_api_key(caller)?;
         let facts = self.store.inbox_facts(inbox).await?;
         let access = self.rule.inbox(caller, facts.as_ref()).await?;
-        match self.timer_store()?.change_timer(inbox, timer, change).await? {
+        match self.timer_store()?.change_timer(inbox, timer, change).await.map_err(timer_store_failed)? {
             ChangeOutcome::Changed(row) => Ok(TimerAnswer { access, timer: visible(row, access) }),
             ChangeOutcome::NotActive => Err(AdminError::TimerNotActive),
             ChangeOutcome::NotFound => Err(AdminError::NotFound),

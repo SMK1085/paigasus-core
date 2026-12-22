@@ -758,8 +758,6 @@ async fn an_admin_gets_no_note_and_no_failure() {
     let rows: Vec<&OperatorTimerRow> = live_page.timers.iter().chain(&failed_page.timers).chain([&paused.timer, &resumed.timer, &cancelled.timer]).collect();
     assert_private_removed(&rows, "admin");
     assert_eq!(refused.map(|a| a.timer.id), Err(AdminError::TimerNotActive));
-    let refused_text = format!("{:?} {:?}", AdminError::TimerNotActive, live_page);
-    assert!(!refused_text.contains(SECRET_NOTE) && !refused_text.contains("SECRET-FAILURE"), "{refused_text}");
     for needle in [SECRET_NOTE, "SECRET-FAILURE", "check the build"] {
         assert!(!text.contains(needle), "{needle} in the logs: {text}");
     }
@@ -864,8 +862,16 @@ async fn each_change_counts_its_result() {
     let ghost = InboxId::new(env.org, Uuid::new_v4());
     assert_eq!(try_change(&ops, &owner, &ghost, active, TimerChange::Cancel).await, Err(AdminError::Forbidden));
     // The errors: a store that fails, and a host with no timer store.
+    // The broken store gives the secret note as its error text. No log line holds it.
     let broken = bare_ops(&env, StubIam::unprovisioned().allowing(false), None).with_timers(Arc::new(BrokenTimers));
+    let (logs, log_guard) = capture_logs();
     assert_eq!(try_change(&broken, &owner, &ib.id, active, TimerChange::Resume).await, Err(AdminError::StoreUnavailable));
+    let listed = broken.list_timers(&owner, &ib.id, TimerFilter::Live, 0, "").await.map(|p| p.timers.len());
+    let text = logs.text();
+    drop(log_guard);
+    assert_eq!(listed, Err(AdminError::StoreUnavailable));
+    assert!(text.contains("the operator timer store failed"), "the failure is logged: {text}");
+    assert!(!text.contains(SECRET_NOTE), "the store text is in the logs: {text}");
     let bare = bare_ops(&env, StubIam::unprovisioned().allowing(false), None);
     assert_eq!(try_change(&bare, &owner, &ib.id, active, TimerChange::Resume).await, Err(AdminError::Internal));
 

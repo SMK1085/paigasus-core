@@ -278,11 +278,77 @@ async fn a_cap_filled_by_a_concurrent_change_is_store() {
         ..TimerCaps::default()
     };
     seed_active(&s.db).await;
+    let (logs, guard) = paigasus_logging::test_support::capture_logs();
     let err = committer_with_timers(&s.db, caps).commit_record(&mut s.handle, record).await.expect_err("the cap is full");
+    let text = logs.text();
+    drop(guard);
     assert!(matches!(err, CommitError::Store(_)), "{err:?}");
     assert_eq!(status_of(&s.db, new.id().uuid()).await, None);
     assert_eq!(run_status(&s.db).await, "running");
     assert_eq!(support::scalar_i64(&s.db, "SELECT count(*)::bigint AS n FROM session_event").await, 0);
+    // A `Store` error is transient: the committer tries `STORE_ATTEMPTS` (3) transactions, and each
+    // one runs step 5c once.
+    assert_eq!(apply_attempts(&text), STORE_ATTEMPTS, "{text}");
+}
+
+/// `STORE_ATTEMPTS` of the run commit: the most transactions for a transient `Store` error.
+const STORE_ATTEMPTS: usize = 3;
+
+/// The count of the step 5c attempts in `text`: each `apply_in` takes the lease row lock once, in
+/// the span of step 5c.
+fn apply_attempts(text: &str) -> usize {
+    text.lines()
+        .filter(|l| l.contains("agent_host.timers.apply") && l.contains("SELECT 1 FROM inbox_lease WHERE inbox_id = $1 FOR UPDATE"))
+        .count()
+}
+
+#[tokio::test]
+async fn an_agent_budget_spent_by_a_concurrent_change_is_store() {
+    let Some(mut s) = setup().await else { return };
+    let new = follow_up(&s, inbox());
+    let record = record_with(&s, completed(), &new, None).await;
+    let caps = TimerCaps {
+        max_agent_timers_created_per_day: 1,
+        ..TimerCaps::default()
+    };
+    seed_active(&s.db).await;
+    let (logs, guard) = paigasus_logging::test_support::capture_logs();
+    let err = committer_with_timers(&s.db, caps).commit_record(&mut s.handle, record).await.expect_err("the budget is spent");
+    let text = logs.text();
+    drop(guard);
+    assert!(matches!(&err, CommitError::Store(m) if m.contains("budget")), "{err:?}");
+    assert_eq!(status_of(&s.db, new.id().uuid()).await, None);
+    assert_eq!(run_status(&s.db).await, "running");
+    assert_eq!(apply_attempts(&text), STORE_ATTEMPTS, "{text}");
+}
+
+#[tokio::test]
+async fn an_insert_that_is_not_active_is_refused() {
+    let Some(mut s) = setup().await else { return };
+    let active = follow_up(&s, inbox());
+    let paused = Timer::new(TimerParts {
+        id: active.id(),
+        inbox: inbox(),
+        kind: TimerKind::FollowUp,
+        thread: Some(ThreadId::from_uuid(s.claim.thread.uuid())),
+        note: Note::parse("check the build").expect("note"),
+        origin: TimerOrigin::Agent,
+        status: TimerStatus::Paused,
+        scheduled_at: active.scheduled_at(),
+        next_fire_at: active.next_fire_at(),
+        deferral_id: None,
+    });
+    let record = record_with(&s, completed(), &paused, None).await;
+    let (logs, guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::ERROR);
+    let err = timers_committer(&s.db).commit_record(&mut s.handle, record).await.expect_err("refused");
+    let text = logs.text();
+    drop(guard);
+    assert!(matches!(err, CommitError::Refused(_)), "{err:?}");
+    assert_eq!(status_of(&s.db, paused.id().uuid()).await, None);
+    assert_eq!(run_status(&s.db).await, "running");
+    assert_eq!(error_lines(&text), 1, "{text}");
+    assert!(text.contains("invalid_insert"), "{text}");
+    assert!(!text.contains(&paused.id().uuid().to_string()), "the log names the variant only: {text}");
 }
 
 #[tokio::test]
@@ -292,11 +358,24 @@ async fn a_completed_run_after_an_archive_writes_no_timer() {
     let new = follow_up(&s, inbox());
     let record = record_with(&s, completed(), &new, Some(old)).await;
     archive_agent(&s.db).await;
+    let (logs, guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::INFO);
     let committed = timers_committer(&s.db).commit_record(&mut s.handle, record).await.expect("commit");
+    let text = logs.text();
+    drop(guard);
     assert!(!committed.agent_archived, "only a deferred run reports the archive");
     assert_eq!(run_status(&s.db).await, "completed");
     assert_eq!(status_of(&s.db, new.id().uuid()).await, None);
     assert_eq!(status_of(&s.db, old).await.as_deref(), Some("active"), "the step cancels nothing");
+    // One info line with the run and the counts only.
+    let dropped: Vec<&str> = text.lines().filter(|l| l.contains("drops the timer changes")).collect();
+    assert_eq!(dropped.len(), 1, "{text}");
+    assert!(
+        dropped[0].contains("INFO") && dropped[0].contains("run_id=") && dropped[0].contains("inserts=1") && dropped[0].contains("cancels=1"),
+        "{text}"
+    );
+    for secret in ["check the build", &new.id().uuid().to_string(), &old.to_string()] {
+        assert!(!dropped[0].contains(secret), "the line holds {secret:?}: {text}");
+    }
 }
 
 #[tokio::test]

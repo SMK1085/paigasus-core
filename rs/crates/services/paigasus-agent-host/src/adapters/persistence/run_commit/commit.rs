@@ -305,8 +305,19 @@ impl PgRunCommitter {
 
         // Step 5c: the timer changes. A failure commit writes none: a retry makes new timer ids.
         let full = matches!(r.class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
-        if full && !r.timers.is_empty() && !agent_is_archived {
-            self.apply_timers(txn, inbox_id, run, &r.timers).instrument(tracing::info_span!("agent_host.timers.apply")).await?;
+        if full && !r.timers.is_empty() {
+            if agent_is_archived {
+                // The archive cancelled the live timers. The run commit drops the changes and logs
+                // the counts only.
+                tracing::info!(
+                    run_id = %run,
+                    inserts = r.timers.inserts.len(),
+                    cancels = r.timers.cancels.len(),
+                    "the agent is archived, so the run commit drops the timer changes of the run"
+                );
+            } else {
+                self.apply_timers(txn, inbox_id, run, &r.timers).instrument(tracing::info_span!("agent_host.timers.apply")).await?;
+            }
         }
 
         // Step 6: the events.

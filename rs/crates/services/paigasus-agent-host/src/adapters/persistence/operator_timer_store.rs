@@ -13,7 +13,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::{InboxId, TimerId};
 use paigasus_agent_host_core::ports::{RepositoryError, TzResolver};
-use paigasus_agent_host_core::timer::{ResumeError, TimerStatus, plan_resume};
+use paigasus_agent_host_core::timer::{ResumeError, TimerKind, TimerStatus, plan_resume};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult, Statement, TransactionTrait, Value};
 use uuid::Uuid;
 
@@ -60,6 +60,10 @@ fn micros_param(n: usize) -> String {
 /// A resume that ends as `active`. `$1` timer, `$2` and `$3` the epoch microseconds of
 /// `scheduled_at` and `next_fire_at`, `$4` and `$5` the slot of a schedule. A follow-up binds NULL
 /// for the slot, so it keeps the stored NULL.
+///
+/// The COALESCE depends on `plan_resume`: it gives `Some(next_slot)` for each schedule and `None`
+/// for each follow-up. If it gave `None` for a schedule, the stored slot would stay old while
+/// `next_fire_at` moves. `resume` checks this rule with a `debug_assert!`.
 fn resume_sql() -> String {
     format!(
         "UPDATE timer SET status = 'active', fire_attempts = 0, scheduled_at = {}, next_fire_at = {}, \
@@ -215,7 +219,14 @@ impl PgOperatorTimerStore {
         let now = db_now_in(txn).await.map_err(store_err)?;
         let planned = match row_to_view(row, org, self.tz.as_ref()) {
             Err(e) => Err(e.category),
-            Ok(view) => plan_resume(&view.timer, now, self.walk_bound).map_err(|ResumeError::Walk(e)| walk_category(&e)),
+            Ok(view) => plan_resume(&view.timer, now, self.walk_bound).map_err(|ResumeError::Walk(e)| walk_category(&e)).inspect(|plan| {
+                // `resume_sql` keeps the stored slot when the plan has none (its COALESCE).
+                debug_assert_eq!(
+                    plan.next_slot.is_some(),
+                    matches!(view.timer.kind(), TimerKind::Schedule { .. }),
+                    "plan_resume gives a slot for a schedule only"
+                );
+            }),
         };
         match planned {
             Err(category) => {
@@ -261,7 +272,11 @@ impl OperatorTimerStore for PgOperatorTimerStore {
                 Ok(outcome)
             }
             other => {
-                txn.rollback().await.map_err(store_err)?;
+                // Keep the first answer. A failed rollback is logged with its error only, never
+                // with a row text, and it does not replace the first error.
+                if let Err(e) = txn.rollback().await {
+                    tracing::error!(error = %e, "the rollback of an operator timer change failed");
+                }
                 other
             }
         }

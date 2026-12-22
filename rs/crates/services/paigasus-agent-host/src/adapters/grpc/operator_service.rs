@@ -29,8 +29,8 @@ use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::auth::Caller;
 use crate::application::operator::{
-    Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, OperatorTimerKind, OperatorTimerRow, RunScope, RunView, TimerChange, TimerFilter,
-    refuse_api_key,
+    Access, EventContent, EventDeadReason, EventSummary, InboxEventStatus, OperatedInboxView, OperatorAdmin, OperatorTimerKind, OperatorTimerRow, RunScope, RunView, TimerAnswer, TimerChange,
+    TimerFilter, refuse_api_key,
 };
 
 impl GrpcAdmin for OperatorAdmin {
@@ -209,7 +209,7 @@ fn run_message(view: &RunView) -> pb::OperatorRun {
     }
 }
 
-fn answer_message(answer: &crate::application::operator::TimerAnswer) -> (Option<pb::OperatorTimer>, i32) {
+fn answer_message(answer: &TimerAnswer) -> (Option<pb::OperatorTimer>, i32) {
     (Some(timer_message(&answer.timer)), access_number(answer.access).into())
 }
 
