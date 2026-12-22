@@ -23,7 +23,7 @@ use super::{ToolPolicyService, events};
 use crate::application::error::TenancyError;
 
 /// The longest URL in bytes, as the caller wrote it and as stored.
-pub(crate) const MAX_URL_BYTES: usize = 2048;
+const MAX_URL_BYTES: usize = 2048;
 
 /// The longest label in bytes (the catalog grammar of `is_valid_name_part`).
 const MAX_LABEL_BYTES: usize = 64;

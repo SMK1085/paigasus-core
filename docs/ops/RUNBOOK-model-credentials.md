@@ -256,8 +256,8 @@ client was refused` with the org, the credential id, the provider and the reason
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
 | `model-name-invalid` | InvalidArgument / 400 | The name of a model or a vendor key breaks the name rules, or it is the reserved name `scripted`. | Use a different name. |
-| `model-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of models (`models.max_models`, default 200). | Delete a model, or increase the limit (at most 1000). |
-| `model-credential-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of vendor keys (`models.max_model_credentials`, default 50). | Delete a vendor key, or increase the limit (at most 100). |
+| `model-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of models (`models.max_models`, default 200). | Delete a model, or increase the limit. |
+| `model-credential-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of vendor keys (`models.max_model_credentials`, default 50). | Delete a vendor key, or increase the limit. |
 | `model-duplicate-name` | AlreadyExists / 409 | A name with the same letters (letter case ignored) exists. | Use a different name. |
 | `model-credential-in-use` | FailedPrecondition / 409 | A model uses the vendor key, so IAM refuses the delete. | Delete or change the models that use the key first. |
 | `model-credential-not-found` | NotFound / 404 | The vendor key does not exist in the scope. | Check the scope and the name of the key. |
@@ -265,7 +265,7 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-credential-source-unsupported` | InvalidArgument / 400 | The secret source is not supported. Only a sealed value is supported. | Send the secret as a value. |
 | `model-secret-too-large` | InvalidArgument / 400 | The secret is longer than 8192 bytes. | Check the secret. |
 | `model-grant-invalid` | InvalidArgument / 400 | The grantee is not valid for the model. For example, a team model to a project of another team, or a grant of a project model. | Grant the model to a valid team or project. |
-| `model-grant-limit-exceeded` | FailedPrecondition / 409 | The organization has the maximum number of model grants (`models.max_model_grants`, default 1000). | Delete a grant, or increase the limit (at most 6000). |
+| `model-grant-limit-exceeded` | FailedPrecondition / 409 | The organization has the maximum number of model grants (`models.max_model_grants`, default 1000). | Delete a grant, or increase the limit. |
 | `model-credential-scope-mismatch` | InvalidArgument / 400 | The vendor key is not in the scope of the model. | Use a key of the same scope as the model. |
 | `model-field-invalid` | InvalidArgument / 400 | A field is not valid. The metadata `field` names the field. | Correct the field. For example, `max_output_tokens` is 1 to 128000. |
 
