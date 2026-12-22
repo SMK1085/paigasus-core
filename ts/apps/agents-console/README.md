@@ -31,15 +31,17 @@ The link **Create agent** is in the Agents section of the organization page. It 
 `agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
 The models are the Anthropic models in IAM of the organization of the agent host. Another organization
 gets no model.
-It does not offer the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`)
-until the console has the Timers tab (SMA-963).
+It offers the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`) only
+when the host has the capability `agents.timers`. An agent with `schedule_follow_up` or `create_schedule` must
+also have `list_timers` and `cancel_timer`.
 
 The button **Bind inbox** is in the Inboxes section of the agent page. It needs `agents.registry`. An archived
 agent has no button. The dialog has two steps: choose the principal, then confirm. The principal is you, an
 active service account of the organization, or a service account that you give by its PRN.
 
-- To create an agent and to bind an inbox, you need the role **Agent admin** on the organization.
-- To bind a service account, you also need the role **Org admin**.
+- To create an agent and to bind an inbox, you need `ManageAgents` on the organization. The role
+  **Agent admin** gives it. The role `platform_admin` gives it too.
+- To bind a service account, you also need the role **Org admin**. A `platform_admin` needs no other role.
 - A service account of a team or a project is not in the list. Enter its PRN.
 - You cannot undo a bind. You cannot remove or move an inbox. If you archive the agent, the inbox stops.
 

@@ -228,7 +228,7 @@ describe('Edit roles', () => {
   });
 
   it.each([
-    ['mem-1', 'The member keeps the membership but has no access from this node.'],
+    ['mem-1', 'The member keeps the membership but has no access from this team.'],
     [null, 'This row disappears from the list.'],
   ])('with_membership_%s_says_what_no_role_means', async (membershipId, text) => {
     const user = userEvent.setup();

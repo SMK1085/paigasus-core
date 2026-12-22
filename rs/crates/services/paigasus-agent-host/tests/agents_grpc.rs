@@ -1098,6 +1098,17 @@ async fn marked_create_and_update_are_permission_denied() {
 }
 
 #[tokio::test]
+async fn marked_get_agent_options_is_permission_denied() {
+    for value in ["1", ""] {
+        let iam = Arc::new(key_iam().granting(org(), BOTH));
+        let mut client = serve(seeded(org()), &iam, true).await;
+        let status = client.get_agent_options(marked(GetAgentOptionsRequest { org_prn: org_prn(org()) }, value)).await.unwrap_err();
+        assert_eq!(status.code(), Code::PermissionDenied, "get agent options, marker {value:?}");
+        assert!(iam.calls().is_empty(), "no IAM call, marker {value:?}: {:?}", iam.calls());
+    }
+}
+
+#[tokio::test]
 async fn a_marked_list_succeeds() {
     let iam = Arc::new(key_iam().granting(org(), BOTH));
     let mut client = serve(seeded(org()), &iam, true).await;

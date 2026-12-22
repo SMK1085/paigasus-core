@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation';
 import { useHydrated } from '@paigasus/ui';
 import type { createAgentAction } from '../(console)/orgs/[org]/agents/actions';
 import type { CreateAgentResult } from '../(console)/orgs/[org]/agents/setup-state';
-import { focusTarget, submitCreate } from './create-agent-submit';
+import { focusTarget, outcomeAfterChange, submitCreate } from './create-agent-submit';
 import { CreateAgentView, type CreateAgentValues, type CreateAgentViewProps } from './create-agent-view';
 
 export type CreateAgentFormProps = Pick<CreateAgentViewProps, 'orgHref' | 'returnTo' | 'models' | 'tools' | 'egressAllowDomains'> & {
@@ -38,6 +38,7 @@ export function CreateAgentForm({ action, orgId, ...view }: CreateAgentFormProps
       hydrated={hydrated}
       onChange={(change) => {
         setValues((previous) => ({ ...previous, ...change }));
+        setOutcome((previous) => outcomeAfterChange(previous, change));
       }}
       onSubmit={() => {
         submitCreate(
