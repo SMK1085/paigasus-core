@@ -55,6 +55,7 @@ export const AUDIT_ACTION = 'CreateTeam';
 export const ALL_ACTIONS = [
   'ManageToolGrants',
   'ReadToolGrants',
+  'ManageAgents',
   'ListOrganizations',
   'CreateOrganization',
   'RenameOrganization',

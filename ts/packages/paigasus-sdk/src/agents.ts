@@ -26,6 +26,7 @@ export type {
   Agent,
   Approval,
   ContextPolicy,
+  GetAgentOptionsResponse,
   GetMemoryFileResponse,
   Inbox,
   InboxEventContent,

@@ -62,8 +62,13 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
  * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab.
+ * `agents.authoring` turns on the Create agent page.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = {
+  service: 'agents',
+  version: '0.0.0-dev',
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'],
+};
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -437,6 +442,14 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
   },
 ];
 
+/** What a new agent can use on the dev host (SMA-1001). */
+const DEV_AGENT_OPTIONS = {
+  models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+  tools: ['memory', 'send_message', 'Bash'],
+  egressAllowDomains: ['*.example.com'],
+  gatewayOrgTaken: false,
+};
+
 const INBOX_PRN = `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`;
 const EVENT_ID = '0190a1f2-0000-7000-8000-00000000c001';
 const DEAD_EVENT = {
@@ -532,7 +545,8 @@ export type DevAgentsHandlers = {
 };
 
 /**
- * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
+ * The agent host the DEV STACK talks to: the registry reads for the three sample agents, and the create of an
+ * agent and of an inbox, which stay in memory and have no field checks. The dev user
  * owns the one inbox, which has one dead event, one run and one open approval. A call
  * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
  * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
@@ -596,9 +610,15 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
     if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
-  const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
+  // Copies, so a created agent or a bound inbox lives in this world only.
+  const agents = [...SAMPLE_AGENTS];
+  const inboxes = [...SAMPLE_INBOXES];
+  const find = (agentPrn: string): Record<string, unknown> | undefined => agents.find((agent) => agent['agentPrn'] === agentPrn);
+  const ownOrg = (orgPrn: string): void => {
+    if (orgPrn !== ORG_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
   return {
-    listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
+    listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? agents.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
     getAgent: (req) => {
       const agent = find(req.agentPrn);
       if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
@@ -606,7 +626,38 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     },
     listInboxes: (req) => {
       if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+      return { inboxes: inboxes.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+    },
+    getAgentOptions: (req) => {
+      ownOrg(req.orgPrn);
+      return DEV_AGENT_OPTIONS;
+    },
+    createAgent: (req) => {
+      ownOrg(req.orgPrn);
+      const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
+      const agent = agentFixture(randomUUID(), req.name, {
+        model: req.model,
+        instructions: req.instructions,
+        tools: [...req.tools],
+        createTime: now,
+        updateTime: now,
+        // 0 means "no stored value", and an Agent then has no field.
+        context: { ...AGENT_CONTEXT, ...req.context, compactAtTokens: req.context?.compactAtTokens || undefined },
+        egressDomains: [...(req.egressDomains?.domains ?? [])],
+      });
+      agents.push(agent);
+      return { agent };
+    },
+    createInbox: (req) => {
+      if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      const inbox = {
+        inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/${randomUUID()}`,
+        agentPrn: req.agentPrn,
+        principalPrn: req.principalPrn,
+        createTime: { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 },
+      };
+      inboxes.push(inbox);
+      return { inbox };
     },
     // The host filters on the request: an inbox with no dead event and no open approval is not in the "needs attention" list.
     listOperatedInboxes: (req) => {

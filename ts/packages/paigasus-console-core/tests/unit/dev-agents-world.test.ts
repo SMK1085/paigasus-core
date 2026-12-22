@@ -52,8 +52,8 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the four capabilities', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] });
+  it('reports the five capabilities', () => {
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'] });
   });
 
   it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
@@ -290,5 +290,51 @@ describe('devAgentsWorld: memory', () => {
     expect(code(() => world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: first.version } as never))).toEqual({ code: Code.Aborted, reason: 'memory-conflict' });
     world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: second.version } as never);
     expect(code(() => world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never))).toEqual({ code: Code.NotFound, reason: 'not-found' });
+  });
+});
+
+// SMA-1001: the setup of an agent in the console.
+describe('devAgentsWorld: agent setup', () => {
+  const OTHER_ORG = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000ffff';
+  const PRINCIPAL = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+  const create = { orgPrn: ORG_PRN, name: 'triage', model: 'claude-opus-5-5', instructions: 'Sort the tickets.', tools: ['memory'], egressDomains: { domains: ['a.example.com'] } };
+  type Created = { agent: { agentPrn: string } };
+  const names = (handlers: ReturnType<typeof devAgentsWorld>): string[] => (handlers.listAgents?.(request as never) as { agents: { name: string }[] }).agents.map((agent) => agent.name);
+
+  it('offers two sorted models, the three tools, one egress pattern and a free gateway', () => {
+    expect(devAgentsWorld().getAgentOptions?.({ orgPrn: ORG_PRN } as never)).toEqual({
+      models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+      tools: ['memory', 'send_message', 'Bash'],
+      egressAllowDomains: ['*.example.com'],
+      gatewayOrgTaken: false,
+    });
+  });
+
+  it('shows a created agent in the list and on its own read, in this world only', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    expect(agent).toMatchObject({ orgPrn: ORG_PRN, name: 'triage', model: 'claude-opus-5-5', instructions: 'Sort the tickets.', tools: ['memory'], egressDomains: ['a.example.com'], version: 1n });
+    expect(names(handlers)).toEqual(['sample-active', 'sample-inbox', 'triage']);
+    expect(handlers.getAgent?.({ agentPrn: agent.agentPrn } as never)).toEqual({ agent });
+    expect(handlers.listInboxes?.({ agentPrn: agent.agentPrn } as never)).toEqual({ inboxes: [] });
+    expect(names(devAgentsWorld())).toEqual(['sample-active', 'sample-inbox']);
+  });
+
+  it('shows a bound inbox on its agent', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    const { inbox } = handlers.createInbox?.({ agentPrn: agent.agentPrn, principalPrn: PRINCIPAL } as never) as { inbox: { inboxPrn: string } };
+    expect(inbox).toMatchObject({ agentPrn: agent.agentPrn, principalPrn: PRINCIPAL });
+    expect(inbox.inboxPrn).toMatch(/^prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox\/[0-9a-f-]{36}$/);
+    expect(handlers.listInboxes?.({ agentPrn: agent.agentPrn } as never)).toEqual({ inboxes: [inbox] });
+  });
+
+  it('answers forbidden for another organization and for an unknown agent', () => {
+    const handlers = devAgentsWorld();
+    expect(() => handlers.getAgentOptions?.({ orgPrn: OTHER_ORG } as never)).toThrow(ConnectError);
+    expect(() => handlers.createAgent?.({ ...create, orgPrn: OTHER_ORG } as never)).toThrow(ConnectError);
+    expect(() => handlers.createInbox?.({ agentPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:agent/0190a1f0-0000-7000-8000-00000000ffff', principalPrn: PRINCIPAL } as never)).toThrow(
+      ConnectError,
+    );
   });
 });
