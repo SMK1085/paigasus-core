@@ -74,6 +74,7 @@ use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
+use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host::adapters::sandbox::backend::{NamespaceBackendFactory, SandboxLimits};
 use paigasus_agent_host::adapters::sandbox::description::PgDescriptionSource;
 use paigasus_agent_host::adapters::sandbox::fs::{WorkspaceRootLock, prepare_workspace_root};
@@ -100,7 +101,7 @@ use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::outbox::{Channel, WebhookSecrets};
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
-use paigasus_agent_host_core::timer::BundledTzResolver;
+use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps};
 use paigasus_net_guard::SystemLookup;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
@@ -590,7 +591,10 @@ fn worker_pool_task(
         facts: Arc::new(PgApprovalFacts::new(db.clone())),
     });
     // The committer also runs the resolution step of a deferred thread (spec §6.11).
-    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults), approval_keys));
+    // One read of the timer caps: the committer and the timer tools of a run must use the same
+    // value, else a change that the tool accepted fails the commit at every attempt (spec §4.2).
+    let timer_caps = config.timers.to_caps();
+    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, timer_caps, Arc::clone(&faults), approval_keys));
     let ports = WorkerPorts {
         approvals,
         leases: leases.clone(),
@@ -714,18 +718,21 @@ fn test_leak_env() -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred
-/// run can commit its approval requests. `keys` is the one boot read of the token keys; boot
-/// sets it exactly when `[approvals]` is set.
+/// The run committer of the worker. It always holds the timer store and `timer_caps`, so a run
+/// with timer changes can commit them (step 5c). With `[approvals]` it holds the approval issuer,
+/// so a deferred run can commit its approval requests. `keys` is the one boot read of the token
+/// keys; boot sets it exactly when `[approvals]` is set.
 fn run_committer(
     db: &DatabaseConnection,
     config: &Config,
     memory: MemoryCommit,
     caps: paigasus_agent_host_core::memory::MemoryCaps,
+    timer_caps: TimerCaps,
     faults: Arc<dyn FaultPoint>,
     keys: Option<Arc<TokenKeys>>,
 ) -> PgRunCommitter {
-    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults);
+    let timers = PgTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new()));
+    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults).with_timers(timers, timer_caps);
     let (Some(approvals), Some(keys)) = (&config.approvals, keys) else {
         return committer;
     };

@@ -471,6 +471,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
         outbox: Vec::new(),
         resolved: Vec::new(),
+        timers: paigasus_agent_host_core::timer::TimerChanges::default(),
     }
 }
 

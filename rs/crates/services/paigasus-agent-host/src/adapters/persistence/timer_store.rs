@@ -70,7 +70,7 @@ impl PgTimerStore {
                 // counts the same cancel again.
                 for (id, outcome) in &report.cancels {
                     if *outcome == CancelOutcome::NotActive {
-                        tracing::info!(timer_id = %id.uuid(), "a timer cancel found the timer not active");
+                        tracing::info!(timer_id = %id.uuid(), "a timer cancel found the timer not live");
                         metrics::counter!(paigasus_observability::names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL).increment(1);
                     }
                 }
@@ -166,7 +166,7 @@ fn sorted_cancels(mut cancels: Vec<(TimerId, TimerOrigin)>) -> Vec<(TimerId, Tim
 }
 
 /// The work of `apply_in` on the savepoint. The caller releases or rolls it back.
-async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps, changes: TimerChanges) -> Result<ApplyReport, ApplyError> {
+async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps, mut changes: TimerChanges) -> Result<ApplyReport, ApplyError> {
     // The lease row lock is the fence of the run commit (spec §8). It does not lock `inbox`.
     let lease = txn
         .query_one_raw(stmt("SELECT 1 FROM inbox_lease WHERE inbox_id = $1 FOR UPDATE", vec![inbox.uuid().into()]))
@@ -189,7 +189,7 @@ async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps
     let before = active_agent_count(txn, inbox).await?;
 
     let mut report = ApplyReport::default();
-    for (id, origin) in sorted_cancels(changes.cancels.clone()) {
+    for (id, origin) in sorted_cancels(std::mem::take(&mut changes.cancels)) {
         let done = txn
             .query_one_raw(stmt(
                 "UPDATE timer SET status = 'cancelled', updated_at = now() \

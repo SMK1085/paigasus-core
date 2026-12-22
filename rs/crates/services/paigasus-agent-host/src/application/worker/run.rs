@@ -1093,6 +1093,7 @@ fn record(
         memory,
         outbox,
         resolved: Vec::new(),
+        timers: paigasus_agent_host_core::timer::TimerChanges::default(),
     }
 }
 
