@@ -15,7 +15,7 @@ import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight } from '.
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
-import { EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
+import { EVENT_PATH, FAILED_TIMERS_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { INBOX_A_AGENT_NAME, MEMORY_SECRET, SECRETS, type OpsOptions } from './support/ops-world';
 import { ORG_NAME } from './support/world';
 
@@ -56,6 +56,13 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   await page.getByTestId('tab-approvals').click();
   await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'approvals');
   await expect(page.getByTestId('pending-approval')).toHaveCount(1);
+  // The Timers tab by a click, then its failed filter. The note and the failure text are private to the owner.
+  await page.getByTestId('tab-timers').click();
+  await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'timers');
+  await expect(page.getByTestId('timer-row')).toHaveCount(2);
+  await page.getByTestId('timers-failed').click();
+  await expect(page.getByTestId('timer-row')).toHaveCount(1);
+  await expect(page.getByTestId('timer-row')).toHaveAttribute('data-status', 'failed');
   // The Memory tab by a click. An owner opens the file: the content comes in the result of an action, nowhere else.
   await page.getByTestId('tab-memory').click();
   await expect(page.getByTestId('inbox-tab-content')).toHaveAttribute('data-tab', 'memory');
@@ -75,7 +82,17 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   await page.getByRole('link', { name: 'Pending approvals' }).click();
   await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Document loads: each page as HTML.
-  for (const path of [ORG_PATH, `${INBOX_A_PATH}?tab=events&status=done`, `${INBOX_A_PATH}?tab=runs`, `${INBOX_A_PATH}?tab=approvals`, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [
+    ORG_PATH,
+    `${INBOX_A_PATH}?tab=events&status=done`,
+    `${INBOX_A_PATH}?tab=runs`,
+    `${INBOX_A_PATH}?tab=approvals`,
+    TIMERS_TAB_PATH,
+    FAILED_TIMERS_PATH,
+    MEMORY_TAB_PATH,
+    EVENT_PATH,
+    ORG_APPROVALS_PATH,
+  ]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }

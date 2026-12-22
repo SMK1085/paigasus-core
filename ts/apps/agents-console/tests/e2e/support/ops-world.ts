@@ -21,12 +21,17 @@ import {
   agentsError,
   ApprovalState,
   createFakeMemory,
+  createFakeTimers,
   EventDeadReason,
   InboxAccess,
   InboxEventStatus,
   PendingApprovalHidden,
+  TimerListFilter,
+  timerFor,
   type FakeAgentsHandlers,
   type FakeMemory,
+  type FakeTimers,
+  type FakeTimerSeed,
 } from '@paigasus/console-core/testing';
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
 
@@ -65,7 +70,43 @@ export const SECRETS = {
   approvalTool: `secret-tool-${'f6'}-<t>`,
   approvalPrompt: `SECRET-PROMPT-${'g7'}-<p>&'-é`,
   approvalArgs: `SECRET-ARGS-${'h8'}-<a>&'-é`,
+  // The note of a timer and the failure text of a failed timer (SMA-963): private to the owner.
+  timerNote: `SECRET-TIMERNOTE-${'k1'}-<n>&'-é`,
+  timerFailure: `SECRET-TIMERFAILURE-${'m2'}-<f>&'-é`,
 } as const;
+
+/** The timers of inbox A (SMA-963). The schedule is active, the follow-up is paused, the third timer failed. */
+export const TIMER_SCHEDULE_ID = '0190a1f4-0000-7000-8000-00000000e001';
+export const TIMER_FOLLOW_UP_ID = '0190a1f4-0000-7000-8000-00000000e002';
+export const TIMER_FAILED_ID = '0190a1f4-0000-7000-8000-00000000e003';
+/** The start clock of the fake timers: 2026-12-21T08:00Z. */
+export const TIMERS_NOW = 1797840000n;
+/** The follow-up is due far in the future, so the console (it uses the real clock) never reads it as past. */
+const FOLLOW_UP_DUE = 4070908800n;
+
+/** The timers of inbox A, when a test sets no `timers`. */
+export const DEFAULT_TIMERS: readonly FakeTimerSeed[] = [
+  {
+    timerId: TIMER_SCHEDULE_ID,
+    kind: 'schedule',
+    createdAt: 1797800000n,
+    scheduledAt: 1797926400n,
+    cron: '0 9 * * 1-5',
+    tz: 'Europe/Berlin',
+    slots: [1797926400n, 1798012800n],
+    note: SECRETS.timerNote,
+  },
+  { timerId: TIMER_FOLLOW_UP_ID, kind: 'follow-up', status: 'paused', createdAt: 1797810000n, scheduledAt: FOLLOW_UP_DUE },
+  {
+    timerId: TIMER_FAILED_ID,
+    kind: 'follow-up',
+    status: 'failed',
+    createdAt: 1797820000n,
+    scheduledAt: 1797830000n,
+    fireAttempts: 10,
+    failure: SECRETS.timerFailure,
+  },
+];
 
 /**
  * The private text of a memory file. It is NOT a member of `SECRETS`: the content of a file never goes into a page.
@@ -124,6 +165,8 @@ export type OpsOptions = {
    * Default: not set, as an older host that does not know the field.
    */
   readonly approverClient?: boolean;
+  /** The timers of inbox A. Default: `DEFAULT_TIMERS`. */
+  readonly timers?: readonly FakeTimerSeed[];
 };
 
 export type OpsCall = { readonly method: string; readonly at: number; readonly detail?: string };
@@ -137,12 +180,16 @@ export type Ops = {
   readonly options: OpsOptions;
   /** The files of inbox A, with the rules of the host (fake-memory.ts). A test reads `files()` to see what the host stored. */
   readonly memory: FakeMemory;
+  /** The timers of inbox A, with the rules of the host (fake-timers.ts). A test fires a timer or moves the clock here. */
+  readonly timers: FakeTimers;
   /** A run changes a file: it creates or replaces it with a new version, and no rule applies. */
   runEdit(path: string, content: string): void;
   /** The caller becomes an administrator or the owner, from the next call on. The page that is open keeps the access it got. */
   setRole(role: 'owner' | 'admin'): void;
   /** While true, ListMemoryFiles answers `unavailable`. A test sets it to make a section error on the next render. */
   memoryListFails: boolean;
+  /** The next page tokens that ListTimers answers, one for each call, in order. An empty queue answers no token. */
+  readonly timerPageTokens: string[];
   /** What GetMemoryFile sent, as the host side saw it: a test checks that a leaky host did send the text. */
   readonly memoryReplies: { path: string; content: string }[];
   /** The handlers of this world: the OperatorService RPCs and the two pending-approval RPCs. */
@@ -157,7 +204,7 @@ export type Ops = {
   /** The status of the event now, and the number of replays so far. */
   readonly state: { status: InboxEventStatus; replays: number };
   /** Holds each call of this kind, from now on, until `release()`. `useWorld` releases it at the end of the test. */
-  hold(kind: 'replay' | 'decide' | 'read' | 'memory'): Gate;
+  hold(kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer' | 'timer-list'): Gate;
   /** Every held call is released. */
   releaseAll(): void;
   calls(method: string): readonly OpsCall[];
@@ -176,6 +223,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   // What the host puts into the private fields. The real host sends them to the owner only; `leaky` breaks that on purpose.
   let sendsPrivate = owner || options.leaky === true;
   const memory = createFakeMemory(options.memory ?? MEMORY_FILES);
+  const timers = createFakeTimers(options.timers ?? DEFAULT_TIMERS, TIMERS_NOW);
   const state = { status: InboxEventStatus.DEAD as InboxEventStatus, replays: 0 };
   let reads = 0;
   let active = 0;
@@ -186,6 +234,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   const ops: Ops = {
     options,
     memory,
+    timers,
     runEdit: (path, content) => {
       memory.edit(path, content);
     },
@@ -195,6 +244,7 @@ export function createOps(options: OpsOptions = {}): Ops {
       sendsPrivate = owner || options.leaky === true;
     },
     memoryListFails: false,
+    timerPageTokens: [],
     memoryReplies: [],
     handlers: {},
     log: [],
@@ -231,7 +281,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   const note = (method: string, detail?: string): void => {
     ops.log.push({ method, at: Date.now(), ...(detail === undefined ? {} : { detail }) });
   };
-  const waitAtGate = async (kind: 'replay' | 'decide' | 'read' | 'memory'): Promise<void> => {
+  const waitAtGate = async (kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer' | 'timer-list'): Promise<void> => {
     const gate = gates.get(kind);
     if (gate === undefined || !gate.held) return;
     gate.arrive();
@@ -349,6 +399,18 @@ export function createOps(options: OpsOptions = {}): Ops {
   const leave = (): void => {
     active -= 1;
   };
+  const changeTimer = async (
+    method: string,
+    inboxPrn: string,
+    timerId: string,
+    change: (id: string) => ReturnType<FakeTimers['pause']>,
+  ): Promise<{ timer: ReturnType<FakeTimers['pause']>; access: InboxAccess }> => {
+    note(method, timerId);
+    await waitAtGate('timer');
+    memoryInbox(inboxPrn);
+    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    return { timer: timerFor(change(timerId), access, options.leaky === true), access };
+  };
   const handlers: FakeAgentsHandlers = {
     listOperatedInboxes: (req) => {
       note('ListOperatedInboxes');
@@ -451,6 +513,18 @@ export function createOps(options: OpsOptions = {}): Ops {
       memory.delete(req.path, req.version);
       return {};
     },
+    // The timers of inbox A. The order of a write is the one of the host: the access, the archive, then the rules of
+    // the timer (fake-timers.ts). A held write waits BEFORE the host acts. An admin may change a timer, as the owner may.
+    listTimers: async (req) => {
+      note('ListTimers');
+      await waitAtGate('timer-list');
+      memoryInbox(req.inboxPrn);
+      const rows = timers.list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live').map((timer) => timerFor(timer, access, options.leaky === true));
+      return { timers: rows, nextPageToken: ops.timerPageTokens.shift() ?? '', access };
+    },
+    pauseTimer: async (req) => changeTimer('PauseTimer', req.inboxPrn, req.timerId, (id) => timers.pause(id)),
+    resumeTimer: async (req) => changeTimer('ResumeTimer', req.inboxPrn, req.timerId, (id) => timers.resume(id)),
+    cancelTimer: async (req) => changeTimer('CancelTimer', req.inboxPrn, req.timerId, (id) => timers.cancel(id)),
     decidePendingApproval: async (req) => {
       note('DecidePendingApproval', `${req.approvalId}:${String(req.decision)}`);
       await waitAtGate('decide');
