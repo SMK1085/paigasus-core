@@ -321,8 +321,10 @@ fn repo_err(e: impl ToString) -> RepositoryError {
     RepositoryError::Store(e.to_string())
 }
 
+/// A row that does not decode gives its fixed category only, as `list_views` logs it. The reason
+/// can hold the zone name or the cron text, and callers log the store error.
 fn row_err(e: RowError) -> RepositoryError {
-    RepositoryError::Store(e.reason)
+    RepositoryError::Store(format!("a timer row does not decode: {}", e.category))
 }
 
 fn store_err(e: impl ToString) -> ApplyError {

@@ -11,12 +11,17 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp, civil};
 use metrics_util::debugging::DebuggingRecorder;
+use paigasus_agent_host::adapters::clock::RunStartClock;
+use paigasus_agent_host::adapters::helikon::timer_tools::TimerTool;
+use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host_core::ids::{DeferralId, InboxId, ThreadId, TimerId};
 use paigasus_agent_host_core::ports::TimerRepository;
 use paigasus_agent_host_core::timer::{
-    ApplyError, ApplyReport, BundledTzResolver, CancelOutcome, CronSchedule, Note, Slot, Timer, TimerCaps, TimerChanges, TimerKind, TimerOrigin, TimerParts, TimerStatus,
+    ApplyError, ApplyReport, BundledTzResolver, CancelOutcome, CronSchedule, Note, Slot, Timer, TimerCaps, TimerChanges, TimerDeps, TimerKind, TimerOrigin, TimerParts, TimerStatus, TimerToolName,
+    TimerWorkspace,
 };
+use paigasus_helikon::core::{CancellationToken, Tool, ToolContext, TracerHandle};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -703,4 +708,54 @@ async fn two_cancels_in_descending_id_order_both_apply() {
     assert_eq!(report.cancels, [(TimerId::from_uuid(a), CancelOutcome::Cancelled), (TimerId::from_uuid(b), CancelOutcome::Cancelled)]);
     assert_eq!(support::timer::timer_state(&env.db, a).await.status, "cancelled");
     assert_eq!(support::timer::timer_state(&env.db, b).await.status, "cancelled");
+}
+
+/// A cancel by the agent of a row that is not live and does not decode fails with a store error.
+/// The warn log of the tool holds the category of the row error only: no zone and no cron text
+/// (the final review of the agent timers issue, I2).
+#[tokio::test]
+async fn an_agent_cancel_of_a_bad_row_logs_no_zone_and_no_cron() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let bad = Uuid::new_v4();
+    support::timer::insert_schedule_row(&env.db, ib.uuid, bad, "17 3 * * *", "Mars/Olympus", "2030-01-01T03:17:00", "now() + interval '2 hours'").await;
+    env.db
+        .execute_unprepared(&format!("UPDATE timer SET status = 'failed' WHERE id = '{bad}'"))
+        .await
+        .expect("fail the row");
+
+    let tz = Arc::new(BundledTzResolver::new());
+    let deps = TimerDeps {
+        store: Arc::new(env.store.clone()),
+        tz,
+        ids: Arc::new(MintIds),
+        clock: Arc::new(RunStartClock::new(env.store.db_now().await.expect("db now"))),
+    };
+    let ws = Arc::new(tokio::sync::Mutex::new(TimerWorkspace::new(
+        ib.id.clone(),
+        ThreadId::from_uuid(ib.thread),
+        TimerCaps::default(),
+        Duration::from_secs(86_400),
+        deps,
+    )));
+    let tool = TimerTool::new(TimerToolName::CancelTimer, ws);
+    let ctx = ToolContext::new(Arc::new(()), TracerHandle::default(), CancellationToken::new(), 0, 3);
+
+    let (logs, guard) = paigasus_logging::test_support::capture_logs();
+    let reply = Tool::<()>::invoke(&tool, &ctx, serde_json::json!({"timer_id": bad.to_string()})).await.expect("the tool answers");
+    let text = logs.text();
+    drop(guard);
+
+    assert!(text.contains("the timer store failed"), "the store error is logged: {text}");
+    assert!(text.contains("unknown time zone"), "the log names the category: {text}");
+    for secret in ["Mars", "Olympus", "17 3"] {
+        assert!(!text.contains(secret), "the log holds {secret:?}: {text}");
+    }
+    let reply = reply.content.as_str().expect("a text reply").to_owned();
+    for secret in ["Mars", "Olympus", "17 3"] {
+        assert!(!reply.contains(secret), "the reply holds {secret:?}: {reply}");
+    }
 }
