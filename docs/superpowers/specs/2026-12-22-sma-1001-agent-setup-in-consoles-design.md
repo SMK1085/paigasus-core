@@ -1,10 +1,10 @@
 # SMA-1001: set up an agent in the consoles
 
-Status: reviewed by the spec challenger and the builder check, not approved by Sven. Linear: SMA-1001.
+Status: approved by Sven on 2026-12-22. Linear: SMA-1001.
 
 "Decided by Sven" marks a decision that Sven made on 2026-12-22. "Proposed" marks a part that Sven
 saw in the conversation and accepted in general. "My call" marks a detail that the author filled in.
-Sven did not see those details before this document.
+Sven approved them with this document.
 
 ## Why
 
@@ -77,7 +77,8 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
     only the config counts, so `Bash` is present also when the sandbox probe failed at boot.
   - `repeated string egress_allow_domains = 3`: the `[egress].allow_domains` limit, in the form that
     `parse_domain_pattern` accepts. Empty when the host has no `[egress]`. Use `HostPattern::host()`:
-    `to_string()` adds the port, and the host refuses that form.
+    `to_string()` adds the port, and the host refuses that form. Decided by Sven: every `agent_admin`
+    can see this list, although it is for the whole host.
   - `bool gateway_org_taken = 4`: true when an active agent of another organization uses a gateway
     model. The host reads it with the query of the write rule. The write rule stays, because the
     state can change between the two calls. A `scripted` model of a test build is not a gateway model.
