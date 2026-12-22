@@ -58,6 +58,13 @@ impl MemoryRegistry {
         agent
     }
 
+    /// Change the model of a stored agent, with no rule.
+    pub fn set_model(&self, agent: &AgentId, model: &str) {
+        for row in self.agents.lock().unwrap().iter_mut().filter(|a| &a.definition.id == agent) {
+            row.definition.model_id = model.to_owned();
+        }
+    }
+
     /// Store an inbox directly, with no rule.
     pub fn seed_inbox(&self, agent: &AgentId, id: Uuid, principal: Uuid) -> InboxId {
         let inbox = InboxId::new(agent.org(), id);

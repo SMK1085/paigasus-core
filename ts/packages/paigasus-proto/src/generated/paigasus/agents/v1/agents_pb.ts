@@ -903,8 +903,11 @@ export const GetAgentOptionsRequestSchema: GenMessage<GetAgentOptionsRequest> = 
  */
 export type GetAgentOptionsResponse = Message<"paigasus.agents.v1.GetAgentOptionsResponse"> & {
   /**
-   * The models that a new agent can use, sorted. A model that has no room for the default
-   * context policy is not in the list, because CreateAgent refuses it.
+   * The models that a new agent can use, sorted. CreateAgent accepts each one for this
+   * organization. A model that CreateAgent refuses is not in the list, and a model with no room
+   * for the default context policy is not in the list. The list is empty when the host has no
+   * model for this organization. Before the host has its first model list, the call fails with
+   * UNAVAILABLE and the reason `model-registry-unavailable`.
    *
    * @generated from field: repeated string models = 1;
    */

@@ -51,7 +51,9 @@ pub struct ResourceKey {
     pub org: Option<Uuid>,
 }
 
-/// What a new agent of one organization can use. `create` accepts each value.
+/// What a new agent of one organization can use. `create` accepts each value. `models` holds only
+/// the models that [`AgentAdmin::check_model`] admits for the organization, so it is empty for an
+/// organization other than the host organization of the catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentOptions {
     pub models: Vec<String>,
@@ -139,13 +141,20 @@ impl AgentAdmin {
         Ok(record)
     }
 
-    /// The options of a new agent in `org`. It needs the right of `create`.
+    /// The options of a new agent in `org`. It needs the right of `create`. While the catalog has
+    /// no list and no model is usable, the answer is `ModelRegistryUnavailable`, not an empty list.
     pub async fn options(&self, caller: &Caller, org: Uuid) -> Result<AgentOptions, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
-        // `create` refuses a model that has no room for the default policy.
+        // The rules of `create`: admission first, then the room for the default policy, with the
+        // limits that admission read.
         let policy = ContextPolicy::default();
         let mut models = self.capabilities.model_ids();
-        models.retain(|model| policy.validate(self.capabilities.model_limits(model)).is_ok());
+        models.retain(|model| self.check_model(org, model).is_ok_and(|limits| policy.validate(limits).is_ok()));
+        // Before the first list, the host cannot say which models it has. An empty list would say
+        // that it has none for this organization.
+        if models.is_empty() && self.catalog.as_ref().is_some_and(|catalog| !catalog.is_ready()) {
+            return Err(AdminError::ModelRegistryUnavailable);
+        }
         let mut tools = self.capabilities.tool_names();
         if !self.sandbox_configured {
             tools.retain(|tool| tool != BASH_TOOL_NAME);

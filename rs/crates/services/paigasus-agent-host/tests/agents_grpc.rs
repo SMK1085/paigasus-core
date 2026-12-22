@@ -8,11 +8,14 @@ mod support;
 use std::sync::Arc;
 
 use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
-use paigasus_agent_host::adapters::iam::CallerCredential;
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider, CallerCredential};
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::ports::AgentRegistry;
-use paigasus_agent_host_core::registry::GatewayModels;
+use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::{
@@ -21,7 +24,7 @@ use paigasus_proto::paigasus::agents::v1::{
 };
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use support::memory_registry::{CountingIds, FixedCapabilities, MemoryRegistry, UnreachableRegistry};
-use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
+use support::stub_iam::{StubIam, TOKEN, available, catalog_gateway, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
@@ -620,6 +623,112 @@ async fn get_agent_options_maps_every_field() {
     let options = client.get_agent_options(req(request, Some(TOKEN))).await.unwrap().into_inner();
     assert_eq!(options.tools, ["memory"]);
     assert!(!options.gateway_org_taken);
+}
+
+// ---- the options over the live model catalog (SMA-986) --------------------------------------
+
+/// A model of the IAM list. `room` false gives limits with no room for the default policy.
+fn listed(name: &str, provider: AvailableProvider, room: bool) -> AvailableModel {
+    let mut model = available(name, provider);
+    if !room {
+        model.max_output_tokens = 512;
+        model.context_window_tokens = 8_192;
+    }
+    model
+}
+
+/// An admin over the live catalog of `org()`. `iam` says what the caller holds. With `refresh`,
+/// the catalog has read the list once.
+async fn catalog_admin(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: bool) -> AgentAdmin {
+    let iam = Arc::new(iam.with_catalog(
+        org(),
+        vec![
+            listed("fast", AvailableProvider::Anthropic, true),
+            listed("large", AvailableProvider::Anthropic, true),
+            listed("tiny", AvailableProvider::Anthropic, false),
+            listed("gpt-4o", AvailableProvider::OpenAi, true),
+        ],
+    ));
+    let models = Arc::new(ModelRegistry::default());
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&models), &catalog_gateway(dir.path())).expect("build the catalog"));
+    if refresh {
+        catalog.refresh_once().await.expect("the first list");
+    }
+    AgentAdmin::new(
+        registry,
+        Arc::new(HelikonCapabilities::new(models)),
+        iam,
+        Arc::new(CountingIds::default()),
+        GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
+    )
+    .with_catalog(catalog)
+}
+
+fn options_of(org: Uuid) -> Request<GetAgentOptionsRequest> {
+    req(GetAgentOptionsRequest { org_prn: org_prn(org) }, Some(TOKEN))
+}
+
+/// The host org gets the models of the catalog that `CreateAgent` accepts: no model of another
+/// provider and no model that is too small. Each returned model passes `CreateAgent`.
+#[tokio::test]
+async fn get_agent_options_gives_the_catalog_models_of_the_host_org() {
+    let admin = catalog_admin(Arc::new(MemoryRegistry::default()), key_iam().granting(org(), BOTH), true).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let options = client.get_agent_options(options_of(org())).await.unwrap().into_inner();
+    assert_eq!(options.models, ["fast", "large"]);
+    for model in &options.models {
+        let create = CreateAgentRequest {
+            org_prn: org_prn(org()),
+            name: format!("agent-{model}"),
+            model: model.clone(),
+            instructions: "Be brief.".to_owned(),
+            tools: options.tools.clone(),
+            context: None,
+            egress_domains: None,
+        };
+        let created = client.create_agent(req(create, Some(TOKEN))).await;
+        assert!(created.is_ok(), "{model}: {created:?}");
+    }
+}
+
+/// The gateway key fixes the org of the host: another org gets no catalog model.
+#[tokio::test]
+async fn get_agent_options_gives_no_model_to_another_org() {
+    // This stub allows each self-query, so the caller holds `ManageAgents` on the other org too.
+    let admin = catalog_admin(Arc::new(MemoryRegistry::default()), key_iam(), true).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let options = client.get_agent_options(options_of(other_org())).await.unwrap().into_inner();
+    assert!(options.models.is_empty(), "{:?}", options.models);
+}
+
+/// The one-organization flag reads the served catalog names: an active agent of another org on a
+/// catalog model takes the gateway.
+#[tokio::test]
+async fn get_agent_options_reports_a_catalog_model_of_another_org() {
+    let registry = Arc::new(MemoryRegistry::default());
+    let agent = registry.seed_agent(other_org(), agent_uuid(), "other");
+    registry.set_model(&agent, "fast");
+    let admin = catalog_admin(registry, key_iam().granting(org(), BOTH), true).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let options = client.get_agent_options(options_of(org())).await.unwrap().into_inner();
+    assert!(options.gateway_org_taken);
+}
+
+/// Before the first list, the answer is an outage, not an empty list. The right is checked first.
+#[tokio::test]
+async fn get_agent_options_before_the_first_list_is_unavailable() {
+    let admin = catalog_admin(Arc::new(UnreachableRegistry), key_iam().granting(org(), BOTH), false).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let status = client.get_agent_options(options_of(org())).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+    assert_eq!(info(&status).0, reason(ErrorReason::ModelRegistryUnavailable));
+
+    let admin = catalog_admin(Arc::new(UnreachableRegistry), key_iam().granting(org(), READ_ONLY), false).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let status = client.get_agent_options(options_of(org())).await.unwrap_err();
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert_eq!(info(&status).0, reason(ErrorReason::Forbidden));
 }
 
 #[tokio::test]

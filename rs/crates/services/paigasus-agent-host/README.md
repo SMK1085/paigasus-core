@@ -620,17 +620,21 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 `GetAgentOptions` is a gRPC call with no REST route (SMA-1001). It takes `org_prn` and needs
 `ManageAgents` on that organization. The answer says what a new agent can use:
 
-- `models`: the models of this host, sorted. A model that is too small for the default context
-  policy is not an option, because `CreateAgent` refuses it. The default policy needs two things:
+- `models`: the models that `CreateAgent` accepts for this organization, sorted. They come from
+  the IAM model list of the host organization. See the Model gateway section. Only a model of the
+  provider `anthropic` is an option. Another organization gets no model. A model that is too small
+  for the default context policy is not an option. The default policy needs two things:
   `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
-  least 4096. The Compaction section holds the room rule. A model with no known limits is an option.
+  least 4096. The Compaction section holds the room rule. Before the host has its first model list,
+  the call gives `model-registry-unavailable` (gRPC `UNAVAILABLE`).
 - `tools`: the tools that `CreateAgent` accepts. `Bash` is absent when the host has no
   `[sandbox]`. The sandbox probe at boot has no effect on this list. `schedule_follow_up` and
   `create_schedule` also need `list_timers` and `cancel_timer`.
 - `egress_allow_domains`: the `[egress].allow_domains` patterns, without a port and without
   repeats. Empty when the host has no `[egress]`. The list is for the whole host, and every
   `agent_admin` can read it.
-- `gateway_org_taken`: true when an active agent of another organization uses a gateway model.
+- `gateway_org_taken`: true when an active agent of another organization uses a gateway model, that
+  is, a served model of the IAM list.
   `CreateAgent` still checks this rule, because the state can change after the call.
 
 `{agent}` and `{inbox}` are UUIDs. An answer gives the PRN of an agent in `agent` and the PRN of

@@ -1537,8 +1537,11 @@ default_message_pool.register_message(
 class GetAgentOptionsResponse(betterproto2.Message):
     models: "list[str]" = betterproto2.field(1, betterproto2.TYPE_STRING, repeated=True)
     """
-    The models that a new agent can use, sorted. A model that has no room for the default
-    context policy is not in the list, because CreateAgent refuses it.
+    The models that a new agent can use, sorted. CreateAgent accepts each one for this
+    organization. A model that CreateAgent refuses is not in the list, and a model with no room
+    for the default context policy is not in the list. The list is empty when the host has no
+    model for this organization. Before the host has its first model list, the call fails with
+    UNAVAILABLE and the reason `model-registry-unavailable`.
     """
 
     tools: "list[str]" = betterproto2.field(2, betterproto2.TYPE_STRING, repeated=True)
