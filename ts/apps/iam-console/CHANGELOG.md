@@ -30,7 +30,6 @@ A maintainer writes this file by hand. The version source is the `version` field
 - The invite controls and the accept page need an IAM with the capability `iam.invitation.links` (IAM 0.8.0).
   Upgrade IAM before the console. An older IAM shows no `Invite` button, and the accept page says that invites
   are not available.
-- This is console version 0.10.0.
 
 ## [0.9.0] - 2026-12-20
 
