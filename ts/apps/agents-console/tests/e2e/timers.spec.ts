@@ -197,6 +197,41 @@ test('a pause with no answer after 20 seconds says that the result is not known,
   expect(timerChanges(harness)).toHaveLength(1);
 });
 
+test('after a reload the Next link uses the token of that list read', async ({ page, harness }) => {
+  const ops = harness.useWorld({ ops: { timers: [{ timerId: TIMER_FOLLOW_UP_ID, kind: 'follow-up', createdAt: 1797810000n, scheduledAt: FAR_FUTURE }] } });
+  ops.timerPageTokens.push('tok-first', 'tok-second');
+  await signInAt(page, harness, TIMERS_TAB_PATH);
+  const pager = page.getByRole('navigation', { name: 'Timers pages' });
+  await expect(pager.getByRole('link', { name: /next/i })).toHaveAttribute('href', /pageToken=tok-first/);
+
+  ops.timers.fire(TIMER_FOLLOW_UP_ID);
+  await rowOf(page, TIMER_FOLLOW_UP_ID).getByTestId('timer-pause').click();
+  await expect(notice(page)).toContainText('The timer could not change. The list shows its current state.');
+  await expect(pager.getByRole('link', { name: /next/i })).toHaveAttribute('href', /pageToken=tok-second/);
+});
+
+test('a Load the list read with no answer after 20 seconds shows a failure and gives the controls back', async ({ page, harness }) => {
+  const ops = harness.useWorld();
+  await page.clock.install();
+  await signInAt(page, harness, TIMERS_TAB_PATH);
+  const row = rowOf(page, TIMER_SCHEDULE_ID);
+
+  const write = ops.hold('timer');
+  await row.getByTestId('timer-pause').click();
+  await write.arrived;
+  await page.clock.fastForward(21_000);
+  await expect(notice(page)).toContainText('The result is not known.');
+
+  const read = ops.hold('timer-list');
+  await page.getByTestId('timer-reload').click();
+  await read.arrived;
+  await expect(page.getByTestId('timer-reload')).toBeDisabled();
+  await page.clock.fastForward(21_000);
+  await expect(notice(page)).toContainText('The list could not be read again.');
+  write.release();
+  read.release();
+});
+
 test('the Timers tab is absent for a host without agents.timers, and ?tab=timers shows Events', async ({ page, harness }) => {
   harness.useWorld();
   await signInAt(page, harness, INBOX_A_PATH);

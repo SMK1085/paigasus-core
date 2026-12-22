@@ -188,6 +188,8 @@ export type Ops = {
   setRole(role: 'owner' | 'admin'): void;
   /** While true, ListMemoryFiles answers `unavailable`. A test sets it to make a section error on the next render. */
   memoryListFails: boolean;
+  /** The next page tokens that ListTimers answers, one for each call, in order. An empty queue answers no token. */
+  readonly timerPageTokens: string[];
   /** What GetMemoryFile sent, as the host side saw it: a test checks that a leaky host did send the text. */
   readonly memoryReplies: { path: string; content: string }[];
   /** The handlers of this world: the OperatorService RPCs and the two pending-approval RPCs. */
@@ -202,7 +204,7 @@ export type Ops = {
   /** The status of the event now, and the number of replays so far. */
   readonly state: { status: InboxEventStatus; replays: number };
   /** Holds each call of this kind, from now on, until `release()`. `useWorld` releases it at the end of the test. */
-  hold(kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer'): Gate;
+  hold(kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer' | 'timer-list'): Gate;
   /** Every held call is released. */
   releaseAll(): void;
   calls(method: string): readonly OpsCall[];
@@ -242,6 +244,7 @@ export function createOps(options: OpsOptions = {}): Ops {
       sendsPrivate = owner || options.leaky === true;
     },
     memoryListFails: false,
+    timerPageTokens: [],
     memoryReplies: [],
     handlers: {},
     log: [],
@@ -278,7 +281,7 @@ export function createOps(options: OpsOptions = {}): Ops {
   const note = (method: string, detail?: string): void => {
     ops.log.push({ method, at: Date.now(), ...(detail === undefined ? {} : { detail }) });
   };
-  const waitAtGate = async (kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer'): Promise<void> => {
+  const waitAtGate = async (kind: 'replay' | 'decide' | 'read' | 'memory' | 'timer' | 'timer-list'): Promise<void> => {
     const gate = gates.get(kind);
     if (gate === undefined || !gate.held) return;
     gate.arrive();
@@ -512,11 +515,12 @@ export function createOps(options: OpsOptions = {}): Ops {
     },
     // The timers of inbox A. The order of a write is the one of the host: the access, the archive, then the rules of
     // the timer (fake-timers.ts). A held write waits BEFORE the host acts. An admin may change a timer, as the owner may.
-    listTimers: (req) => {
+    listTimers: async (req) => {
       note('ListTimers');
+      await waitAtGate('timer-list');
       memoryInbox(req.inboxPrn);
       const rows = timers.list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live').map((timer) => timerFor(timer, access, options.leaky === true));
-      return { timers: rows, nextPageToken: '', access };
+      return { timers: rows, nextPageToken: ops.timerPageTokens.shift() ?? '', access };
     },
     pauseTimer: async (req) => changeTimer('PauseTimer', req.inboxPrn, req.timerId, (id) => timers.pause(id)),
     resumeTimer: async (req) => changeTimer('ResumeTimer', req.inboxPrn, req.timerId, (id) => timers.resume(id)),

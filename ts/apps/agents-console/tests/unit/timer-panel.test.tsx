@@ -46,13 +46,16 @@ function view(over: Partial<TimerView> = {}): TimerView {
 }
 const list = (timers: TimerView[], access: InboxAccess = InboxAccess.OWNER): TimerListView => ({ timers, access: accessOf(access) });
 
-const panel = (initial: TimerListView, archived = false): string =>
+const panel = (initial: TimerListView, archived = false, nextPageToken = ''): string =>
   renderToStaticMarkup(
     <TimerPanel
       actions={ACTIONS}
       inboxPrn="prn:pgs:agents::o:inbox/i"
       filter="live"
       pageToken=""
+      path="/agents/orgs/o/inboxes/i"
+      keep={{ tab: 'timers', timers: 'live' }}
+      nextPageToken={nextPageToken}
       initial={initial}
       archived={archived}
       returnTo="/agents/orgs/o/inboxes/i?tab=timers"
@@ -94,6 +97,13 @@ describe('the timer panel', () => {
     const html = panel(list([view({ note: '<script>alert(1)</script>' })]));
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
+  });
+
+  it('renders the Next link inside the panel from the page token, with the kept query', () => {
+    const html = panel(list([view()]), false, 'tok-2');
+    expect(html).toContain('href="/agents/orgs/o/inboxes/i?tab=timers&amp;timers=live&amp;pageToken=tok-2"');
+    expect(html).toContain('Timers pages');
+    expect(panel(list([view()]))).not.toContain('pageToken=');
   });
 
   it('mounts the notice region with no text', () => {

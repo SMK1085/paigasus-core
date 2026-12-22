@@ -183,12 +183,14 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
               inboxPrn={inboxPrn(orgId, inboxId)}
               filter={content.filter}
               pageToken={pageToken}
+              path={path}
+              keep={keep}
+              nextPageToken={content.section.nextPageToken}
               initial={content.section.value}
               archived={header.agentArchived}
               returnTo={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
               firstPage={first}
             />
-            <Pager label="Timers pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}
         {content.tab === 'memory' ? (

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TimerView } from '../../lib/operator-view';
 import { accessOf } from '../../lib/operator-view';
 import { InboxAccess } from '@paigasus/sdk/agents';
-import { needsReload, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
+import { needsReload, nextHrefOf, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
 import type { TimerChangeResult, TimerListResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const at = (text: string): TimerView['nextFireAt'] => ({ iso: '2026-12-22T08:00:00Z', text, zone: 'own' });
@@ -90,7 +90,7 @@ describe('timeLines', () => {
 
 const A = view({ timerId: 'a', status: 'active' });
 const B = view({ timerId: 'b', status: 'active' });
-const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: accessOf(InboxAccess.OWNER) };
+const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: accessOf(InboxAccess.OWNER), nextPageToken: '', rowSeq: {}, listedAtSeq: 0 };
 const changed = (timer: TimerView, change: 'pause' | 'resume' | 'cancel'): TimerChangeResult => ({ kind: 'changed', change, timer });
 
 describe('panelReducer', () => {
@@ -105,11 +105,46 @@ describe('panelReducer', () => {
     expect(next.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
   });
 
-  it('a late answer of an old seq is dropped', () => {
-    const second = panelReducer(panelReducer(start, { type: 'sent', timerId: 'a' }), { type: 'sent', timerId: 'b' });
-    const next = panelReducer(second, { type: 'answered', seq: 1, result: changed(view({ timerId: 'a', status: 'paused' }), 'pause') });
-    expect(next).toBe(second);
+  it('a late answer of an old seq is dropped when a newer change answer touched its row', () => {
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const cancelled = view({ timerId: 'a', status: 'cancelled' });
+    const second = panelReducer(panelReducer(start, { type: 'sent', timerId: 'a' }), { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(second, { type: 'answered', seq: 2, result: changed(cancelled, 'cancel') });
+    const next = panelReducer(answered, { type: 'answered', seq: 1, result: changed(paused, 'pause') });
+    expect(next).toBe(answered);
     expect(panelReducer(second, { type: 'elapsed', seq: 1 })).toBe(second);
+  });
+
+  it('a late answer of an old seq for another row updates its own row and keeps busy', () => {
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const first = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const elapsed = panelReducer(first, { type: 'elapsed', seq: 1 });
+    expect(elapsed.notice).toEqual({ kind: 'unknown-result', correlationId: null });
+    const second = panelReducer(elapsed, { type: 'sent', timerId: 'b' });
+    // The unknown result of the first send keeps its Load the list prompt while the second send runs.
+    expect(second.notice).toEqual({ kind: 'unknown-result', correlationId: null });
+    const next = panelReducer(second, { type: 'answered', seq: 1, at: 1, result: changed(paused, 'pause') });
+    expect(next.timers).toEqual([paused, B]);
+    expect(next.busy).toBe('b');
+    expect(next.seq).toBe(2);
+    expect(next.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
+    // A late not-active answer of an old seq is still dropped.
+    expect(panelReducer(second, { type: 'answered', seq: 1, result: { kind: 'not-active' } })).toBe(second);
+  });
+
+  it('a late answer of an old seq is dropped when a list read replaced the rows after its send', () => {
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const first = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const second = panelReducer(first, { type: 'sent', timerId: 'b' });
+    const listed = panelReducer(second, {
+      type: 'listed',
+      seq: 2,
+      startedAt: 1,
+      cause: 'asked',
+      result: { kind: 'ok', list: { timers: [A, B], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' },
+    });
+    const next = panelReducer(listed, { type: 'answered', seq: 1, at: 2, result: changed(paused, 'pause') });
+    expect(next).toBe(listed);
   });
 
   it('elapsed gives unknown-result and the late answer still replaces the row', () => {
@@ -272,5 +307,27 @@ describe('panelReducer', () => {
     const newer = panelReducer(start, { type: 'listed', seq: 0, startedAt: 3, cause: 'not-active', result: okList([B]) });
     const older = panelReducer(newer, { type: 'listed', seq: 0, startedAt: 1, cause: 'asked', result: okList([A, B]) });
     expect(older).toBe(newer);
+  });
+
+  it('a Load the list read with no answer: askElapsed shows reload-failed and a late list still applies', () => {
+    const failed = panelReducer(start, { type: 'askElapsed', seq: 0 });
+    expect(failed.notice).toEqual({ kind: 'reload-failed', correlationId: null });
+    expect(panelReducer(start, { type: 'askElapsed', seq: 5 })).toBe(start);
+    const late = panelReducer(failed, { type: 'listed', seq: 0, startedAt: 1, cause: 'asked', result: okList([B]) });
+    expect(late.timers).toEqual([B]);
+    expect(late.notice).toBeNull();
+  });
+
+  it('keeps the next page token of the latest list answer and of a new render', () => {
+    const withToken = (token: string): TimerListResult => ({ kind: 'ok', list: { timers: [A], access: accessOf(InboxAccess.OWNER) }, nextPageToken: token });
+    const listed = panelReducer({ ...start, nextPageToken: 'old' }, { type: 'listed', seq: 0, startedAt: 1, cause: 'asked', result: withToken('new') });
+    expect(listed.nextPageToken).toBe('new');
+    expect(panelReducer(listed, { type: 'rendered', timers: [A], nextPageToken: 'r' }).nextPageToken).toBe('r');
+    expect(panelReducer({ ...start, nextPageToken: 'old' }, { type: 'listed', seq: 0, cause: 'asked', result: { kind: 'unavailable', correlationId: null } }).nextPageToken).toBe('old');
+  });
+
+  it('builds the next link from the token', () => {
+    expect(nextHrefOf('/p', '', { tab: 'timers' })).toBeNull();
+    expect(nextHrefOf('/p', 'tok', { tab: 'timers', timers: 'live' })).toBe('/p?tab=timers&timers=live&pageToken=tok');
   });
 });

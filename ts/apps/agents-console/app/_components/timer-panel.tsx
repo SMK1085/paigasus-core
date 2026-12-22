@@ -8,7 +8,7 @@
 // replaces the row. A call that throws is an unknown result (`timer-calls.ts`). After `not-active` or
 // `not-found` the panel reads the list again with the filter and the page token of the render.
 import { useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
-import { EmptyState, Link, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { EmptyState, Link, Pager, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { TimerListView, TimerView } from '../../lib/operator-view';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import type { TimerFilter } from './inbox-tabs';
@@ -16,7 +16,7 @@ import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { timerCalls, type TimerActions } from './timer-calls';
 import { TimerCancel } from './timer-cancel';
 import { TIMER_COPY } from './timer-copy';
-import { needsReload, panelReducer, rowActions, type TimerNotice } from './timer-model';
+import { needsReload, nextHrefOf, panelReducer, rowActions, type TimerNotice } from './timer-model';
 import { TimerRows } from './timer-rows';
 import type { TimerChange } from '../(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
@@ -32,6 +32,11 @@ export type TimerPanelProps = {
   readonly inboxPrn: string;
   readonly filter: TimerFilter;
   readonly pageToken: string;
+  /** The inbox path and the query entries that the Next link keeps (`tab`, `timers`). */
+  readonly path: string;
+  readonly keep: Readonly<Record<string, string>>;
+  /** The Next page token of the render. The panel keeps the token of its latest list read. */
+  readonly nextPageToken: string;
   readonly initial: TimerListView;
   readonly archived: boolean;
   readonly returnTo: string;
@@ -113,15 +118,26 @@ export function NoticeBody({
   }
 }
 
-export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, archived, returnTo, firstPage }: TimerPanelProps): ReactElement {
+export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, nextPageToken, initial, archived, returnTo, firstPage }: TimerPanelProps): ReactElement {
   const hydrated = useHydrated();
   // The calls of the first render: a new render sends the actions as new objects.
   const [{ listCall, changeCall }] = useState(() => timerCalls(actions));
-  const [state, dispatch] = useReducer(panelReducer, { timers: initial.timers, busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: initial.access });
+  const [state, dispatch] = useReducer(panelReducer, {
+    timers: initial.timers,
+    busy: null,
+    seq: 0,
+    notice: null,
+    reloading: false,
+    changedAt: 0,
+    access: initial.access,
+    nextPageToken,
+    rowSeq: {},
+    listedAtSeq: 0,
+  });
   const [seen, setSeen] = useState(initial);
   if (seen !== initial) {
     setSeen(initial);
-    dispatch({ type: 'rendered', timers: initial.timers, access: initial.access });
+    dispatch({ type: 'rendered', timers: initial.timers, access: initial.access, nextPageToken });
   }
   const [asking, setAsking] = useState(false);
   const clickedRef = useRef(false);
@@ -149,7 +165,8 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     }, browserEnv);
   }, [reloading, seq]);
 
-  const enabled = hydrated && busy === null && !asking;
+  // No send while the list reloads: a second send would drop the answer of that read.
+  const enabled = hydrated && busy === null && !asking && !reloading;
   const read = async (cause: 'not-active' | 'not-found' | 'asked', readSeq: number): Promise<void> => {
     clockRef.current += 1;
     const startedAt = clockRef.current;
@@ -170,7 +187,15 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
   const ask = (): void => {
     if (asking) return;
     setAsking(true);
-    void read('asked', state.seq).finally(() => {
+    const askedSeq = state.seq;
+    // The read has its own deadline. When it ends first, the controls come back and the notice says so.
+    // A late answer still applies under the rules of the reducer.
+    const stop = startPendingGuard(() => {
+      setAsking(false);
+      dispatch({ type: 'askElapsed', seq: askedSeq });
+    }, browserEnv);
+    void read('asked', askedSeq).finally(() => {
+      stop();
       setAsking(false);
     });
   };
@@ -233,6 +258,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
           }}
         />
       )}
+      <Pager label="Timers pages" previousHref={pageToken === '' ? null : firstPage} previousLabel="First page" nextHref={nextHrefOf(path, state.nextPageToken, keep)} prefetch={false} />
     </div>
   );
 }

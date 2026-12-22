@@ -61,14 +61,21 @@ export type PanelState = {
   readonly changedAt: number;
   /** The access of the latest list answer (or of the render). The row buttons use it. */
   readonly access: AccessView;
+  /** The Next page token of the latest list answer (or of the render). `''` means there is no next page. */
+  readonly nextPageToken: string;
+  /** For each timer: the send number of the change answer that last replaced its row. */
+  readonly rowSeq: Readonly<Record<string, number>>;
+  /** The send number that was current when a list (or a render) last replaced the rows. */
+  readonly listedAtSeq: number;
 };
 
 export type PanelEvent =
-  | { readonly type: 'rendered'; readonly timers: readonly TimerView[]; readonly access?: AccessView }
+  | { readonly type: 'rendered'; readonly timers: readonly TimerView[]; readonly access?: AccessView; readonly nextPageToken?: string }
   | { readonly type: 'sent'; readonly timerId: string }
   | { readonly type: 'answered'; readonly seq: number; readonly at?: number; readonly result: TimerChangeResult }
   | { readonly type: 'elapsed'; readonly seq: number }
   | { readonly type: 'reloadElapsed'; readonly seq: number }
+  | { readonly type: 'askElapsed'; readonly seq: number }
   | { readonly type: 'listed'; readonly seq: number; readonly startedAt?: number; readonly cause: 'not-active' | 'not-found' | 'asked'; readonly result: TimerListResult };
 
 /** `not-active` and `not-found` ask for a list read; `unknown-result` offers it. */
@@ -76,12 +83,45 @@ export function needsReload(result: TimerChangeResult): result is { readonly kin
   return result.kind === 'not-active' || result.kind === 'not-found';
 }
 
+/** The link to the next page, or null when the token is empty. `keep` entries come before the token. */
+export function nextHrefOf(path: string, token: string, keep: Readonly<Record<string, string>>): string | null {
+  if (token === '') return null;
+  const params = new URLSearchParams(keep);
+  params.set('pageToken', token);
+  return `${path}?${params.toString()}`;
+}
+
+/**
+ * The answer of a change that is not the newest send. It still replaces its own row when nothing newer
+ * touched that row: no newer change answer for the timer, and no list read or render since the send.
+ * It never touches `busy`, so the current send keeps its own guard. Any other old answer is dropped.
+ */
+function lateChange(state: PanelState, event: Extract<PanelEvent, { type: 'answered' }>): PanelState {
+  const { result } = event;
+  if (event.seq > state.seq || result.kind !== 'changed') return state;
+  const id = result.timer.timerId;
+  if (!state.timers.some((row) => row.timerId === id)) return state;
+  if ((state.rowSeq[id] ?? 0) >= event.seq || state.listedAtSeq >= event.seq) return state;
+  return {
+    ...state,
+    timers: state.timers.map((row) => (row.timerId === id ? result.timer : row)),
+    rowSeq: { ...state.rowSeq, [id]: event.seq },
+    changedAt: Math.max(state.changedAt, event.at ?? 0),
+    notice: { kind: 'changed', change: result.change, status: result.timer.status },
+  };
+}
+
 export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
   switch (event.type) {
     case 'rendered':
-      return { ...state, timers: event.timers, access: event.access ?? state.access };
+      return { ...state, timers: event.timers, access: event.access ?? state.access, nextPageToken: event.nextPageToken ?? state.nextPageToken, listedAtSeq: state.seq };
     case 'sent':
-      return { ...state, busy: event.timerId, seq: state.seq + 1, notice: null, reloading: false };
+      // An unknown result of an earlier send keeps its "Load the list" prompt until the new send ends.
+      return { ...state, busy: event.timerId, seq: state.seq + 1, notice: state.notice?.kind === 'unknown-result' ? state.notice : null, reloading: false };
+    case 'askElapsed':
+      // A "Load the list" read has no answer in time. The controls come back; a late answer still applies.
+      if (event.seq !== state.seq) return state;
+      return { ...state, notice: { kind: 'reload-failed', correlationId: null } };
     case 'elapsed':
       // An old number is dropped. The late answer of this send still counts (same seq).
       if (event.seq !== state.seq || state.busy === null || state.reloading) return state;
@@ -91,11 +131,18 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       if (event.seq !== state.seq || !state.reloading) return state;
       return { ...state, busy: null, reloading: false, notice: { kind: 'reload-failed', correlationId: null } };
     case 'answered': {
-      if (event.seq !== state.seq) return state;
+      if (event.seq !== state.seq) return lateChange(state, event);
       const { result } = event;
       if (result.kind === 'changed') {
         const timers = state.timers.map((row) => (row.timerId === result.timer.timerId ? result.timer : row));
-        return { ...state, timers, busy: null, changedAt: event.at ?? state.changedAt, notice: { kind: 'changed', change: result.change, status: result.timer.status } };
+        return {
+          ...state,
+          timers,
+          busy: null,
+          rowSeq: { ...state.rowSeq, [result.timer.timerId]: event.seq },
+          changedAt: event.at ?? state.changedAt,
+          notice: { kind: 'changed', change: result.change, status: result.timer.status },
+        };
       }
       // The page reads the list next and clears `busy` with the answer of that read.
       if (needsReload(result)) return { ...state, reloading: true };
@@ -114,6 +161,8 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
           changedAt: Math.max(state.changedAt, event.startedAt ?? 0),
           timers: result.list.timers,
           access: result.list.access,
+          nextPageToken: result.nextPageToken,
+          listedAtSeq: state.seq,
           notice: cause === 'asked' ? null : { kind: 'reloaded', cause },
         };
       }
