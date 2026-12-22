@@ -69,6 +69,10 @@ export type PanelState = {
   readonly listedAtSeq: number;
   /** True when the agent is archived: the render said so, or a change answered `archived`. No row has an action. */
   readonly archived: boolean;
+  /** The clock tick of the last render or applied list read. A list read that began before it is old as a whole. */
+  readonly wholeAt: number;
+  /** For each timer: the clock tick of the last change answer that replaced its row. */
+  readonly rowAt: Readonly<Record<string, number>>;
 };
 
 export type PanelEvent =
@@ -108,9 +112,28 @@ function lateChange(state: PanelState, event: Extract<PanelEvent, { type: 'answe
     ...state,
     timers: state.timers.map((row) => (row.timerId === id ? result.timer : row)),
     rowSeq: { ...state.rowSeq, [id]: event.seq },
+    rowAt: { ...state.rowAt, [id]: event.at ?? 0 },
     changedAt: Math.max(state.changedAt, event.at ?? 0),
     notice: { kind: 'changed', change: result.change, status: result.timer.status },
   };
+}
+
+/**
+ * A list read that is old, so its rows are not applied. Two things still hold. The answer of the CURRENT reload
+ * ends that reload, though newer rows are on screen: the controls come back, and the notice says that the change
+ * was refused. A `relogin` or `bad-token` result shows its notice: it says the session or the token is bad,
+ * which stays true, and it carries no row data.
+ */
+function staleList(state: PanelState, event: Extract<PanelEvent, { type: 'listed' }>): PanelState {
+  const { result, cause } = event;
+  // Only a reload (not an asked read) can end with the refusal notice of its cause.
+  const refusal: TimerNotice | null = cause === 'asked' ? null : { kind: cause };
+  const session = result.kind === 'relogin' || result.kind === 'bad-token';
+  const ends = refusal !== null && state.reloading;
+  if (!ends && !session) return state;
+  const notice: TimerNotice | null = session ? (result.kind === 'relogin' ? { kind: 'relogin' } : { kind: 'bad-token' }) : refusal;
+  if (notice === null) return state;
+  return ends ? { ...state, busy: null, reloading: false, notice } : { ...state, notice };
 }
 
 /** A counter for the panel: each row change, render and list read takes the next tick. */
@@ -147,7 +170,7 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
         listedAtSeq: state.seq,
         archived: event.archived ?? state.archived,
         // A read that began before this render is old: it must not overwrite the newer rows.
-        changedAt: Math.max(state.changedAt, event.at ?? 0),
+        wholeAt: Math.max(state.wholeAt, event.at ?? 0),
       };
     case 'sent':
       // An unknown result of an earlier send keeps its "Load the list" prompt until the new send ends.
@@ -174,6 +197,7 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
           timers,
           busy: null,
           rowSeq: { ...state.rowSeq, [result.timer.timerId]: event.seq },
+          rowAt: { ...state.rowAt, [result.timer.timerId]: event.at ?? state.changedAt },
           changedAt: event.at ?? state.changedAt,
           notice: { kind: 'changed', change: result.change, status: result.timer.status },
         };
@@ -187,18 +211,31 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       if (event.seq !== state.seq) return state;
       // A "Load the list" read never ends an open change: it must not clear `busy` or its guard.
       if (event.cause === 'asked' && state.busy !== null) return state;
-      // A change answer that replaced a row after this read began is newer than the read: drop the read.
-      if ((event.startedAt ?? 0) < state.changedAt) {
-        // The answer of the CURRENT reload ends that reload, though newer rows are on screen: the controls come back.
-        if (event.cause !== 'asked' && state.reloading) return { ...state, busy: null, reloading: false };
-        return state;
-      }
       const { result, cause } = event;
+      const startedAt = event.startedAt ?? 0;
+      // A render or an applied list read after this read began is newer as a whole: drop the rows.
+      // A change answer after it began is newer only for its own rows: an asked read still gives the rest.
+      const mergeable = cause === 'asked' && result.kind === 'ok' && startedAt >= state.wholeAt;
+      if (startedAt < state.wholeAt || (startedAt < state.changedAt && !mergeable)) return staleList(state, event);
+      if (startedAt < state.changedAt && result.kind === 'ok') {
+        // A row that a newer change answer replaced keeps that answer. Every other row comes from the read.
+        const timers = result.list.timers.map((row) => ((state.rowAt[row.timerId] ?? 0) > startedAt ? (state.timers.find((now) => now.timerId === row.timerId) ?? row) : row));
+        // A newer row that the read omits stays. It goes after the nearest earlier row of the current list that is kept.
+        state.timers.forEach((row, index) => {
+          if ((state.rowAt[row.timerId] ?? 0) <= startedAt || timers.some((kept) => kept.timerId === row.timerId)) return;
+          const before = state.timers
+            .slice(0, index)
+            .reverse()
+            .find((prev) => timers.some((kept) => kept.timerId === prev.timerId));
+          timers.splice(before === undefined ? 0 : timers.findIndex((kept) => kept.timerId === before.timerId) + 1, 0, row);
+        });
+        return { ...state, timers, access: result.list.access, nextPageToken: result.nextPageToken, listedAtSeq: state.seq, wholeAt: Math.max(state.wholeAt, startedAt) };
+      }
       const done = { ...state, busy: null, reloading: false };
       if (result.kind === 'ok') {
         return {
           ...done,
-          changedAt: Math.max(state.changedAt, event.startedAt ?? 0),
+          wholeAt: Math.max(state.wholeAt, startedAt),
           timers: result.list.timers,
           access: result.list.access,
           nextPageToken: result.nextPageToken,

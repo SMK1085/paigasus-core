@@ -45,7 +45,7 @@ export const TIMER_COPY = {
   noticeUnknownResult: 'The result is not known. Load the list to see the state of the timer.',
   loadList: 'Load the list',
   noticeRelogin: 'Your session ended. Sign in again, then try again.',
-  reloadFailed: 'The list could not be read again. Load the page again to see it.',
+  reloadFailed: 'The list could not be read again. Load the list to try again.',
   badToken: 'This page link is not valid any more.',
   firstPage: 'First page',
   next: (time: string): string => `Next ${time}`,
