@@ -52,8 +52,8 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the four capabilities', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] });
+  it('reports the five capabilities', () => {
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers'] });
   });
 
   it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
@@ -290,5 +290,37 @@ describe('devAgentsWorld: memory', () => {
     expect(code(() => world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: first.version } as never))).toEqual({ code: Code.Aborted, reason: 'memory-conflict' });
     world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: second.version } as never);
     expect(code(() => world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never))).toEqual({ code: Code.NotFound, reason: 'not-found' });
+  });
+});
+
+describe('devAgentsWorld: timers', () => {
+  const INBOX_PRN = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000b001';
+  type Listed = { timers: { timerId: string; note?: string; failure?: string }[]; access: number };
+
+  it('holds agents.timers and lists two timers of the dev inbox, with the note for the owner', () => {
+    expect(DEV_AGENTS_DESCRIPTOR.capabilities).toContain('agents.timers');
+    const listed = devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    expect(listed.timers).toHaveLength(2);
+    expect(listed.timers.every((timer) => typeof timer.note === 'string')).toBe(true);
+  });
+
+  it('gives an admin no note and no failure text, also in a change answer', () => {
+    const admin = devAgentsWorld({ admin: true });
+    const listed = admin.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    expect(listed.access).toBe(2);
+    expect(listed.timers).toHaveLength(2);
+    for (const timer of listed.timers) expect('note' in timer || 'failure' in timer).toBe(false);
+    const paused = admin.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-follow-up' } as never) as { timer: { status: number; note?: string } };
+    expect(paused.timer.status).toBe(2);
+    expect('note' in paused.timer).toBe(false);
+  });
+
+  it('keeps the change in one world, refuses an unknown inbox and an archived agent', () => {
+    const world = devAgentsWorld();
+    world.cancelTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-schedule' } as never);
+    expect((world.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers.map((timer) => timer.timerId)).toEqual(['dev-follow-up']);
+    expect((devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers).toHaveLength(2);
+    expect(() => world.listTimers?.({ inboxPrn: INBOX_PRN.replace('b001', 'ffff'), filter: 1 } as never)).toThrow();
+    expect(() => devAgentsWorld({ archived: true }).pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-follow-up' } as never)).toThrow();
   });
 });

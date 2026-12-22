@@ -20,6 +20,14 @@ import {
   type GetAgentResponseSchema,
   type ListAgentsRequest,
   type ListAgentsResponseSchema,
+  type CancelTimerRequest,
+  type CancelTimerResponseSchema,
+  type ListTimersRequest,
+  type ListTimersResponseSchema,
+  type PauseTimerRequest,
+  type PauseTimerResponseSchema,
+  type ResumeTimerRequest,
+  type ResumeTimerResponseSchema,
   type DeleteMemoryFileRequest,
   type DeleteMemoryFileResponseSchema,
   type GetMemoryFileRequest,
@@ -83,7 +91,11 @@ export type FakeAgentsOperatorCall = {
     | 'ListMemoryFiles'
     | 'GetMemoryFile'
     | 'PutMemoryFile'
-    | 'DeleteMemoryFile';
+    | 'DeleteMemoryFile'
+    | 'ListTimers'
+    | 'PauseTimer'
+    | 'ResumeTimer'
+    | 'CancelTimer';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -114,6 +126,11 @@ export type FakeAgentsHandlers = {
   getMemoryFile?: (req: GetMemoryFileRequest) => Answer<MessageInitShape<typeof GetMemoryFileResponseSchema>>;
   putMemoryFile?: (req: PutMemoryFileRequest) => Answer<MessageInitShape<typeof PutMemoryFileResponseSchema>>;
   deleteMemoryFile?: (req: DeleteMemoryFileRequest) => Answer<MessageInitShape<typeof DeleteMemoryFileResponseSchema>>;
+  // The timers of an inbox (SMA-963). No handler: the host answers `forbidden`.
+  listTimers?: (req: ListTimersRequest) => Answer<MessageInitShape<typeof ListTimersResponseSchema>>;
+  pauseTimer?: (req: PauseTimerRequest) => Answer<MessageInitShape<typeof PauseTimerResponseSchema>>;
+  resumeTimer?: (req: ResumeTimerRequest) => Answer<MessageInitShape<typeof ResumeTimerResponseSchema>>;
+  cancelTimer?: (req: CancelTimerRequest) => Answer<MessageInitShape<typeof CancelTimerResponseSchema>>;
 };
 
 export type FakeAgents = {
@@ -218,6 +235,26 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             operatorCalls.push({ method: 'DeleteMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
             if (handlers.deleteMemoryFile === undefined) throw registryForbidden();
             return handlers.deleteMemoryFile(req);
+          },
+          listTimers(req: ListTimersRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListTimers', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listTimers === undefined) throw registryForbidden();
+            return handlers.listTimers(req);
+          },
+          pauseTimer(req: PauseTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'PauseTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.pauseTimer === undefined) throw registryForbidden();
+            return handlers.pauseTimer(req);
+          },
+          resumeTimer(req: ResumeTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ResumeTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.resumeTimer === undefined) throw registryForbidden();
+            return handlers.resumeTimer(req);
+          },
+          cancelTimer(req: CancelTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'CancelTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.cancelTimer === undefined) throw registryForbidden();
+            return handlers.cancelTimer(req);
           },
         });
         router.service(ApprovalService, {

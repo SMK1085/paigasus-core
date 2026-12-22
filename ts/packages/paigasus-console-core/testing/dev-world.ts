@@ -18,10 +18,11 @@
 import { randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
-import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/proto/agents';
+import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerListFilter } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { createFakeMemory } from './fake-memory';
+import { createFakeTimers, timerFor } from './fake-timers';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
 
 const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
@@ -61,9 +62,13 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
- * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab.
+ * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab. `agents.timers` turns on the Timers tab.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = {
+  service: 'agents',
+  version: '0.0.0-dev',
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers'],
+};
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -596,6 +601,33 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
     if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
+  // The timers of the dev inbox: a follow-up and a schedule, both active. The times are relative to the start of
+  // the world, so the dev stack always shows a future time. The slots of the schedule are data: the fake has no cron.
+  const clock = BigInt(Math.floor(Date.now() / 1000));
+  const timers = createFakeTimers(
+    [
+      { timerId: 'dev-follow-up', kind: 'follow-up', createdAt: clock - 7200n, scheduledAt: clock + 3600n, note: 'Ask the customer about the printer.' },
+      {
+        timerId: 'dev-schedule',
+        kind: 'schedule',
+        createdAt: clock - 86_400n,
+        scheduledAt: clock + 7200n,
+        cron: '0 9 * * *',
+        tz: 'Europe/Berlin',
+        slots: [clock + 7200n, clock + 93_600n, clock + 180_000n],
+        note: 'Send the daily summary.',
+      },
+    ],
+    clock,
+  );
+  // Pause, resume and cancel are for the owner and the admin. Only the archive of the agent refuses them.
+  const timerInbox = (inboxPrn: string): void => {
+    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+  const timerWrite = (inboxPrn: string): void => {
+    timerInbox(inboxPrn);
+    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+  };
   const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
@@ -667,6 +699,22 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       memoryWrite(req.inboxPrn);
       memory.delete(req.path, req.version);
       return {};
+    },
+    listTimers: (req) => {
+      timerInbox(req.inboxPrn);
+      return { timers: timers.list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live').map((timer) => timerFor(timer, access)), nextPageToken: '', access };
+    },
+    pauseTimer: (req) => {
+      timerWrite(req.inboxPrn);
+      return { timer: timerFor(timers.pause(req.timerId), access), access };
+    },
+    resumeTimer: (req) => {
+      timerWrite(req.inboxPrn);
+      return { timer: timerFor(timers.resume(req.timerId), access), access };
+    },
+    cancelTimer: (req) => {
+      timerWrite(req.inboxPrn);
+      return { timer: timerFor(timers.cancel(req.timerId), access), access };
     },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
     replayInboxEvent: (req) => {
