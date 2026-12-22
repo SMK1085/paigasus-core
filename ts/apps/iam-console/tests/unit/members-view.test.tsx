@@ -417,6 +417,35 @@ describe('MembersView, a failed role save', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss the error of Ann Lee' })).toBeNull();
   });
 
+  async function failBoth(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    await saveRolesOf(user, 'Bob Ray');
+    await waitFor(() => expect(editRolesAction).toHaveBeenCalledTimes(2));
+    rerender(element(page({ rows: [], total: 2 })));
+    await waitFor(() => expect(alerts()).toHaveLength(2));
+  }
+  const dismissOf = (name: string): HTMLElement => screen.getByRole('button', { name: `Dismiss the error of ${name}` });
+
+  it.each([
+    ['the next one', 'Ann Lee', 'Bob Ray'],
+    ['the previous one when there is no next one', 'Bob Ray', 'Ann Lee'],
+  ])('moves_the_focus_after_Dismiss_to_%s', async (_label, dismissed, focused) => {
+    const user = userEvent.setup();
+    await failBoth(user);
+    await user.click(dismissOf(dismissed));
+    expect(document.activeElement).toBe(dismissOf(focused));
+  });
+
+  it('moves_the_focus_after_the_last_Dismiss_to_the_wrapper_of_the_members', async () => {
+    const user = userEvent.setup();
+    await failBoth(user);
+    await user.click(dismissOf('Ann Lee'));
+    await user.click(dismissOf('Bob Ray'));
+    expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(screen.getByTestId('role-saves'));
+  });
+
   async function removeAnn(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
