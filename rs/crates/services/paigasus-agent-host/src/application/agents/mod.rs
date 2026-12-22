@@ -271,7 +271,9 @@ impl AgentAdmin {
             return Err(unknown());
         }
         if in_catalog {
-            return Ok(());
+            // A refresh publishes the name before the limits. Without the limits, the policy check
+            // cannot bound the summary tokens, so the model is not admitted yet.
+            return if catalog.has_limits(model_id) { Ok(()) } else { Err(AdminError::ModelRegistryUnavailable) };
         }
         match catalog.provider_of(model_id) {
             Some(provider) if provider != AvailableProvider::Anthropic => Err(AdminError::ModelProviderUnsupported(provider.as_str().to_owned())),

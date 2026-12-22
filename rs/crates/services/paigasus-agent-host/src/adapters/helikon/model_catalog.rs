@@ -178,6 +178,14 @@ impl ModelCatalog {
         self.registry.is_fixed(name)
     }
 
+    /// `true` when the registry holds the limits of the catalog model `name`. A refresh publishes
+    /// the served names before the registry, so for a short time a new name has no limits yet. The
+    /// agent API must not admit the model in that time: its policy check needs the limits.
+    #[must_use]
+    pub fn has_limits(&self, name: &str) -> bool {
+        self.registry.limits(name).is_some()
+    }
+
     /// The models that the take and the inbox sampler serve: every registered name, for the
     /// agents of the host org only. While the org is unknown, no agent is served (C13).
     #[must_use]
@@ -354,6 +362,22 @@ mod tests {
         };
         let registry = Arc::new(ModelRegistry::default());
         (Arc::new(ModelCatalog::new(iam, Arc::clone(&registry), &gateway).unwrap()), registry)
+    }
+
+    /// A refresh publishes the served names before the registry. In that time a new name has no
+    /// limits, and `has_limits` is `false`: the agent API does not admit the model yet.
+    #[tokio::test]
+    async fn a_served_name_without_registry_limits_has_no_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let iam = FakeIam::new(Some(vec![model("fast", AvailableProvider::Anthropic)]));
+        let (catalog, registry) = catalog(iam, "http://127.0.0.1:1", &dir);
+        catalog.refresh_once().await.unwrap();
+        assert!(catalog.has_limits("fast"));
+        // The state between the two writes of a refresh: the name is served, the registry is not.
+        registry.replace(std::collections::HashMap::new());
+        assert_eq!(&*catalog.names(), ["fast".to_owned()]);
+        assert!(!catalog.has_limits("fast"));
+        assert!(!catalog.has_limits("nope"));
     }
 
     #[tokio::test]

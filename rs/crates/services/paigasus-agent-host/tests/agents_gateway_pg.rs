@@ -77,6 +77,11 @@ fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
 /// The router of the agent API with the live model catalog of org A (SMA-986). IAM lists `fast`
 /// (Anthropic) and `gpt-4o` (OpenAI). With `refresh`, the catalog has read the list once.
 async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> Router {
+    catalog_router_and_registry(db, dir, refresh).await.0
+}
+
+/// [`catalog_router`], and the model registry that the catalog fills.
+async fn catalog_router_and_registry(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> (Router, Arc<ModelRegistry>) {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi)]));
     let registry = Arc::new(ModelRegistry::default());
     let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir)).expect("build the catalog"));
@@ -85,13 +90,13 @@ async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh:
     }
     let admin = AgentAdmin::new(
         Arc::new(PgAgentRegistry::new(db.clone())),
-        Arc::new(HelikonCapabilities::new(registry)),
+        Arc::new(HelikonCapabilities::new(Arc::clone(&registry))),
         iam,
         Arc::new(MintIds),
         GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
     )
     .with_catalog(catalog);
-    router_of(db, admin)
+    (router_of(db, admin), registry)
 }
 
 fn router_of(db: &DatabaseConnection, admin: AgentAdmin) -> Router {
@@ -290,4 +295,22 @@ async fn create_agent_before_the_first_list_is_refused_with_model_registry_unava
     let app = catalog_router(&db, dir.path(), false).await;
     let (status, body, _) = create(&app, org_a(), "early", "fast").await;
     assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
+}
+
+/// A refresh publishes the served names before the registry limits. A create in that time is
+/// refused with `model-registry-unavailable`, because the policy check has no limits to bound the
+/// summary tokens. Once the registry holds the limits, the create is accepted.
+#[tokio::test]
+async fn create_agent_on_a_served_model_without_limits_is_refused_with_model_registry_unavailable() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (app, registry) = catalog_router_and_registry(&db, dir.path(), true).await;
+    let limits = registry.limits("fast").expect("the first list sets the limits");
+    let model = registry.model("fast").expect("the first list registers the model");
+    // The state between the two writes of a refresh: the name is served, the registry is empty.
+    registry.replace(std::collections::HashMap::new());
+    let (status, body, _) = create(&app, org_a(), "window", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
+    registry.replace(std::collections::HashMap::from([("fast".to_owned(), (model, limits))]));
+    assert_eq!(create(&app, org_a(), "window", "fast").await.0, StatusCode::CREATED);
 }
