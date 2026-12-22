@@ -672,6 +672,8 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     },
     createAgent: (req) => {
       ownOrg(req.orgPrn);
+      // As the host: the name of an active agent is unique in the organization.
+      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined)) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
       const agent = agentFixture(randomUUID(), req.name, {
         model: req.model,
@@ -687,7 +689,14 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       return { agent };
     },
     createInbox: (req) => {
-      if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      const agent = find(req.agentPrn);
+      if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      // As the host: no bind to an archived agent, and one inbox for each agent and principal.
+      if (agent['archiveTime'] !== undefined || (options.archived === true && req.agentPrn === DEV_OPERATED_INBOX.agentPrn)) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      const existing = inboxes.find((candidate) => candidate['agentPrn'] === req.agentPrn && candidate['principalPrn'] === req.principalPrn);
+      if (existing !== undefined) {
+        throw agentsError(Code.AlreadyExists, 'inbox-exists', 'the agent already has an inbox for this principal', { inbox: existing['inboxPrn'] as string });
+      }
       const inbox = {
         inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/${randomUUID()}`,
         agentPrn: req.agentPrn,

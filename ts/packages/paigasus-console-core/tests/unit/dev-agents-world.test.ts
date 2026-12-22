@@ -372,4 +372,46 @@ describe('devAgentsWorld: agent setup', () => {
       ConnectError,
     );
   });
+
+  const refusalOf = (call: () => unknown): { code: Code; reason: string | undefined } => {
+    try {
+      call();
+    } catch (error) {
+      const refused = ConnectError.from(error);
+      return { code: refused.code, reason: (refused.details[0] as { value?: { reason: string } } | undefined)?.value?.reason };
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('refuses a second active agent with the same name, as the host does', () => {
+    const handlers = devAgentsWorld();
+    handlers.createAgent?.(create as never);
+    expect(refusalOf(() => handlers.createAgent?.(create as never))).toEqual({ code: Code.AlreadyExists, reason: 'agent-name-taken' });
+    expect(refusalOf(() => handlers.createAgent?.({ ...create, name: 'sample-active' } as never))).toEqual({ code: Code.AlreadyExists, reason: 'agent-name-taken' });
+    // The name of an archived agent is free.
+    expect(() => handlers.createAgent?.({ ...create, name: 'sample-archived' } as never)).not.toThrow();
+  });
+
+  it('refuses a second inbox for the same agent and principal, and allows another principal', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    const bind = (principalPrn: string): unknown => handlers.createInbox?.({ agentPrn: agent.agentPrn, principalPrn } as never);
+    bind(PRINCIPAL);
+    expect(refusalOf(() => bind(PRINCIPAL))).toEqual({ code: Code.AlreadyExists, reason: 'inbox-exists' });
+    expect(() => bind('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302')).not.toThrow();
+  });
+
+  it('refuses a bind to an archived agent', () => {
+    const handlers = devAgentsWorld();
+    const all = handlers.listAgents?.({ ...request, includeArchived: true } as never) as { agents: { agentPrn: string; name: string }[] };
+    const archivedPrn = all.agents.find((agent) => agent.name === 'sample-archived')?.agentPrn ?? '';
+    expect(refusalOf(() => handlers.createInbox?.({ agentPrn: archivedPrn, principalPrn: PRINCIPAL } as never))).toEqual({ code: Code.FailedPrecondition, reason: 'agent-archived' });
+    // With the archived option, the agent of the sample inbox is archived too.
+    const archived = devAgentsWorld({ archived: true });
+    const inboxAgent = all.agents.find((agent) => agent.name === 'sample-inbox')?.agentPrn ?? '';
+    expect(refusalOf(() => archived.createInbox?.({ agentPrn: inboxAgent, principalPrn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302' } as never))).toEqual({
+      code: Code.FailedPrecondition,
+      reason: 'agent-archived',
+    });
+  });
 });
