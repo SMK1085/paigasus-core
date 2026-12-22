@@ -3,7 +3,7 @@
 
 mod support;
 
-use paigasus_gateway::adapters::model_source::iam::IamModelRouteSource;
+use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_ROUTES_DECODE_LIMIT};
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, SourceError};
 use paigasus_iam_core::model_registry::{Grantee, ModelProvider, OwnerScope, RecordState};
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -175,4 +175,23 @@ async fn an_iam_failure_and_a_missing_credential_file_are_unavailable() {
     let err = IamModelRouteSource::new(iam.channel(), &missing).routes(org()).await.expect_err("unavailable");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
     assert_eq!(iam.call_count(), 1, "no call without a credential");
+}
+
+/// An answer over the tonic default decode limit of 4 MiB decodes: the client uses
+/// `MODEL_ROUTES_DECODE_LIMIT` (SMA-1014 tracks an org-wide bound).
+#[tokio::test]
+async fn an_answer_over_four_mebibytes_decodes() {
+    const TONIC_DEFAULT_DECODE_LIMIT: usize = 4 * 1024 * 1024;
+    const BLOB: usize = 2 * TONIC_DEFAULT_DECODE_LIMIT;
+    const _: () = assert!(BLOB < MODEL_ROUTES_DECODE_LIMIT);
+    let iam = FakeModelIam::start().await;
+    let blob = vec![9_u8; BLOB];
+    let mut r = response();
+    r.credentials[0] = route_credential(1, org_prn(org()), pb::ModelState::Active, Some(&blob));
+    iam.set_routes(org(), r);
+    let (_dir, path) = credential_file("K");
+
+    let routes = IamModelRouteSource::new(iam.channel(), &path).routes(org()).await.expect("an answer of 8 MiB decodes");
+
+    assert_eq!(routes.sealed[&id(1)].as_bytes().len(), BLOB);
 }

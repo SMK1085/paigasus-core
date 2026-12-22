@@ -506,3 +506,195 @@ impl ModelService for ModelGrpc {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use chrono::{DateTime, Utc};
+    use paigasus_iam_core::model_registry::validate::{MAX_CONTEXT_WINDOW_TOKENS, MAX_OUTPUT_TOKENS};
+    use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, parse_price, validate_model_name, validate_vendor_model};
+    use paigasus_model_seal::{CredentialAad, RecipientPublicKey, ScopeRef, seal};
+    use prost::Message as _;
+
+    use super::*;
+    use crate::application::models::credentials::MAX_SECRET_BYTES;
+    use crate::application::tool_policies::mcp_servers::MAX_URL_BYTES;
+    use crate::config::{MAX_MODEL_CREDENTIALS_CEILING, MAX_MODEL_GRANTS_CEILING, MAX_MODELS_CEILING};
+
+    /// The decode limit of the gateway's `ModelService` client:
+    /// `paigasus_gateway::adapters::model_source::iam::MODEL_ROUTES_DECODE_LIMIT`. IAM does not
+    /// depend on the gateway crate, so the value is a copy. Change both together. IAM's
+    /// `ModelServiceServer` sets no encode limit (the tonic default is `usize::MAX`).
+    const GATEWAY_MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
+    /// The route set of one scope must stay at 48 MiB or less: a margin of 25% under that limit.
+    const ROUTES_BUDGET: usize = GATEWAY_MODEL_ROUTES_DECODE_LIMIT / 4 * 3;
+    /// The decode limit of the agent host's `ModelService` client: the tonic default, 4 MiB.
+    const AGENT_HOST_DECODE_LIMIT: usize = 4 * 1024 * 1024;
+    /// The list of one caller must stay at 3.5 MiB or less: a margin of 12.5% under that limit.
+    /// The worst case is about 3.43 MB, so a higher `MAX_MODELS_CEILING` makes the test fail.
+    /// Then raise the decode limit of the agent host's `ModelService` client too.
+    const AVAILABLE_BUDGET: usize = AGENT_HOST_DECODE_LIMIT / 8 * 7;
+
+    /// The longest base URL that IAM stores (`model_credential_base_url_len_check`).
+    fn longest_base_url() -> String {
+        let head = "https://h.example/";
+        format!("{head}{}", "p".repeat(MAX_URL_BYTES - head.len()))
+    }
+
+    /// The longest model name that IAM accepts.
+    fn longest_name(fill: char) -> String {
+        let name = fill.to_string().repeat(128);
+        assert!(validate_model_name(&name).is_ok() && validate_model_name(&format!("{name}{fill}")).is_err(), "the longest model name");
+        name
+    }
+
+    /// The route set of ONE owner scope at the `[models]` ceilings, with every field at its
+    /// largest accepted size. The credentials and the models are in one project scope (the
+    /// longest PRN), and each grant goes to its own project, so each grant adds a project parent
+    /// too. The credential and the model limits count per owner scope, so an org with many scopes
+    /// can have a larger set. SMA-1014 tracks a bound for the whole org.
+    fn worst_case_routes() -> pb::GetModelRoutesResponse {
+        let org = Uuid::from_u128(u128::MAX);
+        let project = Uuid::from_u128(u128::MAX - 1);
+        let owner = OwnerScope::Project(project);
+        let at = DateTime::<Utc>::MAX_UTC;
+        let base_url = longest_base_url();
+        assert_eq!(base_url.len(), MAX_URL_BYTES);
+        let name = longest_name('n');
+        let vendor_model = "v".repeat(256);
+        assert!(
+            validate_vendor_model(&vendor_model).is_ok() && validate_vendor_model(&format!("{vendor_model}v")).is_err(),
+            "the longest vendor model"
+        );
+        let price = parse_price("999999999.999999").expect("the longest price");
+        let prices = Prices {
+            input: Some(price.clone()),
+            output: Some(price.clone()),
+            cache_read: Some(price.clone()),
+            cache_write: Some(price),
+        };
+        let pk = RecipientPublicKey::from_bytes([7; 32]);
+        let secret = "s".repeat(MAX_SECRET_BYTES);
+
+        let mut blobs = HashMap::new();
+        let credentials: Vec<RouteCredential> = (0..MAX_MODEL_CREDENTIALS_CEILING)
+            .map(|i| {
+                let id = Uuid::from_u128(u128::MAX - 1_000_000 - i as u128);
+                let aad = CredentialAad {
+                    org,
+                    scope: ScopeRef::Project(project),
+                    credential_id: id,
+                    generation: i64::MAX,
+                    provider: "openai_compatible",
+                    base_url: Some(&base_url),
+                };
+                blobs.insert(id, seal(&pk, &aad, &secret).expect("seal the longest secret"));
+                RouteCredential {
+                    id,
+                    owner,
+                    provider: ModelProvider::OpenAiCompatible,
+                    base_url: Some(base_url.clone()),
+                    state: RecordState::Active,
+                    generation: i64::MAX,
+                }
+            })
+            .collect();
+        let models = (0..MAX_MODELS_CEILING)
+            .map(|i| RouteModel {
+                id: Uuid::from_u128(u128::MAX - 2_000_000 - i as u128),
+                owner,
+                name: name.clone(),
+                vendor_model: vendor_model.clone(),
+                credential_id: credentials[0].id,
+                state: RecordState::Disabled,
+                max_output_tokens: MAX_OUTPUT_TOKENS,
+                context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
+                prices: prices.clone(),
+                created_at: at,
+            })
+            .collect::<Vec<_>>();
+        let mut project_teams = HashMap::from([(project, Uuid::from_u128(u128::MAX - 2))]);
+        let grants = (0..MAX_MODEL_GRANTS_CEILING)
+            .map(|i| {
+                let grantee = Uuid::from_u128(u128::MAX - 3_000_000 - i as u128);
+                project_teams.insert(grantee, Uuid::from_u128(u128::MAX - 2));
+                RouteGrant {
+                    model_id: models[0].id,
+                    grantee: Grantee::Project(grantee),
+                }
+            })
+            .collect();
+        let set = RouteSet {
+            org,
+            credentials,
+            models,
+            grants,
+            project_teams,
+        };
+        routes_to_pb(&set, blobs)
+    }
+
+    /// The largest route set of one owner scope at the `[models]` ceilings must decode in the
+    /// gateway, with a margin. A higher ceiling, or a lower gateway decode limit, makes this test
+    /// fail.
+    #[test]
+    fn the_route_set_of_one_scope_fits_the_gateway_decode_limit() {
+        let routes = worst_case_routes();
+        let blob = match &routes.credentials[0].source {
+            Some(pb::route_credential::Source::Sealed(s)) => s.blob.len(),
+            None => 0,
+        };
+        assert!(blob > MAX_SECRET_BYTES, "each credential carries the sealed longest secret ({blob} bytes)");
+        let size = routes.encoded_len();
+        println!(
+            "worst-case GetModelRoutesResponse of one scope: {size} bytes; credentials {}, models {}, grants {}, parents {}",
+            routes.credentials.iter().map(|c| c.encoded_len()).sum::<usize>(),
+            routes.models.iter().map(|m| m.encoded_len()).sum::<usize>(),
+            routes.grants.iter().map(|g| g.encoded_len()).sum::<usize>(),
+            routes.project_parents.iter().map(|p| p.encoded_len()).sum::<usize>(),
+        );
+        assert!(size <= ROUTES_BUDGET, "the largest route set of one scope is {size} bytes; the budget is {ROUTES_BUDGET} bytes");
+    }
+
+    /// The largest `ListAvailableModels` answer. A project caller sees the granted models of the
+    /// org and of its team, and the models of its own project: three owner scopes at
+    /// `MAX_MODELS_CEILING` each. Shadowing keys the list by name, so each name is distinct.
+    /// The provider and the owner PRN are at their longest form.
+    fn worst_case_available() -> pb::ListAvailableModelsResponse {
+        let org = Uuid::from_u128(u128::MAX);
+        let team = Uuid::from_u128(u128::MAX - 2);
+        let project = Uuid::from_u128(u128::MAX - 1);
+        let base = longest_name('a');
+        let models = [OwnerScope::Org, OwnerScope::Team(team), OwnerScope::Project(project)]
+            .into_iter()
+            .flat_map(|owner| (0..MAX_MODELS_CEILING).map(move |i| (owner, i)))
+            .enumerate()
+            .map(|(n, (owner, _))| {
+                let suffix = n.to_string();
+                let name = format!("{}{suffix}", &base[..base.len() - suffix.len()]);
+                available_to_pb(&AvailableModel {
+                    name,
+                    provider: ModelProvider::OpenAiCompatible,
+                    max_output_tokens: MAX_OUTPUT_TOKENS,
+                    context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
+                    owner,
+                    org,
+                })
+            })
+            .collect();
+        pb::ListAvailableModelsResponse { models }
+    }
+
+    /// The largest list that one caller can get must decode in the agent host with the tonic
+    /// default limit, with a margin.
+    #[test]
+    fn the_available_list_of_one_caller_fits_the_agent_host_decode_limit() {
+        let list = worst_case_available();
+        assert_eq!(list.models.len(), 3 * MAX_MODELS_CEILING);
+        assert!(list.models.iter().all(|m| m.name.len() == 128), "every name is at its longest");
+        let size = list.encoded_len();
+        println!("worst-case ListAvailableModelsResponse: {size} bytes for {} models", list.models.len());
+        assert!(size <= AVAILABLE_BUDGET, "the largest available list is {size} bytes; the budget is {AVAILABLE_BUDGET} bytes");
+    }
+}

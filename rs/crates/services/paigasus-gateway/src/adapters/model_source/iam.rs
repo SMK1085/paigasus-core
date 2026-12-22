@@ -23,6 +23,16 @@ use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
 use crate::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
 
+/// The largest `GetModelRoutes` answer that the gateway decodes: 64 MiB.
+///
+/// IAM sends every credential, model and grant of an org in one message, and a credential carries
+/// its sealed blob. At the `[models]` ceilings of IAM, the route set of ONE owner scope encodes to
+/// about 35 MB (IAM test `the_route_set_of_one_scope_fits_the_gateway_decode_limit`). The tonic
+/// default of 4 MiB is too small for that. The ceilings count per owner scope, so an org with many
+/// scopes can still send more than this limit. SMA-1014 tracks an org-wide bound or pagination.
+/// IAM's test holds a copy of this value: change both together.
+pub const MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
+
 /// Fetches the model routes from IAM.
 #[derive(Debug, Clone)]
 pub struct IamModelRouteSource {
@@ -34,7 +44,7 @@ impl IamModelRouteSource {
     /// A source over `channel`. `credential_file` holds the service credential.
     pub fn new(channel: Channel, credential_file: impl Into<PathBuf>) -> Self {
         Self {
-            client: ModelServiceClient::new(channel),
+            client: ModelServiceClient::new(channel).max_decoding_message_size(MODEL_ROUTES_DECODE_LIMIT),
             credential_file: credential_file.into(),
         }
     }

@@ -22,7 +22,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   capability `iam.models`, and the gRPC and HTTP model transports answer every call with
   `capability-disabled`. A seal that fails while the capability is on fails with `internal`.
 - `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
-  `max_model_grants` (default 1000).
+  `max_model_grants` (default 1000). The credential and the model limits count for each owner
+  scope. At the ceilings (1000, 5000 and 100000), the `GetModelRoutes` answer for one scope
+  encodes to about 35 MB, under the 64 MiB decode limit of the gateway. The answer for a whole
+  organization has no bound yet (SMA-1014).
 - The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
   starter policy revision 15. The gateway service role (`tool_policy_reader`) gets
   `ReadModelRoutes`.

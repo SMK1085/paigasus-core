@@ -35,6 +35,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - `GET /v1/models` is always mounted. It answers from the active models of the caller and makes no
   upstream call. A request with an `anthropic-version` header gets the Anthropic format, else the
   OpenAI format.
+- The gateway decodes a `GetModelRoutes` answer of up to 64 MiB (the tonic default is 4 MiB). At
+  the `[models]` ceilings of IAM, the route set of one owner scope encodes to about 35 MB. An
+  organization with a larger answer gets the log kind `unavailable` (SMA-1014 tracks an org-wide
+  bound).
 - At boot, the gateway always resolves its dependency hosts (IAM, Redis, NATS) for the address
   rules of the model clients. It tries each name 3 times, then the boot fails. A deployment whose
   DNS is late at start restarts until the names resolve.

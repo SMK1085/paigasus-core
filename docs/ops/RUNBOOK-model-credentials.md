@@ -347,6 +347,12 @@ vendor key or a blob.
 
 A `decode` kind after an upgrade can mean that IAM is older than the gateway (section 4).
 
+An `unavailable` kind for one organization only can mean that its `GetModelRoutes` answer is
+larger than 64 MiB, the decode limit of the gateway. IAM sends all vendor keys, models and grants
+of the organization in one message. At the `[models]` ceilings, one owner scope encodes to about
+35 MB. The ceilings count for each scope, so an organization with many scopes can go over the
+limit. Then delete unused vendor keys, models or grants. SMA-1014 tracks an org-wide bound.
+
 ---
 
 ## 9. Tool policies see the org model name
