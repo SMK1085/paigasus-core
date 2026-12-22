@@ -22,7 +22,7 @@ import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, Inbo
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { createFakeMemory } from './fake-memory';
-import { createFakeTimers, timerFor } from './fake-timers';
+import { createFakeTimers, timerFor, type FakeTimers } from './fake-timers';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
 
 const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
@@ -734,13 +734,16 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     clock,
   );
   // Pause, resume and cancel are for the owner and the admin. Only the archive of the agent refuses them.
+  // A recognized inbox is the sample inbox or one that a person bound. The timers of the sample inbox are the
+  // seeds above. A bound inbox has none: a list is empty, and a timer id gives the not-found of a missing timer.
   const timerInbox = (inboxPrn: string): void => {
-    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+    if (inboxPrn !== INBOX_PRN && !isNewInbox(inboxPrn)) throw agentsError(Code.PermissionDenied, 'forbidden');
   };
   const timerWrite = (inboxPrn: string): void => {
     timerInbox(inboxPrn);
     if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
+  const timersOf = (inboxPrn: string): FakeTimers => (inboxPrn === INBOX_PRN ? timers : createFakeTimers([], clock));
   return {
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? agents.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
     getAgent: (req) => {
@@ -868,22 +871,32 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     listTimers: (req) => {
       timerInbox(req.inboxPrn);
       timers.setNow(nowSeconds());
-      return { timers: timers.list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live').map((timer) => timerFor(timer, access)), nextPageToken: '', access };
+      const seen = req.inboxPrn === INBOX_PRN ? access : accessOf(req.inboxPrn).access;
+      return {
+        timers: timersOf(req.inboxPrn)
+          .list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live')
+          .map((timer) => timerFor(timer, seen)),
+        nextPageToken: '',
+        access: seen,
+      };
     },
     pauseTimer: (req) => {
       timerWrite(req.inboxPrn);
       timers.setNow(nowSeconds());
-      return { timer: timerFor(timers.pause(req.timerId), access), access };
+      const seen = req.inboxPrn === INBOX_PRN ? access : accessOf(req.inboxPrn).access;
+      return { timer: timerFor(timersOf(req.inboxPrn).pause(req.timerId), seen), access: seen };
     },
     resumeTimer: (req) => {
       timerWrite(req.inboxPrn);
       timers.setNow(nowSeconds());
-      return { timer: timerFor(timers.resume(req.timerId), access), access };
+      const seen = req.inboxPrn === INBOX_PRN ? access : accessOf(req.inboxPrn).access;
+      return { timer: timerFor(timersOf(req.inboxPrn).resume(req.timerId), seen), access: seen };
     },
     cancelTimer: (req) => {
       timerWrite(req.inboxPrn);
       timers.setNow(nowSeconds());
-      return { timer: timerFor(timers.cancel(req.timerId), access), access };
+      const seen = req.inboxPrn === INBOX_PRN ? access : accessOf(req.inboxPrn).access;
+      return { timer: timerFor(timersOf(req.inboxPrn).cancel(req.timerId), seen), access: seen };
     },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
     replayInboxEvent: (req) => {
