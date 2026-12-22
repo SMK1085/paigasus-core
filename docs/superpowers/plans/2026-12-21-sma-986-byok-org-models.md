@@ -51,8 +51,8 @@
 - **`GetModelRoutes` returns only active models** of scopes that are not archived, each with the state of its credential. It omits the blob of a disabled credential. A disabled model then gives 404 `model-not-configured`, and a disabled credential gives 403 `model-credential-disabled`.
 - **`ListAvailableModels` and the gateway's `GET /v1/models`** list only models whose credential is active.
 - **The client pool key is `(base_url, provider, AddressClass)`,** where `AddressClass` is `Global` or `PrivateTarget(org)`. A key of `(base_url, provider)` alone breaks A4 (Review Focus 1).
-- **Error numbers:** IAM 79-91, gateway 330-334, shared 936-937 (Task 1).
-- **One more IAM reason, `model-field-invalid` (91).** The spec lists no reason for a bad token limit, a bad price, a bad `vendor_model` or an empty secret, and IAM has no generic invalid-argument reason. The error metadata `field` names the field.
+- **Error numbers:** IAM 86-98, gateway 330-334, shared 937-938 (Task 1). IAM was 79-91 and shared was 936-937 before the merges of main (SMA-974 took 79-85, the timers took 936).
+- **One more IAM reason, `model-field-invalid` (98, 91 before the merge of main).** The spec lists no reason for a bad token limit, a bad price, a bad `vendor_model` or an empty secret, and IAM has no generic invalid-argument reason. The error metadata `field` names the field.
 - **Grant uniqueness:** `id uuid PRIMARY KEY` plus two partial unique indexes, because a primary key column cannot be NULL.
 - **Archived teams and projects.** IAM has no delete for a team or a project, only archive (`application/teams.rs:219`, `projects.rs:252`). `ManageModels` and `ManageModelGrants` go into the Cedar forbid list for archived nodes, as `InvokeMcpTool` does. `GetModelRoutes` omits the models of an archived scope and the grants to an archived grantee. The `ON DELETE CASCADE` stays for a future delete and is tested with a raw SQL delete.
 
@@ -61,12 +61,12 @@
 | File | Responsibility |
 |---|---|
 | `contracts/proto/paigasus/iam/v1/models.proto` (new) | `ModelService`, its messages, `ModelCredentialSecret`, `SealedSource` |
-| `contracts/proto/paigasus/common/v1/{error,service_info}.proto` | 20 error reasons, `CAPABILITY_IAM_MODELS = 15` (14 before the merge of main took 14 for `agents.timers`) |
+| `contracts/proto/paigasus/common/v1/{error,service_info}.proto` | 20 error reasons, `CAPABILITY_IAM_MODELS = 16` (14 at first; the merges of main took 14 for `agents.timers` and 15 for `iam.invitation.links`) |
 | `rs/crates/libs/paigasus-iam-core/src/authz/{action,schema,roles}.rs` | 4 actions, role grants, revision 15 |
 | `rs/crates/libs/paigasus-iam-core/src/domain_event.rs` | `EventType::ModelsChanged` |
 | `rs/crates/libs/paigasus-iam-core/src/model_registry/{mod,validate,resolve,ports}.rs` (new) | Domain types, validation, the resolved set, the repository port |
 | `rs/crates/libs/paigasus-model-seal/src/{lib,hpke,aad,blob,keys}.rs` (new) | The HPKE wrapper, the AAD, the blob format, the key ring |
-| `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0023_model_registry.rs` (new) | Three tables |
+| `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0024_model_registry.rs` (new; m0023 before the merge of main took m0023 for SMA-974) | Three tables |
 | `rs/crates/services/paigasus-iam/src/adapters/persistence/{entities/model_*.rs,pg_model_registry.rs}` (new) | SeaORM adapter |
 | `rs/crates/services/paigasus-iam/src/application/models/{mod,credentials,models,grants,routes,sealer}.rs` (new) | `ModelRegistryService` |
 | `rs/crates/services/paigasus-iam/src/adapters/{grpc,http}/models.rs` (new) | Transports |
@@ -160,19 +160,19 @@ message GetModelRoutesResponse { repeated RouteCredential credentials = 1; repea
 
 | Reason | No. | Emitter | Class / HTTP |
 |---|---|---|---|
-| `model-name-invalid` | 79 | IAM | InvalidArgument / 400 |
-| `model-limit-exceeded` | 80 | IAM | FailedPrecondition / 409 |
-| `model-credential-limit-exceeded` | 81 | IAM | FailedPrecondition / 409 |
-| `model-duplicate-name` | 82 | IAM | AlreadyExists / 409 |
-| `model-credential-in-use` | 83 | IAM | FailedPrecondition / 409 |
-| `model-credential-not-found` | 84 | IAM | NotFound / 404 |
-| `model-base-url-invalid` | 85 | IAM | InvalidArgument / 400 |
-| `model-credential-source-unsupported` | 86 | IAM | InvalidArgument / 400 |
-| `model-secret-too-large` | 87 | IAM | InvalidArgument / 400 |
-| `model-grant-invalid` | 88 | IAM | InvalidArgument / 400 |
-| `model-grant-limit-exceeded` | 89 | IAM | FailedPrecondition / 409 |
-| `model-credential-scope-mismatch` | 90 | IAM | InvalidArgument / 400 |
-| `model-field-invalid` | 91 | IAM (metadata `field`) | InvalidArgument / 400 |
+| `model-name-invalid` | 86 (79 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-limit-exceeded` | 87 (80 before the merge of main took 79-85 for SMA-974) | IAM | FailedPrecondition / 409 |
+| `model-credential-limit-exceeded` | 88 (81 before the merge of main took 79-85 for SMA-974) | IAM | FailedPrecondition / 409 |
+| `model-duplicate-name` | 89 (82 before the merge of main took 79-85 for SMA-974) | IAM | AlreadyExists / 409 |
+| `model-credential-in-use` | 90 (83 before the merge of main took 79-85 for SMA-974) | IAM | FailedPrecondition / 409 |
+| `model-credential-not-found` | 91 (84 before the merge of main took 79-85 for SMA-974) | IAM | NotFound / 404 |
+| `model-base-url-invalid` | 92 (85 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-credential-source-unsupported` | 93 (86 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-secret-too-large` | 94 (87 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-grant-invalid` | 95 (88 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-grant-limit-exceeded` | 96 (89 before the merge of main took 79-85 for SMA-974) | IAM | FailedPrecondition / 409 |
+| `model-credential-scope-mismatch` | 97 (90 before the merge of main took 79-85 for SMA-974) | IAM | InvalidArgument / 400 |
+| `model-field-invalid` | 98 (91 before the merge of main took 79-85 for SMA-974) | IAM (metadata `field`) | InvalidArgument / 400 |
 | `model-scope-invalid` | 330 | gateway | 403 |
 | `model-not-configured` | 331 | gateway | 404 |
 | `model-protocol-mismatch` | 332 | gateway | 400 |
@@ -381,8 +381,8 @@ pub enum KeyFileError { Io { path: PathBuf }, Length { path: PathBuf, len: usize
 ### Task 6: The migration
 
 **Files:**
-- Create: `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0023_model_registry.rs`, `…/entities/{model_credential,model,model_grant}.rs`
-- Modify: `…/migration/mod.rs` (one `mod` line after l.26, one `Box::new(m0023_model_registry::Migration)` after l.55), `…/entities/mod.rs`
+- Create: `rs/crates/services/paigasus-iam/src/adapters/persistence/migration/m0024_model_registry.rs` (m0023 before the merge of main), `…/entities/{model_credential,model,model_grant}.rs`
+- Modify: `…/migration/mod.rs` (one `mod` line after l.26, one `Box::new(m0024_model_registry::Migration)` after l.55), `…/entities/mod.rs`
 - Test: `rs/crates/services/paigasus-iam/tests/model_registry_pg.rs` (new)
 
 Follow `m0020_mcp_server.rs`: `SET LOCAL lock_timeout = '5s';` in `up` and `down`, raw DDL, a doc comment on the rollback hazard. Tables as § 5.1, with these exact rules:

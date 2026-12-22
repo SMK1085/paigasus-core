@@ -160,7 +160,7 @@ Kong AI Gateway, Helicone, Bifrost and TrueFoundry. The shared pattern:
 
 ## 5. Design
 
-### 5.1 Data model (IAM, migration `m0023`, or the next free number)
+### 5.1 Data model (IAM, migration `m0024`; planned as `m0023`, which the merge of main took for SMA-974)
 
 Each row has an **owner scope**: the org, one team, or one project (Q11). The hierarchy is
 org → team → project.

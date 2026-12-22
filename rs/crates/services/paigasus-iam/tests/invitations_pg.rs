@@ -6,12 +6,11 @@
 
 mod support;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use paigasus_iam::adapters::id::KernelIdGenerator;
-use paigasus_iam::adapters::persistence::pg_invitations::{USER_EXISTS_JOIN_SQL, USER_HAS_EMAIL_SQL};
 use paigasus_iam::adapters::persistence::{Migrator, PgInvitationStore, SeaOrmUnitOfWork};
 use paigasus_iam_core::{
-    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationFailure, InvitationStore, NodeStatus, PrincipalId, ProjectId, RepositoryError, TenancyNodeRef, UnitOfWork,
+    ConflictKind, Email, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationLink, InvitationStore, LinkHash, NodeStatus, PrincipalId, ProjectId, RepositoryError, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
@@ -100,8 +99,13 @@ fn invitation(email: &str, node: &TenancyNodeRef, role_key: &str, created_at: Da
         invited_by: inviter(),
         created_at,
         expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
-        failure: None,
+        link: None,
     }
+}
+
+/// Writes a `failure` key with SQL, as version 0.7.0 did. The domain has no failure since SMA-974.
+async fn set_failure(db: &DatabaseConnection, id: Uuid, failure: &str) {
+    raw(db, format!("UPDATE invitation SET failure = '{failure}' WHERE id = '{id}'")).await.unwrap();
 }
 
 /// Inserts the rows in one committed transaction.
@@ -234,13 +238,13 @@ async fn m0022_refuses_a_valid_index_with_another_definition() {
 async fn a_row_round_trips_through_insert_and_find() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let mut row = invitation("Anna@X.io", &tree.team, "team_member", Utc::now());
-    row.failure = Some(InvitationFailure::NodeArchived);
+    row.link = Some(link(4, row.created_at));
     put(&db, &store, std::slice::from_ref(&row)).await;
     let found = store.find(row.id).await.unwrap().expect("the row exists");
     // `timestamptz` keeps microseconds; compare the rest exactly.
     assert_eq!(
-        (found.id, &found.email, &found.node, &found.role_key, &found.invited_by, found.failure),
-        (row.id, &row.email, &row.node, &row.role_key, &row.invited_by, row.failure)
+        (found.id, &found.email, &found.node, &found.role_key, &found.invited_by, found.link.as_ref().map(|l| &l.hash)),
+        (row.id, &row.email, &row.node, &row.role_key, &row.invited_by, row.link.as_ref().map(|l| &l.hash))
     );
     assert_eq!(found.email.as_str(), "Anna@X.io", "the email keeps its letter case");
     assert_eq!(found.created_at.timestamp_micros(), row.created_at.timestamp_micros());
@@ -256,9 +260,11 @@ async fn a_non_ascii_email_keeps_its_non_ascii_letters_in_the_key() {
     let row = invitation("ÄNNA@X.io", &tree.org, "org_member", Utc::now());
     put(&db, &store, std::slice::from_ref(&row)).await;
     assert!(scalar_bool(&db, "SELECT email = 'ÄNNA@X.io' AND email_key = 'Änna@x.io' AS v FROM invitation").await);
-    let found = store.live("Änna@x.io", Utc::now()).await.unwrap();
-    assert_eq!(found.iter().map(|i| (i.id, i.email.as_str())).collect::<Vec<_>>(), vec![(row.id, "ÄNNA@X.io")]);
-    assert!(store.live("änna@x.io", Utc::now()).await.unwrap().is_empty(), "the key does not lower a non-ASCII letter");
+    assert_eq!(row.email.match_key(), "Änna@x.io", "Rust and Postgres build the same key");
+    assert!(
+        !scalar_bool(&db, "SELECT email_key = 'änna@x.io' AS v FROM invitation").await,
+        "the key does not lower a non-ASCII letter"
+    );
 }
 
 #[tokio::test]
@@ -328,38 +334,16 @@ async fn list_returns_only_the_exact_node_in_created_order() {
     let org_row = invitation("org@x.io", &tree.org, "org_member", t0);
     let project_row = invitation("project@x.io", &tree.project, "project_member", t0);
     put(&db, &store, &[late.clone(), early.clone(), org_row.clone(), project_row]).await;
-    let ids = |views: Vec<paigasus_iam_core::InvitationView>| views.into_iter().map(|v| v.invitation.id).collect::<Vec<_>>();
+    let ids = |found: Vec<Invitation>| found.into_iter().map(|i| i.id).collect::<Vec<_>>();
     assert_eq!(ids(store.list(&tree.team, t0, 10, 0).await.unwrap()), vec![early.id, late.id]);
     assert_eq!(ids(store.list(&tree.org, t0, 10, 0).await.unwrap()), vec![org_row.id], "a team invite is not in the org list");
     assert_eq!(ids(store.list(&tree.team, t0, 1, 1).await.unwrap()), vec![late.id], "limit and offset page the list");
 }
 
+/// The list pages by `(created_at, id)`. A user with the same email changes nothing about a row.
 #[tokio::test]
-async fn list_reports_user_exists_for_a_different_letter_case() {
+async fn list_pages_in_created_order() {
     let Some((_node, db, store, tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    put(
-        &db,
-        &store,
-        &[
-            invitation("anna@x.io", &tree.org, "org_member", Utc::now()),
-            invitation("bob@x.io", &tree.org, "org_member", Utc::now()),
-        ],
-    )
-    .await;
-    let views = store.list(&tree.org, Utc::now(), 10, 0).await.unwrap();
-    let flag = |email: &str| views.iter().find(|v| v.invitation.email.as_str() == email).unwrap().user_exists;
-    assert!(flag("anna@x.io"));
-    assert!(!flag("bob@x.io"));
-}
-
-/// Two users whose emails differ only in letter case both match the key of one invite. The list
-/// must return that invite one time, with and without paging (the LATERAL join has `LIMIT 1`).
-#[tokio::test]
-async fn list_returns_an_invite_one_time_when_two_users_match_its_key() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    seed_user(&db, "ANNA@x.io").await;
     let first = Utc::now() - TimeDelta::seconds(10);
     put(
         &db,
@@ -370,10 +354,9 @@ async fn list_returns_an_invite_one_time_when_two_users_match_its_key() {
         ],
     )
     .await;
-    let emails = |views: &[paigasus_iam_core::InvitationView]| views.iter().map(|v| v.invitation.email.as_str().to_string()).collect::<Vec<_>>();
+    let emails = |found: &[Invitation]| found.iter().map(|i| i.email.as_str().to_string()).collect::<Vec<_>>();
     let all = store.list(&tree.org, Utc::now(), 10, 0).await.unwrap();
     assert_eq!(emails(&all), ["anna@x.io", "bob@x.io"]);
-    assert!(all[0].user_exists);
     assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 0).await.unwrap()), ["anna@x.io"]);
     assert_eq!(emails(&store.list(&tree.org, Utc::now(), 1, 1).await.unwrap()), ["bob@x.io"]);
     assert!(store.list(&tree.org, Utc::now(), 10, 2).await.unwrap().is_empty());
@@ -389,7 +372,7 @@ async fn list_and_purge_drop_rows_past_the_retention() {
     let edge = invitation("edge@x.io", &tree.org, "org_member", now - ttl - TimeDelta::days(30));
     let kept = invitation("kept@x.io", &tree.org, "org_member", now - ttl - TimeDelta::days(29));
     put(&db, &store, &[gone.clone(), edge.clone(), kept.clone()]).await;
-    let listed: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|v| v.invitation.id).collect();
+    let listed: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|i| i.id).collect();
     assert!(!listed.contains(&gone.id), "past the retention");
     assert!(listed.contains(&edge.id) && listed.contains(&kept.id));
     assert_eq!(count(&db).await, 3, "a read deletes nothing");
@@ -431,55 +414,15 @@ async fn purge_skips_a_row_that_another_transaction_locks() {
 }
 
 #[tokio::test]
-async fn live_excludes_an_expired_and_a_failed_row() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let live = invitation("a@x.io", &tree.org, "org_member", now);
-    let mut failed = invitation("a@x.io", &tree.team, "team_member", now);
-    failed.failure = Some(InvitationFailure::Internal);
-    let expired = invitation("a@x.io", &tree.project, "project_member", now - TimeDelta::days(20));
-    let other = invitation("b@x.io", &tree.org, "org_member", now);
-    put(&db, &store, &[live.clone(), failed, expired.clone(), other]).await;
-    let ids = |rows: Vec<Invitation>| rows.into_iter().map(|r| r.id).collect::<Vec<_>>();
-    assert_eq!(ids(store.live("a@x.io", now).await.unwrap()), vec![live.id]);
-    // At the exact expiry time the row is not live.
-    assert!(store.live("a@x.io", live.expires_at).await.unwrap().is_empty());
-    assert_eq!(
-        ids(store.live("a@x.io", expired.expires_at - TimeDelta::seconds(1)).await.unwrap()).len(),
-        2,
-        "live reads by the time that the caller gives"
-    );
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert_eq!(ids(store.live_in(&*tx, "a@x.io", now).await.unwrap()), vec![live.id]);
-}
-
-#[tokio::test]
-async fn live_in_returns_rows_in_id_order() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let mut rows = vec![
-        invitation("a@x.io", &tree.org, "org_member", now),
-        invitation("a@x.io", &tree.team, "team_member", now),
-        invitation("a@x.io", &tree.project, "project_member", now),
-    ];
-    // Insert in descending id order, so that the order of the result needs the ORDER BY.
-    rows.sort_by_key(|r| std::cmp::Reverse(r.id));
-    put(&db, &store, &rows).await;
-    rows.sort_by_key(|r| r.id);
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    let got: Vec<Uuid> = store.live_in(&*tx, "a@x.io", now).await.unwrap().into_iter().map(|r| r.id).collect();
-    assert_eq!(got, rows.iter().map(|r| r.id).collect::<Vec<_>>());
-}
-
-#[tokio::test]
-async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
+async fn delete_dead_in_deletes_only_an_expired_row_of_this_node() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
     let live = invitation("a@x.io", &tree.org, "org_member", now);
     let expired = invitation("a@x.io", &tree.team, "team_member", now - TimeDelta::days(20));
-    let mut failed = invitation("a@x.io", &tree.project, "project_member", now);
-    failed.failure = Some(InvitationFailure::EmailNotVerified);
+    // A row of version 0.7.0 that failed at a login, and has not expired, is not dead.
+    let failed = invitation("a@x.io", &tree.project, "project_member", now);
     put(&db, &store, &[live.clone(), expired.clone(), failed.clone()]).await;
+    set_failure(&db, failed.id, "email_not_verified").await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     for node in [&tree.org, &tree.team, &tree.project] {
         store.delete_dead_in(&*tx, "a@x.io", node, now).await.unwrap();
@@ -487,20 +430,7 @@ async fn delete_dead_in_deletes_only_an_expired_or_failed_row_of_this_node() {
     tx.commit().await.unwrap();
     assert!(store.find(live.id).await.unwrap().is_some(), "a live row stays");
     assert!(store.find(expired.id).await.unwrap().is_none());
-    assert!(store.find(failed.id).await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn set_failure_in_stores_the_key_and_refuses_user_exists_before_the_statement() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let row = invitation("a@x.io", &tree.org, "org_member", Utc::now());
-    put(&db, &store, std::slice::from_ref(&row)).await;
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.set_failure_in(&*tx, row.id, InvitationFailure::UserExists).await.is_err());
-    // The refusal sent no statement, so the transaction still works.
-    store.set_failure_in(&*tx, row.id, InvitationFailure::InviterNotPermitted).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(store.find(row.id).await.unwrap().unwrap().failure, Some(InvitationFailure::InviterNotPermitted));
+    assert!(store.find(failed.id).await.unwrap().is_some(), "an unexpired row stays, whatever its old failure key");
 }
 
 #[tokio::test]
@@ -513,34 +443,6 @@ async fn delete_in_reports_false_for_a_missing_row() {
     assert!(!store.delete_in(&*tx, row.id).await.unwrap());
     assert!(!store.delete_in(&*tx, new_id()).await.unwrap());
     tx.commit().await.unwrap();
-}
-
-#[tokio::test]
-async fn user_has_email_in_compares_the_lower_case_key() {
-    let Some((_node, db, store, _tree)) = setup().await else { return };
-    seed_user(&db, "Anna@X.io").await;
-    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.user_has_email_in(&*tx, "anna@x.io").await.unwrap());
-    assert!(!store.user_has_email_in(&*tx, "bob@x.io").await.unwrap());
-    assert!(
-        !store.user_has_email_in(&*tx, "Anna@X.io").await.unwrap(),
-        "the key is already lower case; a mixed-case key does not match"
-    );
-}
-
-#[tokio::test]
-async fn lock_email_in_blocks_a_second_transaction_until_the_first_ends() {
-    let Some((_node, db, store, _tree)) = setup().await else { return };
-    let first = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    store.lock_email_in(&*first, "a@x.io").await.unwrap();
-    let second = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    // Another key does not wait.
-    tokio::time::timeout(std::time::Duration::from_secs(10), store.lock_email_in(&*second, "b@x.io"))
-        .await
-        .expect("another key must not wait")
-        .unwrap();
-    let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), store.lock_email_in(&*second, "a@x.io")).await;
-    assert!(waiting.is_err(), "the same key must wait for the first transaction");
 }
 
 #[tokio::test]
@@ -618,38 +520,6 @@ async fn deleting_a_node_or_a_role_deletes_its_invites() {
 }
 
 #[tokio::test]
-async fn the_email_lookup_uses_the_expression_index() {
-    let Some((_node, db, _store, _tree)) = setup().await else { return };
-    seed_user(&db, "Anna@x.io").await;
-    // `enable_seqscan` is a session setting, so the plan runs on one transaction.
-    let txn = db.begin().await.unwrap();
-    txn.execute_raw(Statement::from_string(DbBackend::Postgres, "SET LOCAL enable_seqscan = off".to_string()))
-        .await
-        .unwrap();
-    let plan = txn
-        .query_all_raw(Statement::from_sql_and_values(DbBackend::Postgres, format!("EXPLAIN {USER_HAS_EMAIL_SQL}"), ["anna@x.io".into()]))
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.try_get_by_index::<String>(0).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(plan.contains("ix_user_email_lower"), "the plan must name the expression index:\n{plan}");
-    let list_plan = txn
-        .query_all_raw(Statement::from_string(
-            DbBackend::Postgres,
-            format!("EXPLAIN SELECT (ux.present IS NOT NULL) FROM invitation i {USER_EXISTS_JOIN_SQL}"),
-        ))
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.try_get_by_index::<String>(0).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(list_plan.contains("ix_user_email_lower"), "the list statement must use the expression index:\n{list_plan}");
-}
-
-#[tokio::test]
 async fn list_breaks_a_created_at_tie_by_id() {
     let Some((_node, db, store, tree)) = setup().await else { return };
     let now = Utc::now();
@@ -658,34 +528,8 @@ async fn list_breaks_a_created_at_tie_by_id() {
     rows.sort_by_key(|r| std::cmp::Reverse(r.id));
     put(&db, &store, &rows).await;
     rows.sort_by_key(|r| r.id);
-    let got: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|v| v.invitation.id).collect();
+    let got: Vec<Uuid> = store.list(&tree.org, now, 10, 0).await.unwrap().into_iter().map(|i| i.id).collect();
     assert_eq!(got, rows.iter().map(|r| r.id).collect::<Vec<_>>());
-}
-
-#[tokio::test]
-async fn live_in_takes_row_locks() {
-    let Some((_node, db, store, tree)) = setup().await else { return };
-    let now = Utc::now();
-    let row = invitation("a@x.io", &tree.org, "org_member", now);
-    put(&db, &store, std::slice::from_ref(&row)).await;
-    let uow = SeaOrmUnitOfWork::new(db.clone());
-    let first = uow.begin().await.unwrap();
-    assert_eq!(store.live_in(&*first, "a@x.io", now).await.unwrap().len(), 1);
-    let second = uow.begin().await.unwrap();
-    let (store2, id) = (store.clone(), row.id);
-    let delete = tokio::spawn(async move {
-        let deleted = store2.delete_in(&*second, id).await.unwrap();
-        (second, deleted)
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(!delete.is_finished(), "the delete must wait for the row lock of live_in");
-    first.commit().await.unwrap();
-    let (second, deleted) = tokio::time::timeout(std::time::Duration::from_secs(10), delete)
-        .await
-        .expect("the delete must end after the commit")
-        .unwrap();
-    assert!(deleted);
-    second.commit().await.unwrap();
 }
 
 /// Two creates, for the emails `a` and `b`. Each has an old row (past the retention) that the
@@ -782,8 +626,8 @@ async fn purge_then_delete_dead_deadlocks_two_creates() {
     assert!(r1.is_err() || r2.is_err(), "the reversed order must make Postgres abort one create");
 }
 
-/// Two `CreateInvitation` calls for one email and node at once: the email lock and the unique index
-/// give one invite. The loser gets `invitation-already-exists`, never a backend error.
+/// Two `CreateInvitation` calls for one email and node at once: the unique index gives one
+/// invite. The loser gets `invitation-already-exists`, never a backend error.
 #[tokio::test]
 async fn two_creates_at_once_give_one_invite() {
     use paigasus_iam::adapters::http::AppState;
@@ -796,7 +640,6 @@ async fn two_creates_at_once_give_one_invite() {
     let admin = support::provision_platform_admin(&state, &token).await;
     let admin = Prn::parse(&admin).unwrap();
     let org = support::seed_org_ref(&db).await;
-    let store = PgInvitationStore::new(db.clone());
     for round in 0..5 {
         let email = format!("race{round}@x.io");
         let (node, upper) = (org.canonical(), email.to_uppercase());
@@ -808,6 +651,617 @@ async fn two_creates_at_once_give_one_invite() {
         assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
         let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
         assert_eq!(*loser, TenancyError::InvitationAlreadyExists, "round {round}");
-        assert_eq!(store.live(&email, Utc::now()).await.unwrap().len(), 1, "round {round}");
+        assert_eq!(count(&db).await, round + 1, "round {round}");
+    }
+}
+
+fn link(byte: u8, at: DateTime<Utc>) -> InvitationLink {
+    InvitationLink {
+        hash: LinkHash::new(vec![byte; 32]),
+        // PostgreSQL stores microseconds, so a whole-link comparison needs the same precision.
+        created_at: at.trunc_subsecs(6),
+    }
+}
+
+async fn text(db: &DatabaseConnection, sql: &str) -> Option<String> {
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<Option<String>>("", "v")
+        .unwrap()
+}
+
+/// A database with every migration before m0023.
+async fn before_m0023() -> Option<(testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>, DatabaseConnection)> {
+    let (node, db) = support::start_raw_postgres().await?;
+    let before = Migrator::migrations().iter().position(|m| m.name() == "m0023_invitation_link").expect("m0023 is registered");
+    Migrator::up(&db, Some(u32::try_from(before).unwrap())).await.expect("the migrations before m0023 must apply");
+    Some((node, db))
+}
+
+#[tokio::test]
+async fn m0023_clears_the_failure_of_a_0_7_0_row() {
+    let Some((_node, db)) = before_m0023().await else { return };
+    for role in ["org_member"] {
+        seed_role(&db, role).await;
+    }
+    let org = support::seed_org_ref(&db).await;
+    let id = new_id();
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO invitation (id, email, email_key, org_id, role_key, invited_by, created_at, expires_at, failure)
+               VALUES ('{id}', 'a@x.io', 'a@x.io', '{}', 'org_member', 'prn:pgs:iam:::principal/{id}', now(), now() + interval '1 day', 'email_not_verified')"#,
+            org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    Migrator::up(&db, None).await.expect("m0023 must apply");
+    assert_eq!(text(&db, "SELECT failure AS v FROM invitation").await, None);
+    assert!(scalar_bool(&db, "SELECT link_hash IS NULL AND link_created_at IS NULL AS v FROM invitation").await);
+}
+
+#[tokio::test]
+async fn m0023_down_and_up_again() {
+    let Some((_node, db, _store, _tree)) = setup().await else { return };
+    let has_cols = "SELECT (SELECT count(*) FROM information_schema.columns WHERE table_name = 'invitation' AND column_name IN ('link_hash', 'link_created_at')) = 2 AS v";
+    assert!(scalar_bool(&db, has_cols).await);
+    Migrator::down(&db, Some(support::steps_down_to("m0022_invitation"))).await.expect("m0023 down");
+    assert!(!scalar_bool(&db, has_cols).await);
+    assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NULL AS v").await);
+    Migrator::up(&db, None).await.expect("m0023 up again");
+    assert!(scalar_bool(&db, has_cols).await);
+    assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NOT NULL AS v").await);
+}
+
+#[tokio::test]
+async fn find_by_link_hash_finds_only_the_current_hash() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(1, now), row.expires_at, &inviter()).await.unwrap());
+    tx.commit().await.unwrap();
+    let found = store.find_by_link_hash(&link(1, now).hash).await.unwrap().expect("the first hash finds the row");
+    assert_eq!(found.id, row.id);
+    assert_eq!(found.link, Some(link(1, now)));
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(2, now), row.expires_at, &inviter()).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(store.find_by_link_hash(&link(1, now).hash).await.unwrap().is_none());
+    assert_eq!(store.find_by_link_hash(&link(2, now).hash).await.unwrap().map(|i| i.id), Some(row.id));
+}
+
+#[tokio::test]
+async fn a_second_row_with_the_same_link_hash_is_refused() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let mut a = invitation("a@x.io", &tree.org, "org_member", now);
+    a.link = Some(link(5, now));
+    let mut b = invitation("b@x.io", &tree.org, "org_member", now);
+    b.link = Some(link(5, now));
+    put(&db, &store, &[a]).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.insert_in(&*tx, &b).await.is_err(), "the unique index must refuse the same hash");
+}
+
+#[tokio::test]
+async fn set_link_in_reports_false_for_a_missing_row() {
+    let Some((_node, db, store, _tree)) = setup().await else { return };
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(!store.set_link_in(&*tx, Uuid::from_u128(42), &link(1, Utc::now()), Utc::now(), &inviter()).await.unwrap());
+}
+
+#[tokio::test]
+async fn set_link_in_moves_expires_at_and_clears_the_old_failure_key() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    set_failure(&db, row.id, "internal").await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    let later = now + TimeDelta::days(30);
+    assert!(store.set_link_in(&*tx, row.id, &link(3, now), later, &inviter()).await.unwrap());
+    tx.commit().await.unwrap();
+    let got = store.find(row.id).await.unwrap().unwrap();
+    assert_eq!(text(&db, "SELECT failure AS v FROM invitation").await, None);
+    assert_eq!(got.expires_at.timestamp_micros(), later.timestamp_micros());
+    assert_eq!(got.link.map(|l| l.hash), Some(link(3, now).hash));
+}
+
+#[tokio::test]
+async fn set_link_in_changes_the_stored_inviter() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let renewer = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(78)).unwrap());
+    assert_ne!(renewer.canonical(), row.invited_by.canonical());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(4, now), row.expires_at, &renewer).await.unwrap());
+    tx.commit().await.unwrap();
+    let got = store.find(row.id).await.unwrap().unwrap();
+    assert_eq!(got.invited_by.canonical(), renewer.canonical());
+    assert_eq!(text(&db, "SELECT invited_by AS v FROM invitation").await, Some(renewer.canonical()));
+}
+
+#[tokio::test]
+async fn lock_in_returns_none_for_a_deleted_row() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let row = invitation("a@x.io", &tree.org, "org_member", Utc::now());
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert_eq!(store.lock_in(&*tx, row.id).await.unwrap().map(|i| i.id), Some(row.id));
+    assert!(store.delete_in(&*tx, row.id).await.unwrap());
+    assert!(store.lock_in(&*tx, row.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn is_member_and_has_grant_see_exactly_one_node() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let person = new_id();
+    support::seed_bare_principal_row(&db, person).await;
+    let principal = PrincipalId::from_uuid(person);
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO membership (id, principal_id, org_id, created_at) VALUES ('{}', '{person}', '{}', now())"#,
+            new_id(),
+            tree.org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    raw(
+        &db,
+        format!(
+            r#"INSERT INTO role_grant (id, principal_id, role_key, scope_kind, scope_node_prn, scope_org_id, linked_policy_id, created_at)
+               VALUES ('{}', '{person}', 'org_member', 'organization', '{}', '{}', 'grant:x', now())"#,
+            new_id(),
+            tree.org.canonical(),
+            tree.org.resource_uuid()
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(store.is_member(&principal, &tree.org).await.unwrap());
+    assert!(!store.is_member(&principal, &tree.team).await.unwrap());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.is_member_in(&*tx, &principal, &tree.org).await.unwrap());
+    assert!(!store.is_member_in(&*tx, &principal, &tree.team).await.unwrap(), "an org membership is not a team membership");
+    assert!(store.has_grant_in(&*tx, &principal, "org_member", &tree.org).await.unwrap());
+    assert!(!store.has_grant_in(&*tx, &principal, "org_member", &tree.team).await.unwrap());
+    assert!(!store.has_grant_in(&*tx, &principal, "team_member", &tree.org).await.unwrap());
+}
+
+/// SMA-974: a first login applies no invite. The inviter holds every right to give the role, so
+/// the first login of version 0.7.0 would have applied the invite. The person signs in with a
+/// verified email that has an open invite. The login creates the user. It writes no membership and
+/// no grant, and the invite stays pending with the same link.
+#[tokio::test]
+async fn an_open_invite_does_nothing_at_the_first_login() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::authenticate_token::Provisioning;
+    use paigasus_iam::application::pagination::Page;
+    use paigasus_iam_core::InvitationState;
+
+    // No `setup()`: `AppState::new` seeds the starter roles itself.
+    let Some((_node, db)) = support::start_migrated_postgres().await else { return };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.expect("AppState::new");
+    let admin_token = idp.bearer("invite-admin", Some("invite-admin@example.com"), "paigasus", 3600);
+    let admin = Prn::parse(&support::provision_platform_admin(&state, &admin_token).await).unwrap();
+    let org = support::seed_org_ref(&db).await;
+    let store = PgInvitationStore::new(db.clone());
+    let now = Utc::now();
+    let mut row = invitation("first@example.com", &org, "org_member", now);
+    row.invited_by = PrincipalId::from_prn(admin.clone());
+    row.link = Some(link(7, now));
+    put(&db, &store, std::slice::from_ref(&row)).await;
+
+    let token = idp.bearer_with("first@example.com", Some("first@example.com"), "paigasus", 3600, serde_json::json!({"email_verified": true}));
+    let person = state.authn.resolve(&token, Provisioning::Enabled).await.expect("the first login succeeds");
+
+    let id = person.principal_id.uuid();
+    for table in ["membership", "role_grant"] {
+        let n = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT count(*) AS n FROM {table} WHERE principal_id = '{id}'")))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<i64>("", "n")
+            .unwrap();
+        assert_eq!(n, 0, "the first login wrote a row in {table}");
+    }
+    let after = store.find(row.id).await.unwrap().expect("the invite stays");
+    assert_eq!(after.link, row.link, "the link is unchanged");
+    // At list level the invite is pending: the login did not fail it, and a user with the email
+    // does not change its state.
+    let listed = state.invitations.list(&admin, &org.canonical(), Page::new(None, None).unwrap()).await.unwrap();
+    let listed = listed.iter().find(|i| i.id == row.id).expect("the list holds the invite");
+    assert_eq!(listed.state(Utc::now()), InvitationState::Pending);
+}
+
+/// The preview and the accept of an invite link against real Postgres (SMA-974). Each test drives
+/// the real `AppState`: `state.invitations` makes the invite, and `state.authn.resolve(token,
+/// Provisioning::Enabled)` is the login of the person, as in the middleware. The real Cedar
+/// authorizer decides on the inviter.
+mod accept {
+    use super::*;
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::authenticate_token::Provisioning;
+    use paigasus_iam::application::error::TenancyError;
+    use paigasus_iam_core::{AccessRequest, Action, AuthnPrincipal, Authorizer, Effect, RequestContext};
+    use serde_json::json;
+    use std::time::Duration;
+    use support::MockIdp;
+
+    /// The rounds of a race test.
+    const ROUNDS: u32 = 20;
+
+    struct Harness {
+        _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+        db: DatabaseConnection,
+        state: AppState,
+        idp: MockIdp,
+        admin: Prn,
+        tree: Tree,
+    }
+
+    /// A fresh database with a platform admin, one organization, one team and one project.
+    async fn harness() -> Option<Harness> {
+        let (node, db) = support::start_migrated_postgres().await?;
+        let idp = support::start_mock_idp().await;
+        let state = AppState::new(db.clone(), &support::test_config(&idp)).await.expect("AppState::new");
+        let admin = support::provision_platform_admin(&state, &idp.bearer("admin", Some("admin@example.com"), "paigasus", 3600)).await;
+        let tree = seed_tree(&db).await;
+        Some(Harness {
+            _node: node,
+            db,
+            state,
+            idp,
+            admin: Prn::parse(&admin).unwrap(),
+            tree,
+        })
+    }
+
+    async fn n(db: &DatabaseConnection, from: &str) -> i64 {
+        let row = db.query_one_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT count(*) AS n FROM {from}"))).await;
+        row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
+    }
+
+    /// Runs `side` after a head start of the other side that grows with the round. So the two
+    /// sides overlap at a different point in each round, and each side wins some rounds.
+    async fn after_head_start<T>(round: u32, side: impl Future<Output = T>) -> T {
+        tokio::time::sleep(Duration::from_micros(u64::from(round) * 500)).await;
+        side.await
+    }
+
+    impl Harness {
+        /// A token of `email`. `verified` is the claim `email_verified`, or absent. The subject is the email.
+        fn token(&self, email: &str, verified: Option<bool>) -> String {
+            match verified {
+                Some(v) => self.idp.bearer_with(email, Some(email), "paigasus", 3600, json!({"email_verified": v})),
+                None => self.idp.bearer(email, Some(email), "paigasus", 3600),
+            }
+        }
+
+        async fn login(&self, email: &str) -> AuthnPrincipal {
+            self.login_with(email, Some(true)).await
+        }
+
+        async fn login_with(&self, email: &str, verified: Option<bool>) -> AuthnPrincipal {
+            self.state.authn.resolve(&self.token(email, verified), Provisioning::Enabled).await.expect("login")
+        }
+
+        /// An invite made by the platform admin. Returns the id and the token text.
+        async fn invite(&self, node: &TenancyNodeRef, email: &str, role_key: &str) -> (Uuid, String) {
+            self.invite_by(&self.admin, node, email, role_key).await
+        }
+
+        async fn invite_by(&self, inviter: &Prn, node: &TenancyNodeRef, email: &str, role_key: &str) -> (Uuid, String) {
+            let issued = self.state.invitations.create(inviter, &node.canonical(), email, role_key).await.expect("create an invite");
+            (issued.invitation.id, issued.token.as_str().to_string())
+        }
+
+        /// A person with a role at one node, as an inviter. Returns the PRN.
+        async fn inviter_with(&self, email: &str, node: &TenancyNodeRef, role_key: &str) -> Prn {
+            let person = self.login(email).await;
+            support::seed_org_role(&self.state, &person.principal_id.canonical(), &node.canonical(), role_key).await;
+            person.principal_id.prn().clone()
+        }
+
+        async fn grants(&self, person: &AuthnPrincipal) -> Vec<(String, String)> {
+            let grants = self.state.role_grant_store.list_by_principal(&person.principal_id).await.unwrap();
+            let mut pairs: Vec<_> = grants.into_iter().map(|g| (g.role_key, g.scope.canonical_prn())).collect();
+            pairs.sort();
+            pairs
+        }
+
+        async fn membership_nodes(&self, person: &AuthnPrincipal) -> i64 {
+            n(&self.db, &format!("membership WHERE principal_id = '{}'", person.principal_id.uuid())).await
+        }
+
+        async fn row(&self, id: Uuid) -> Option<Invitation> {
+            PgInvitationStore::new(self.db.clone()).find(id).await.unwrap()
+        }
+
+        async fn may_read(&self, person: &AuthnPrincipal, node: &TenancyNodeRef) -> bool {
+            let TenancyNodeRef::Organization(org) = node else { unreachable!() };
+            let request = AccessRequest {
+                principal: person.principal_id.prn().clone(),
+                action: Action::GetOrganization,
+                resource: org.prn().clone(),
+                context: RequestContext::empty(),
+            };
+            self.state.authz.is_authorized(&request).await.unwrap().effect == Effect::Allow
+        }
+
+        fn org_uuid(&self) -> Uuid {
+            self.tree.org.resource_uuid()
+        }
+    }
+
+    #[tokio::test]
+    async fn accept_an_org_a_team_and_a_project_invite() {
+        let Some(h) = harness().await else { return };
+        let person = h.login("anna@example.com").await;
+        assert!(!h.may_read(&person, &h.tree.org).await);
+        let (_, project) = h.invite(&h.tree.project, "anna@example.com", "project_member").await;
+        let (_, team) = h.invite(&h.tree.team, "anna@example.com", "team_admin").await;
+        let (_, org) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        for (token, node) in [(&org, &h.tree.org), (&team, &h.tree.team), (&project, &h.tree.project)] {
+            assert_eq!(&h.state.invitation_accept.accept(&person, token).await.unwrap(), node);
+        }
+        assert_eq!(h.membership_nodes(&person).await, 3);
+        let mut expected = vec![
+            ("org_member".to_string(), h.tree.org.canonical()),
+            ("project_member".to_string(), h.tree.project.canonical()),
+            ("team_admin".to_string(), h.tree.team.canonical()),
+        ];
+        expected.sort();
+        assert_eq!(h.grants(&person).await, expected);
+        assert_eq!(count(&h.db).await, 0);
+        assert!(h.may_read(&person, &h.tree.org).await, "the next request sees the role");
+
+        let who = person.principal_id.canonical();
+        let own = format!("actor_prn = '{who}' AND detail::jsonb->>'source' = 'invitation'");
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND {own}")).await, 3);
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'GrantRole' AND {own}")).await, 3);
+        assert_eq!(
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
+            3
+        );
+        assert_eq!(n(&h.db, &format!("membership WHERE principal_id = '{}' AND created_by = '{who}'", person.principal_id.uuid())).await, 3);
+        assert_eq!(n(&h.db, "event_outbox WHERE event_type = 'iam.membership.attached'").await, 3);
+        assert_eq!(n(&h.db, "event_outbox WHERE event_type = 'iam.role.granted'").await, 3);
+    }
+
+    #[tokio::test]
+    async fn an_org_admins_team_invite_attaches_the_org_membership() {
+        let Some(h) = harness().await else { return };
+        let boss = h.inviter_with("boss@example.com", &h.tree.org, "org_admin").await;
+        let (_, token) = h.invite_by(&boss, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        h.state.invitation_accept.accept(&person, &token).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 2, "the org and the team");
+        assert_eq!(
+            n(
+                &h.db,
+                &format!("membership WHERE principal_id = '{}' AND org_id = '{}' AND team_id IS NULL", person.principal_id.uuid(), h.org_uuid())
+            )
+            .await,
+            1
+        );
+        assert_eq!(h.grants(&person).await, vec![("team_member".to_string(), h.tree.team.canonical())], "no org role");
+    }
+
+    #[tokio::test]
+    async fn a_team_admins_invite_for_a_non_member_is_refused_and_kept() {
+        let Some(h) = harness().await else { return };
+        let lead = h.inviter_with("lead@example.com", &h.tree.team, "team_admin").await;
+        let (id, token) = h.invite_by(&lead, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        let before = h.row(id).await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &token).await.unwrap_err(), TenancyError::InvitationOrgMembershipRequired);
+        assert_eq!(h.row(id).await, before, "the invite stays");
+        assert_eq!(h.membership_nodes(&person).await, 0);
+        assert!(h.grants(&person).await.is_empty());
+        assert_eq!(
+            n(
+                &h.db,
+                "audit_log WHERE action = 'AcceptInvitation' AND outcome = 'denied' AND detail::jsonb->>'reason' = 'invitation-org-membership-required'"
+            )
+            .await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_team_admins_invite_for_an_org_member_works() {
+        let Some(h) = harness().await else { return };
+        let lead = h.inviter_with("lead@example.com", &h.tree.team, "team_admin").await;
+        let (_, token) = h.invite_by(&lead, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        support::seed_member(&h.db, &person.principal_id.canonical(), &h.tree.org).await;
+        h.state.invitation_accept.accept(&person, &token).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 2, "the old org membership and the new team membership");
+        assert_eq!(h.grants(&person).await, vec![("team_member".to_string(), h.tree.team.canonical())]);
+        assert_eq!(count(&h.db).await, 0);
+    }
+
+    #[tokio::test]
+    async fn accept_by_a_member_who_has_the_role_is_a_no_op_that_deletes_the_row() {
+        let Some(h) = harness().await else { return };
+        let person = h.login("anna@example.com").await;
+        let (_, first) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        h.state.invitation_accept.accept(&person, &first).await.unwrap();
+        let (id, second) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        h.state.invitation_accept.accept(&person, &second).await.expect("an existing membership and role are no error");
+        assert!(h.row(id).await.is_none());
+        assert_eq!(h.membership_nodes(&person).await, 1);
+        assert_eq!(h.grants(&person).await.len(), 1);
+        let who = person.principal_id.canonical();
+        assert_eq!(
+            n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
+            2
+        );
+        assert_eq!(n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND actor_prn = '{who}'")).await, 1);
+    }
+
+    #[tokio::test]
+    async fn each_refusal_leaves_the_row_unchanged() {
+        let Some(h) = harness().await else { return };
+        let boss = h.inviter_with("boss@example.com", &h.tree.org, "org_admin").await;
+        let (id, token) = h.invite_by(&boss, &h.tree.org, "anna@example.com", "org_member").await;
+        let anna = h.login("anna@example.com").await;
+        let before = h.row(id).await.expect("the row");
+
+        let refusals = async |who: &AuthnPrincipal, reason: &str| {
+            let err = h.state.invitation_accept.accept(who, &token).await.unwrap_err();
+            assert_eq!(err.code(), reason);
+            assert_eq!(h.row(id).await.as_ref(), Some(&before), "{reason}: the row changed");
+            assert_eq!(h.membership_nodes(who).await, 0, "{reason}");
+            assert!(h.grants(who).await.is_empty(), "{reason}");
+            let audited = format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'denied' AND detail::jsonb->>'reason' = '{reason}'");
+            assert_eq!(n(&h.db, &audited).await, 1, "{reason}");
+        };
+
+        // Another person, with a verified email.
+        let bob = h.login("bob@example.com").await;
+        refusals(&bob, "invitation-email-mismatch").await;
+        // The right person, with a token that the IdP does not vouch for.
+        let unverified = h.login_with("anna@example.com", Some(false)).await;
+        refusals(&unverified, "invitation-email-not-verified").await;
+        // The inviter loses the admin role.
+        for grant in h.state.role_grant_store.list_by_principal(&PrincipalId::from_prn(boss.clone())).await.unwrap() {
+            h.state.role_grant_store.revoke(grant.id).await.unwrap();
+        }
+        refusals(&anna, "invitation-inviter-not-permitted").await;
+        // The org is archived.
+        h.state.orgs.archive(h.org_uuid(), &PrincipalId::from_prn(h.admin.clone())).await.expect("archive the org");
+        refusals(&anna, "invitation-node-archived").await;
+    }
+
+    #[tokio::test]
+    async fn renew_then_the_old_token_is_invalid() {
+        let Some(h) = harness().await else { return };
+        let (id, old) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        let renewed = h.state.invitations.renew(&h.admin, id).await.unwrap();
+        let person = h.login("anna@example.com").await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &old).await.unwrap_err(), TenancyError::InvitationInvalid);
+        assert_eq!(h.state.invitation_accept.preview(&person, &old).await.unwrap_err(), TenancyError::InvitationInvalid);
+        assert!(h.row(id).await.is_some());
+        h.state.invitation_accept.accept(&person, renewed.token.as_str()).await.unwrap();
+    }
+
+    /// The renew of an invite whose node is archived is refused, as the create is. Nothing changes.
+    #[tokio::test]
+    async fn renew_on_an_archived_node_is_forbidden() {
+        let Some(h) = harness().await else { return };
+        let (id, token) = h.invite(&h.tree.org, "anna@example.com", "org_member").await;
+        let before = h.row(id).await.expect("the row");
+        h.state.orgs.archive(h.org_uuid(), &PrincipalId::from_prn(h.admin.clone())).await.expect("archive the org");
+        assert_eq!(h.state.invitations.renew(&h.admin, id).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(h.row(id).await, Some(before), "the link and the expiry are unchanged");
+        assert_eq!(n(&h.db, "audit_log WHERE action = 'RenewInvitationLink' AND outcome = 'committed'").await, 0);
+        let person = h.login("anna@example.com").await;
+        assert_eq!(h.state.invitation_accept.accept(&person, &token).await.unwrap_err(), TenancyError::InvitationNodeArchived);
+    }
+
+    /// 20 rounds. Exactly one of the two wins. The accept wins with the whole access, or the
+    /// cancel wins and the person has nothing.
+    #[tokio::test]
+    async fn accept_and_cancel_at_once_agree() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("cancel{round}@example.com");
+            let person = h.login(&email).await;
+            let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
+            let (accepted, cancelled) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.cancel(&h.admin, id)),);
+            assert!(h.row(id).await.is_none(), "round {round}: the row is gone");
+            match (&accepted, &cancelled) {
+                (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
+                    assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
+                }
+                (Err(TenancyError::InvitationInvalid), Ok(())) => {
+                    assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
+                    assert!(h.grants(&person).await.is_empty(), "round {round}");
+                }
+                other => panic!("round {round}: the two sides disagree: {other:?}"),
+            }
+        }
+    }
+
+    /// 20 rounds. The accept wins and the renew finds no row, or the renew wins and the old token is invalid.
+    #[tokio::test]
+    async fn accept_and_renew_at_once_agree() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("renew{round}@example.com");
+            let person = h.login(&email).await;
+            let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
+            let (accepted, renewed) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.renew(&h.admin, id)),);
+            match (&accepted, &renewed) {
+                (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
+                    assert!(h.row(id).await.is_none(), "round {round}");
+                }
+                (Err(TenancyError::InvitationInvalid), Ok(issued)) => {
+                    assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
+                    assert!(h.grants(&person).await.is_empty(), "round {round}");
+                    h.state.invitation_accept.accept(&person, issued.token.as_str()).await.expect("the new token works");
+                }
+                other => panic!("round {round}: the two sides disagree: {other:?}"),
+            }
+        }
+    }
+
+    /// 20 rounds. Two accepts of one token: one wins with one set of rows, and the other is invalid.
+    #[tokio::test]
+    async fn two_accepts_at_once_give_one_winner() {
+        let Some(h) = harness().await else { return };
+        for round in 0..ROUNDS {
+            let email = format!("twice{round}@example.com");
+            let person = h.login(&email).await;
+            let (_, token) = h.invite(&h.tree.team, &email, "team_member").await;
+            let (a, b) = tokio::join!(
+                h.state.invitation_accept.accept(&person, &token),
+                after_head_start(round, h.state.invitation_accept.accept(&person, &token))
+            );
+            let results = [a, b];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
+            let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+            assert_eq!(*loser, TenancyError::InvitationInvalid, "round {round}");
+            assert_eq!(h.membership_nodes(&person).await, 2, "round {round}: the org and the team, once");
+            assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
+            let who = person.principal_id.canonical();
+            assert_eq!(
+                n(&h.db, &format!("audit_log WHERE action = 'AcceptInvitation' AND outcome = 'allowed' AND actor_prn = '{who}'")).await,
+                1,
+                "round {round}"
+            );
+        }
+    }
+
+    /// A row of version 0.7.0 has no link and may hold a `failure` key. A renew gives it a link, and the person can accept it.
+    #[tokio::test]
+    async fn a_0_7_0_row_gets_a_link_and_can_be_accepted() {
+        let Some(h) = harness().await else { return };
+        let store = PgInvitationStore::new(h.db.clone());
+        let mut row = invitation("anna@example.com", &h.tree.org, "org_member", Utc::now());
+        row.invited_by = PrincipalId::from_prn(h.admin.clone());
+        put(&h.db, &store, std::slice::from_ref(&row)).await;
+        set_failure(&h.db, row.id, "node_archived").await;
+        let renewed = h.state.invitations.renew(&h.admin, row.id).await.unwrap();
+        let person = h.login("anna@example.com").await;
+        h.state.invitation_accept.accept(&person, renewed.token.as_str()).await.unwrap();
+        assert_eq!(h.membership_nodes(&person).await, 1);
+        assert_eq!(h.grants(&person).await, vec![("org_member".to_string(), h.tree.org.canonical())]);
+        assert_eq!(count(&h.db).await, 0);
     }
 }

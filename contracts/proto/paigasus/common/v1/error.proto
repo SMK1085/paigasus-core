@@ -320,32 +320,53 @@ enum ErrorReason {
   // "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
   // not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_INVITATIONS_UNAVAILABLE = 78;
+  // "invitation-invalid" — the link token does not name a live invite. One answer for an unknown,
+  // a wrong and a cancelled token. gRPC NOT_FOUND, HTTP 404 (SMA-974).
+  ERROR_REASON_INVITATION_INVALID = 79;
+  // "invitation-expired" — the invite exists and its time to live has passed. gRPC
+  // FAILED_PRECONDITION, HTTP 410 (SMA-974).
+  ERROR_REASON_INVITATION_EXPIRED = 80;
+  // "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
+  // gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_EMAIL_MISMATCH = 81;
+  // "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+  // not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED = 82;
+  // "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
+  // FAILED_PRECONDITION, HTTP 409 (SMA-974).
+  ERROR_REASON_INVITATION_NODE_ARCHIVED = 83;
+  // "invitation-inviter-not-permitted" — the inviter no longer has the permissions to invite. gRPC
+  // PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED = 84;
+  // "invitation-org-membership-required" — a team or project invite needs an organization
+  // membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED = 85;
   // "model-name-invalid" — the name of a model or a vendor key breaks the name rules, or is the reserved name `scripted`. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_NAME_INVALID = 79;
+  ERROR_REASON_MODEL_NAME_INVALID = 86;
   // "model-limit-exceeded" — the owner scope already holds the maximum number of models. gRPC FAILED_PRECONDITION, HTTP 409.
-  ERROR_REASON_MODEL_LIMIT_EXCEEDED = 80;
+  ERROR_REASON_MODEL_LIMIT_EXCEEDED = 87;
   // "model-credential-limit-exceeded" — the owner scope already holds the maximum number of vendor keys. gRPC FAILED_PRECONDITION, HTTP 409.
-  ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED = 81;
+  ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED = 88;
   // "model-duplicate-name" — a name that differs only in letter case from an existing name is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
-  ERROR_REASON_MODEL_DUPLICATE_NAME = 82;
+  ERROR_REASON_MODEL_DUPLICATE_NAME = 89;
   // "model-credential-in-use" — a model still uses the vendor key, so the delete is refused. gRPC FAILED_PRECONDITION, HTTP 409.
-  ERROR_REASON_MODEL_CREDENTIAL_IN_USE = 83;
+  ERROR_REASON_MODEL_CREDENTIAL_IN_USE = 90;
   // "model-credential-not-found" — the vendor key does not exist in the scope. gRPC NOT_FOUND, HTTP 404.
-  ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND = 84;
+  ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND = 91;
   // "model-base-url-invalid" — the base URL of a vendor key breaks the URL rules. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_BASE_URL_INVALID = 85;
+  ERROR_REASON_MODEL_BASE_URL_INVALID = 92;
   // "model-credential-source-unsupported" — the secret source is not supported. Only a sealed value is supported. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 86;
+  ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 93;
   // "model-secret-too-large" — the secret is longer than 8192 bytes. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_SECRET_TOO_LARGE = 87;
+  ERROR_REASON_MODEL_SECRET_TOO_LARGE = 94;
   // "model-grant-invalid" — the grantee of a model grant is not valid for the model. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_GRANT_INVALID = 88;
+  ERROR_REASON_MODEL_GRANT_INVALID = 95;
   // "model-grant-limit-exceeded" — the organization already holds the maximum number of model grants. gRPC FAILED_PRECONDITION, HTTP 409.
-  ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED = 89;
+  ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED = 96;
   // "model-credential-scope-mismatch" — the vendor key is not in the scope of the model. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH = 90;
+  ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH = 97;
   // "model-field-invalid" — a field of a model or a vendor key is not valid. Metadata `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
-  ERROR_REASON_MODEL_FIELD_INVALID = 91;
+  ERROR_REASON_MODEL_FIELD_INVALID = 98;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

@@ -12,6 +12,25 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Added
 
+- Invite links (SMA-974). Three calls in `InvitationService`: `RenewInvitationLink`,
+  `PreviewInvitation` and `AcceptInvitation`. `CreateInvitation` and `RenewInvitationLink` return
+  a one-time link token of 43 characters. IAM stores only an HMAC hash of it, made with the
+  pepper of the API keys and the prefix `invitation-link:`. A renew sets a new expiry of 14 days
+  and makes the old link stop working. A renew records the admin who renews as the inviter. The migration `m0023` adds `link_hash` and
+  `link_created_at` to the table `invitation`.
+- `PreviewInvitation` and `AcceptInvitation` accept only an authenticated human user. A service
+  account or an API key gets `forbidden`. A disabled user is refused in authentication
+  (`principal-inactive`).
+- The accept rule: IAM compares the invite email with the `email` claim of the token, in ASCII
+  lower case. It uses the stored user email only when the claim is absent. A claim
+  `email_verified` that is not `true` is refused. An absent claim is accepted. A person who is
+  not a member of the organization needs an inviter with `AttachMembership` on the organization.
+- The capability `iam.invitation.links`. It is always on.
+- The audit actions `RenewInvitationLink` and `AcceptInvitation`. A successful accept writes the
+  outcome `allowed`. A refusal writes `denied`, and the detail has `reason`.
+- New error reasons for the accept page, such as `invitation-email-mismatch`,
+  `invitation-email-not-verified`, `invitation-node-archived`,
+  `invitation-inviter-not-permitted` and `invitation-org-membership-required`.
 - Bring your own key (SMA-986). The new gRPC service `ModelService` manages the vendor keys
   (model credentials), the models and the model grants of an organization, a team or a project.
   IAM seals each vendor key to the gateway's X25519 public key (HPKE) and stores only the sealed
@@ -38,10 +57,30 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Changed
 
+- `CreateInvitation` no longer refuses an email that a user already has. A team admin or a
+  project admin can invite. IAM checks the organization at accept, not at create.
+- The first login no longer applies an invite. JIT provisioning works as it did before SMA-930.
+- The capability `iam.invitations` is always on. It no longer depends on an issuer.
+- Release note for `0.8.0`: upgrade IAM before the console. During a rolling update, an old
+  replica can still apply an invite at a first login, as in `0.7.0`. Send no link before every
+  IAM replica runs `0.8.0`. An invite from `0.7.0` has no link until an admin renews it.
 - **Rollout order (BREAKING for the gateway):** deploy this IAM before the new gateway. An old
   IAM sends the model state 0 (`MODEL_STATE_UNSPECIFIED`), and the new gateway then fails closed
   for every organization. The organizations must make their vendor keys and models in IAM before
   the new gateway is deployed. See `docs/ops/RUNBOOK-model-credentials.md`.
+
+### Deprecated
+
+- The issuer settings `accept_invitations` and `assume_email_verified`, and the chart value
+  `oidc.assumeEmailVerified`. They still parse and have no effect. IAM writes one `warn` line at
+  boot for each setting that is set. A later release removes them.
+
+### Removed
+
+- The audit action `ApplyInvitation`. IAM no longer writes it.
+- The invitation states `failed` and the failure keys no longer reach a client. IAM writes
+  `null` to the `failure` column and never reads it. The proto values stay, so `buf breaking`
+  passes.
 
 ## [0.7.0] - 2026-12-19
 

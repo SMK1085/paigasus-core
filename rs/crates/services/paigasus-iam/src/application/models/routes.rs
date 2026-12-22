@@ -290,6 +290,7 @@ mod tests {
             subject: "u".to_owned(),
             expires_at: chrono::Utc::now(),
             authorized_party: None,
+            email: paigasus_iam_core::TokenEmail::absent(),
         };
         assert_eq!(h.svc.list_available(&h.actor, &oidc, Some(&root_prn())).await, Err(TenancyError::Forbidden));
         // An OIDC caller must name a scope.

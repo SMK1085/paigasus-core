@@ -77,10 +77,13 @@ describe('the error copy', () => {
   });
 
   // SMA-930 spec § 9.1.
-  it('has_the_copy_of_the_three_invite_reasons', () => {
-    expect(formMessage(errorWith('conflict', ErrorReason.USER_ALREADY_EXISTS))).toBe('A user now has this email. Search for the email again. If you do not find the user, ask a platform admin.');
-    expect(formMessage(errorWith('conflict', ErrorReason.INVITATION_ALREADY_EXISTS))).toBe('This email already has an invite here. To change the role, cancel the invite and invite again.');
-    expect(formMessage(errorWith('disabled', ErrorReason.INVITATIONS_UNAVAILABLE))).toBe('Invites are turned off in the IAM settings.');
+  it('has_the_copy_of_the_open_invite_reason', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.INVITATION_ALREADY_EXISTS))).toBe('An invite for this email is open. Make a new link in the list.');
+  });
+
+  it('has_no_SMA_930_copy_for_the_two_reasons_that_the_invite_no_longer_sends', () => {
+    expect(formMessage(errorWith('conflict', ErrorReason.USER_ALREADY_EXISTS))).toBe(formMessage(errorWith('conflict', null)));
+    expect(formMessage(errorWith('disabled', ErrorReason.INVITATIONS_UNAVAILABLE))).toBe(formMessage(errorWith('disabled', null)));
   });
 
   it('keeps_the_general_forbidden_text_for_a_plain_forbidden_error', () => {

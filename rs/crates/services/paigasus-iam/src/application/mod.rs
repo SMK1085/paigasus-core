@@ -17,7 +17,8 @@ pub mod dpop;
 pub mod error;
 #[cfg(test)]
 pub mod fakes;
-pub mod first_login;
+pub mod invitation_accept;
+pub mod invitation_links;
 pub mod invitations;
 pub(crate) mod key_issue_guard;
 pub(crate) mod log_rate_limit;

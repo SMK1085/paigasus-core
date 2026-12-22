@@ -116,8 +116,7 @@ class Capability(betterproto2.Enum):
     IAM_INVITATIONS = 10
     """
     "iam.invitations" — an admin can invite a person by email before the first login
-    (InvitationService, SMA-930). Present when at least one configured issuer can accept
-    invites. Absent otherwise.
+    (InvitationService, SMA-930). Always present.
     """
 
     AGENTS_OPERATIONS = 11
@@ -145,7 +144,13 @@ class Capability(betterproto2.Enum):
     through OperatorService.
     """
 
-    IAM_MODELS = 15
+    IAM_INVITATION_LINKS = 15
+    """
+    "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+    (SMA-974). Always present.
+    """
+
+    IAM_MODELS = 16
     """
     "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
     grant models to teams and projects (SMA-986).
@@ -169,7 +174,8 @@ class Capability(betterproto2.Enum):
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
             14: "CAPABILITY_AGENTS_TIMERS",
-            15: "CAPABILITY_IAM_MODELS",
+            15: "CAPABILITY_IAM_INVITATION_LINKS",
+            16: "CAPABILITY_IAM_MODELS",
         }
 
     @classmethod
@@ -190,7 +196,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
             "CAPABILITY_AGENTS_TIMERS": 14,
-            "CAPABILITY_IAM_MODELS": 15,
+            "CAPABILITY_IAM_INVITATION_LINKS": 15,
+            "CAPABILITY_IAM_MODELS": 16,
         }
 
 
@@ -767,67 +774,109 @@ class ErrorReason(betterproto2.Enum):
     not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
-    MODEL_NAME_INVALID = 79
+    INVITATION_INVALID = 79
+    """
+    "invitation-invalid" — the link token does not name a live invite. One answer for an unknown,
+    a wrong and a cancelled token. gRPC NOT_FOUND, HTTP 404 (SMA-974).
+    """
+
+    INVITATION_EXPIRED = 80
+    """
+    "invitation-expired" — the invite exists and its time to live has passed. gRPC
+    FAILED_PRECONDITION, HTTP 410 (SMA-974).
+    """
+
+    INVITATION_EMAIL_MISMATCH = 81
+    """
+    "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
+    gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_EMAIL_NOT_VERIFIED = 82
+    """
+    "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+    not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_NODE_ARCHIVED = 83
+    """
+    "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
+    FAILED_PRECONDITION, HTTP 409 (SMA-974).
+    """
+
+    INVITATION_INVITER_NOT_PERMITTED = 84
+    """
+    "invitation-inviter-not-permitted" — the inviter no longer has the permissions to invite. gRPC
+    PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_ORG_MEMBERSHIP_REQUIRED = 85
+    """
+    "invitation-org-membership-required" — a team or project invite needs an organization
+    membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    MODEL_NAME_INVALID = 86
     """
     "model-name-invalid" — the name of a model or a vendor key breaks the name rules, or is the reserved name `scripted`. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_LIMIT_EXCEEDED = 80
+    MODEL_LIMIT_EXCEEDED = 87
     """
     "model-limit-exceeded" — the owner scope already holds the maximum number of models. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
-    MODEL_CREDENTIAL_LIMIT_EXCEEDED = 81
+    MODEL_CREDENTIAL_LIMIT_EXCEEDED = 88
     """
     "model-credential-limit-exceeded" — the owner scope already holds the maximum number of vendor keys. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
-    MODEL_DUPLICATE_NAME = 82
+    MODEL_DUPLICATE_NAME = 89
     """
     "model-duplicate-name" — a name that differs only in letter case from an existing name is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
     """
 
-    MODEL_CREDENTIAL_IN_USE = 83
+    MODEL_CREDENTIAL_IN_USE = 90
     """
     "model-credential-in-use" — a model still uses the vendor key, so the delete is refused. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
-    MODEL_CREDENTIAL_NOT_FOUND = 84
+    MODEL_CREDENTIAL_NOT_FOUND = 91
     """
     "model-credential-not-found" — the vendor key does not exist in the scope. gRPC NOT_FOUND, HTTP 404.
     """
 
-    MODEL_BASE_URL_INVALID = 85
+    MODEL_BASE_URL_INVALID = 92
     """
     "model-base-url-invalid" — the base URL of a vendor key breaks the URL rules. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 86
+    MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 93
     """
     "model-credential-source-unsupported" — the secret source is not supported. Only a sealed value is supported. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_SECRET_TOO_LARGE = 87
+    MODEL_SECRET_TOO_LARGE = 94
     """
     "model-secret-too-large" — the secret is longer than 8192 bytes. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_GRANT_INVALID = 88
+    MODEL_GRANT_INVALID = 95
     """
     "model-grant-invalid" — the grantee of a model grant is not valid for the model. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_GRANT_LIMIT_EXCEEDED = 89
+    MODEL_GRANT_LIMIT_EXCEEDED = 96
     """
     "model-grant-limit-exceeded" — the organization already holds the maximum number of model grants. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
-    MODEL_CREDENTIAL_SCOPE_MISMATCH = 90
+    MODEL_CREDENTIAL_SCOPE_MISMATCH = 97
     """
     "model-credential-scope-mismatch" — the vendor key is not in the scope of the model. gRPC INVALID_ARGUMENT, HTTP 400.
     """
 
-    MODEL_FIELD_INVALID = 91
+    MODEL_FIELD_INVALID = 98
     """
     "model-field-invalid" — a field of a model or a vendor key is not valid. Metadata `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
     """
@@ -1391,19 +1440,26 @@ class ErrorReason(betterproto2.Enum):
             76: "ERROR_REASON_USER_ALREADY_EXISTS",
             77: "ERROR_REASON_INVITATION_ALREADY_EXISTS",
             78: "ERROR_REASON_INVITATIONS_UNAVAILABLE",
-            79: "ERROR_REASON_MODEL_NAME_INVALID",
-            80: "ERROR_REASON_MODEL_LIMIT_EXCEEDED",
-            81: "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED",
-            82: "ERROR_REASON_MODEL_DUPLICATE_NAME",
-            83: "ERROR_REASON_MODEL_CREDENTIAL_IN_USE",
-            84: "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND",
-            85: "ERROR_REASON_MODEL_BASE_URL_INVALID",
-            86: "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED",
-            87: "ERROR_REASON_MODEL_SECRET_TOO_LARGE",
-            88: "ERROR_REASON_MODEL_GRANT_INVALID",
-            89: "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED",
-            90: "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH",
-            91: "ERROR_REASON_MODEL_FIELD_INVALID",
+            79: "ERROR_REASON_INVITATION_INVALID",
+            80: "ERROR_REASON_INVITATION_EXPIRED",
+            81: "ERROR_REASON_INVITATION_EMAIL_MISMATCH",
+            82: "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED",
+            83: "ERROR_REASON_INVITATION_NODE_ARCHIVED",
+            84: "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED",
+            85: "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED",
+            86: "ERROR_REASON_MODEL_NAME_INVALID",
+            87: "ERROR_REASON_MODEL_LIMIT_EXCEEDED",
+            88: "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED",
+            89: "ERROR_REASON_MODEL_DUPLICATE_NAME",
+            90: "ERROR_REASON_MODEL_CREDENTIAL_IN_USE",
+            91: "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND",
+            92: "ERROR_REASON_MODEL_BASE_URL_INVALID",
+            93: "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED",
+            94: "ERROR_REASON_MODEL_SECRET_TOO_LARGE",
+            95: "ERROR_REASON_MODEL_GRANT_INVALID",
+            96: "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED",
+            97: "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH",
+            98: "ERROR_REASON_MODEL_FIELD_INVALID",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1562,19 +1618,26 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_USER_ALREADY_EXISTS": 76,
             "ERROR_REASON_INVITATION_ALREADY_EXISTS": 77,
             "ERROR_REASON_INVITATIONS_UNAVAILABLE": 78,
-            "ERROR_REASON_MODEL_NAME_INVALID": 79,
-            "ERROR_REASON_MODEL_LIMIT_EXCEEDED": 80,
-            "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED": 81,
-            "ERROR_REASON_MODEL_DUPLICATE_NAME": 82,
-            "ERROR_REASON_MODEL_CREDENTIAL_IN_USE": 83,
-            "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND": 84,
-            "ERROR_REASON_MODEL_BASE_URL_INVALID": 85,
-            "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED": 86,
-            "ERROR_REASON_MODEL_SECRET_TOO_LARGE": 87,
-            "ERROR_REASON_MODEL_GRANT_INVALID": 88,
-            "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED": 89,
-            "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH": 90,
-            "ERROR_REASON_MODEL_FIELD_INVALID": 91,
+            "ERROR_REASON_INVITATION_INVALID": 79,
+            "ERROR_REASON_INVITATION_EXPIRED": 80,
+            "ERROR_REASON_INVITATION_EMAIL_MISMATCH": 81,
+            "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED": 82,
+            "ERROR_REASON_INVITATION_NODE_ARCHIVED": 83,
+            "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED": 84,
+            "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED": 85,
+            "ERROR_REASON_MODEL_NAME_INVALID": 86,
+            "ERROR_REASON_MODEL_LIMIT_EXCEEDED": 87,
+            "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED": 88,
+            "ERROR_REASON_MODEL_DUPLICATE_NAME": 89,
+            "ERROR_REASON_MODEL_CREDENTIAL_IN_USE": 90,
+            "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND": 91,
+            "ERROR_REASON_MODEL_BASE_URL_INVALID": 92,
+            "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED": 93,
+            "ERROR_REASON_MODEL_SECRET_TOO_LARGE": 94,
+            "ERROR_REASON_MODEL_GRANT_INVALID": 95,
+            "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED": 96,
+            "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH": 97,
+            "ERROR_REASON_MODEL_FIELD_INVALID": 98,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

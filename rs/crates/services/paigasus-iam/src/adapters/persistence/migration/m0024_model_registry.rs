@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! m0023 - the model registry: credentials, models and grants (SMA-986).
+//! m0024 - the model registry: credentials, models and grants (SMA-986).
 //!
 //! Each credential and each model has an owner scope: the organization (`team_id` and
 //! `project_id` are both NULL), one team, or one project. A grant gives an organization model

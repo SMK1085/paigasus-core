@@ -24,7 +24,8 @@ mod m0019_agent_policy_set;
 mod m0020_mcp_server;
 mod m0021_tool_grants;
 mod m0022_invitation;
-mod m0023_model_registry;
+mod m0023_invitation_link;
+mod m0024_model_registry;
 
 pub struct Migrator;
 
@@ -54,7 +55,8 @@ impl MigratorTrait for Migrator {
             Box::new(m0020_mcp_server::Migration),
             Box::new(m0021_tool_grants::Migration),
             Box::new(m0022_invitation::Migration),
-            Box::new(m0023_model_registry::Migration),
+            Box::new(m0023_invitation_link::Migration),
+            Box::new(m0024_model_registry::Migration),
         ]
     }
 }

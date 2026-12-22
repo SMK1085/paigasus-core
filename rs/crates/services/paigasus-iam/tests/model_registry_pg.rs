@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Migration m0023 (the model registry tables) against real Postgres. Each test starts its own
+//! Migration m0024 (the model registry tables) against real Postgres. Each test starts its own
 //! container. The Docker gating goes through the shared policy
 //! (`support::start_migrated_postgres`).
 
@@ -141,9 +141,9 @@ async fn the_migration_creates_and_drops_the_three_tables() {
         return;
     };
     assert_eq!(tables_exist(&db).await, [true; 3]);
-    Migrator::down(&db, Some(support::steps_down_to("m0022_invitation"))).await.expect("m0023 down");
+    Migrator::down(&db, Some(support::steps_down_to("m0023_invitation_link"))).await.expect("m0024 down");
     assert_eq!(tables_exist(&db).await, [false; 3]);
-    Migrator::up(&db, None).await.expect("m0023 up again");
+    Migrator::up(&db, None).await.expect("m0024 up again");
     assert_eq!(tables_exist(&db).await, [true; 3]);
 }
 

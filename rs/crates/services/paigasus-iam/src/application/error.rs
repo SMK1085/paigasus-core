@@ -19,6 +19,9 @@ pub enum ErrorClass {
     /// A limited resource is in use; the same request can pass later (gRPC
     /// `ResourceExhausted`, 429).
     Exhausted,
+    /// The resource existed and is gone for good, such as an expired invite (gRPC
+    /// `FailedPrecondition`, 410).
+    Gone,
     Internal,
 }
 
@@ -303,6 +306,28 @@ pub enum TenancyError {
     /// caller.
     #[error("invitations are not available: no configured issuer can accept them")]
     InvitationsUnavailable,
+    /// SMA-974. The link token does not name a live invite. One answer for every unknown, wrong or
+    /// cancelled token, so a caller cannot probe which tokens exist.
+    #[error("the invitation link is not valid")]
+    InvitationInvalid,
+    /// SMA-974. The invite exists, and its time to live has passed.
+    #[error("the invitation has expired")]
+    InvitationExpired,
+    /// SMA-974. The email of the signed-in user is not the email of the invite.
+    #[error("the invitation was sent to a different email address")]
+    InvitationEmailMismatch,
+    /// SMA-974. The provider does not say that the email of the signed-in user is verified.
+    #[error("the email address is not verified")]
+    InvitationEmailNotVerified,
+    /// SMA-974. The node of the invite, or a parent of it, is archived.
+    #[error("the node of the invitation is archived")]
+    InvitationNodeArchived,
+    /// SMA-974. The inviter no longer has the permissions to invite.
+    #[error("the inviter is no longer permitted to invite")]
+    InvitationInviterNotPermitted,
+    /// SMA-974. A team or project invite needs an organization membership first.
+    #[error("an organization membership is required to accept this invitation")]
+    InvitationOrgMembershipRequired,
     #[error("internal server error")]
     Internal,
 }
@@ -382,6 +407,13 @@ impl TenancyError {
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
             Self::InvitationsUnavailable => "invitations-unavailable",
+            Self::InvitationInvalid => "invitation-invalid",
+            Self::InvitationExpired => "invitation-expired",
+            Self::InvitationEmailMismatch => "invitation-email-mismatch",
+            Self::InvitationEmailNotVerified => "invitation-email-not-verified",
+            Self::InvitationNodeArchived => "invitation-node-archived",
+            Self::InvitationInviterNotPermitted => "invitation-inviter-not-permitted",
+            Self::InvitationOrgMembershipRequired => "invitation-org-membership-required",
             Self::Internal => "internal",
         }
     }
@@ -452,7 +484,11 @@ impl TenancyError {
             | Self::ModelCredentialInUse { .. }
             | Self::ModelGrantLimitExceeded
             | Self::LastAdmin
-            | Self::InvitationsUnavailable => ErrorClass::Precondition,
+            | Self::InvitationsUnavailable
+            | Self::InvitationNodeArchived => ErrorClass::Precondition,
+            Self::InvitationInvalid => ErrorClass::NotFound,
+            Self::InvitationExpired => ErrorClass::Gone,
+            Self::InvitationEmailMismatch | Self::InvitationEmailNotVerified | Self::InvitationInviterNotPermitted | Self::InvitationOrgMembershipRequired => ErrorClass::Forbidden,
             Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
@@ -550,6 +586,13 @@ impl TenancyError {
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
             | Self::InvitationsUnavailable
+            | Self::InvitationInvalid
+            | Self::InvitationExpired
+            | Self::InvitationEmailMismatch
+            | Self::InvitationEmailNotVerified
+            | Self::InvitationNodeArchived
+            | Self::InvitationInviterNotPermitted
+            | Self::InvitationOrgMembershipRequired
             | Self::Internal => None,
         }
     }
@@ -765,6 +808,13 @@ mod tests {
             (TenancyError::UserAlreadyExists, "user-already-exists", ErrorClass::Conflict),
             (TenancyError::InvitationAlreadyExists, "invitation-already-exists", ErrorClass::Conflict),
             (TenancyError::InvitationsUnavailable, "invitations-unavailable", ErrorClass::Precondition),
+            (TenancyError::InvitationInvalid, "invitation-invalid", ErrorClass::NotFound),
+            (TenancyError::InvitationExpired, "invitation-expired", ErrorClass::Gone),
+            (TenancyError::InvitationEmailMismatch, "invitation-email-mismatch", ErrorClass::Forbidden),
+            (TenancyError::InvitationEmailNotVerified, "invitation-email-not-verified", ErrorClass::Forbidden),
+            (TenancyError::InvitationNodeArchived, "invitation-node-archived", ErrorClass::Precondition),
+            (TenancyError::InvitationInviterNotPermitted, "invitation-inviter-not-permitted", ErrorClass::Forbidden),
+            (TenancyError::InvitationOrgMembershipRequired, "invitation-org-membership-required", ErrorClass::Forbidden),
         ] {
             assert_eq!(err.code(), code);
             assert_eq!(err.class(), class, "{code}");

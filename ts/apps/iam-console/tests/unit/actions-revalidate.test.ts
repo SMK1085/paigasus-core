@@ -54,8 +54,15 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
     users: {},
     // SMA-930: `cancelInvitation` is a recording mock, so a test can make it answer `not-found` and count the calls.
     invitations: {
-      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      // SMA-974: an invite answers the invite and the token.
+      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<unknown>>(() =>
+        Promise.resolve({ invitation: { id: 'inv-1', email: 'new@example.com', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: 'T'.repeat(43) }),
+      ),
       cancelInvitation: vi.fn<(request: { id: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      // SMA-974: a new link answers the invite and the token.
+      renewInvitationLink: vi.fn<(request: { id: string }) => Promise<unknown>>(() =>
+        Promise.resolve({ invitation: { id: 'inv-1', email: 'new@example.com', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: 'T'.repeat(43) }),
+      ),
     },
     // SMA-917: the tool grant calls answer accepted unless a test says otherwise.
     toolPolicies: {
@@ -72,6 +79,10 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
   };
 });
 
+// SMA-974: the link is built from the public origin of the auth runtime.
+const authRuntimeResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ publicOrigin: 'https://console.example.com' })));
+vi.mock('../../lib/auth', () => ({ authRuntime: (): Promise<unknown> => authRuntimeResult() }));
+
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
 const currentPrincipalResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } })));
@@ -81,7 +92,7 @@ vi.mock('../../lib/console', () => ({
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction, renewLinkAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -312,9 +323,20 @@ describe('inviteMemberAction', () => {
   it('invites_with_the_trimmed_email_and_the_level_role_and_revalidates_the_tenancy_layout', async () => {
     invitations.createInvitation.mockClear();
 
-    expect(await inviteMemberAction(null, form(fields))).toEqual({ ok: true });
+    const result = await inviteMemberAction(null, form(fields));
 
+    expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
     expect(invitations.createInvitation).toHaveBeenCalledWith({ nodePrn: TEAM_PRN, email: 'New@Example.com', roleKey: 'team_admin' });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await inviteMemberAction(null, form(fields));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
   });
 
@@ -550,6 +572,56 @@ describe.each(TOOL_ACTIONS)('%s', (_name, action, rpc, build) => {
     const result = await action(null, build({ expectedRevision: 'abc' }));
     expect(result).toMatchObject({ ok: false });
     expect(rpc.mock.calls.length).toBe(before);
+    expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-974. The renew action revalidates after EVERY run of its command: `not-found` removes the row, and a
+// success changes the "Link" column.
+describe('renewLinkAction', () => {
+  const INVITATION_ID = '0190a1f0-0000-7000-8000-0000000000d1';
+
+  it('gives_the_link_and_revalidates_the_tenancy_layout', async () => {
+    invitations.renewInvitationLink.mockClear();
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
+    expect(invitations.renewInvitationLink).toHaveBeenCalledWith({ id: INVITATION_ID });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('on_not_found_gives_the_gone_text_and_revalidates', async () => {
+    invitations.renewInvitationLink.mockRejectedValueOnce(new ConnectError('nope', Code.NotFound));
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'not-found', message: 'This invite no longer exists. It was cancelled, or the person has logged in.' } });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_IAM_refuses', async () => {
+    invitations.renewInvitationLink.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    expect(await renewLinkAction(null, form({ invitationId: INVITATION_ID }))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates_nothing_after_a_refused_form', async () => {
+    invitations.renewInvitationLink.mockClear();
+
+    expect(await renewLinkAction(null, form({ invitationId: '' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.renewInvitationLink).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual([]);
   });
 });

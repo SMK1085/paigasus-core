@@ -26,6 +26,8 @@ impl IntoResponse for ApiError {
             ErrorClass::Aborted => StatusCode::CONFLICT,
             ErrorClass::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorClass::Exhausted => StatusCode::TOO_MANY_REQUESTS,
+            // SMA-974: an expired invite is gone for good.
+            ErrorClass::Gone => StatusCode::GONE,
             ErrorClass::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
@@ -85,6 +87,14 @@ mod tests {
 
         let resp = ApiError(TenancyError::ParentArchived).into_response();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn gone_is_410() {
+        let resp = ApiError(TenancyError::InvitationExpired).into_response();
+        assert_eq!(resp.status(), StatusCode::GONE);
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "invitation-expired");
     }
 
     #[tokio::test]

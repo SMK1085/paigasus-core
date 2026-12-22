@@ -5,9 +5,10 @@
 import type { ReactElement } from 'react';
 import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
-import { addMemberAction, cancelInviteAction, changeRoleAction, inviteMemberAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
+import { addMemberAction, cancelInviteAction, changeRoleAction, inviteMemberAction, lookupUserAction, removeMemberAction, renewLinkAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
 import { AddMemberDialog } from './add-member-dialog';
+import { InviteDialog } from './invite-dialog';
 import { InvitedSection } from './invited-section';
 import { MemberRowActions } from './member-row-actions';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
@@ -85,16 +86,24 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
           </button>
         </form>
         {view.add.allowed ? (
-          <AddMemberDialog
-            nodePrn={node.prn}
-            level={view.level}
-            withRole={view.add.withRole}
-            canSearchAll={view.canSearchAll}
-            action={addMemberAction}
-            invite={view.add.invite ? inviteMemberAction : null}
-            search={searchUsersAction}
-            lookup={lookupUserAction}
-          />
+          view.add.invite ? (
+            <InviteDialog
+              nodePrn={node.prn}
+              level={view.level}
+              invite={inviteMemberAction}
+              orgPicker={view.add.orgPicker ? { add: addMemberAction, search: searchUsersAction, lookup: lookupUserAction } : null}
+            />
+          ) : (
+            <AddMemberDialog
+              nodePrn={node.prn}
+              level={view.level}
+              withRole={view.add.withRole}
+              canSearchAll={view.canSearchAll}
+              action={addMemberAction}
+              search={searchUsersAction}
+              lookup={lookupUserAction}
+            />
+          )
         ) : null}
       </div>
       <div className="flex flex-col gap-1">
@@ -105,7 +114,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
         ))}
       </div>
       {/* Always mounted when IAM has the capability: its cancel state must outlive the row that the refresh removes. */}
-      <InvitedSection invites={view.invites} cancel={cancelInviteAction} />
+      <InvitedSection invites={view.invites} cancel={cancelInviteAction} renew={renewLinkAction} />
       {view.rows.length === 0 ? (
         <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
       ) : (

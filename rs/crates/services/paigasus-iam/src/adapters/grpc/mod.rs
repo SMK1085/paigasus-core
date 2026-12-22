@@ -101,8 +101,7 @@ pub async fn routes(state: AppState) -> tonic::service::Routes {
         // SMA-501: always served, mirroring HTTP's unconditional `/v1/users` mount — every RPC
         // authorizes at `Root` (SMA-584, SMA-712, see `users` module doc).
         .add_service(UserServiceServer::new(UserGrpc::new(state.clone())))
-        // SMA-930: always served. The service authorizes each call itself, and answers
-        // `invitations-unavailable` when no issuer can accept invites (spec 7.1, 8.1).
+        // SMA-930: always served. The service authorizes each call itself.
         .add_service(InvitationServiceServer::new(InvitationGrpc::new(state.clone())))
         // SMA-501: always served, UNCONDITIONALLY — deliberately unlike `AuditService` below,
         // which is dropped entirely when `iam.audit` is off. `iam.audit` gates a READ-ONLY

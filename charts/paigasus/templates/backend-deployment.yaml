@@ -152,7 +152,7 @@ spec:
   false, so the default render stays byte-identical. The comment line is inside the `if`.
 */}}
 {{- if include "paigasus.iamAssumeEmailVerified" $root }}
-            # oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.
+            # oidc.assumeEmailVerified is set: IAM 0.8.0 and later ignore it and write one warn line at boot.
 {{- end }}
             - name: IAM_AUTHN__ISSUERS
               value: {{ printf "[{issuer=%q,audiences=[%q]%s%s%s}]" $root.Values.oidc.issuer (include "paigasus.iamAudience" $root) (include "paigasus.iamIdTokenMarkerClaims" $root) (include "paigasus.iamAccessTokenRequiredClaims" $root) (include "paigasus.iamAssumeEmailVerified" $root) | quote }}
