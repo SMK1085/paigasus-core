@@ -8,7 +8,6 @@
 // command checks the input and calls the service. The service decides on access. There is NO
 // revalidatePath and no navigation: the page shows the result in place. The client goes to a new agent,
 // or refreshes the page after a bind, itself.
-import { parsePrincipalPrn } from '@paigasus/console-core';
 import { agentClientsForAction } from '../../../../../lib/agents';
 import { currentPrincipal, iamClientsForAction } from '../../../../../lib/console';
 import { bindInbox, listServiceAccounts } from './bind-commands';
@@ -25,13 +24,6 @@ export async function bindInboxAction(input: BindInboxInput): Promise<BindInboxR
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'relogin' };
   return bindInbox({ agent: access.agent, currentPrincipal }, input);
-}
-
-/** Step 1 of the dialog calls this for a typed PRN. It calls no service, and the bind checks again. */
-export async function checkPrincipalPrnAction(prn: string): Promise<boolean> {
-  const access = await iamClientsForAction();
-  // With no session, the second step says relogin.
-  return !access.ok || (typeof prn === 'string' && parsePrincipalPrn(prn.trim()) !== null);
 }
 
 /** The dialog calls this when it opens, so a view of the agent page costs no IAM call for the list. */

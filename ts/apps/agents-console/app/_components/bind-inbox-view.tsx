@@ -21,8 +21,6 @@ export type BindChooseStepProps = {
   readonly choice: BindChoice;
   /** Continue was pressed with an empty PRN field. */
   readonly missing: boolean;
-  /** The typed PRN is not the PRN of a principal. */
-  readonly invalid: boolean;
   readonly returnTo: string;
   readonly onChange: (change: Partial<BindChoice>) => void;
   readonly onContinue: () => void;
@@ -46,10 +44,6 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
   const offersPrn = choices !== null && choices.kind !== 'forbidden';
   const formRef = useRef<HTMLFormElement>(null);
   const prnRef = useRef<HTMLInputElement>(null);
-  const prnError = props.missing ? BIND_PRN_MISSING_TEXT : props.invalid ? BIND_FAILURE_COPY.invalid : null;
-  useEffect(() => {
-    if (props.invalid) prnRef.current?.focus();
-  }, [props.invalid]);
   // After Back the focus would go to the dialog itself. It goes to the chosen radio button. At the first
   // opening that is the first control, where the dialog puts the focus too.
   useEffect(() => {
@@ -125,7 +119,7 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
               ref={prnRef}
               className={CONTROL_CLASS}
               aria-label="PRN of the service account"
-              {...(prnError === null ? {} : { 'aria-invalid': true, 'aria-describedby': `${id}-error` })}
+              {...(props.missing ? { 'aria-invalid': true, 'aria-describedby': `${id}-missing` } : {})}
               value={choice.other}
               spellCheck={false}
               autoCapitalize="off"
@@ -150,11 +144,11 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
             <SignInAgain returnTo={props.returnTo} newTab />
           </>
         ) : null}
-        {prnError === null ? null : (
-          <p id={`${id}-error`} className="text-destructive">
-            {prnError}
+        {props.missing ? (
+          <p id={`${id}-missing`} className="text-destructive">
+            {BIND_PRN_MISSING_TEXT}
           </p>
-        )}
+        ) : null}
       </div>
       <DialogFooter>
         <button type="button" className={SECONDARY_BUTTON_CLASS} onClick={props.onCancel}>

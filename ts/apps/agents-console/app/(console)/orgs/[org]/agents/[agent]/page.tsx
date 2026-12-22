@@ -22,7 +22,7 @@ import { SectionError } from '../../../../../_components/section-error';
 import { AGENTS_BASE_PATH } from '../../../../../../lib/nav';
 import { currentSession, myScopes } from '../../../../../../lib/console';
 import { nextHref, parsePageToken } from '../../../../../../lib/page-token';
-import { bindInboxAction, checkPrincipalPrnAction, listBindableServiceAccountsAction } from '../actions';
+import { bindInboxAction, listBindableServiceAccountsAction } from '../actions';
 import { loadAgent } from './load';
 
 type Props = {
@@ -68,7 +68,6 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
             key={data.agent.agentPrn}
             action={bindInboxAction}
             listAction={listBindableServiceAccountsAction}
-            checkAction={checkPrincipalPrnAction}
             orgId={orgId}
             orgHref={orgPath}
             agentPrn={data.agent.agentPrn}

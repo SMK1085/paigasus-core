@@ -13,7 +13,7 @@
 import { useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
 import { Dialog, DialogContent, DialogTrigger, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
-import type { bindInboxAction, checkPrincipalPrnAction, listBindableServiceAccountsAction } from '../(console)/orgs/[org]/agents/actions';
+import type { bindInboxAction, listBindableServiceAccountsAction } from '../(console)/orgs/[org]/agents/actions';
 import type { BindInboxResult, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
 import { closeFocus, loadChoices, principalLabel, submitBind, targetOf, type BindChoice } from './bind-inbox-submit';
 import { BindChooseStep, BindConfirmStep, BoundMessage } from './bind-inbox-view';
@@ -21,7 +21,6 @@ import { BindChooseStep, BindConfirmStep, BoundMessage } from './bind-inbox-view
 export type BindInboxProps = {
   readonly action: typeof bindInboxAction;
   readonly listAction: typeof listBindableServiceAccountsAction;
-  readonly checkAction: typeof checkPrincipalPrnAction;
   readonly orgId: string;
   /** The organization page, as the ingress sees it. */
   readonly orgHref: string;
@@ -42,9 +41,6 @@ export function BindInbox(props: BindInboxProps): ReactElement {
   const [step, setStep] = useState<'choose' | 'confirm'>('choose');
   const [choice, setChoice] = useState<BindChoice>(NO_CHOICE);
   const [missing, setMissing] = useState(false);
-  const [invalid, setInvalid] = useState(false);
-  // A change or a close makes the answer of a running check old.
-  const editRef = useRef(0);
   const [choices, setChoices] = useState<ServiceAccountChoices | null>(null);
   const [outcome, setOutcome] = useState<BindInboxResult | null>(null);
   const [inboxId, setInboxId] = useState<string | null>(null);
@@ -59,7 +55,6 @@ export function BindInbox(props: BindInboxProps): ReactElement {
     setStep('choose');
     setChoice(NO_CHOICE);
     setMissing(false);
-    setInvalid(false);
     setChoices(null);
     setOutcome(null);
     setInboxId(null);
@@ -74,7 +69,6 @@ export function BindInbox(props: BindInboxProps): ReactElement {
   const change = (next: boolean): void => {
     // While a bind runs, Escape, the close button and a click outside do nothing.
     if (!next && pending) return;
-    editRef.current += 1;
     if (next) start();
     setOpen(next);
   };
@@ -114,29 +108,14 @@ export function BindInbox(props: BindInboxProps): ReactElement {
               choices={choices}
               choice={choice}
               missing={missing}
-              invalid={invalid}
               returnTo={props.returnTo}
               onChange={(next) => {
-                editRef.current += 1;
                 setMissing(false);
-                setInvalid(false);
                 setChoice((previous) => ({ ...previous, ...next }));
               }}
               onContinue={() => {
                 if (target === null) setMissing(true);
-                else if (choice.kind !== 'other' || target.kind !== 'service-account') setStep('confirm');
-                else {
-                  // The server reads a typed PRN, because the grammar is there. A lost answer goes on: the bind checks again.
-                  const edit = editRef.current;
-                  void props
-                    .checkAction(target.prn)
-                    .catch(() => true)
-                    .then((valid) => {
-                      if (editRef.current !== edit) return;
-                      if (valid) setStep('confirm');
-                      else setInvalid(true);
-                    });
-                }
+                else setStep('confirm');
               }}
               onCancel={() => {
                 change(false);

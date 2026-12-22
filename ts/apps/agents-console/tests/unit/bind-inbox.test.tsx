@@ -35,7 +35,6 @@ const choose = (over: Partial<BindChooseStepProps> = {}): string =>
       choices={OK}
       choice={CHOICE}
       missing={false}
-      invalid={false}
       returnTo="/agents/orgs/x"
       onChange={() => undefined}
       onContinue={() => undefined}
@@ -167,14 +166,6 @@ describe('targetOf and principalLabel', () => {
     expect(principalLabel({ kind: 'me', listed: '', other: '' }, null, OK)).toBe('yourself');
     expect(principalLabel({ kind: 'listed', listed: ACCOUNT_PRN, other: '' }, 'Ada', OK)).toBe('build-bot');
     expect(principalLabel({ kind: 'other', listed: '', other: ' p ' }, 'Ada', OK)).toBe('p');
-  });
-});
-
-describe('the typed PRN on step 1', () => {
-  it('shows the error at the PRN field', () => {
-    const html = choose({ choice: { kind: 'other', listed: '', other: 'build-bot' }, invalid: true });
-    expect(html).toContain('This is not the PRN of a service account.');
-    expect(html).toMatch(/<input[^>]*aria-label="PRN of the service account"[^>]*aria-invalid="true"/);
   });
 });
 

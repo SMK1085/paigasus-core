@@ -229,12 +229,6 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toBeFocused();
   await expect(page.getByTestId('bind-inbox-choose')).toBeVisible();
-  // A wrong PRN keeps the step, with the error at the field.
-  await page.getByRole('textbox', { name: 'PRN of the service account' }).fill(ORG_PRN);
-  await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByTestId('bind-inbox-choose')).toContainText('This is not the PRN of a service account.');
-  await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toBeFocused();
-  await expect(page.getByTestId('bind-inbox-confirm')).toHaveCount(0);
   await page.getByRole('textbox', { name: 'PRN of the service account' }).fill(BUILD_BOT_PRN);
   await toSecondStep(page);
   await backButton(page).click();
@@ -242,8 +236,7 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await expect(page.getByRole('radio', { name: 'Another service account (PRN)' })).toBeFocused();
   await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toHaveValue(BUILD_BOT_PRN);
 
-  // The only actions are the two checks of the typed PRN.
-  expect(actions).toHaveLength(2);
+  expect(actions).toHaveLength(0);
   expect(binds(harness)).toHaveLength(0);
 
   // A real double click on Continue. The second step is smaller than the first, so the second click lands
@@ -251,7 +244,7 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await page.getByRole('radio', { name: 'A service account of this organization' }).check();
   await page.getByRole('button', { name: 'Continue' }).dblclick();
   await expectSecondStep(page, 'build-bot');
-  expect(actions).toHaveLength(2);
+  expect(actions).toHaveLength(0);
 
   // On the first step, a click outside closes the dialog, as before.
   await backButton(page).click();
