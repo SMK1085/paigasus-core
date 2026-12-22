@@ -225,7 +225,8 @@
 #   # 6. Rollback: set "enabled" = false. The route then answers 404.
 
 # SMA-750: the Anthropic Messages route, POST /v1/messages. Off by default; with
-# enabled = false the route answers 404. It needs [upstream.anthropic] above.
+# enabled = false the route answers 404, and the gateway builds no Anthropic client. Without
+# [upstream.anthropic] above, the route uses the defaults of that table (SMA-986).
 # Operator notes (docs/ops/RUNBOOK-anthropic-messages.md):
 # - The routes are POST /v1/messages and POST /v1/messages/count_tokens.
 # - x-api-key is read as a Bearer token. If both headers exist, x-api-key wins.
@@ -266,7 +267,7 @@
 #
 # SMA-986: the NATS subscription for the events of IAM (policy and model route invalidation).
 # [iam_events.nats]                  # optional
-# url        = "nats://nats:4222"    # never written to logs or dumps
+# url        = "tls://nats:4222"     # never written to logs or dumps
 # creds_file = "/etc/nats/creds"
 # ca_file    = "/etc/nats/ca.pem"     # needs a tls:// url
 #
