@@ -86,7 +86,7 @@ export function EditRolesDialog({ opening, row, node, action, onClose, onCloseAu
   // Next commits the action result and the page payload of its revalidation together, so a `row` that is
   // not `sentRow` shows each CONFIRMED write of the save. It does not have to show a write with an unknown
   // result: after a client timeout, IAM can still commit after the page read. The command then refuses a
-  // later save with no change, so that the user cannot get a false success.
+  // later save with no change, when the commit is done before that save reads the roles.
   const stale = state?.ok === false && (rolesPartlyChanged(state.error) || rolesMayHaveChanged(state.error) || consoleRuleOf(state.error) === 'roles-changed') && draft.settled !== state;
   if (stale && row !== draft.sentRow && row.actions.editRoles) setDraft(draftOf(row, node.level, draft.sentRow, state));
   const { base, selected, locks } = draft;

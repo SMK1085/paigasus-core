@@ -370,6 +370,27 @@ describe('Edit roles', () => {
     });
   });
 
+  // IAM held a role that the form did not show. The command answers a save with no change with this rule.
+  it('after_roles_changed_locks_save_until_the_refreshed_roles_arrive_and_starts_from_them', async () => {
+    const user = userEvent.setup();
+    const editRoles = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('roles-changed', 'The roles changed.') }));
+    const mounted = mount(view({ grants: grantsOf('org_member') }), editRoles, NOOP, ORG_NODE);
+    await openEditRoles(user);
+    await save(user);
+    await screen.findByTestId('form-error');
+    const saveButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' });
+    expect(saveButton.disabled).toBe(true);
+
+    mounted.refresh(view({ grants: grantsOf('org_member', 'agent_admin') }));
+    expect(saveButton.disabled).toBe(false);
+    expect(checkedRoles()).toEqual(['Org member', 'Agent admin']);
+    await user.click(box('Agent admin'));
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(2));
+    expect(posted(editRoles.mock.calls[1]?.[1], 'base')).toEqual(['agent_admin', 'org_member']);
+    expect(posted(editRoles.mock.calls[1]?.[1], 'selected')).toEqual(['org_member']);
+  });
+
   it('keeps_base_and_the_selection_after_an_error_that_is_not_partial', async () => {
     const user = userEvent.setup();
     const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
