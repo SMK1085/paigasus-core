@@ -8,14 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
-## [0.7.0] - 2026-12-21
-
-### Added
-
-- `GetOperatedInbox` sets the new field `caller_can_approve`. It is true only when the caller owns
-  the inbox and the OIDC token comes from a client in `approvals.approver_clients`. It is false for
-  an admin, also of a service-account inbox, and on a host with no `[approvals]`. The agents console
-  uses it to show the link to the approvals only to a caller who can decide.
+## [Unreleased]
 
 ### Changed
 
@@ -28,6 +21,18 @@ manifest sets `publish = false`.
   refuse another provider with `model-provider-unsupported`.
 - The host sends the org model name as `model`. The gateway maps the name to the vendor model.
 - Deploy IAM and the new gateway before this agent host (`docs/ops/RUNBOOK-model-credentials.md`).
+
+## [0.7.0] - 2026-12-21
+
+### Added
+
+- `GetOperatedInbox` sets the new field `caller_can_approve`. It is true only when the caller owns
+  the inbox and the OIDC token comes from a client in `approvals.approver_clients`. It is false for
+  an admin, also of a service-account inbox, and on a host with no `[approvals]`. The agents console
+  uses it to show the link to the approvals only to a caller who can decide.
+
+### Changed
+
 - `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
   worker reads the events of such an agent, so its dead events and open approvals can not clear.
   The counts of such an inbox stay, and the list without the filter still shows it.
