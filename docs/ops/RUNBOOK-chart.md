@@ -286,7 +286,7 @@ node of that admin. IAM makes a link token and shows it one time, in the answer 
 `CreateInvitation` and `RenewInvitationLink`. The token has 43 characters.
 
 IAM stores only an HMAC hash of the token. The hash uses the pepper of the API keys and the
-prefix `invitation-link:`. The console builds the link `<console origin>/invite/<token>`. The
+prefix `invitation-link:`. The console builds the link `<console origin>/iam/invite/<token>`. The
 admin sends the link on a channel of their choice. IAM sends no email. IAM makes no account at
 the IdP.
 
