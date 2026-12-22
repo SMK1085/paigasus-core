@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The response-buffering and quiesce-wait machinery ADR-0017's token-leak rows share
-// (tests/e2e/token-leak.spec.ts, § 7.4; Task 19's R16 reuses this too — controller ruling F5). It
-// buffers every streaming response (a Server Action POST and a same-origin RSC GET) through
-// `page.route`, so the scan never depends on Playwright retaining a streamed body: a streamed
-// answer can arrive with `bodySize: -1`, and `response.body()` then rejects or hangs under load.
-// `page.route` fetches those responses, reads their text in this process, and fulfils each request
-// with the same bytes.
+// Collects every response that a page receives, for the leak scans of the console e2e suites
+// (ADR-0017): the token-leak and admin-privacy specs of agents-console, and the token-leak and API key
+// specs of gateway-console. The subpath `@paigasus/console-core/testing/playwright` exports it. It is
+// not in `./testing`, because only a Playwright test can use it. The Playwright import is a type
+// import, so this package needs `@playwright/test` only to type-check.
 //
-// F15: never `networkidle`. `finish()` waits for the response stream to go quiet with a bounded
-// poll of the pending count instead, so a page that never goes quiet fails the row rather than
-// hanging it.
+// It buffers every streaming response (a same-origin RSC GET, and a Server Action POST) through
+// `page.route`, so the scan does not depend on Playwright keeping a streamed body: a streamed answer
+// can arrive with `bodySize: -1`, and `response.body()` then rejects or hangs under load.
+// `page.route` fetches those responses, reads their text in this process, and fulfils each request
+// with the same bytes. The POST branch holds the Server Action results, so they are in the scan.
+//
+// The scan never uses `networkidle`. `finish()` waits, with a bounded poll, until every request that
+// started while it recorded has a response or has failed, and the stream was quiet for QUIESCE_MS. A page
+// that never goes quiet, or a request that never answers, fails the test and does not hang.
+// tests/e2e/response-scan.spec.ts of agents-console proves that wait in a real browser.
 import type { Page, Request, Response } from '@playwright/test';
-import { errorNameOf } from '@paigasus/console-core/testing';
+import { errorNameOf } from './unread';
 
-/** The response stream counts as quiet after this long with no new response. */
+/** The scan counts as quiet after this long with no request, response or failure. */
 export const QUIESCE_MS = 500;
-/** A bound on the quiesce wait, so a page that never goes quiet fails the row rather than hanging it. */
+/** The limit of that wait. */
 export const QUIESCE_TIMEOUT_MS = 10_000;
+/** The poll step of that wait. */
+const POLL_MS = 50;
 
 export type Seen = {
   readonly url: string;
@@ -41,7 +48,7 @@ export type Seen = {
   readonly bodyRead: boolean;
   /** true when the body came from the route interceptor, not from `response.body()`. */
   readonly buffered: boolean;
-  /** The one class the row may leave unread, when the interceptor could not buffer it. */
+  /** The one class that a test may leave unread, when the interceptor could not buffer it. */
   readonly prefetchRsc: boolean;
   readonly body: string;
   /** The headers and the body: what the leak scan searches. */
@@ -50,17 +57,18 @@ export type Seen = {
 
 export type ResponseScan = {
   /**
-   * Detach the `response` listener, wait (bounded, per F15) for the stream to go quiet, and
-   * return every response seen. `quiesced` is false when the bound expired first, in which case
-   * the scan may be missing late responses and the caller must not trust it.
+   * Wait, with a limit, until every tracked request has a response or has failed and the stream
+   * was quiet. Detach the listeners and return every response seen. `quiesced` is false when the
+   * limit expired first (a request is still open, or the stream never went quiet). The scan may then
+   * be missing late responses and the caller must not trust it.
    */
   finish(): Promise<{ readonly seen: readonly Seen[]; readonly quiesced: boolean }>;
 };
 
 /**
- * The LAST-RESORT class of response whose body a row may leave unread, matched POSITIVELY on the
- * request: `Next-Router-Prefetch: 1` together with the `_rsc=` query the router adds. See
- * iam-console's token-leak.spec.ts for the measurement this mirrors.
+ * The one class of response whose body a test may leave unread, matched POSITIVELY on the request:
+ * `Next-Router-Prefetch: 1` together with the `_rsc=` query that the router adds. The token-leak.spec.ts
+ * of iam-console holds the measurement.
  */
 async function isPrefetchRsc(response: Response): Promise<boolean> {
   const request = response.request();
@@ -130,7 +138,13 @@ export function scanned(response: Seen): boolean {
  * Server Action POST or an RSC GET is actually intercepted; anything else `matches` catches falls
  * through untouched, so the interception cannot change how the page loads.
  */
-export async function startResponseScan(page: Page, matches: (url: URL) => boolean): Promise<ResponseScan> {
+export async function startResponseScan(
+  page: Page,
+  matches: (url: URL) => boolean,
+  /** `quiesceTimeoutMs` shortens the limit of finish(). A test of the limit uses it to stay fast. */
+  options: { readonly quiesceTimeoutMs?: number } = {},
+): Promise<ResponseScan> {
+  const quiesceTimeoutMs = options.quiesceTimeoutMs ?? QUIESCE_TIMEOUT_MS;
   // The buffered bodies, keyed by the Request the response carries — the SAME object the route
   // handler saw, so no url or timing match is needed.
   const buffered = new Map<Request, string>();
@@ -158,28 +172,48 @@ export async function startResponseScan(page: Page, matches: (url: URL) => boole
   });
 
   const pending: Promise<Seen>[] = [];
-  // NAMED, so the listener can be detached before the drain in finish(). An anonymous listener
+  // Every request that started while the scan records and has neither a response nor a failure yet.
+  // A redirect makes a new Request object. The response of the first one still arrives and ends it.
+  const open = new Set<Request>();
+  let lastActivity = Date.now();
+  // NAMED, so the listeners can be detached before the drain in finish(). An anonymous listener
   // cannot be, and a response arriving after Promise.all consumed the array would be silently
   // unscanned.
+  const onRequest = (request: Request): void => {
+    open.add(request);
+    lastActivity = Date.now();
+  };
   const onResponse = (response: Response): void => {
     pending.push(capture(response, buffered));
+    open.delete(response.request());
+    lastActivity = Date.now();
   };
+  // A request that never gets a response event (an aborted prefetch, for example) ends here.
+  const onRequestFailed = (request: Request): void => {
+    open.delete(request);
+    lastActivity = Date.now();
+  };
+  page.on('request', onRequest);
   page.on('response', onResponse);
+  page.on('requestfailed', onRequestFailed);
 
   return {
     async finish() {
-      // Wait for the stream to go quiet BEFORE detaching the listener, so a late payload is
-      // scanned rather than dropped. Bounded, so a chatty page cannot hang this row (F15: never
-      // `networkidle`).
-      const quiesceDeadline = Date.now() + QUIESCE_TIMEOUT_MS;
-      let settledCount = -1;
-      while (pending.length !== settledCount && Date.now() < quiesceDeadline) {
-        settledCount = pending.length;
-        await page.waitForTimeout(QUIESCE_MS);
+      // Wait BEFORE detaching the listeners, so a late payload is scanned and not dropped. The scan
+      // is quiet when no tracked request is open AND no event came for QUIESCE_MS. The limit stops a
+      // page that never goes quiet, and a request that never answers.
+      // The quiet time starts here at the earliest: an action just before finish() can still start a request.
+      lastActivity = Date.now();
+      const deadline = Date.now() + quiesceTimeoutMs;
+      const isQuiet = (): boolean => open.size === 0 && Date.now() - lastActivity >= QUIESCE_MS;
+      while (!isQuiet() && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
-      const quiesced = pending.length === settledCount;
-      // Detach FIRST, then drain: after this line the array cannot grow, so one Promise.all is total.
+      const quiesced = isQuiet();
+      // Detach FIRST, then drain: after these lines the array cannot grow, so one Promise.all is total.
+      page.off('request', onRequest);
       page.off('response', onResponse);
+      page.off('requestfailed', onRequestFailed);
       const seen = await Promise.all(pending);
       return { seen, quiesced };
     },

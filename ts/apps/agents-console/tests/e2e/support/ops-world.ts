@@ -118,6 +118,12 @@ export type OpsOptions = {
   readonly memory?: readonly (readonly [path: string, content: string])[];
   /** A run of inbox A is active now: the list and each file say so. */
   readonly runActive?: boolean;
+  /**
+   * The token of the owner comes from an approver client of the host. GetOperatedInbox then sets
+   * `callerCanApprove`. `false`: the host hides each approval with APPROVER_CLIENT_REQUIRED, as the real host does.
+   * Default: not set, as an older host that does not know the field.
+   */
+  readonly approverClient?: boolean;
 };
 
 export type OpsCall = { readonly method: string; readonly at: number; readonly detail?: string };
@@ -297,7 +303,11 @@ export function createOps(options: OpsOptions = {}): Ops {
     createdAt: T0,
     expiresAt: FAR,
     access,
-    ...(sendsPrivate ? { approval: approvalFor(entry) } : { hidden: PendingApprovalHidden.NOT_OWNER }),
+    ...(!sendsPrivate
+      ? { hidden: PendingApprovalHidden.NOT_OWNER }
+      : owner && options.approverClient === false
+        ? { hidden: PendingApprovalHidden.APPROVER_CLIENT_REQUIRED }
+        : { approval: approvalFor(entry) }),
   });
   const operated = (inbox: 'A' | 'B'): Record<string, unknown> => ({
     inboxPrn: prnOf(inbox),
@@ -350,7 +360,8 @@ export function createOps(options: OpsOptions = {}): Ops {
       note('GetOperatedInbox');
       const inbox = inboxOf(req.inboxPrn);
       if (inbox === null) throw forbidden();
-      return { inbox: operated(inbox) };
+      // The real host: only the owner with a token of an approver client can approve. An admin never can.
+      return { inbox: operated(inbox), ...(options.approverClient === undefined ? {} : { callerCanApprove: owner && options.approverClient }) };
     },
     listInboxEvents: (req) => {
       note('ListInboxEvents');
@@ -444,7 +455,9 @@ export function createOps(options: OpsOptions = {}): Ops {
       note('DecidePendingApproval', `${req.approvalId}:${String(req.decision)}`);
       await waitAtGate('decide');
       const entry = approvals.find((candidate) => candidate.id === req.approvalId);
-      if (!owner) throw agentsError(Code.PermissionDenied, 'approval-forbidden');
+      // The real host refuses a token that is not from an approver client before it records anything.
+      // It gives the same PermissionDenied as a non-owner. An absent option keeps the default: approve.
+      if (!owner || options.approverClient === false) throw agentsError(Code.PermissionDenied, 'approval-forbidden');
       if (entry === undefined || req.inboxPrn !== prnOf(entry.inbox)) throw agentsError(Code.NotFound, 'approval-not-found');
       if (entry.state === 'ended' || (entry.state === 'decided' && entry.decision !== req.decision)) throw agentsError(Code.FailedPrecondition, 'approval-closed');
       entry.state = 'decided';

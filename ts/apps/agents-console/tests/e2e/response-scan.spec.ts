@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The scan of tests/e2e/support/response-scan.ts must wait for every request that started while it
+// The scan of @paigasus/console-core/testing/playwright must wait for every request that started while it
 // records. A response whose headers come later than QUIESCE_MS must still be in `seen`. Without this
 // wait, the leak scan of token-leak.spec.ts can pass without a late response.
 //
 // Order of the routes: Playwright runs the handler that was registered LAST first. The delay route is
 // registered BEFORE the scan. The scan route sees the request first and falls back to the delay route.
 import type { Page } from '@playwright/test';
-import { QUIESCE_MS, startResponseScan } from './support/response-scan';
+import { QUIESCE_MS, startResponseScan } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
 
 const LATE_PATH = '/agents/late-probe';

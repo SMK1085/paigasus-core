@@ -262,8 +262,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   import it outside a Next server. "Every file under `src/` imports `server-only`" has ONE exception:
   `src/global.d.ts` declares a type only and imports nothing, so it does not import `server-only`
   either — harmless, since a `.d.ts` emits no runtime code. What actually keeps a client bundle safe
-  is the package's `exports` map, which exposes only `.` (`src/index.ts`) and `./testing`
-  (`testing/index.ts`), so no deep import can reach an unguarded module, together with
+  is the package's `exports` map, which exposes only `.` (`src/index.ts`), `./testing`
+  (`testing/index.ts`) and `./testing/playwright` (`testing/response-scan.ts`, the response scan of
+  the console e2e suites, which needs the Playwright types), so no deep import can reach an unguarded module, together with
   `src/index.ts`'s own `import 'server-only'`. The per-file rule is defence in depth on top of that,
   not the guard itself.
 - **node-redis `socket.socketTimeout` is an IDLE timer, not a reply deadline** (read from

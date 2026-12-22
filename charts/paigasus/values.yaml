@@ -142,7 +142,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-agents-console
         # Pinned to the image version in ts/apps/agents-console/package.json (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.5.0"
+        tag: "0.6.0"
       replicas: 2
     backend:
       deploy: false
@@ -307,7 +307,7 @@ agentHost:
   replicas: 1
   image:
     repository: ghcr.io/smk1085/paigasus-agent-host
-    tag: "0.6.0"           # Empty: falls back to the chart appVersion.
+    tag: "0.7.0"           # Empty: falls back to the chart appVersion.
   terminationGracePeriodSeconds: 60
   database:
     existingSecret: ""     # REQUIRED when enabled. Key "database-url": the DSN of the agent

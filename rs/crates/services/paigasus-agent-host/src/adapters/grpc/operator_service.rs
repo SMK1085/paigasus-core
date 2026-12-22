@@ -191,7 +191,10 @@ impl OperatorService for OperatorGrpcSlot {
         self.serve("GetOperatedInbox", request, |admin, caller, m| async move {
             let inbox = inbox_of(&m.inbox_prn)?;
             let view = admin.get_inbox(&caller, &inbox).await?;
-            Ok(pb::GetOperatedInboxResponse { inbox: Some(inbox_message(&view)) })
+            Ok(pb::GetOperatedInboxResponse {
+                inbox: Some(inbox_message(&view)),
+                caller_can_approve: Some(admin.caller_can_approve(&caller, view.access)),
+            })
         })
         .await
     }

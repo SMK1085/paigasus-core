@@ -6,13 +6,13 @@
 // § 5.4: a useActionState would send the token back in the next request body, a document POST
 // would put it in an HTML response, and a revalidated render that read it would put it in an RSC.
 //
-// F15/F5: this reuses ./support/response-scan.ts (the buffering and the bounded quiesce wait
+// F15/F5: this reuses @paigasus/console-core/testing/playwright (the buffering and the bounded quiesce wait
 // token-leak.spec.ts's R5 already shares), rather than a second, `networkidle`-based recorder —
-// `finish()` polls the pending count instead of waiting for the network to go idle, so a page that
-// never goes quiet fails this row instead of hanging it.
+// `finish()` polls until every tracked request has an answer and the stream is quiet, instead of
+// waiting for the network to go idle, so a page that never goes quiet fails this row and does not hang.
 import { describeUnread } from '@paigasus/console-core/testing';
 import { signIn, waitForHydration } from './support/login';
-import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS, type Seen } from './support/response-scan';
+import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS, type Seen } from '@paigasus/console-core/testing/playwright';
 import { ORG_ID, SEEDED_SA_ID, TOKEN_PREFIX } from './support/world';
 import { expect, test } from './support/harness';
 
@@ -20,7 +20,7 @@ const ORG_PATH = `/gateway/orgs/${ORG_ID}`;
 
 /**
  * The header portion of `Seen.text` (`text` is `JSON.stringify(headers) + '\n' + body`, built from
- * the SAME `body` value in response-scan.ts's `capture()`), so this slice is exact regardless of
+ * the SAME `body` value in `capture()` of the shared response scan), so this slice is exact regardless of
  * what the body contains — a response header (Set-Cookie, Location, an x-action-redirect header,
  * or any other) must not carry the token, not even alongside the action response's own body.
  */

@@ -5,6 +5,8 @@
 //! The application layer holds this value, not the config section. A pair is (issuer, client id).
 //! The compare is exact and case-sensitive.
 
+use crate::application::auth::{Caller, CallerKind};
+
 /// The most entries of the list.
 pub const MAX_APPROVER_CLIENTS: usize = 16;
 
@@ -70,6 +72,16 @@ impl ApproverClients {
     pub fn allows(&self, issuer: &str, client_id: &str) -> bool {
         self.0.iter().any(|(i, c)| i == issuer && c == client_id)
     }
+
+    /// Whether the token of `caller` was issued to a client of the list. An API key never was, and
+    /// an OIDC token with no named client never was.
+    #[must_use]
+    pub fn admits(&self, caller: &Caller) -> bool {
+        match &caller.kind {
+            CallerKind::Oidc { issuer, authorized_party, .. } => authorized_party.as_deref().is_some_and(|client| self.allows(issuer, client)),
+            CallerKind::ApiKey { .. } => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -89,6 +101,32 @@ mod tests {
         assert!(!list.allows(ISS, "Paigasus-Console"));
         assert!(!list.allows("https://other", "paigasus-console"));
         assert!(!list.allows(&format!("{ISS}/"), "paigasus-console"));
+    }
+
+    fn caller(kind: CallerKind) -> Caller {
+        Caller {
+            principal: paigasus_agent_host_core::ids::PrincipalId::from_uuid(uuid::Uuid::from_u128(7)),
+            credential: crate::adapters::iam::CallerCredential::Bearer("token".to_owned()),
+            kind,
+        }
+    }
+
+    fn oidc(issuer: &str, client: Option<&str>) -> Caller {
+        caller(CallerKind::Oidc {
+            member_orgs: vec![],
+            issuer: issuer.to_owned(),
+            authorized_party: client.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn only_an_oidc_token_of_a_listed_client_is_admitted() {
+        let list = ApproverClients::new(one(ISS, "paigasus-console")).unwrap();
+        assert!(list.admits(&oidc(ISS, Some("paigasus-console"))));
+        assert!(!list.admits(&oidc(ISS, Some("paigasus-cli"))));
+        assert!(!list.admits(&oidc("https://other.test/r", Some("paigasus-console"))));
+        assert!(!list.admits(&oidc(ISS, None)));
+        assert!(!list.admits(&caller(CallerKind::ApiKey { scope_prn: String::new() })));
     }
 
     #[test]

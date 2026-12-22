@@ -206,7 +206,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: agent-host
-          image: "ghcr.io/smk1085/paigasus-agent-host:0.6.0"
+          image: "ghcr.io/smk1085/paigasus-agent-host:0.7.0"
           securityContext:
             allowPrivilegeEscalation: false
           # The agent host reads agent-host.toml from its working directory: the ConfigMap mount.
@@ -437,7 +437,7 @@ spec:
         # every image in this repo. It is a follow-up to measure, not a default to ship.
       containers:
         - name: console
-          image: "ghcr.io/smk1085/paigasus-agents-console:0.5.0"
+          image: "ghcr.io/smk1085/paigasus-agents-console:0.6.0"
           securityContext:
             allowPrivilegeEscalation: false
             # NO readOnlyRootFilesystem. RUNBOOK-containers.md § 7: that posture is untested for

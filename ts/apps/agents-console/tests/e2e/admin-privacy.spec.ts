@@ -13,7 +13,7 @@
 import type { Page } from '@playwright/test';
 import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight } from './support/leak';
 import { signIn, waitForHydration } from './support/login';
-import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from './support/response-scan';
+import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
 import { EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
 import { INBOX_A_AGENT_NAME, MEMORY_SECRET, SECRETS, type OpsOptions } from './support/ops-world';

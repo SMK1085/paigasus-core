@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.6.0] - 2026-12-21
+
+### Changed
+
+- The event page and the replay progress show the link to the approvals only to an owner who can
+  decide. The agent host says this in the new field `caller_can_approve` of `GetOperatedInbox`: the
+  token must come from an approver client. An agent host that does not set the field keeps the
+  link. A direct visit to the approvals tab still explains why the owner cannot decide.
+- The replay progress tries a lost read again after 3, 6 and 12 seconds. It retries only for the
+  codes Unavailable, DeadlineExceeded and ResourceExhausted, or the reason `store-unavailable`
+  (#675). Before, one network error stopped the progress.
+- The decision form moves the focus to its result only when the focus is lost. The page hides the
+  state row of a request that a form can decide (#675).
+- The unchanged notice of the memory editor names the text that the user sent (#675).
+- The agent detail page checks the agent PRN of the answer. An answer that names another agent is
+  not found (#675).
+- The hook `useHydrated` comes from `@paigasus/ui`. The three consoles no longer keep a copy (#675).
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
