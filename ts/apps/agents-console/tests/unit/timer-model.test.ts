@@ -246,4 +246,31 @@ describe('panelReducer', () => {
     expect(next.access.privateState).toBe('unknown');
     expect(rowActions(A, { archived: false, access: next.access })).toEqual([]);
   });
+
+  it('a reload read that does not end gets its own deadline: busy clears and reload-failed shows', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, result: { kind: 'not-active' } });
+    const next = panelReducer(answered, { type: 'reloadElapsed', seq: 1 });
+    expect(next.busy).toBeNull();
+    expect(next.reloading).toBe(false);
+    expect(next.notice).toEqual({ kind: 'reload-failed', correlationId: null });
+    // A reload deadline of an old send, or with no reload, does nothing.
+    expect(panelReducer(answered, { type: 'reloadElapsed', seq: 0 })).toBe(answered);
+    expect(panelReducer(sent, { type: 'reloadElapsed', seq: 1 })).toBe(sent);
+  });
+
+  it('a late list answer after the reload deadline still replaces the rows', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, result: { kind: 'not-active' } });
+    const failed = panelReducer(answered, { type: 'reloadElapsed', seq: 1 });
+    const late = panelReducer(failed, { type: 'listed', seq: 1, startedAt: 1, cause: 'not-active', result: okList([B]) });
+    expect(late.timers).toEqual([B]);
+    expect(late.notice).toEqual({ kind: 'reloaded', cause: 'not-active' });
+  });
+
+  it('an older list read does not overwrite the rows of a newer list read', () => {
+    const newer = panelReducer(start, { type: 'listed', seq: 0, startedAt: 3, cause: 'not-active', result: okList([B]) });
+    const older = panelReducer(newer, { type: 'listed', seq: 0, startedAt: 1, cause: 'asked', result: okList([A, B]) });
+    expect(older).toBe(newer);
+  });
 });

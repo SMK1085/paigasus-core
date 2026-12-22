@@ -140,6 +140,15 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     }, browserEnv);
   }, [busy, seq]);
 
+  const { reloading } = state;
+  // The list read after `not-active` or `not-found` has its own deadline: the guard above does not apply to it.
+  useEffect(() => {
+    if (!reloading) return undefined;
+    return startPendingGuard(() => {
+      dispatch({ type: 'reloadElapsed', seq });
+    }, browserEnv);
+  }, [reloading, seq]);
+
   const enabled = hydrated && busy === null && !asking;
   const read = async (cause: 'not-active' | 'not-found' | 'asked', readSeq: number): Promise<void> => {
     clockRef.current += 1;

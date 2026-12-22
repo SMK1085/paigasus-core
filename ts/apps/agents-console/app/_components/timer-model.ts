@@ -68,6 +68,7 @@ export type PanelEvent =
   | { readonly type: 'sent'; readonly timerId: string }
   | { readonly type: 'answered'; readonly seq: number; readonly at?: number; readonly result: TimerChangeResult }
   | { readonly type: 'elapsed'; readonly seq: number }
+  | { readonly type: 'reloadElapsed'; readonly seq: number }
   | { readonly type: 'listed'; readonly seq: number; readonly startedAt?: number; readonly cause: 'not-active' | 'not-found' | 'asked'; readonly result: TimerListResult };
 
 /** `not-active` and `not-found` ask for a list read; `unknown-result` offers it. */
@@ -85,6 +86,10 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       // An old number is dropped. The late answer of this send still counts (same seq).
       if (event.seq !== state.seq || state.busy === null || state.reloading) return state;
       return { ...state, busy: null, notice: { kind: 'unknown-result', correlationId: null } };
+    case 'reloadElapsed':
+      // The list read after a not-active or not-found answer has no answer in time. A late answer still applies.
+      if (event.seq !== state.seq || !state.reloading) return state;
+      return { ...state, busy: null, reloading: false, notice: { kind: 'reload-failed', correlationId: null } };
     case 'answered': {
       if (event.seq !== state.seq) return state;
       const { result } = event;
@@ -104,7 +109,13 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       const { result, cause } = event;
       const done = { ...state, busy: null, reloading: false };
       if (result.kind === 'ok') {
-        return { ...done, timers: result.list.timers, access: result.list.access, notice: cause === 'asked' ? null : { kind: 'reloaded', cause } };
+        return {
+          ...done,
+          changedAt: Math.max(state.changedAt, event.startedAt ?? 0),
+          timers: result.list.timers,
+          access: result.list.access,
+          notice: cause === 'asked' ? null : { kind: 'reloaded', cause },
+        };
       }
       if (result.kind === 'bad-token') return { ...done, notice: { kind: 'bad-token' } };
       if (result.kind === 'relogin') return { ...done, notice: result };
