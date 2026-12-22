@@ -1480,6 +1480,10 @@ host writes one `info` line for each change. The line has no note and no failure
 
 The agent sees a paused timer in `list_timers`. It can cancel the timer. It cannot resume it.
 
+A pause does not stop the agent. The agent can cancel a paused timer of origin `agent`. It can then
+make a new timer. A pause does not free a timer slot: only a cancel frees it. Archiving an agent
+cancels all live timers (`active` and `paused`) of all inboxes of the agent, for every origin.
+
 #### Inboxes of a service account
 
 No person owns an inbox whose principal is a service account. For such an inbox, an admin sees the
