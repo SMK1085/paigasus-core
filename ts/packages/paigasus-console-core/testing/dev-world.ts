@@ -603,12 +603,14 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
   };
   // The timers of the dev inbox: a follow-up and a schedule, both active. The times are relative to the start of
   // the world, so the dev stack always shows a future time. The slots of the schedule are data: the fake has no cron.
-  const clock = BigInt(Math.floor(Date.now() / 1000));
+  // The fake clock follows the real clock: each timer call sets it again.
+  const nowSeconds = (): bigint => BigInt(Math.floor(Date.now() / 1000));
+  const clock = nowSeconds();
   const timers = createFakeTimers(
     [
-      { timerId: 'dev-follow-up', kind: 'follow-up', createdAt: clock - 7200n, scheduledAt: clock + 3600n, note: 'Ask the customer about the printer.' },
+      { timerId: '0190a1f4-0000-7000-8000-00000000f001', kind: 'follow-up', createdAt: clock - 7200n, scheduledAt: clock + 3600n, note: 'Ask the customer about the printer.' },
       {
-        timerId: 'dev-schedule',
+        timerId: '0190a1f4-0000-7000-8000-00000000f002',
         kind: 'schedule',
         createdAt: clock - 86_400n,
         scheduledAt: clock + 7200n,
@@ -702,18 +704,22 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     },
     listTimers: (req) => {
       timerInbox(req.inboxPrn);
+      timers.setNow(nowSeconds());
       return { timers: timers.list(req.filter === TimerListFilter.FAILED ? 'failed' : 'live').map((timer) => timerFor(timer, access)), nextPageToken: '', access };
     },
     pauseTimer: (req) => {
       timerWrite(req.inboxPrn);
+      timers.setNow(nowSeconds());
       return { timer: timerFor(timers.pause(req.timerId), access), access };
     },
     resumeTimer: (req) => {
       timerWrite(req.inboxPrn);
+      timers.setNow(nowSeconds());
       return { timer: timerFor(timers.resume(req.timerId), access), access };
     },
     cancelTimer: (req) => {
       timerWrite(req.inboxPrn);
+      timers.setNow(nowSeconds());
       return { timer: timerFor(timers.cancel(req.timerId), access), access };
     },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.

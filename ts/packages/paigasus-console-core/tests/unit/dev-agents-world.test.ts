@@ -310,17 +310,26 @@ describe('devAgentsWorld: timers', () => {
     expect(listed.access).toBe(2);
     expect(listed.timers).toHaveLength(2);
     for (const timer of listed.timers) expect('note' in timer || 'failure' in timer).toBe(false);
-    const paused = admin.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-follow-up' } as never) as { timer: { status: number; note?: string } };
+    const paused = admin.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never) as { timer: { status: number; note?: string } };
     expect(paused.timer.status).toBe(2);
     expect('note' in paused.timer).toBe(false);
   });
 
+  it('uses UUID ids, so a pause of a dev timer through the handlers works', () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const listed = devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    for (const timer of listed.timers) expect(timer.timerId).toMatch(UUID);
+    const world = devAgentsWorld();
+    const paused = world.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: listed.timers[0]?.timerId } as never) as { timer: { status: number } };
+    expect(paused.timer.status).toBe(2);
+  });
+
   it('keeps the change in one world, refuses an unknown inbox and an archived agent', () => {
     const world = devAgentsWorld();
-    world.cancelTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-schedule' } as never);
-    expect((world.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers.map((timer) => timer.timerId)).toEqual(['dev-follow-up']);
+    world.cancelTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f002' } as never);
+    expect((world.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers.map((timer) => timer.timerId)).toEqual(['0190a1f4-0000-7000-8000-00000000f001']);
     expect((devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers).toHaveLength(2);
     expect(() => world.listTimers?.({ inboxPrn: INBOX_PRN.replace('b001', 'ffff'), filter: 1 } as never)).toThrow();
-    expect(() => devAgentsWorld({ archived: true }).pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: 'dev-follow-up' } as never)).toThrow();
+    expect(() => devAgentsWorld({ archived: true }).pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never)).toThrow();
   });
 });
