@@ -188,13 +188,20 @@ test('after an error the focus goes to the wrong field or to the message, and th
   await page.getByLabel('Name').fill('Taken');
   await createButton(page).click();
   await expect(page.locator('#create-agent-message')).toContainText('An active agent of this organization has this name.');
-  await expect(page.locator('#create-agent-message')).toBeFocused();
+  await expect(page.getByLabel('Name')).toBeFocused();
+  await expect(page.getByLabel('Name')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByLabel('Name')).toHaveAccessibleDescription('An active agent of this organization has this name.');
   await expect(page.getByLabel('Name')).toHaveValue('Taken');
   await expect(page.getByLabel('Model')).toHaveValue('claude-opus-5-5');
   await expect(page.getByLabel('Instructions')).toHaveValue('First line.\nSecond line.');
   await expect(page.getByRole('checkbox', { name: 'memory' })).toBeChecked();
   expect(new URL(page.url()).pathname).toBe(NEW_PATH);
   expect(creates(harness).map((create) => create.instructions)).toEqual(['First line.\nSecond line.']);
+
+  // A new name is not the taken one, so the error goes away.
+  await page.getByLabel('Name').fill('Taken2');
+  await expect(page.getByLabel('Name')).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#create-agent-message')).not.toContainText('has this name');
 });
 
 test('the dialog reads the list each time it opens, and Continue and a double click on it bind nothing', async ({ page, harness }) => {
@@ -222,6 +229,12 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toBeFocused();
   await expect(page.getByTestId('bind-inbox-choose')).toBeVisible();
+  // A wrong PRN keeps the step, with the error at the field.
+  await page.getByRole('textbox', { name: 'PRN of the service account' }).fill(ORG_PRN);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByTestId('bind-inbox-choose')).toContainText('This is not the PRN of a service account.');
+  await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toBeFocused();
+  await expect(page.getByTestId('bind-inbox-confirm')).toHaveCount(0);
   await page.getByRole('textbox', { name: 'PRN of the service account' }).fill(BUILD_BOT_PRN);
   await toSecondStep(page);
   await backButton(page).click();
@@ -229,7 +242,8 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await expect(page.getByRole('radio', { name: 'Another service account (PRN)' })).toBeFocused();
   await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toHaveValue(BUILD_BOT_PRN);
 
-  expect(actions).toHaveLength(0);
+  // The only actions are the two checks of the typed PRN.
+  expect(actions).toHaveLength(2);
   expect(binds(harness)).toHaveLength(0);
 
   // A real double click on Continue. The second step is smaller than the first, so the second click lands
@@ -237,7 +251,7 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await page.getByRole('radio', { name: 'A service account of this organization' }).check();
   await page.getByRole('button', { name: 'Continue' }).dblclick();
   await expectSecondStep(page, 'build-bot');
-  expect(actions).toHaveLength(0);
+  expect(actions).toHaveLength(2);
 
   // On the first step, a click outside closes the dialog, as before.
   await backButton(page).click();

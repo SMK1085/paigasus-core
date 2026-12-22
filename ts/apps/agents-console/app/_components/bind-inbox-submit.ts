@@ -14,6 +14,40 @@ export function targetOf(choice: BindChoice): BindTarget | null {
   return prn === '' ? null : { kind: 'service-account', prn };
 }
 
+export type ContinueDeps = {
+  readonly check: (prn: string) => Promise<boolean>;
+  readonly run: (work: () => Promise<void>) => void;
+  /** False when the user changed the choice or closed the dialog after the click. */
+  readonly current: () => boolean;
+  readonly missing: () => void;
+  readonly invalid: () => void;
+  readonly proceed: () => void;
+};
+
+/** Continue on the first step. The server reads a typed PRN first, because the grammar is there. */
+export function continueBind(choice: BindChoice, deps: ContinueDeps): void {
+  const target = targetOf(choice);
+  if (target === null) {
+    deps.missing();
+    return;
+  }
+  if (choice.kind !== 'other' || target.kind !== 'service-account') {
+    deps.proceed();
+    return;
+  }
+  deps.run(async () => {
+    let valid = true;
+    try {
+      valid = await deps.check(target.prn);
+    } catch {
+      // The browser lost the answer. The bind checks the PRN again.
+    }
+    if (!deps.current()) return;
+    if (valid) deps.proceed();
+    else deps.invalid();
+  });
+}
+
 /** The principal as the second step names it. */
 export function principalLabel(choice: BindChoice, callerName: string | null, choices: ServiceAccountChoices | null): string {
   if (choice.kind === 'me') return callerName ?? 'yourself';

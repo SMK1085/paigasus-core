@@ -11,7 +11,7 @@ import { agentPrn } from '../../lib/agent-prn';
 import { setRequestCookies } from '../support/next-headers';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
-const { bindInboxAction, listBindableServiceAccountsAction } = await import('../../app/(console)/orgs/[org]/agents/actions');
+const { bindInboxAction, checkPrincipalPrnAction, listBindableServiceAccountsAction } = await import('../../app/(console)/orgs/[org]/agents/actions');
 const { bindInbox } = await import('../../app/(console)/orgs/[org]/agents/bind-commands');
 
 const ORG = '0190a100-0000-7000-8000-000000000001';
@@ -155,6 +155,19 @@ function serveAccounts(accounts: Account[]): void {
 }
 
 const lists = (): ListRequest[] => env.iam.callsTo('serviceAccounts.listServiceAccounts').map((call) => call.request as ListRequest);
+
+describe('checkPrincipalPrnAction', () => {
+  it.each([
+    [`  ${principalPrn(ACCOUNT)} `, true],
+    ['build-bot', false],
+    ['prn:pgs:iam:::principal/not-a-uuid', false],
+    [organizationPrn(ORG), false],
+  ])('answers for %s', async (prn, expected) => {
+    expect(await checkPrincipalPrnAction(prn)).toBe(expected);
+    expect(env.iam.calls).toEqual([]);
+    expect(env.agents.registryCalls).toEqual([]);
+  });
+});
 
 describe('listBindableServiceAccountsAction', () => {
   it('reads each page once and keeps the active accounts', async () => {

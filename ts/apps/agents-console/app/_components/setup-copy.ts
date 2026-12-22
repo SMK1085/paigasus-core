@@ -26,7 +26,7 @@ export const CHECK_LIST_LINK = 'Show the agents';
 export const CREATE_FIELD_COPY: Readonly<Record<AgentField, string>> = {
   name: 'Enter a name of 1 to 64 characters, with no control characters.',
   model: 'The host does not accept this model.',
-  instructions: 'Enter instructions of 1 to 32768 bytes.',
+  instructions: 'Enter instructions. The limit is 32,768 characters. Some characters, for example accented letters and emoji, count as two or more.',
   tools: 'The host does not accept these tools.',
   egressDomains: 'A domain is not valid, this host does not permit it, or there are more than 64.',
 };

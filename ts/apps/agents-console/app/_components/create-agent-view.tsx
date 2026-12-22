@@ -71,7 +71,8 @@ function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'out
       : `${PRESENTATION_COPY[outcome.presentation].title}. ${PRESENTATION_COPY[outcome.presentation].body}`;
   return (
     <>
-      <p>{text}</p>
+      {/* A taken name shows at the Name field, so here it is only for a screen reader. */}
+      <p {...(failure === 'name-taken' ? { className: 'sr-only' } : {})}>{text}</p>
       {failure === 'unknown' ? (
         <Link prefetch={false} href={orgHref} className="underline">
           {CHECK_LIST_LINK}
@@ -85,6 +86,7 @@ function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'out
 export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
   const { values, outcome } = props;
   const errorOf = (field: AgentField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: CREATE_FIELD_COPY[field] } : {});
+  const nameError = outcome?.kind === 'failure' && outcome.failure === 'name-taken' ? { error: CREATE_FAILURE_COPY['name-taken'] } : errorOf('name');
   const toolsError = errorOf('tools').error;
   return (
     <form
@@ -96,7 +98,7 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         props.onSubmit();
       }}
     >
-      <Field label="Name" htmlFor={FIELD_IDS.name} {...errorOf('name')}>
+      <Field label="Name" htmlFor={FIELD_IDS.name} {...nameError}>
         <Input
           value={values.name}
           autoComplete="off"

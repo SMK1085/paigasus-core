@@ -10,7 +10,7 @@
 // or refreshes the page after a bind, itself.
 import { agentClientsForAction } from '../../../../../lib/agents';
 import { currentPrincipal, iamClientsForAction } from '../../../../../lib/console';
-import { bindInbox, listServiceAccounts } from './bind-commands';
+import { bindInbox, isPrincipalPrn, listServiceAccounts } from './bind-commands';
 import { createAgent } from './create-command';
 import type { BindInboxInput, BindInboxResult, CreateAgentInput, CreateAgentResult, ServiceAccountChoices } from './setup-state';
 
@@ -24,6 +24,13 @@ export async function bindInboxAction(input: BindInboxInput): Promise<BindInboxR
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'relogin' };
   return bindInbox({ agent: access.agent, currentPrincipal }, input);
+}
+
+/** Step 1 of the dialog calls this for a typed PRN. It calls no service, and the bind checks again. */
+export async function checkPrincipalPrnAction(prn: string): Promise<boolean> {
+  const access = await iamClientsForAction();
+  // With no session, the second step says relogin.
+  return !access.ok || isPrincipalPrn(prn);
 }
 
 /** The dialog calls this when it opens, so a view of the agent page costs no IAM call for the list. */

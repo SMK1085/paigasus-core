@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { CreateAgentResult } from '../../app/(console)/orgs/[org]/agents/setup-state';
 import { CreateAgentView, type CreateAgentViewProps } from '../../app/_components/create-agent-view';
-import { FIELD_IDS, focusTarget, submitCreate, type CreateDeps } from '../../app/_components/create-agent-submit';
+import { FIELD_IDS, focusTarget, outcomeAfterChange, submitCreate, type CreateDeps } from '../../app/_components/create-agent-submit';
 
 const ORG = '0190a100-0000-7000-8000-000000000001';
 const INPUT = { orgId: ORG, name: 'Triage', model: 'm1', instructions: 'Do it.', tools: ['memory'], egressText: 'a.example.com' };
@@ -112,6 +112,20 @@ describe('CreateAgentView', () => {
     expectTypedValues(html);
   });
 
+  it('links the name-taken error to the Name field, and announces it', () => {
+    const html = view({ outcome: failure('name-taken') });
+    expect(html).toMatch(new RegExp(`id="${FIELD_IDS.name}"[^>]*aria-invalid="true"`));
+    expect(html).toContain(`aria-describedby="${FIELD_IDS.name}-error"`);
+    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">An active agent of this organization has this name\./);
+    expectTypedValues(html);
+  });
+
+  it('says the limit of the instructions with no byte count', () => {
+    const html = view({ outcome: { kind: 'invalid', field: 'instructions' } });
+    expect(html).toContain('The limit is 32,768 characters. Some characters, for example accented letters and emoji, count as two or more.');
+    expect(html).not.toContain('bytes');
+  });
+
   it('links the tools error to each checkbox', () => {
     const html = view({ outcome: { kind: 'invalid', field: 'tools' } });
     expect(html.match(/aria-describedby="create-agent-tools-error"/g)).toHaveLength(2);
@@ -138,6 +152,19 @@ describe('focusTarget', () => {
     expect(focusTarget(failure('other'))).toBe('create-agent-message');
     expect(focusTarget({ kind: 'created', agentId: 'a' })).toBeNull();
     expect(focusTarget(null)).toBeNull();
+  });
+
+  it('is the Name field for a taken name', () => {
+    expect(focusTarget(failure('name-taken'))).toBe(FIELD_IDS.name);
+  });
+});
+
+describe('outcomeAfterChange', () => {
+  it('drops the name-taken error when the user changes the name, and only then', () => {
+    expect(outcomeAfterChange(failure('name-taken'), { name: 'Other' })).toBeNull();
+    expect(outcomeAfterChange(failure('name-taken'), { instructions: 'x' })).toEqual(failure('name-taken'));
+    expect(outcomeAfterChange(failure('unknown'), { name: 'Other' })).toEqual(failure('unknown'));
+    expect(outcomeAfterChange(null, { name: 'Other' })).toBeNull();
   });
 });
 
