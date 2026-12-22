@@ -131,6 +131,12 @@ function seededDeadLetters(): Map<string, DeadLetterFixture> {
   return new Map(entries.map((entry) => [entry.id, entry]));
 }
 
+/** One account to bind and one disabled account, which the dialog does not offer. */
+const DEV_SERVICE_ACCOUNTS = [
+  { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301', ownerPrn: ORG_PRN, name: 'build-bot', status: 'active' },
+  { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
+];
+
 /** Same shape as the e2e world's `notFound()` (tests/e2e/support/world.ts): a PermissionDenied-style IAM error. */
 const notFound = (): Error => denial({ code: Code.NotFound, reason: 'not-found' });
 
@@ -394,6 +400,10 @@ export function devWorld(): FakeIamHandlers {
     }),
     'outbox.replayDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
     'outbox.discardDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
+    // The accounts that the organization node owns. The Bind inbox dialog of the agents console offers the active ones.
+    'serviceAccounts.listServiceAccounts': (req) => ({
+      serviceAccounts: DEV_SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
+    }),
     // The agents console names the principal of an inbox. Only the dev user is a user.
     'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
       users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],
@@ -545,11 +555,14 @@ export type DevAgentsHandlers = {
 };
 
 /**
- * The agent host the DEV STACK talks to: the registry reads for the three sample agents, and the create of an
- * agent and of an inbox, which stay in memory and have no field checks. The dev user
- * owns the one inbox, which has one dead event, one run and one open approval. A call
- * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
- * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
+ * The agent host the DEV STACK talks to. One world keeps these things in memory for the life of one dev
+ * session: the agents and the inboxes that a person creates (with no field checks), the event, run and
+ * approval state of the sample inbox, and the memory files of each inbox.
+ *
+ * The dev user owns the sample inbox, which has one dead event, one run and one open approval. A new inbox
+ * opens with no event, no run, no approval and no memory file. A call for another organization gets an
+ * empty list or PermissionDenied. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with
+ * the reason `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
 export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandlers {
   // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
@@ -602,18 +615,37 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
   ]);
   // The dev user is the owner or a plain admin. Only the owner sees private fields.
   const sees = (): boolean => owner;
-  const memoryInbox = (inboxPrn: string): void => {
-    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
-  };
-  const memoryWrite = (inboxPrn: string): void => {
-    memoryInbox(inboxPrn);
-    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
-    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
-  };
   // Copies, so a created agent or a bound inbox lives in this world only.
   const agents = [...SAMPLE_AGENTS];
   const inboxes = [...SAMPLE_INBOXES];
   const find = (agentPrn: string): Record<string, unknown> | undefined => agents.find((agent) => agent['agentPrn'] === agentPrn);
+  // An inbox that a person bound in this session. It has no event, no run and no approval.
+  const isNewInbox = (inboxPrn: string): boolean => inboxPrn !== INBOX_PRN && inboxes.some((inbox) => inbox['inboxPrn'] === inboxPrn);
+  const newOperated = (inbox: Record<string, unknown>): Record<string, unknown> => ({
+    inboxPrn: inbox['inboxPrn'],
+    agentPrn: inbox['agentPrn'],
+    agentName: find(inbox['agentPrn'] as string)?.['name'],
+    principalPrn: inbox['principalPrn'],
+    access: inbox['principalPrn'] === PRINCIPAL_PRN ? access : InboxAccess.ADMIN_SERVICE_ACCOUNT,
+    deadEvents: 0n,
+    openApprovals: 0n,
+    agentArchived: false,
+  });
+  const newMemories = new Map<string, ReturnType<typeof createFakeMemory>>();
+  const memoryInbox = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
+    if (inboxPrn === INBOX_PRN) return memory;
+    if (!isNewInbox(inboxPrn)) throw agentsError(Code.PermissionDenied, 'forbidden');
+    const files = newMemories.get(inboxPrn) ?? createFakeMemory([]);
+    newMemories.set(inboxPrn, files);
+    return files;
+  };
+  const memoryWrite = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
+    const files = memoryInbox(inboxPrn);
+    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+    // Only the agent of the sample inbox can be archived.
+    if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    return files;
+  };
   const ownOrg = (orgPrn: string): void => {
     if (orgPrn !== ORG_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
   };
@@ -664,13 +696,21 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       const now = operated();
       const needsAttention = Number(now['deadEvents']) > 0 || Number(now['openApprovals']) > 0;
       const listed = req.orgPrn === ORG_PRN && (!req.needsAttention || needsAttention) && (req.agentPrn === undefined || req.agentPrn === DEV_OPERATED_INBOX.agentPrn);
-      return { inboxes: listed ? [operated()] : [] };
+      // A new inbox needs no attention.
+      const added =
+        req.orgPrn === ORG_PRN && !req.needsAttention
+          ? inboxes.filter((inbox) => isNewInbox(inbox['inboxPrn'] as string) && (req.agentPrn === undefined || req.agentPrn === inbox['agentPrn'])).map(newOperated)
+          : [];
+      return { inboxes: [...(listed ? [operated()] : []), ...added] };
     },
     getOperatedInbox: (req) => {
+      const added = inboxes.find((inbox) => inbox['inboxPrn'] === req.inboxPrn);
+      if (added !== undefined && isNewInbox(req.inboxPrn)) return { inbox: newOperated(added) };
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { inbox: operated() };
     },
     listInboxEvents: (req) => {
+      if (isNewInbox(req.inboxPrn)) return { events: [], access };
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === state.status;
       return { events: wanted ? [eventNow()] : [], access };
@@ -693,6 +733,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       };
     },
     listRuns: (req) => {
+      if (req.scope.case === 'inboxPrn' && isNewInbox(req.scope.value)) return { runs: [] };
       if (req.scope.case !== 'inboxPrn' || req.scope.value !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { runs: state.runs.map(runView) };
     },
@@ -701,22 +742,20 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       approvals: approvalOpen() && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [pendingRow()] : [],
     }),
     listMemoryFiles: (req) => {
-      memoryInbox(req.inboxPrn);
-      return { files: memory.list(), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+      const files = memoryInbox(req.inboxPrn);
+      return { files: files.list(), access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     getMemoryFile: (req) => {
-      memoryInbox(req.inboxPrn);
+      const files = memoryInbox(req.inboxPrn);
       if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { ...memory.get(req.path), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+      return { ...files.get(req.path), access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     putMemoryFile: (req) => {
-      memoryWrite(req.inboxPrn);
-      memory.put(req.path, req.content, req.expected);
+      memoryWrite(req.inboxPrn).put(req.path, req.content, req.expected);
       return {};
     },
     deleteMemoryFile: (req) => {
-      memoryWrite(req.inboxPrn);
-      memory.delete(req.path, req.version);
+      memoryWrite(req.inboxPrn).delete(req.path, req.version);
       return {};
     },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.

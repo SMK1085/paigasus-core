@@ -4,12 +4,38 @@
 // has no automated run, so this test holds the data that its agents console shows.
 import { Code, ConnectError } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
-import { DEV_AGENTS_DESCRIPTOR, devAgentsWorld } from '../../testing/index';
+import { DEV_AGENTS_DESCRIPTOR, devAgentsWorld, devWorld } from '../../testing/index';
 
 const ORG_PRN = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
 const request = { orgPrn: ORG_PRN, includeArchived: false, pageSize: 50, pageToken: '' };
 
+describe('devWorld', () => {
+  it('gives the organization one active service account and one disabled one', () => {
+    const answer = devWorld()['serviceAccounts.listServiceAccounts']?.({ ownerPrn: ORG_PRN, limit: 200, offset: 0n } as never, {} as never) as {
+      serviceAccounts: { name: string; status: string }[];
+    };
+    expect(answer.serviceAccounts.map((account) => [account.name, account.status])).toEqual([
+      ['build-bot', 'active'],
+      ['retired-bot', 'disabled'],
+    ]);
+  });
+});
+
 describe('devAgentsWorld', () => {
+  it('opens a new inbox as an empty inbox, and keeps an unknown one forbidden', () => {
+    const handlers = devAgentsWorld();
+    const agentPrn = (handlers.listAgents?.(request as never) as { agents: { agentPrn: string }[] }).agents[0]?.agentPrn ?? '';
+    const bound = handlers.createInbox?.({ agentPrn, principalPrn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301' } as never) as { inbox: { inboxPrn: string } };
+    const inboxPrn = bound.inbox.inboxPrn;
+    expect(handlers.getOperatedInbox?.({ inboxPrn } as never)).toMatchObject({ inbox: { inboxPrn, agentName: 'sample-active', deadEvents: 0n, openApprovals: 0n } });
+    expect(handlers.listInboxEvents?.({ inboxPrn, status: 0 } as never)).toMatchObject({ events: [] });
+    expect(handlers.listRuns?.({ scope: { case: 'inboxPrn', value: inboxPrn } } as never)).toEqual({ runs: [] });
+    expect(handlers.listPendingApprovals?.({ orgPrn: ORG_PRN, inboxPrn } as never)).toEqual({ approvals: [] });
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ files: [] });
+    expect(handlers.listOperatedInboxes?.({ orgPrn: ORG_PRN, needsAttention: false, agentPrn } as never)).toMatchObject({ inboxes: [{ inboxPrn }] });
+    expect(() => handlers.getOperatedInbox?.({ inboxPrn: `${inboxPrn}0` } as never)).toThrow();
+  });
+
   it('lists the two active agents, and all three with includeArchived', () => {
     const handlers = devAgentsWorld();
     const active = handlers.listAgents?.(request as never) as { agents: { name: string }[] };

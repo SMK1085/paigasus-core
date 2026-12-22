@@ -6,13 +6,14 @@ always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
 Today it has the sign-in, the console shell, the overview, the page of an organization (your inboxes, with the
-filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs, Approvals and Memory), the page of one event and the list of pending approvals of an organization.
+filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs, Approvals and Memory), the page of one event, the list of pending approvals of an organization, and the setup of an agent (see
+"Create an agent and bind an inbox").
 The overview shows the state of the agent host and a link for each of your organizations.
 
 The filter `?inboxes=` has the default `attention`. If the host refuses `ListAgents` (a caller with no role),
 the default is `all`, and the section is titled "Your inboxes".
 
-Two actions write. The owner or an admin replays a dead event on the event page. The replay asks for a
+Two actions write on the operator pages. The owner or an admin replays a dead event on the event page. The replay asks for a
 confirmation. A second dialog follows when the replay ends an open approval, and only the owner can confirm it.
 After a replay, the page asks the host for the progress every 3 seconds, at most 40 times, with one request at a
 time. Then it shows a Reload link. The owner approves or denies a pending call in the queue or on the approvals tab.
@@ -23,6 +24,22 @@ A page needs the capability of its section: `agents.registry` for the agents, `a
 events and runs, `agents.approvals` for the approvals, and `agents.memory` for the Memory tab. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
+
+## Create an agent and bind an inbox
+
+The link **Create agent** is in the Agents section of the organization page. It needs the capability
+`agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
+
+The button **Bind inbox** is in the Inboxes section of the agent page. It needs `agents.registry`. An archived
+agent has no button. The dialog has two steps: choose the principal, then confirm. The principal is you, an
+active service account of the organization, or a service account that you give by its PRN.
+
+- To create an agent and to bind an inbox, you need the role **Agent admin** on the organization.
+- To bind a service account, you also need the role **Org admin**.
+- A service account of a team or a project is not in the list. Enter its PRN.
+- You cannot undo a bind. You cannot remove or move an inbox. If you archive the agent, the inbox stops.
+
+The console hides the link and the button from a user with no `ManageAgents`. IAM and the host decide.
 
 ## Rules that the code depends on
 
