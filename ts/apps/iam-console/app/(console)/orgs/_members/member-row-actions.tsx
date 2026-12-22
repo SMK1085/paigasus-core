@@ -119,7 +119,9 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
         {open === 'edit-roles' ? <EditRolesDialog opening={opening} row={row} node={node} action={editRoles} onClose={closeEditRoles} onCloseAutoFocus={focusTrigger} /> : null}
       </Dialog>
       <Dialog open={open === 'remove'} onOpenChange={(next) => (next ? setOpen('remove') : close())}>
-        {open === 'remove' ? <RemoveDialog row={row} node={node} action={remove} onClose={close} onCloseAutoFocus={focusTrigger} /> : null}
+        {open === 'remove' ? (
+          <RemoveDialog row={row} node={node} action={saves === null ? remove : saves.forgetOnSuccess(row.principalPrn, remove)} onClose={close} onCloseAutoFocus={focusTrigger} />
+        ) : null}
       </Dialog>
     </>
   );

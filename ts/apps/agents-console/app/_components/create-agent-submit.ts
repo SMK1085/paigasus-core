@@ -43,9 +43,15 @@ export function submitCreate(lock: { current: boolean }, input: CreateAgentInput
   });
 }
 
+/** A taken name is no longer the answer when the user changes the name. */
+export function outcomeAfterChange(outcome: CreateAgentResult | null, change: Partial<CreateAgentInput>): CreateAgentResult | null {
+  return outcome?.kind === 'failure' && outcome.failure === 'name-taken' && change.name !== undefined ? null : outcome;
+}
+
 /** The element that gets the focus after a result: the wrong field, else the message. */
 export function focusTarget(result: CreateAgentResult | null): string | null {
   if (result === null || result.kind === 'created') return null;
   if (result.kind === 'invalid' && result.field !== null) return FIELD_IDS[result.field];
+  if (result.kind === 'failure' && result.failure === 'name-taken') return FIELD_IDS.name;
   return MESSAGE_ID;
 }

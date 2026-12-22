@@ -141,7 +141,7 @@ export function EditRolesDialog({ opening, row, node, action, onClose, onCloseAu
           readOnly={locked}
         />
         <div aria-live="polite" className="flex flex-col gap-1 text-sm">
-          {selected.size === 0 ? <p>{row.membershipId === null ? MEMBERS_COPY.rowDisappears : MEMBERS_COPY.noAccess}</p> : null}
+          {selected.size === 0 ? <p>{row.membershipId === null ? MEMBERS_COPY.rowDisappears : MEMBERS_COPY.noAccess(node.level)}</p> : null}
           {row.actions.ownRow && base.includes(adminKey) && !selected.has(adminKey) ? <p>{MEMBERS_COPY.ownAdminRemoved(node.level)}</p> : null}
           {stuck ? <p>{MEMBERS_COPY.closeDialog}</p> : null}
         </div>

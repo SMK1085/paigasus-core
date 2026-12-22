@@ -3,6 +3,7 @@
 // /agents/orgs/[org]: the agents of one organization, with the REAL discovery(), myScopes() and
 // agentClient(), a fake agent host and a fake IAM. next/navigation's forbidden() and notFound() are
 // MOCKED, so a case asserts the SPECIFIC call.
+import { PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -585,7 +586,7 @@ describe('the link to archived agents', () => {
 });
 
 describe('the Create agent link (SMA-1001)', () => {
-  const LINK = `<a href="/agents/orgs/${ORG}/agents/new" class="hover:underline">Create agent</a>`;
+  const LINK = `<a href="/agents/orgs/${ORG}/agents/new" class="${PRIMARY_BUTTON_CLASS} inline-block">Create agent</a>`;
 
   function arrange(capabilities: string[], allowed: boolean): { readonly asked: unknown[] } {
     const asked: unknown[] = [];
