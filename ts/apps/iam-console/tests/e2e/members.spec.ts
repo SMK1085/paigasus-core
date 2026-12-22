@@ -3,7 +3,7 @@
 // R21 (SMA-931 spec § 7.7): the organization overview links to the Members page, which shows names
 // and roles, "Add a member" attaches the member and then gives the chosen role, and "Edit roles"
 // saves the difference of the roles (SMA-1001).
-import type { FakeIamHandlers } from '@paigasus/console-core/testing';
+import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { PrincipalKind } from '@paigasus/sdk/iam/types';
 import { signIn, waitForHydration } from './support/login';
 import { ORG_ID, ORG_PRN, PRINCIPAL_PRN, worldHandlers } from './support/world';
@@ -11,8 +11,8 @@ import { expect, test } from './support/harness';
 
 const NEW_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e9';
 
-/** The role grants of the signed-in user on the organization, kept between calls. */
-function statefulGrants(): FakeIamHandlers {
+/** The role grants of the signed-in user on the organization, kept between calls. `failNextRevoke` makes one revoke fail. */
+function statefulGrants(faults: { failNextRevoke: boolean }): FakeIamHandlers {
   let grants = [{ id: 'grant-admin', principalPrn: PRINCIPAL_PRN, roleKey: 'org_admin', scopePrn: ORG_PRN }];
   return {
     'authz.listRoleGrants': (req) => ({
@@ -28,6 +28,10 @@ function statefulGrants(): FakeIamHandlers {
       return { grant };
     },
     'authz.revokeRole': (req) => {
+      if (faults.failNextRevoke) {
+        faults.failNextRevoke = false;
+        throw denial();
+      }
       grants = grants.filter((grant) => grant.id !== req.id);
       return {};
     },
@@ -80,7 +84,8 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   expect(attachIndex).toBeLessThan(grantIndex);
 
   // Step 5: Edit roles gives one role (SMA-1001). The handlers keep the grants, so the page shows the change.
-  harness.iam.setHandlers(worldHandlers({ overrides: statefulGrants() }));
+  const faults = { failNextRevoke: false };
+  harness.iam.setHandlers(worldHandlers({ overrides: statefulGrants(faults) }));
   await page.reload();
   await waitForHydration(page);
   const grantsBeforeEdit = harness.iam.callsTo('authz.grantRole').length;
@@ -109,4 +114,30 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   await expect(row.locator('[data-slot="badge"]').filter({ hasText: 'Agent admin' })).toHaveCount(0);
   expect(harness.iam.callsTo('authz.revokeRole').slice(revokesBeforeEdit)).toHaveLength(1);
   expect(harness.iam.callsTo('authz.grantRole')).toHaveLength(grantsBeforeEdit + 1);
+
+  // Step 7: a save that stops after one write starts again from the roles that the page shows now.
+  const openDialog = async (): Promise<void> => {
+    await row.getByRole('button', { name: 'Actions for E2E User' }).click();
+    await page.getByRole('menuitem', { name: 'Edit roles' }).click();
+  };
+  const role = (name: string) => dialog.getByRole('checkbox', { name });
+  await openDialog();
+  await role('MCP user').check();
+  await dialog.getByRole('button', { name: 'Save roles' }).click();
+  await expect(dialog).toHaveCount(0);
+  await openDialog();
+  await role('MCP user').uncheck();
+  await role('Gateway user').check();
+  faults.failNextRevoke = true;
+  await dialog.getByRole('button', { name: 'Save roles' }).click();
+  await expect(dialog.getByTestId('form-error')).toContainText('Some roles were changed.');
+  await expect(role('Gateway user')).toBeChecked();
+  await expect(role('MCP user')).toBeChecked();
+  const revokesBeforeReverse = harness.iam.callsTo('authz.revokeRole').length;
+  await role('Gateway user').uncheck();
+  await dialog.getByRole('button', { name: 'Save roles' }).click();
+  await expect(dialog).toHaveCount(0);
+  const reversed = harness.iam.callsTo('authz.revokeRole').slice(revokesBeforeReverse);
+  expect(reversed).toHaveLength(1);
+  expect(reversed[0]?.request).toMatchObject({ id: 'grant-gateway_user' });
 });

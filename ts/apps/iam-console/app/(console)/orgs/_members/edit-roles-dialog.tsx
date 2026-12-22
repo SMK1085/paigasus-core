@@ -7,7 +7,7 @@
 
 import { startTransition, useActionState, useState, type ReactElement } from 'react';
 import { ChecklistPicker, DialogContent, DialogDescription, DialogHeader, DialogTitle, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, type ChecklistItem } from '@paigasus/ui';
-import type { FormAction } from '@paigasus/console-core';
+import type { ActionState, FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { formMessage } from '../../../_components/error-copy';
 import { FormError } from '../../../_components/form-error';
@@ -38,6 +38,27 @@ function errorText(error: PaigasusError): string | undefined {
   return rolesPartlyChanged(error) ? `${MEMBERS_COPY.partlyChanged} ${own ?? formMessage(error)}` : own;
 }
 
+function heldRoles(row: MemberRowView, level: NodeLevel): readonly string[] {
+  return orderRoles(
+    row.grants.map((grant) => grant.roleKey),
+    level,
+  );
+}
+
+/** `base` and `selected` are one state, so no render can hold the one of one page and the other of another. */
+type Draft = {
+  readonly base: readonly string[];
+  readonly selected: ReadonlySet<string>;
+  /** The row of the last submit. A refresh of the page gives a new row object. */
+  readonly sentRow: MemberRowView | null;
+  /** The partial result that `base` and `selected` already start from. */
+  readonly settled: ActionState;
+};
+
+function draftOf(base: readonly string[], sentRow: MemberRowView | null, settled: ActionState): Draft {
+  return { base, selected: new Set(base), sentRow, settled };
+}
+
 type Props = {
   readonly row: MemberRowView;
   readonly node: { readonly prn: string; readonly name: string; readonly level: NodeLevel };
@@ -49,13 +70,14 @@ export function EditRolesDialog({ row, node, action, onClose }: Props): ReactEle
   const [state, formAction, pending] = useActionState(action, null);
   // The roles of the opening. A refresh of the page under the dialog must not change them: a newer list
   // would revoke a role that another admin gave and that the user never saw.
-  const [base] = useState<readonly string[]>(() =>
-    orderRoles(
-      row.grants.map((grant) => grant.roleKey),
-      node.level,
-    ),
-  );
-  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(base));
+  const [draft, setDraft] = useState<Draft>(() => draftOf(heldRoles(row, node.level), null, null));
+  // A partial save wrote some roles, so `base` is no longer true. A save from it could write nothing and
+  // report a success. Start again from the refreshed page: the new held roles are `base` and the selection.
+  // Until they arrive, no save is possible. They do not arrive when the page cannot read the roles.
+  const partlySaved = state?.ok === false && rolesPartlyChanged(state.error) && draft.settled !== state;
+  if (partlySaved && row !== draft.sentRow && row.actions.editRoles) setDraft(draftOf(heldRoles(row, node.level), draft.sentRow, state));
+  const { base, selected } = draft;
+  const locked = pending || partlySaved;
   useCloseOnSuccess(state, onClose);
   const adminKey = LEVEL_ROLE_KEYS[node.level].admin;
   const error = state?.ok === false ? state.error : null;
@@ -71,6 +93,8 @@ export function EditRolesDialog({ row, node, action, onClose }: Props): ReactEle
         className="flex flex-col gap-3"
         onSubmit={(event) => {
           event.preventDefault();
+          if (locked) return;
+          setDraft({ ...draft, sentRow: row });
           const form = new FormData(event.currentTarget);
           startTransition(() => formAction(form));
         }}
@@ -83,12 +107,12 @@ export function EditRolesDialog({ row, node, action, onClose }: Props): ReactEle
         <ChecklistPicker
           items={roleItems(base, node.level, row.actions)}
           selected={selected}
-          onSelectedChange={setSelected}
+          onSelectedChange={(next) => setDraft({ ...draft, selected: next })}
           label="Roles"
           searchLabel="Search roles"
           name="selected"
           flat
-          readOnly={pending}
+          readOnly={locked}
         />
         <div aria-live="polite" className="flex flex-col gap-1 text-sm">
           {selected.size === 0 ? <p>{row.membershipId === null ? MEMBERS_COPY.rowDisappears : MEMBERS_COPY.noAccess}</p> : null}
@@ -98,7 +122,7 @@ export function EditRolesDialog({ row, node, action, onClose }: Props): ReactEle
           <button type="button" onClick={onClose} className={SECONDARY_BUTTON_CLASS}>
             Cancel
           </button>
-          <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
+          <button type="submit" disabled={locked} className={PRIMARY_BUTTON_CLASS}>
             Save roles
           </button>
         </div>

@@ -4,7 +4,7 @@
 // The row menu of the members table (SMA-931 spec § 7.5-7.6, SMA-1001 spec Part 2). The dialogs are siblings of the menu,
 // so they stay open when the menu closes.
 import type { ReactNode } from 'react';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
@@ -154,6 +154,7 @@ describe('Edit roles', () => {
     await openEditRoles(user);
     // Another admin gave a role. The dialog did not show it as held, so it must not be in base.
     mounted.refresh(view({ grants: grantsOf('team_member', 'mcp_user') }));
+    expect(checkedRoles()).toEqual(['Team member']);
     await save(user);
     await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
     expect(posted(editRoles.mock.calls[0]?.[1], 'base')).toEqual(['team_member']);
@@ -253,6 +254,95 @@ describe('Edit roles', () => {
     await save(user);
     await waitFor(() => expect(refused).toHaveBeenCalledTimes(2));
     expect(posted(refused.mock.calls[1]?.[1], 'selected')).toEqual(['gateway_user']);
+  });
+
+  describe('after a partial save', () => {
+    const failed = (): PaigasusError => partial(consoleError('last-admin', 'Only admin of this team.'));
+    const baseInputs = (): string[] => [...screen.getByRole('dialog').querySelectorAll<HTMLInputElement>('input[name="base"]')].map((input) => input.value);
+    const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save roles' });
+
+    /** Held is org_member. The user asks for agent_admin in its place, and the save stops after the grant. */
+    async function stopHalfWay(user: ReturnType<typeof userEvent.setup>, editRoles: Action) {
+      const mounted = mount(view({ grants: grantsOf('org_member') }), editRoles, NOOP, ORG_NODE);
+      await openEditRoles(user);
+      await user.click(box('Org member'));
+      await user.click(box('Agent admin'));
+      await save(user);
+      await screen.findByTestId('form-error');
+      return mounted;
+    }
+
+    it('takes_the_held_roles_of_the_refreshed_page_as_base_and_selection_and_keeps_the_error', async () => {
+      const user = userEvent.setup();
+      const editRoles = vi.fn<Action>(() => Promise.resolve({ ok: false, error: failed() }));
+      const mounted = await stopHalfWay(user, editRoles);
+      // mcp_user is from another admin. In base alone, the next save would revoke it.
+      mounted.refresh(view({ grants: grantsOf('org_member', 'agent_admin', 'mcp_user') }));
+      expect(baseInputs()).toEqual(['org_member', 'agent_admin', 'mcp_user']);
+      expect(checkedRoles()).toEqual(['Org member', 'Agent admin', 'MCP user']);
+      expect(screen.getByTestId('form-error').textContent).toContain(MEMBERS_COPY.partlyChanged);
+      expect(screen.getByTestId('form-error').textContent).toContain('Only admin of this team.');
+
+      // The user reverses the change. The save must post the revoke of agent_admin.
+      await user.click(box('Agent admin'));
+      await save(user);
+      await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(2));
+      expect(posted(editRoles.mock.calls[1]?.[1], 'base')).toEqual(['agent_admin', 'mcp_user', 'org_member']);
+      expect(posted(editRoles.mock.calls[1]?.[1], 'selected')).toEqual(['mcp_user', 'org_member']);
+    });
+
+    it('allows_no_save_before_the_refreshed_roles_arrive', async () => {
+      const user = userEvent.setup();
+      const editRoles = vi.fn<Action>(() => Promise.resolve({ ok: false, error: failed() }));
+      await stopHalfWay(user, editRoles);
+      expect(saveButton().disabled).toBe(true);
+      expect(box('Agent admin').disabled).toBe(true);
+      fireEvent.submit(screen.getByRole('form', { name: 'Edit roles' }));
+      expect(editRoles).toHaveBeenCalledTimes(1);
+      expect(baseInputs()).toEqual(['org_member']);
+      expect(checkedRoles()).toEqual(['Agent admin']);
+    });
+
+    it('takes_the_roles_of_a_page_that_refreshed_before_the_result_arrived', async () => {
+      const user = userEvent.setup();
+      const box_: { finish?: (state: ActionState) => void } = {};
+      const editRoles = vi.fn<Action>(() => new Promise<ActionState>((resolve) => (box_.finish = resolve)));
+      const mounted = mount(view({ grants: grantsOf('org_member') }), editRoles, NOOP, ORG_NODE);
+      await openEditRoles(user);
+      await user.click(box('Agent admin'));
+      await save(user);
+      mounted.refresh(view({ grants: grantsOf('org_member', 'agent_admin') }));
+      box_.finish?.({ ok: false, error: failed() });
+      await screen.findByTestId('form-error');
+      expect(baseInputs()).toEqual(['org_member', 'agent_admin']);
+      expect(saveButton().disabled).toBe(false);
+    });
+
+    it('allows_no_save_when_the_refreshed_page_cannot_read_the_roles', async () => {
+      const user = userEvent.setup();
+      const mounted = await stopHalfWay(user, () => Promise.resolve({ ok: false, error: failed() }));
+      // The load gives no roles then, and no Edit roles action.
+      mounted.refresh(view({ grants: [], actions: { editRoles: false } }));
+      expect(saveButton().disabled).toBe(true);
+      expect(baseInputs()).toEqual(['org_member']);
+      expect(checkedRoles()).toEqual(['Agent admin']);
+    });
+  });
+
+  it('keeps_base_and_the_selection_after_an_error_that_is_not_partial', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
+    const mounted = mount(view({ grants: grantsOf('team_member') }), refused);
+    await openEditRoles(user);
+    await user.click(box('Gateway user'));
+    await save(user);
+    await screen.findByTestId('form-error');
+    mounted.refresh(view({ grants: grantsOf('team_member', 'mcp_user') }));
+    expect(checkedRoles()).toEqual(['Team member', 'Gateway user']);
+    await save(user);
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(2));
+    expect(posted(refused.mock.calls[1]?.[1], 'base')).toEqual(['team_member']);
+    expect(posted(refused.mock.calls[1]?.[1], 'selected')).toEqual(['gateway_user', 'team_member']);
   });
 
   it.each([
