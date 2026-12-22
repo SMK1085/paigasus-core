@@ -39,6 +39,9 @@ manifest sets `publish = false`.
   are no timers."
 - The archive of an agent cancels its paused timers.
 - The description of the counter `agent_host_timer_cancel_not_active_total` says "not live".
+- `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
+  worker reads the events of such an agent, so its dead events and open approvals can not clear.
+  The counts of such an inbox stay, and the list without the filter still shows it.
 
 ### Upgrade notes
 
@@ -46,9 +49,6 @@ manifest sets `publish = false`.
   deployed. Until then, the four operator RPCs are the only control of an agent timer.
 - Run m0015 before a definition lists a timer tool. Replace all replicas before an operator pauses
   a timer. An old replica ignores a `paused` row, and its archive does not cancel it.
-- `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
-  worker reads the events of such an agent, so its dead events and open approvals can not clear.
-  The counts of such an inbox stay, and the list without the filter still shows it.
 
 ## [0.6.0] - 2026-12-19
 
@@ -236,8 +236,7 @@ The published image was built from commit ee080348. It also contains #669 and #6
 - The `timer` table (migration `m0004_create_timer`), for follow-ups and cron schedules.
 - The scheduler loop. It fires due timers into the inbox, with one transaction for each row.
 - The four timer tools `schedule_follow_up`, `create_schedule`, `list_timers` and `cancel_timer`.
-  This release did not register them for a run. Since the agent timers release, a run gets them
-  when its agent definition lists them (see `[Unreleased]`).
+  Nothing registers them for a run before SMA-790.
 - The `[timers]` config section, with the creation budget.
 - The event type `agents.timer.fired`.
 - The outbox (SMA-792). The tool `send_message` queues a message to the principal of the inbox.
