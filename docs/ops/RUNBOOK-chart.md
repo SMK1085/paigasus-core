@@ -328,17 +328,17 @@ link. The admin renews it to get a link, or makes a new one.
 open the accept page. The accept call does not make a user. The chart configures one issuer, and
 JIT is on for it.
 
-**The ingress access log holds the token.** A request to `/iam/invite/<token>` and a request to
-`/iam/auth/login?returnTo=…` put the token in the path or in the query. Restrict who can read the
+**The ingress access log holds the token.** A request to `/iam/invite/<token>` puts the token in
+the path. A request to `/iam/auth/login?returnTo=…` puts it in the query. Restrict who can read the
 ingress access log. Check that the console, your proxy and your log pipeline do not log request
 paths under `/invite/`.
 
 **Do these steps in this order.**
 1. Upgrade every IAM replica to `0.8.0` or later. During a rolling update an old replica can
    still apply an invite at a first login, as in `0.7.0`.
-2. Upgrade the console after IAM. The console shows the invite controls and the accept page only
-   when IAM reports the capability `iam.invitation.links`. With an older IAM, the console hides
-   them.
+2. Upgrade the console after IAM. The console shows the invite controls and the accept page
+   only when IAM reports the capability `iam.invitation.links`. An older IAM does not report it.
+   Then the console hides them.
 3. Send no link before every IAM replica runs `0.8.0`.
 
 IAM always reports `iam.invitations` and `iam.invitation.links`. The first one does not depend

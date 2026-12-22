@@ -1753,7 +1753,7 @@ next request of the person sees the new role.
    `docs/ops/RUNBOOK-chart.md` § 6 for the Zitadel steps that close this.
 2. **An inviter who loses a right.** IAM checks the rights of the inviter outside the
    transaction. A right that the admin revokes in that window does not stop the commit. A later
-   accept then gives `invitation-inviter-not-permitted`, and the admin makes a new invite.
+   accept then fails with `invitation-inviter-not-permitted`, and the admin makes a new invite.
 3. **A person with no user row.** An issuer with JIT off refuses the login of such a person, so
    the person cannot open the accept page.
 
