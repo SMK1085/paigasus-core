@@ -5828,9 +5828,14 @@ done < <(affected_smoke_block_verdict moon.yml)
 # Skipped entirely when CI_YML_MISSING (set by check 8, above): check 8 has already reported the
 # missing file once, and cargo_lock_step_verdict would only say 'missing-line' twice for the same
 # underlying cause.
+#
+# In the loops of checks 8f and 8g, the first line reports EVERY verdict as a failure, and the `case`
+# adds the explanation. ci_targets.py pins that line and the `done` line, both at COLUMN 0
+# (WORKFLOW_STEP_CALL_SITES), so keep each of them on one physical line.
 # ---------------------------------------------------------------------------------------------
 if [ "$CI_YML_MISSING" -eq 0 ]; then
 while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8f: the cargo lockfile step of ci.yml is wrong: $verdict"
   case "$verdict" in
     '') ;;
     'missing-line '*)
@@ -5867,8 +5872,7 @@ while IFS= read -r verdict; do
     *)
       infra "unhandled cargo-lock-step verdict '$verdict'" ;;
   esac
-done < <(cargo_lock_step_verdict .github/workflows/ci.yml \
-  ${T_CARGO_LOCK_STEP_REQUIRED+"${T_CARGO_LOCK_STEP_REQUIRED[@]}"})
+done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CARGO_LOCK_STEP_REQUIRED+"${T_CARGO_LOCK_STEP_REQUIRED[@]}"})
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -5881,6 +5885,7 @@ fi
 # ---------------------------------------------------------------------------------------------
 if [ "$CI_YML_MISSING" -eq 0 ]; then
 while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8g: the shard check step of ci.yml is wrong: $verdict"
   case "$verdict" in
     '') ;;
     'missing-line '*)
@@ -5908,8 +5913,7 @@ while IFS= read -r verdict; do
     *)
       infra "check 8g: unhandled shard check verdict '$verdict'" ;;
   esac
-done < <(cargo_lock_step_verdict .github/workflows/ci.yml \
-  ${T_CI_SHARDS_STEP_REQUIRED+"${T_CI_SHARDS_STEP_REQUIRED[@]}"})
+done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CI_SHARDS_STEP_REQUIRED+"${T_CI_SHARDS_STEP_REQUIRED[@]}"})
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -5923,6 +5927,7 @@ fi
 # about the script.
 # ---------------------------------------------------------------------------------------------
 while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8f: ci/cargo-lock-integrity/run.sh is wrong: $verdict"
   case "$verdict" in
     '') ;;
     no-file)

@@ -918,6 +918,18 @@ PIPE_CAPACITY_INDENTED_CALL_SITES = (
     'small) infra "a new pipe on this host holds only $pc_out bytes (floor $PIPE_CAPACITY_FLOOR). With pipes this small, the gate cannot finish: bash 5.x here-strings in its own self-tests deadlock above $pc_out bytes, and the pinned actionlint writes each run: script into shellcheck\'s stdin before it starts shellcheck (rhysd/actionlint#650). No check ran. See ci/actionlint/README.md, \\"Small pipes on macOS\\"." ;;',
     '*) infra "the pipe-capacity probe printed \'$pc_out\', not a positive integer. No check ran." ;;',
 )
+# SMA-1018 — checks 8f and 8g. Each has a line that reports every verdict as a failure and the
+# `done < <(...)` line that applies the check to the real file. The self-tests call the verdict
+# functions too, so without these pins a deleted loop leaves the gate green, and a later edit can
+# then delete the workflow step. A named tuple so that the self-test below can drive its rows from it.
+WORKFLOW_STEP_CALL_SITES = (
+    '[ -z "$verdict" ] || fail "check 8f: the cargo lockfile step of ci.yml is wrong: $verdict"',
+    'done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CARGO_LOCK_STEP_REQUIRED+"${T_CARGO_LOCK_STEP_REQUIRED[@]}"})',
+    '[ -z "$verdict" ] || fail "check 8f: ci/cargo-lock-integrity/run.sh is wrong: $verdict"',
+    'done < <(cargo_lock_script_verdict ci/cargo-lock-integrity/run.sh)',
+    '[ -z "$verdict" ] || fail "check 8g: the shard check step of ci.yml is wrong: $verdict"',
+    'done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CI_SHARDS_STEP_REQUIRED+"${T_CI_SHARDS_STEP_REQUIRED[@]}"})',
+)
 #
 # COLUMN 0, not stripped-both-sides (CodeRabbit, PR 150). check_self_invocation used to build
 # `actionlint_lines` with `line.strip()`, so a required line was satisfied by that exact TEXT
@@ -1107,6 +1119,7 @@ ACTIONLINT_SH_CALL_SITES = (
     'grep -qxF \'.moon/tasks.yml\' "$EE_LIST" || infra "check 13: corpus floor: .moon/tasks.yml is not listed, so a pathspec stopped matching"',
     'grep -qxF \'ops/nats/check-subjects.sh\' "$EE_LIST" || infra "check 13: corpus floor: ops/nats/check-subjects.sh is not listed, so a pathspec stopped matching"',
     'done < <(early_exit_reader_verdict "$EE_LIST")',
+    *WORKFLOW_STEP_CALL_SITES,  # SMA-1018 — see WORKFLOW_STEP_CALL_SITES above.
     *PIPE_CAPACITY_CALL_SITES,  # SMA-612 — see PIPE_CAPACITY_CALL_SITES above.
 )
 
@@ -3033,6 +3046,8 @@ def self_test():
         # inside pipe_capacity_preflight(), indented two spaces as the real function body is.
         # Derived from the registry so the fixture cannot drift from the pin it exercises.
         + "".join(f"{site}\n" for site in PIPE_CAPACITY_CALL_SITES)
+        # SMA-1018 — checks 8f and 8g, also derived.
+        + "".join(f"{site}\n" for site in WORKFLOW_STEP_CALL_SITES)
         + "".join(f"  {site}\n" for site in PIPE_CAPACITY_INDENTED_CALL_SITES)
     )
     wired_release_parity = (
@@ -3370,6 +3385,15 @@ def self_test():
         failures.append(
             "check_self_invocation: an INDENTED check-13 call site satisfied the column-0 pin"
         )
+    # SMA-1018 — the six lines of checks 8f and 8g, each deleted and each INDENTED in turn.
+    if len(WORKFLOW_STEP_CALL_SITES) != 6 or not set(WORKFLOW_STEP_CALL_SITES) <= set(ACTIONLINT_SH_CALL_SITES):
+        failures.append("check_self_invocation: ACTIONLINT_SH_CALL_SITES must hold 6 check-8f/8g entries")
+    for _ws_site in WORKFLOW_STEP_CALL_SITES:
+        for _ws_how, _ws_new in (("deleted", ""), ("INDENTED", f"  {_ws_site}\n")):
+            _ws_broken = wired_actionlint.replace(f"{_ws_site}\n", _ws_new)
+            _ws_rows = check_self_invocation(wired, scripts, _ws_broken, wired_release_parity, wired_workflow_credentials, wired_release_plan, wired_ruff, wired_next_public_free, wired_helm_render, wired_moon_diagnosis, wired_next_env, wired_wasm_lockstep)
+            if not any(_ws_site in row for row in _ws_rows):
+                failures.append(f"check_self_invocation: missed a {_ws_how} check-8f/8g line {_ws_site!r}")
     # SMA-612 — the pipe-capacity preflight's seven pinned lines, each deleted in turn, and its
     # column-0 call line INDENTED. Same shape as the check-13 rows above. The count assertions
     # make a line dropped from either registry red here as well.

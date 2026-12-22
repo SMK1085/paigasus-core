@@ -6,9 +6,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 
 ## Codegen and FFI bindings
 
-- The **codegen-drift gate is an inline `ci.yml` step** (`.github/workflows/ci.yml:342-355`), NOT
-  a `repo:*` Moon task — searching `moon.yml` for it finds nothing. That placement is deliberate
-  and load-bearing: the step runs in the `rest` shard on EVERY CI run. It has no path or
+- The **codegen-drift gate is an inline step of `.github/workflows/ci.yml`** ("Codegen drift gate
+  (committed generated code matches protos)"), NOT a `repo:*` Moon task — searching
+  `moon.yml` for it finds nothing. That placement is deliberate and load-bearing: the step runs in the `rest` shard on EVERY CI run. It has no path or
   affectedness condition, and the shard check (`ci/ci-shards/`) pins its `if:` (SMA-1018). So it
   cannot be deselected, where a `T`-array task would run only when affected and a wrong `inputs` list would
   switch it off silently. It delegates its freshness to `moon run contracts:generate`, so that
@@ -17,7 +17,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   --project ../py`), alongside `buf.gen.yaml` which pins the three REMOTE plugins. Before SMA-592
   the first two were absent, so a generator bump left the hash unchanged, Moon served a cached
   pass, `buf generate` never ran, and the diff compared the committed output against itself —
-  vacuously green. `.moon/cache` is restored across CI runs (`ci.yml:113-119`), so that was a real
+  vacuously green. `.moon/cache` is restored across CI runs (the step "Cache Moon task cache"), so that was a real
   CI hole, not a local-only one. `contracts:generate` still declares no `outputs:`; this makes its
   cache KEY honest, not its output restorable, which is the second reason the drift step has
   no path or affectedness condition. The inputs are pinned to exact equality by `CONTRACTS_GENERATE_INPUTS` in

@@ -469,8 +469,7 @@ It also runs several checks that the per-case project sets structurally **cannot
   to pin, since a single command's status IS the script's status); `repo:actionlint`'s own
   self-test and mutation-battery calls inside `ci/actionlint/run.sh`, and — as of SMA-572/
   SMA-573 — check 8e's own production call site AND its two tables' `-ge` arity floors
-  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572, now nine
-  entries); and
+  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572); and
   `ci/release-parity/run.sh`'s own `--negative-control` logic — the flag parse, the guard,
   the assertion and the two report arms, plus the SMA-716 hook guards, calls and verdict arms
   (`RELEASE_PARITY_SH_CALL_SITES`, whole-line-matched — SMA-530, SMA-716); **C6** (SMA-592)
