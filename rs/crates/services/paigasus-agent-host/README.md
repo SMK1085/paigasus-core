@@ -429,7 +429,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - A run that ends `Completed` or `Stopped` can leave a `tool_called` row with no `tool_returned` row later in the thread. The maintainer could not prove that this never happens.
   Such a row holds every later cut before its run. Compaction then stays `ineffective` on that thread until the context limit closes it.
 - After m0008, the host refuses any update of an existing agent whose model room is too small for the default threshold. The window must be at least `max_output_tokens` plus 33495.
-  The error is `InvalidField("compact_at_tokens")`. It also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
+  The error is `InvalidField("compact_at_tokens")`. A model with `max_output_tokens` below 4096 gets the same refusal,
+  with `InvalidField("summary_max_tokens")`. The refusal also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
   At run time, such a thread only counts `ineffective`.
 - A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
   A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
@@ -625,8 +626,9 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 `ManageAgents` on that organization. The answer says what a new agent can use:
 
 - `models`: the models of this host, sorted. A model that is too small for the default context
-  policy is not an option, because `CreateAgent` refuses it. The default overhead budget of 16000
-  must be less than `context_window_tokens` minus `max_output_tokens`.
+  policy is not an option, because `CreateAgent` refuses it. The default policy needs two things:
+  `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
+  least 4096. The Compaction section holds the room rule. A model with no known limits is an option.
 - `tools`: the tools that `CreateAgent` accepts. `Bash` is absent when the host has no
   `[sandbox]`. The sandbox probe at boot has no effect on this list.
 - `egress_allow_domains`: the `[egress].allow_domains` patterns, without a port and without
