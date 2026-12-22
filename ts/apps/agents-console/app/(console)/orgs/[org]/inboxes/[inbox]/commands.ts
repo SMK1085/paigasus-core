@@ -37,7 +37,7 @@ export const inboxField = z.unknown().transform((value, ctx) => {
   }
   return inbox;
 });
-const uuidField = z.string().refine((value) => isUuid(value));
+export const uuidField = z.string().refine((value) => isUuid(value));
 
 /**
  * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
