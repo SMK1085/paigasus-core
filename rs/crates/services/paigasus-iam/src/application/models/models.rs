@@ -592,6 +592,9 @@ mod tests {
         async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
             self.0.model_by_id(id).await
         }
+        async fn model_by_id_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+            self.0.model_by_id_in(tx, id).await
+        }
         async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
             self.0.upsert_model_in(tx, row).await
         }
@@ -600,6 +603,9 @@ mod tests {
         }
         async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
             self.0.grants_of_model(model_id).await
+        }
+        async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+            self.0.grants_of_model_in(tx, model_id).await
         }
         async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
             self.0.grants_to(grantee).await

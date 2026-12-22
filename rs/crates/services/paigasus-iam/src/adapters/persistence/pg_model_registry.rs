@@ -304,6 +304,15 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         row.as_ref().map(to_model).transpose()
     }
 
+    async fn model_by_id_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let row = txn
+            .query_one_raw(stmt(format!("SELECT {MODEL_COLS} FROM model m WHERE m.id = $1"), vec![id.into()]))
+            .await
+            .map_err(map_err)?;
+        row.as_ref().map(to_model).transpose()
+    }
+
     async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
         let txn = recover_txn(tx)?;
         let (team, project) = owner_cols(row.owner);
@@ -354,6 +363,18 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             .order_by_asc(grant::Column::CreatedAt)
             .order_by_asc(grant::Column::Id)
             .all(&self.db)
+            .await
+            .map_err(map_err)?;
+        found.into_iter().map(to_grant).collect()
+    }
+
+    async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+        let txn = recover_txn(tx)?;
+        let found = grant::Entity::find()
+            .filter(grant::Column::ModelId.eq(model_id))
+            .order_by_asc(grant::Column::CreatedAt)
+            .order_by_asc(grant::Column::Id)
+            .all(txn)
             .await
             .map_err(map_err)?;
         found.into_iter().map(to_grant).collect()

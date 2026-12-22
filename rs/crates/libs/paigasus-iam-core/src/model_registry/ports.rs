@@ -107,9 +107,14 @@ pub trait ModelRegistryRepository: Send + Sync {
     /// The names of the models that use one credential.
     async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError>;
     async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;
+    /// [`ModelRegistryRepository::model_by_id`] on the connection of `tx`. A writer that holds
+    /// the org lock reads with it, so it needs no second pool connection.
+    async fn model_by_id_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;
     async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError>;
     async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
     async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError>;
+    /// [`ModelRegistryRepository::grants_of_model`] on the connection of `tx`.
+    async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError>;
     async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError>;
     async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError>;
     /// Returns false when the grant exists.

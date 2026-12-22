@@ -135,11 +135,12 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         let tx = self.uow.begin().await?;
         self.repo.lock_org(&*tx, owner.org).await?;
         // The org advisory lock serializes every writer of this org, so the model and its grants
-        // cannot change between this read and the write below. The reads go through the pool, not
-        // `tx`: the lock, not the transaction, gives the guarantee.
-        let model = self.repo.model_by_id(model_id).await?.ok_or(TenancyError::NotFound)?;
+        // cannot change between this read and the write below. The reads run on `tx`, the
+        // connection that holds the lock: a pool read would need a second connection, and writers
+        // that wait for the lock can hold every connection of the pool.
+        let model = self.repo.model_by_id_in(&*tx, model_id).await?.ok_or(TenancyError::NotFound)?;
         check_model_owner(&model, &owner)?;
-        let existing = self.repo.grants_of_model(model_id).await?;
+        let existing = self.repo.grants_of_model_in(&*tx, model_id).await?;
         for g in &existing {
             check_grant_org(g, &owner)?;
         }
@@ -180,7 +181,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         let corr = self.ids.new_correlation_id();
         let tx = self.uow.begin().await?;
         self.repo.lock_org(&*tx, owner.org).await?;
-        let model = self.repo.model_by_id(model_id).await?.ok_or(TenancyError::NotFound)?;
+        let model = self.repo.model_by_id_in(&*tx, model_id).await?.ok_or(TenancyError::NotFound)?;
         check_model_owner(&model, &owner)?;
         let now = self.clock.now();
         if !self.repo.delete_grant_in(&*tx, model_id, stored.grantee).await? {
@@ -233,7 +234,7 @@ mod tests {
     use paigasus_iam_core::{EventType, RepositoryError, Transaction};
     use std::collections::HashMap;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use zeroize::Zeroizing;
 
     const PK1: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
@@ -645,11 +646,52 @@ mod tests {
         model_calls: AtomicUsize,
         flip_model_after: usize,
         wrong_grant_org: bool,
+        /// `lock_org` ran. With `pool_after_lock`, a pool read (not `_in`) after it fails: in
+        /// production it needs a second connection while the lock holder keeps one.
+        locked: AtomicBool,
+        pool_after_lock: AtomicBool,
+    }
+
+    impl Faulty {
+        /// Fail each pool read after the next `lock_org`, from now on.
+        fn arm_pool_after_lock(&self) {
+            self.locked.store(false, Ordering::SeqCst);
+            self.pool_after_lock.store(true, Ordering::SeqCst);
+        }
+
+        fn pool_read(&self) -> Result<(), RepositoryError> {
+            if self.pool_after_lock.load(Ordering::SeqCst) && self.locked.load(Ordering::SeqCst) {
+                return Err(RepositoryError::Backend("a pool read after lock_org".into()));
+            }
+            Ok(())
+        }
+
+        async fn faulted_model(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+            let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
+            let mut row = self.inner.model_by_id(id).await?;
+            if call >= self.flip_model_after
+                && let Some(r) = row.as_mut()
+            {
+                r.owner = OwnerScope::Team(Uuid::from_u128(4242));
+            }
+            Ok(row)
+        }
+
+        async fn faulted_grants(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+            let mut rows = self.inner.grants_of_model(model_id).await?;
+            if self.wrong_grant_org {
+                for r in &mut rows {
+                    r.org = Uuid::from_u128(999);
+                }
+            }
+            Ok(rows)
+        }
     }
 
     #[async_trait]
     impl ModelRegistryRepository for Faulty {
         async fn lock_org(&self, tx: &dyn Transaction, org: Uuid) -> Result<(), RepositoryError> {
+            self.locked.store(true, Ordering::SeqCst);
             self.inner.lock_org(tx, org).await
         }
         async fn credentials_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
@@ -677,14 +719,12 @@ mod tests {
             self.inner.models_using_credential_in(tx, credential_id).await
         }
         async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
-            let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
-            let mut row = self.inner.model_by_id(id).await?;
-            if call >= self.flip_model_after
-                && let Some(r) = row.as_mut()
-            {
-                r.owner = OwnerScope::Team(Uuid::from_u128(4242));
-            }
-            Ok(row)
+            self.pool_read()?;
+            self.faulted_model(id).await
+        }
+        /// The same fault as `model_by_id`, with one shared call count.
+        async fn model_by_id_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+            self.faulted_model(id).await
         }
         async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
             self.inner.upsert_model_in(tx, row).await
@@ -693,13 +733,12 @@ mod tests {
             self.inner.delete_model_in(tx, id).await
         }
         async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-            let mut rows = self.inner.grants_of_model(model_id).await?;
-            if self.wrong_grant_org {
-                for r in &mut rows {
-                    r.org = Uuid::from_u128(999);
-                }
-            }
-            Ok(rows)
+            self.pool_read()?;
+            self.faulted_grants(model_id).await
+        }
+        /// The same fault as `grants_of_model`.
+        async fn grants_of_model_in(&self, _tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+            self.faulted_grants(model_id).await
         }
         async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
             let mut rows = self.inner.grants_to(grantee).await?;
@@ -725,14 +764,43 @@ mod tests {
     }
 
     fn faulty(flip_model_after: usize, wrong_grant_org: bool) -> H {
-        harness_with(move |inner| {
-            Arc::new(Faulty {
+        faulty_with(flip_model_after, wrong_grant_org).0
+    }
+
+    /// [`faulty`], and the repository, to arm its pool fault.
+    fn faulty_with(flip_model_after: usize, wrong_grant_org: bool) -> (H, Arc<Faulty>) {
+        let cell: Arc<std::sync::OnceLock<Arc<Faulty>>> = Arc::default();
+        let seen = Arc::clone(&cell);
+        let h = harness_with(move |inner| {
+            let repo = Arc::new(Faulty {
                 inner,
                 model_calls: AtomicUsize::new(0),
                 flip_model_after,
                 wrong_grant_org,
-            })
-        })
+                locked: AtomicBool::new(false),
+                pool_after_lock: AtomicBool::new(false),
+            });
+            seen.set(Arc::clone(&repo)).unwrap_or_else(|_| panic!("one repository"));
+            repo
+        });
+        let repo = Arc::clone(cell.get().expect("the harness built the repository"));
+        (h, repo)
+    }
+
+    /// The reads of `put_grant` and `delete_grant` after `lock_org` run on the transaction. A
+    /// pool read there needs a second connection, and writers that wait for the lock can hold the
+    /// whole pool, so the lock holder would wait for the pool timeout.
+    #[tokio::test]
+    async fn the_grant_writes_read_on_the_transaction_after_the_lock() {
+        let (h, repo) = faulty_with(usize::MAX, false);
+        let m = org_model(&h).await;
+        allow_grants_at(&h, &h.org_prn());
+        repo.arm_pool_after_lock();
+        assert!(h.svc.put_grant(&h.actor, m, h.team.prn()).await.expect("no pool read after the lock").created);
+        repo.arm_pool_after_lock();
+        assert!(!h.svc.put_grant(&h.actor, m, h.team.prn()).await.expect("no pool read after the lock").created);
+        repo.arm_pool_after_lock();
+        assert_eq!(h.svc.delete_grant(&h.actor, m, h.team.prn()).await, Ok(true));
     }
 
     #[tokio::test]

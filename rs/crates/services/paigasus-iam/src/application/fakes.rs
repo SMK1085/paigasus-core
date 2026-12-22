@@ -3266,6 +3266,10 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
         Ok(self.state.lock().unwrap().models.iter().find(|m| m.id == id).cloned())
     }
 
+    async fn model_by_id_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+        self.model_by_id(id).await
+    }
+
     async fn upsert_model_in(&self, _tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
         let mut st = self.state.lock().unwrap();
         let clash = st.models.iter().any(|m| m.id != row.id && m.org == row.org && m.owner == row.owner && m.name == row.name);
@@ -3297,6 +3301,10 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
 
     async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
         Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.model_id == model_id).cloned().collect())
+    }
+
+    async fn grants_of_model_in(&self, _tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+        self.grants_of_model(model_id).await
     }
 
     async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
