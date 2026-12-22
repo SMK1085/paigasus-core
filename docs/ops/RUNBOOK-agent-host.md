@@ -376,10 +376,12 @@ that no sampler runs. If the timestamp exists but `agent_host_inbox_lag_seconds`
 sampler started but no read has succeeded yet: read the pod log after the line
 `the inbox sampler started`.
 
-The gauge counts only inboxes of active agents with a model that this binary has. If an agent has a
-model that no pod has, its events wait with no worker. The sampler does not count these events, so
-this alert does not fire for them. The first SQL query below has no model filter, so it shows
-these events too. Compare the model of each agent with the `[[models]]` list of the pods.
+The gauge counts only inboxes of active agents with a model that the host serves. The host serves the
+`anthropic` models that IAM lists for its gateway key, to the agents of the organization of that key.
+If an agent has a model that the host does not serve, its events wait with no worker. The sampler does
+not count these events, so this alert does not fire for them. The first SQL query below has no model
+filter, so it shows these events too. Compare the model of each agent with the served names. The last
+log line `the model catalog changed` lists them.
 
 **Confirm:**
 
@@ -408,8 +410,11 @@ FROM inbox_lease WHERE inbox_id = '<inbox id>';
 1. If the pool is paused, read the log of the pod for the host fault, and fix its cause.
 2. If the runs are slow, check the gateway and the model provider.
 3. If the pool is too small, add pods, or raise the claim and worker settings.
-4. If the events belong to an agent with an unknown model, add the model to the `[[models]]` list
-   of the pods. Archive the agent only to dispose of it on purpose: archiving does not process
+4. If the events belong to an agent with a model that the host does not serve, make or enable the
+   model in IAM (`ModelService`) for the organization of the gateway key. Use the provider
+   `anthropic`. The host reads the models every 30 seconds, so no restart is necessary. A model with
+   limits out of range is not served, and the host logs a warning. See
+   `docs/ops/RUNBOOK-model-credentials.md`. Archive the agent only to dispose of it on purpose: archiving does not process
    its `pending` events (no worker claims the inbox of an archived agent), and it cancels the
    active timers of the agent.
 5. To tune the alert, change `300` or `for: 5m` in the rules file.
