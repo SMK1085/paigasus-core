@@ -6,7 +6,7 @@
 import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle, Link, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { BindInboxResult, BindTarget, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
-import type { BindChoice } from './bind-inbox-submit';
+import { targetOf, type BindChoice } from './bind-inbox-submit';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { BIND_FAILURE_COPY, BIND_LIST_CUT_EMPTY_TEXT, BIND_LIST_CUT_TEXT, BIND_LIST_FORBIDDEN_TEXT, BIND_PRN_MISSING_TEXT, BIND_WARNING, BOUND_LINK, BOUND_TEXT } from './setup-copy';
@@ -42,14 +42,24 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
   const accounts = choices?.kind === 'ok' ? choices.accounts : [];
   // IAM refuses the list exactly when the caller cannot bind a service account, so both choices go.
   const offersPrn = choices !== null && choices.kind !== 'forbidden';
+  const formRef = useRef<HTMLFormElement>(null);
+  const prnRef = useRef<HTMLInputElement>(null);
+  // After Back the focus would go to the dialog itself. It goes to the chosen radio button. At the first
+  // opening that is the first control, where the dialog puts the focus too.
+  useEffect(() => {
+    formRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus();
+  }, []);
   return (
     <form
+      ref={formRef}
       className="flex flex-col gap-4"
       noValidate
       data-testid="bind-inbox-choose"
       onSubmit={(event) => {
         event.preventDefault();
         props.onContinue();
+        // An empty PRN keeps the step. The field with the mistake gets the focus.
+        if (targetOf(props.choice) === null) prnRef.current?.focus();
       }}
     >
       <DialogHeader>
@@ -106,6 +116,7 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
               Another service account (PRN)
             </Choice>
             <input
+              ref={prnRef}
               className={CONTROL_CLASS}
               aria-label="PRN of the service account"
               {...(props.missing ? { 'aria-invalid': true, 'aria-describedby': `${id}-missing` } : {})}

@@ -214,12 +214,19 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   await page.getByRole('radio', { name: 'Me' }).press('Enter');
   await expect(page.getByTestId('bind-inbox-confirm')).toBeVisible();
   await expect(backButton(page)).toBeFocused();
-  // Back keeps the choice and the typed PRN.
+  // Back keeps the choice and the typed PRN, and the focus goes to the chosen radio button.
   await backButton(page).click();
+  await expect(page.getByRole('radio', { name: 'Me' })).toBeFocused();
+  // Continue with an empty PRN puts the focus on the PRN field.
+  await page.getByRole('radio', { name: 'Another service account (PRN)' }).check();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toBeFocused();
+  await expect(page.getByTestId('bind-inbox-choose')).toBeVisible();
   await page.getByRole('textbox', { name: 'PRN of the service account' }).fill(BUILD_BOT_PRN);
   await toSecondStep(page);
   await backButton(page).click();
   await expect(page.getByRole('radio', { name: 'Another service account (PRN)' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Another service account (PRN)' })).toBeFocused();
   await expect(page.getByRole('textbox', { name: 'PRN of the service account' })).toHaveValue(BUILD_BOT_PRN);
 
   expect(actions).toHaveLength(0);

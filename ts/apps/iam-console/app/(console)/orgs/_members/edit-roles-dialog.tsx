@@ -68,9 +68,10 @@ type Props = {
   readonly node: { readonly prn: string; readonly name: string; readonly level: NodeLevel };
   readonly action: FormAction;
   readonly onClose: () => void;
+  readonly onCloseAutoFocus: (event: Event) => void;
 };
 
-export function EditRolesDialog({ opening, row, node, action, onClose }: Props): ReactElement {
+export function EditRolesDialog({ opening, row, node, action, onClose, onCloseAutoFocus }: Props): ReactElement {
   const saves = useRoleSaves();
   useEffect(() => saves?.show(opening), [saves, opening]);
   const name = displayName(row);
@@ -106,6 +107,7 @@ export function EditRolesDialog({ opening, row, node, action, onClose }: Props):
       onInteractOutside={(event) => {
         if (pending) event.preventDefault();
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
     >
       <DialogHeader>
         <DialogTitle>Edit roles</DialogTitle>

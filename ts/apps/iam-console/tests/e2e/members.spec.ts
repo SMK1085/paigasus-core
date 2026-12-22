@@ -108,6 +108,7 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   await dialog.getByRole('button', { name: 'Save roles' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(row.locator('[data-slot="badge"]').filter({ hasText: 'Agent admin' })).toHaveCount(1);
+  await expect(row.getByRole('button', { name: 'Actions for E2E User' })).toBeFocused();
   const added = harness.iam.callsTo('authz.grantRole').slice(grantsBeforeEdit);
   expect(added).toHaveLength(1);
   expect(added[0]?.request).toMatchObject({ roleKey: 'agent_admin', scopePrn: ORG_PRN });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useState, type ReactElement } from 'react';
+import { useActionState, useRef, useState, type ReactElement } from 'react';
 import {
   Badge,
   Dialog,
@@ -32,12 +32,14 @@ function errorMessageOf(state: ActionState): string | undefined {
   return consoleRuleMessage(state.error);
 }
 
-function RemoveDialog({ row, node, action, onClose }: { row: MemberRowView; node: Node; action: FormAction; onClose: () => void }): ReactElement {
+type RemoveDialogProps = { row: MemberRowView; node: Node; action: FormAction; onClose: () => void; onCloseAutoFocus: (event: Event) => void };
+
+function RemoveDialog({ row, node, action, onClose, onCloseAutoFocus }: RemoveDialogProps): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   useCloseOnSuccess(state, onClose);
   const name = displayName(row);
   return (
-    <DialogContent>
+    <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
       <DialogHeader>
         <DialogTitle>Remove member</DialogTitle>
         <DialogDescription>{MEMBERS_COPY.removeConfirm(name, node.name, node.level)}</DialogDescription>
@@ -79,7 +81,14 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
   const [opening, setOpening] = useState<object>(() => ({}));
   const saves = useRoleSaves();
   const name = displayName(row);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const close = (): void => setOpen(null);
+  // A menu item opens each dialog, and that item is gone at the close, so the focus would go to the body. It
+  // goes to the button of the row. A row that is gone has no button.
+  const focusTrigger = (event: Event): void => {
+    event.preventDefault();
+    triggerRef.current?.focus();
+  };
   // The user or a success closes the dialog. A refresh that unmounts it does not come here.
   const closeEditRoles = (): void => {
     saves?.dismiss(opening);
@@ -92,7 +101,7 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger aria-label={`Actions for ${name}`} className={SECONDARY_BUTTON_CLASS}>
+        <DropdownMenuTrigger ref={triggerRef} aria-label={`Actions for ${name}`} className={SECONDARY_BUTTON_CLASS}>
           <span aria-hidden="true">...</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -107,10 +116,10 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
       </DropdownMenu>
       <Dialog open={open === 'edit-roles'} onOpenChange={(next) => (next ? setOpen('edit-roles') : closeEditRoles())}>
         {/* Rendered only while open: Radix Root keeps its children mounted, and each open must start fresh. */}
-        {open === 'edit-roles' ? <EditRolesDialog opening={opening} row={row} node={node} action={editRoles} onClose={closeEditRoles} /> : null}
+        {open === 'edit-roles' ? <EditRolesDialog opening={opening} row={row} node={node} action={editRoles} onClose={closeEditRoles} onCloseAutoFocus={focusTrigger} /> : null}
       </Dialog>
       <Dialog open={open === 'remove'} onOpenChange={(next) => (next ? setOpen('remove') : close())}>
-        {open === 'remove' ? <RemoveDialog row={row} node={node} action={remove} onClose={close} /> : null}
+        {open === 'remove' ? <RemoveDialog row={row} node={node} action={remove} onClose={close} onCloseAutoFocus={focusTrigger} /> : null}
       </Dialog>
     </>
   );

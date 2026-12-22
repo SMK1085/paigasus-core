@@ -462,12 +462,45 @@ describe('Edit roles, closing', () => {
     expect(posted(save_.action.mock.calls[1]?.[1], 'selected')).toEqual(['org_member']);
   });
 
-  it.each(CLOSE_WAYS)('%s_closes_a_dialog_with_no_save', async (_label, close) => {
+  it.each(CLOSE_WAYS)('%s_closes_a_dialog_with_no_save_and_the_focus_goes_to_the_row_button', async (_label, close) => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     mount(view());
     await openEditRoles(user);
     await close(user);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Ann Lee' })));
+  });
+
+  it.each([
+    ['Edit roles', 'Save roles'],
+    ['Remove', 'Remove'],
+  ])('after_a_success_of_%s_the_focus_goes_to_the_row_button', async (item, button) => {
+    const user = userEvent.setup();
+    mount(view());
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: item }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: button }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Ann Lee' })));
+  });
+
+  it('after_Cancel_of_Remove_the_focus_goes_to_the_row_button', async () => {
+    const user = userEvent.setup();
+    mount(view());
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Ann Lee' })));
+  });
+
+  it('a_row_that_goes_away_with_an_open_dialog_does_not_throw', async () => {
+    const user = userEvent.setup();
+    const mounted = mount(view());
+    await openEditRoles(user);
+    mounted.unmount();
+    // The focus handler of the dialog runs in a later task.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(document.activeElement).toBe(document.body);
   });
 });
 
