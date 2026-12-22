@@ -741,7 +741,8 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
   };
   const timerWrite = (inboxPrn: string): void => {
     timerInbox(inboxPrn);
-    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    // Only the sample agent is archived by the option, so only the sample inbox refuses a write.
+    if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
   const timersOf = (inboxPrn: string): FakeTimers => (inboxPrn === INBOX_PRN ? timers : createFakeTimers([], clock));
   return {
