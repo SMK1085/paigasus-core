@@ -51,7 +51,6 @@ use prost::Message;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::limits::Sent;
-use support::limits::openai;
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
 use tonic::Status;
 use tower::ServiceExt;
@@ -270,12 +269,14 @@ async fn harness() -> Harness {
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(TwoOrgs),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -287,7 +288,6 @@ async fn harness() -> Harness {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     Harness {

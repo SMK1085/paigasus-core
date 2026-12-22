@@ -17,6 +17,7 @@ pub mod authz;
 pub mod convert;
 pub mod dead_letters;
 pub mod invitations;
+pub mod models;
 pub mod service_accounts;
 pub mod service_info;
 pub mod tenancy;
@@ -34,12 +35,14 @@ use authn::{AuthLayer, AuthnGrpc};
 use authz::AuthzGrpc;
 use dead_letters::OutboxGrpc;
 use invitations::InvitationGrpc;
+use models::ModelGrpc;
 use paigasus_observability::CorrelationLayer;
 use paigasus_proto::paigasus::common::v1::service_info_service_server::ServiceInfoServiceServer;
 use paigasus_proto::paigasus::iam::v1::audit_service_server::AuditServiceServer;
 use paigasus_proto::paigasus::iam::v1::authn_service_server::AuthnServiceServer;
 use paigasus_proto::paigasus::iam::v1::authorization_service_server::AuthorizationServiceServer;
 use paigasus_proto::paigasus::iam::v1::invitation_service_server::InvitationServiceServer;
+use paigasus_proto::paigasus::iam::v1::model_service_server::ModelServiceServer;
 use paigasus_proto::paigasus::iam::v1::outbox_service_server::OutboxServiceServer;
 use paigasus_proto::paigasus::iam::v1::service_account_service_server::ServiceAccountServiceServer;
 use paigasus_proto::paigasus::iam::v1::tenancy_service_server::TenancyServiceServer;
@@ -111,7 +114,10 @@ pub async fn routes(state: AppState) -> tonic::service::Routes {
         // `state.capabilities.tool_policies` first and answers `capability-disabled` when the
         // feature is off (spec section 6.2, ruling D8), so a client of a deployment without a
         // compiler gets a typed reason and not a bare `UNIMPLEMENTED`.
-        .add_service(ToolPolicyServiceServer::new(ToolPolicyGrpc::new(state.clone())));
+        .add_service(ToolPolicyServiceServer::new(ToolPolicyGrpc::new(state.clone())))
+        // SMA-986: ALWAYS registered. Each RPC answers `capability-disabled("iam.models")` when
+        // no recipient public key file is configured.
+        .add_service(ModelServiceServer::new(ModelGrpc::new(state.clone())));
     // `AuditService` is WHOLLY within `iam.audit`, so it is not registered at all when the
     // capability is off — a client then gets `UNIMPLEMENTED`, exactly as it would from a build
     // predating the service.
@@ -203,6 +209,10 @@ mod tests {
         assert!(production.contains("if config.tool_policies.enabled {"), "the probe must run only when the toggle is on");
         assert!(production.contains("policy_compiler::probe(&config.tool_policies)"), "main.rs must probe the compiler at boot");
         assert!(production.contains(".with_tool_policies("), "main.rs must hand the probe result to AppState::with_tool_policies");
+        assert!(
+            production.contains(".with_models("),
+            "main.rs must call AppState::with_models, or every ModelService RPC answers capability-disabled"
+        );
     }
 
     /// SMA-571 D8: service registration must live at exactly ONE site. tonic's `Router` keeps its

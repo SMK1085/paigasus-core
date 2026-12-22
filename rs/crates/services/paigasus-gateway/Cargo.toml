@@ -87,9 +87,15 @@ paigasus-service-info = { workspace = true }
 paigasus-tls = { workspace = true }
 # `domain::resolve_org` (SMA-635) parses and builds org PRNs with the kernel `Prn` API. The
 # `tool-policy` feature (SMA-752) brings Cedar into the gateway ON PURPOSE (ADR-0027 (e)): the tool
-# policy evaluates Cedar here, also through gateway-core. paigasus-iam-core stays out: the gateway
-# needs none of its IAM model.
+# policy evaluates Cedar here, also through gateway-core. SMA-986: the gateway now links paigasus-iam-core for
+# the model registry route set.
 paigasus-kernel = { workspace = true, features = ["tool-policy"] }
+# SMA-986: `domain::model_routes` and `adapters::model_source::iam` name the route set of the model registry
+# (`RouteSet`, `CallerScope`) and the price parser. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
+paigasus-iam-core = { workspace = true }
+# SMA-986: `main.rs` loads the HPKE private keys of the model credentials (`KeyRing::load`), and the secret
+# resolver opens the sealed blobs with them. `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-model-seal = { workspace = true }
 # SMA-749: the sans-IO tool-call interception core. `{ workspace = true }`, so `moon.yml`
 # hand-declares the `dependsOn` edge (ci/CLAUDE.md).
 paigasus-gateway-core = { workspace = true }
@@ -136,10 +142,13 @@ paigasus-nats-creds = { workspace = true }
 # SMA-755 Task 13: RFC 3339 parsing of `--since`/`--until`, the summary text, and the start time of the
 # ordered consumer (async-nats names `time::OffsetDateTime`).
 time = { version = "0.3", features = ["parsing", "formatting"] }
+# SMA-986: an opened vendor key lives in a `Zeroizing` buffer.
+zeroize = { workspace = true }
 
 # figment's `Jail` test helper is feature-gated (`#[cfg(any(test, feature = "test"))]`);
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as a
 # dev-dependency — it's unified into test builds only, never the shipped binary.
+
 [dev-dependencies]
 # SMA-775: the in-process fake `ToolPolicyService` server of `tests/tool_policy_iam_source.rs`
 # wraps a `TcpListener` into the `Stream` that `serve_with_incoming` takes (as paigasus-iam does).
@@ -160,8 +169,6 @@ testcontainers-modules = { version = "0.15", default-features = false, features 
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
 figment = { workspace = true, features = ["test"] }
 # SMA-756 Task 15: `tests/mcp_export.rs` feeds the export to `tool_policy::parse_import`, the parser of `ImportTools`.
-# Dev-only: the gateway binary does not link iam-core. `{ workspace = true }`, so `moon.yml` hand-declares the edge.
-paigasus-iam-core = { workspace = true }
 # `src/adapters/http/mod.rs`'s health unit tests and `tests/chat_proxy.rs`'s integration tests
 # both drive the router via `ServiceExt::oneshot` (no real listener).
 tower = { workspace = true, features = ["util"] }

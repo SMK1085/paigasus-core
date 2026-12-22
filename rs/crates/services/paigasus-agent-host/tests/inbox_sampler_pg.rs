@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The sampler of the tests: it serves the model `scripted`.
 fn sampler_of(db: &DatabaseConnection) -> PgInboxSampler {
-    PgInboxSampler::new(db.clone(), vec!["scripted".to_owned()], TIMEOUT)
+    PgInboxSampler::new(db.clone(), std::sync::Arc::new(vec!["scripted".to_owned()]), TIMEOUT)
 }
 
 async fn sample(sampler: &PgInboxSampler) -> InboxSample {
@@ -72,7 +72,7 @@ async fn the_lag_reads_the_oldest_due_event_of_a_served_model() {
     assert_eq!(s.archived_pending, 0);
 
     // A sampler that serves a model with no agent reads 0.
-    let idle = PgInboxSampler::new(db.clone(), vec!["no-such-model".to_owned()], TIMEOUT);
+    let idle = PgInboxSampler::new(db.clone(), std::sync::Arc::new(vec!["no-such-model".to_owned()]), TIMEOUT);
     let s = sample(&idle).await;
     assert_eq!((s.lag_secs, s.pending), (0.0, 0));
 }
@@ -105,7 +105,7 @@ async fn an_event_in_a_leased_inbox_counts() {
     };
     let (x, _) = an_inbox(&db, Uuid::new_v4()).await;
     insert_pending_event(&db, x, Uuid::new_v4(), 30).await;
-    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(vec!["scripted".to_owned()]);
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["scripted".to_owned()]));
     let handle = store.acquire_next("w", Duration::from_secs(30)).await.expect("acquire_next").expect("X is a candidate");
     assert_eq!(handle.inbox().uuid(), x);
 
@@ -140,7 +140,7 @@ async fn archived_and_unbound_inboxes_are_left_out_of_the_lag() {
     assert_eq!(s.pending, 1, "the event of X only");
     assert_eq!(s.archived_pending, 1, "the event of the archived Y");
 
-    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(vec!["scripted".to_owned()]);
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["scripted".to_owned()]));
     store.acquire_next("w", Duration::from_secs(30)).await.expect("acquire_next").expect("X is a candidate");
     assert!(store.acquire_next("w", Duration::from_secs(30)).await.expect("acquire_next").is_none(), "Y and Z are filtered");
     let s = sample(&sampler).await;
@@ -212,7 +212,7 @@ async fn an_empty_model_list_reads_lag_0_and_the_archived_count() {
     archive(&db, y_agent).await;
 
     // A binary that serves no model still reads the archived-pending count.
-    let s = sample(&PgInboxSampler::new(db.clone(), Vec::new(), TIMEOUT)).await;
+    let s = sample(&PgInboxSampler::new(db.clone(), std::sync::Arc::new(Vec::new()), TIMEOUT)).await;
     assert_eq!(s.lag_secs, 0.0);
     assert_eq!(s.pending, 0);
     assert_eq!(s.archived_pending, 1);

@@ -71,9 +71,10 @@ The gateway refuses to start in these cases.
   organization, so an entry would look as if it applied. Remove the entries.
 
 `tool_policy.refresh_secs` (default 30) and `tool_policy.max_stale_secs` (default 300) set the
-refresh timer and the age limit of a loaded set. The NATS subscription (`[tool_policy.nats]`) makes
-the gateway fetch a changed set at once. The event only tells the gateway to fetch again. The
-gateway never takes mode values from the event.
+refresh timer and the age limit of a loaded set. The NATS subscription (`[iam_events.nats]`; the
+deprecated alias is `[tool_policy.nats]`, SMA-986) makes the gateway fetch a changed set at
+once. The event only tells the gateway to fetch again. The gateway never takes mode values from
+the event.
 
 The IAM setting `[tool_policies] max_mcp_servers` (default 50) limits the MCP servers of an
 organization. See "The MCP server registry" in section 9.
@@ -1751,7 +1752,8 @@ decimal and other legacy IPv4 forms canonical. The gateway follows no redirect a
   is part of that URL, also in a NATS URL. An entry with no scheme is `host:port` or a bare host. A
   bare host gets the default port of its service: 6379 for Redis, 4222 for NATS. A setting that
   gives no host stops the boot. The error names the setting only, for example
-  `tool_policy.nats.url (entry 1 of 1)`. It never shows the setting value.
+  `iam_events.nats.url (entry 1 of 1)`, or `tool_policy.nats.url (entry 1 of 1)` for the
+  deprecated table. It never shows the setting value.
 - **The list is fixed at boot.** The gateway resolves the dependency addresses once, at boot. If an
   address changes later, for example after a failover, the gateway does not refuse the new address.
   Restart the gateway after such a change.

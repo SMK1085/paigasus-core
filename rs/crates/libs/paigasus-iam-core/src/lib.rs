@@ -12,6 +12,7 @@ pub mod authz;
 pub mod dead_letter;
 pub mod domain_event;
 pub mod invitation;
+pub mod model_registry;
 pub mod ports;
 pub mod principal;
 pub mod service_account;

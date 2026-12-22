@@ -49,6 +49,13 @@ pub struct DecisionContext {
     pub session: Option<Arc<SessionContext>>,
     /// The token charger of the request (SMA-857). `None` until the gateway sets it.
     pub charger: Option<Arc<dyn TokenCharger>>,
+    /// The vendor model id that the model route of the request names (SMA-986). `model` keeps the
+    /// name that the client sent. `None` until the gateway sets it.
+    pub vendor_model: Option<String>,
+    /// The id of the model credential that the call uses (SMA-986). An id, not a secret.
+    pub model_credential_id: Option<Uuid>,
+    /// The generation of that credential (SMA-986).
+    pub credential_generation: Option<i64>,
 }
 
 impl DecisionContext {
@@ -64,6 +71,9 @@ impl DecisionContext {
             model: String::new(),
             session: None,
             charger: None,
+            vendor_model: None,
+            model_credential_id: None,
+            credential_generation: None,
         }
     }
 
@@ -94,6 +104,16 @@ impl DecisionContext {
     #[must_use]
     pub fn with_charger(mut self, charger: Arc<dyn TokenCharger>) -> Self {
         self.charger = Some(charger);
+        self
+    }
+
+    /// Attach the model route of the request (SMA-986): the vendor model id, and the id and the
+    /// generation of the credential. `model` does not change.
+    #[must_use]
+    pub fn with_model_route(mut self, vendor_model: String, credential_id: Uuid, generation: i64) -> Self {
+        self.vendor_model = Some(vendor_model);
+        self.model_credential_id = Some(credential_id);
+        self.credential_generation = Some(generation);
         self
     }
 }
@@ -200,6 +220,18 @@ mod tests {
             std::task::Poll::Ready(r) => r,
             std::task::Poll::Pending => panic!("pending"),
         }
+    }
+
+    #[test]
+    fn the_model_route_keeps_the_client_model_name() {
+        let ctx = DecisionContext::new("p", "s", None).with_request(None, "openai", "fast");
+        assert_eq!((ctx.vendor_model.as_deref(), ctx.model_credential_id, ctx.credential_generation), (None, None, None));
+        let cred = Uuid::from_u128(7);
+        let ctx = ctx.with_model_route("gpt-4o".to_owned(), cred, 3);
+        assert_eq!(ctx.model, "fast");
+        assert_eq!(ctx.vendor_model.as_deref(), Some("gpt-4o"));
+        assert_eq!(ctx.model_credential_id, Some(cred));
+        assert_eq!(ctx.credential_generation, Some(3));
     }
 
     #[test]

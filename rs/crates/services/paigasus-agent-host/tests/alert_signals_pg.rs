@@ -276,7 +276,7 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
     // 1. Stuck inbox: one event, due 600 s ago, and no worker. One sampler pass.
     let stuck = new_inbox(&db, org, principal).await;
     insert_pending_event(&db, stuck, Uuid::new_v4(), FAULT_AGE_SECS).await;
-    let sampler = PgInboxSampler::new(db.clone(), vec!["scripted".to_owned()], Duration::from_secs(5));
+    let sampler = PgInboxSampler::new(db.clone(), std::sync::Arc::new(vec!["scripted".to_owned()]), Duration::from_secs(5));
     record_sample(&sampler.sample().await, now_unix_secs());
     let text = handle.render();
     let lag = must(&text, "agent_host_inbox_lag_seconds", &[]);

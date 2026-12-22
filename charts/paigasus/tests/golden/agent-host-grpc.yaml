@@ -31,15 +31,9 @@ data:
     [gateway]
     base_url = "https://gateway.example.test"
     
-    [[models]]
-    name = "claude"
-    provider = "anthropic"
-    model = "claude-sonnet-5-5"
-    max_output_tokens = 4096
-    context_window_tokens = 200000
-    
     [iam]
     grpc_addr = "https://iam.example.test:9090"
+    tls = { mode = "tls" }
     
 
 ---
@@ -164,7 +158,7 @@ spec:
         # the pod through the first checksum. The chart cannot see the Secrets, so the operator
         # bumps agentHost.secretsVersion after an in-place rotation, and the second checksum rolls
         # the pod.
-        checksum/agent-host-config: e4321ee94da46f109b71203fa97f4b9a27ac3376ac24b19c30616daf2dc957d8
+        checksum/agent-host-config: 6f94c2d52b66a7cf25b3174f838e53ca0af9e2e87c947859bf2a54dd4f704b77
         checksum/agent-host-secrets: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
     spec:
       securityContext:

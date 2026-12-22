@@ -214,7 +214,7 @@ pub(crate) fn iam_reason(status: &Status) -> Option<String> {
 /// Any other `PermissionDenied` means that IAM denied a self-query, which is a fault (500).
 pub(crate) fn authz_error(err: IamError) -> AuthError {
     match err {
-        IamError::Connect(_) => AuthError::IamUnavailable,
+        IamError::Connect(_) | IamError::BadAnswer(_) => AuthError::IamUnavailable,
         IamError::Rpc(status) => match status.code() {
             Code::PermissionDenied => match iam_reason(&status).as_deref() {
                 Some(reason) if reason == PRINCIPAL_INACTIVE.as_str() || reason == PROVISIONING_FAILED.as_str() => AuthError::InvalidToken,

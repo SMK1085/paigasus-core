@@ -31,6 +31,29 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - New error reasons for the accept page, such as `invitation-email-mismatch`,
   `invitation-email-not-verified`, `invitation-node-archived`,
   `invitation-inviter-not-permitted` and `invitation-org-membership-required`.
+- Bring your own key (SMA-986). The new gRPC service `ModelService` manages the vendor keys
+  (model credentials), the models and the model grants of an organization, a team or a project.
+  IAM seals each vendor key to the gateway's X25519 public key (HPKE) and stores only the sealed
+  blob. No response holds the clear key.
+- `[model_credentials] recipient_public_key_file` (the 32-byte public key; IAM reads it again on
+  each seal) and `allowed_source_kinds`. The chart value is
+  `iam.modelCredentials.recipientPublicKeySecret`. Without the key, IAM does not offer the
+  capability `iam.models`, and the gRPC and HTTP model transports answer every call with
+  `capability-disabled`. A seal that fails while the capability is on fails with `internal`.
+- `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
+  `max_model_grants` (default 1000). The credential and the model limits count for each owner
+  scope. At the ceilings (1000, 5000 and 100000), the `GetModelRoutes` answer for one scope
+  encodes to about 35 MB, under the 64 MiB decode limit of the gateway. The answer for a whole
+  organization has no bound yet (SMA-1014).
+- The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
+  starter policy revision 15. The gateway service role (`tool_policy_reader`) gets
+  `ReadModelRoutes`.
+- The event `iam.policy.models.changed`.
+- The error codes `model-name-invalid`, `model-limit-exceeded`, `model-credential-limit-exceeded`,
+  `model-duplicate-name`, `model-credential-in-use`, `model-credential-not-found`,
+  `model-base-url-invalid`, `model-credential-source-unsupported`, `model-secret-too-large`,
+  `model-grant-invalid`, `model-grant-limit-exceeded`, `model-credential-scope-mismatch` and
+  `model-field-invalid`.
 
 ### Changed
 
@@ -41,6 +64,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - Release note for `0.8.0`: upgrade IAM before the console. During a rolling update, an old
   replica can still apply an invite at a first login, as in `0.7.0`. Send no link before every
   IAM replica runs `0.8.0`. An invite from `0.7.0` has no link until an admin renews it.
+- **Rollout order (BREAKING for the gateway):** deploy this IAM before the new gateway. An old
+  IAM sends the model state 0 (`MODEL_STATE_UNSPECIFIED`), and the new gateway then fails closed
+  for every organization. The organizations must make their vendor keys and models in IAM before
+  the new gateway is deployed. See `docs/ops/RUNBOOK-model-credentials.md`.
 
 ### Deprecated
 

@@ -61,6 +61,12 @@ spec:
         # and the pod rolls. Same shape as the console Deployment's checksum/secret.
         checksum/postgres-secret: {{ $root.Values.postgres.secretVersion | sha256sum }}
         checksum/pepper-secret: {{ $z.backend.apiKeysSecretVersion | sha256sum }}
+{{- if and (eq $id "iam") (dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap) }}
+        # iam.modelCredentials.secretVersion: IAM reads the public key again on each seal, and the
+        # kubelet updates the mount (no subPath) after a delay. Bump the version after an in-place
+        # rotation of the Secret to roll the pod, so IAM uses the new key at once.
+        checksum/model-recipient-secret: {{ dig "iam" "modelCredentials" "secretVersion" "" $root.Values.AsMap | toString | sha256sum }}
+{{- end }}
 {{- if and (eq $id "iam") (include "paigasus.idpCaVersion" $root) }}
         # oidc.caBundle.version: IAM reads the bundle once at boot, so only a restart picks up a
         # new CA. Same shape as the checksums above.
@@ -184,6 +190,12 @@ spec:
             - name: IAM_TOOL_POLICIES__HISTORY_CONDITIONS
               value: "true"
 {{- end }}
+{{- if dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap }}
+            # iam.modelCredentials.recipientPublicKeySecret (SMA-986): model_credentials.recipient_public_key_file.
+            # IAM offers iam.models only when it reads this key.
+            - name: IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE
+              value: "/run/secrets/paigasus/model-recipient/public-key"
+{{- end }}
 {{- with dig "extraEnv" list $z.backend }}
             # zones.iam.backend.extraEnv (SMA-697), appended after the chart's own entries.
 {{ toYaml . | indent 12 }}
@@ -205,18 +217,36 @@ spec:
               port: http         # size it for a steady-state database blip.
             periodSeconds: 10
             failureThreshold: 3
-{{- if include "paigasus.idpCaConfigMap" $root }}
+{{- $modelKey := dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap }}
+{{- if or (include "paigasus.idpCaConfigMap" $root) $modelKey }}
           volumeMounts:
+{{- if include "paigasus.idpCaConfigMap" $root }}
             - name: idp-ca
               mountPath: {{ include "paigasus.idpCaMountPath" $root }}
               readOnly: true
+{{- end }}
+{{- if $modelKey }}
+            - name: model-recipient
+              mountPath: /run/secrets/paigasus/model-recipient
+              readOnly: true
+{{- end }}
       volumes:
+{{- if include "paigasus.idpCaConfigMap" $root }}
         - name: idp-ca
           configMap:
             name: {{ include "paigasus.idpCaConfigMap" $root | quote }}
             items:
               - key: {{ include "paigasus.idpCaKey" $root | quote }}
                 path: {{ include "paigasus.idpCaKey" $root | quote }}
+{{- end }}
+{{- if $modelKey }}
+        - name: model-recipient
+          secret:
+            secretName: {{ $modelKey | quote }}
+            items:
+              - key: public-key
+                path: public-key
+{{- end }}
 {{- end }}
 {{- else }}
           ports:

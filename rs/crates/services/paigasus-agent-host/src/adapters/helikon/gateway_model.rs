@@ -6,6 +6,7 @@
 //! The key is never in a log line, a `Debug` output, a serialized value or an error text. An
 //! error names the path of a file, never the content of it.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -16,8 +17,9 @@ use paigasus_helikon_providers_anthropic::{AnthropicModel, BuildError};
 use reqwest::header::HeaderValue;
 
 use super::classify::GatewayBackOff;
-use super::model_registry::{ModelRegistry, SharedModel};
-use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS, ModelConfig};
+use super::model_registry::SharedModel;
+use crate::adapters::iam::AvailableModel;
+use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS};
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::json::canonical_json;
 
@@ -216,38 +218,47 @@ impl<M: Model> Model for CanonicalRequest<M> {
     }
 }
 
-/// Register one gateway model for each `[[models]]` entry. It reads the key once and builds the
-/// HTTP client once. It returns the probe that the caller starts after the boot.
-pub fn register(models: &mut ModelRegistry, gateway: &GatewayConfig, entries: &[ModelConfig]) -> anyhow::Result<GatewayProbe> {
-    let key = read_key(&gateway.api_key_file)?;
-    let client = gateway_client(gateway)?;
-    for entry in entries {
-        // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
-        // rule, no timeouts and no CA file.
-        // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
-        let model = AnthropicModel::messages(&entry.model)
-            .base_url(&gateway.base_url)
-            .api_key(key.as_str())
-            .http_client(client.clone())
-            .native_tool_types(false)
-            .build()
-            .map_err(|source| GatewayModelError::Model { name: entry.name.clone(), source })?;
-        let policy = HelikonRetryPolicy::new()
-            .max_attempts(IN_RUN_ATTEMPTS)
-            .base_delay(Duration::from_millis(500))
-            .max_delay(Duration::from_secs(5));
-        let shared = SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy));
+/// One gateway model: the Anthropic provider on the model `name`, inside the retry policy and the
+/// two wrappers.
+fn build_model(name: &str, gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client) -> Result<SharedModel, GatewayModelError> {
+    // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
+    // rule, no timeouts and no CA file.
+    // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
+    let model = AnthropicModel::messages(name)
+        .base_url(&gateway.base_url)
+        .api_key(key.as_str())
+        .http_client(client.clone())
+        .native_tool_types(false)
+        .build()
+        .map_err(|source| GatewayModelError::Model { name: name.to_owned(), source })?;
+    let policy = HelikonRetryPolicy::new()
+        .max_attempts(IN_RUN_ATTEMPTS)
+        .base_delay(Duration::from_millis(500))
+        .max_delay(Duration::from_secs(5));
+    Ok(SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy)))
+}
+
+/// The catalog models of one IAM list (SMA-986 spec §5.6). Each model sends its org model NAME
+/// as `model`, because the gateway maps the name to the vendor model. The limits come from IAM.
+/// The caller passes only the models that this host can serve. A model that the provider cannot
+/// build is left out with a warning that names the model, so one bad model does not stop the
+/// others. The error text of the provider holds no credential.
+#[must_use]
+pub fn build_snapshot(gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client, models: &[AvailableModel]) -> HashMap<String, (SharedModel, ModelLimits)> {
+    let mut out = HashMap::with_capacity(models.len());
+    for m in models {
         let limits = ModelLimits {
-            max_output_tokens: entry.max_output_tokens,
-            context_window_tokens: entry.context_window_tokens,
+            max_output_tokens: m.max_output_tokens,
+            context_window_tokens: m.context_window_tokens,
         };
-        models.register_with_limits(&entry.name, shared, limits);
+        match build_model(&m.name, gateway, key, client) {
+            Ok(model) => {
+                out.insert(m.name.clone(), (model, limits));
+            }
+            Err(error) => tracing::warn!(model = %m.name, %error, "the catalog model cannot be built; the host does not serve it"),
+        }
     }
-    Ok(GatewayProbe {
-        client,
-        base_url: gateway.base_url.clone(),
-        key,
-    })
+    out
 }
 
 /// The boot probe: one `GET /v1/models` with the key of the agent host.
@@ -269,6 +280,20 @@ pub enum ProbeOutcome {
 }
 
 impl GatewayProbe {
+    /// A probe of `gateway`. It reads the key once and builds the HTTP client once. The caller
+    /// starts it after the boot.
+    ///
+    /// # Errors
+    ///
+    /// The key file or the CA file cannot be read, or the HTTP client cannot be built.
+    pub fn new(gateway: &GatewayConfig) -> Result<Self, GatewayModelError> {
+        Ok(Self {
+            client: gateway_client(gateway)?,
+            base_url: gateway.base_url.clone(),
+            key: read_key(&gateway.api_key_file)?,
+        })
+    }
+
     /// Send the request and log one line. The line never holds the key.
     pub async fn run(self) -> ProbeOutcome {
         let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
@@ -346,8 +371,19 @@ mod tests {
         }
     }
 
-    fn entry(name: &str, limit: u32) -> ModelConfig {
-        serde_json::from_value(serde_json::json!({"name": name, "provider": "anthropic", "model": "claude-x", "max_output_tokens": limit, "context_window_tokens": 200000})).unwrap()
+    fn listed(name: &str, limit: u32) -> AvailableModel {
+        AvailableModel {
+            name: name.to_owned(),
+            provider: crate::adapters::iam::AvailableProvider::Anthropic,
+            max_output_tokens: limit,
+            context_window_tokens: 200_000,
+        }
+    }
+
+    /// The catalog models of `entries`, built as the catalog builds them.
+    fn snapshot(gateway: &GatewayConfig, entries: &[AvailableModel]) -> HashMap<String, (SharedModel, ModelLimits)> {
+        let key = read_key(&gateway.api_key_file).unwrap();
+        build_snapshot(gateway, &key, &gateway_client(gateway).unwrap(), entries)
     }
 
     #[test]
@@ -411,34 +447,28 @@ mod tests {
     }
 
     #[test]
-    fn register_registers_each_entry_with_its_limit() {
+    fn build_snapshot_builds_each_model_with_its_limit() {
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let mut models = ModelRegistry::default();
-        let probe = register(&mut models, &gateway("http://127.0.0.1:1", &key, None), &[entry("a", 16000), entry("b", 800)]).unwrap();
-        assert!(models.model("a").is_some());
-        assert!(models.model("b").is_some());
-        assert!(models.model("c").is_none());
-        let both = |max_output_tokens| {
-            Some(ModelLimits {
-                max_output_tokens,
-                context_window_tokens: 200_000,
-            })
+        let models = snapshot(&gateway("http://127.0.0.1:1", &key, None), &[listed("a", 16000), listed("b", 800)]);
+        assert_eq!(models.len(), 2);
+        assert!(!models.contains_key("c"));
+        let both = |max_output_tokens| ModelLimits {
+            max_output_tokens,
+            context_window_tokens: 200_000,
         };
-        assert_eq!(models.limits("a"), both(16000));
-        assert_eq!(models.limits("b"), both(800));
-        let shared = models.model("a").unwrap();
+        assert_eq!(models["a"].1, both(16000));
+        assert_eq!(models["b"].1, both(800));
+        let shared = &models["a"].0;
         assert_eq!(shared.provider(), "anthropic");
-        assert_eq!(shared.model(), "claude-x");
-        drop(probe);
+        assert_eq!(shared.model(), "a");
     }
 
     #[test]
     fn no_built_value_or_boot_error_shows_the_key() {
         let dir = tempfile::tempdir().unwrap();
         let key_path = write(&dir, "k", KEY.as_bytes());
-        let mut models = ModelRegistry::default();
-        let probe = register(&mut models, &gateway("http://127.0.0.1:1", &key_path, None), &[entry("a", 10)]).unwrap();
+        let probe = GatewayProbe::new(&gateway("http://127.0.0.1:1", &key_path, None)).unwrap();
         assert!(!format!("{probe:?}").contains(KEY));
         let client = gateway_client(&gateway("http://127.0.0.1:1", &key_path, None)).unwrap();
         let builder = AnthropicModel::messages("claude-x").base_url("http://127.0.0.1:1").api_key(KEY).http_client(client);
@@ -640,16 +670,15 @@ mod tests {
     }
 
     /// R11a: the same tool call arguments, built as maps with other key insertion orders, give
-    /// byte-identical bodies through `register` (the wrapper and the provider). The bytes must not
+    /// byte-identical bodies through `build_snapshot` (the wrapper and the provider). The bytes must not
     /// depend on the order of a map, or a value read back from jsonb makes the prompt cache miss.
     #[tokio::test]
     async fn the_body_bytes_do_not_depend_on_the_key_order_of_a_map() {
         let (base_url, bodies) = fake_messages().await;
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let mut models = ModelRegistry::default();
-        register(&mut models, &gateway(&base_url, &key, None), &[entry("m", 1000)]).unwrap();
-        let model = models.model("m").unwrap();
+        let models = snapshot(&gateway(&base_url, &key, None), &[listed("m", 1000)]);
+        let model = models["m"].0.clone();
 
         let orders = [["path", "command", "file_text"], ["file_text", "command", "path"]];
         // Precondition: the two requests serialize differently before the wrapper.
@@ -671,8 +700,7 @@ mod tests {
     fn probe(base_url: &str) -> GatewayProbe {
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let mut models = ModelRegistry::default();
-        register(&mut models, &gateway(base_url, &key, None), &[]).unwrap()
+        GatewayProbe::new(&gateway(base_url, &key, None)).unwrap()
     }
 
     /// C-M3: the serde error text can quote request content, so the warn line holds a fixed text

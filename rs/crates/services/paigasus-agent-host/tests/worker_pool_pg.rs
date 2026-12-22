@@ -76,7 +76,7 @@ async fn two_inboxes(db: &DatabaseConnection) -> Two {
 
 /// The store of the tests: it serves the model `scripted`.
 fn store_of(db: &DatabaseConnection) -> PgLeaseStore {
-    PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(vec!["scripted".to_owned()])
+    PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(std::sync::Arc::new(vec!["scripted".to_owned()]))
 }
 
 /// A model registry that holds `model` as `scripted`.
@@ -248,7 +248,7 @@ async fn a_store_that_binds_no_model_takes_nothing() {
     insert_pending_event(&db, t.x, Uuid::new_v4(), 5).await;
     let store = PgLeaseStore::new(db.clone(), HB_TIMEOUT);
     assert!(store.acquire_next("w", TTL).await.expect("acquire_next").is_none(), "the default store binds no model");
-    let empty = PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(Vec::new());
+    let empty = PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(std::sync::Arc::new(Vec::new()));
     assert!(empty.acquire_next("w", TTL).await.expect("acquire_next").is_none(), "an empty list binds no model");
     assert_eq!(lease_state(&db, t.x).await, None);
 }
@@ -344,7 +344,7 @@ async fn an_agent_created_while_the_pool_runs_is_served_without_a_restart() {
         return;
     };
     let models = registry_of(SharedModel::new(ScriptedModel::new(Vec::new())));
-    let store = Arc::new(PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(models.ids()));
+    let store = Arc::new(PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(std::sync::Arc::new(models.ids())));
     let w = worker_with(&db, store.clone(), Arc::clone(&models), 20, 8);
     let (tx, rx) = watch::channel(());
     let pool = tokio::spawn(run_worker_pool(Arc::new(w), store, pool_settings(), "test".to_owned(), rx));

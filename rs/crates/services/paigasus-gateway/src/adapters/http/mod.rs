@@ -24,6 +24,8 @@ pub mod error;
 pub mod interception;
 pub mod mcp;
 pub mod messages;
+pub mod model_rewrite;
+pub mod models_list;
 pub mod path;
 pub mod pipeline;
 pub(crate) mod relay;
@@ -46,9 +48,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, http::StatusCode, routing::any, routing::get, routing::post};
 use serde_json::json;
 
-use crate::adapters::anthropic::AnthropicClient;
 use crate::adapters::iam::{Iam, IamError, IamHealth};
-use crate::adapters::openai::OpenAiClient;
 use crate::application::limits::Limits;
 
 /// Shared handler state: the IAM port (an `Arc<dyn Iam>` so tests inject a fake and the binary
@@ -58,8 +58,9 @@ use crate::application::limits::Limits;
 pub struct AppState {
     /// The IAM port the auth middleware queries (introspect + self-query authorize).
     pub iam: Arc<dyn Iam>,
-    /// The outbound OpenAI egress client (holds the real key; forwards raw request bytes).
-    pub openai: Arc<OpenAiClient>,
+    /// SMA-986: the upstream model clients and their pool. A client holds no key: each request
+    /// brings one.
+    pub clients: Arc<crate::adapters::upstream_pool::ModelClients>,
     /// Max inbound request-body size in bytes; an over-limit body is rejected by [`bytes::EnvelopeBytes`]
     /// with a `413` rendered inside the OpenAI envelope (SMA-588).
     pub max_request_bytes: usize,
@@ -88,10 +89,6 @@ pub struct AppState {
     /// SMA-769: the `POST /v1/responses` route, or `None` when `[responses] enabled = false`
     /// (D8). [`router`] mounts the route only when this is `Some`.
     pub responses: Option<Arc<ResponsesSettings>>,
-    /// SMA-750: the Anthropic egress client, or `None` when `[messages] enabled = false`.
-    /// `GatewayConfig::validate` refuses `[messages] enabled = true` without
-    /// `[upstream.anthropic]`, so `messages: Some` comes with `anthropic: Some`.
-    pub anthropic: Option<Arc<AnthropicClient>>,
     /// SMA-750 D4: the `/v1/messages` route group, or `None` when `[messages] enabled = false`.
     /// [`router`] mounts the group only when this is `Some`.
     pub messages: Option<Arc<MessagesSettings>>,
@@ -108,6 +105,12 @@ pub struct AppState {
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
+    /// SMA-986: the model routes of each organization, cached from IAM. `main` always sets it. It does
+    /// not depend on `[tool_policy] enabled`.
+    pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
+    /// SMA-986: opens the sealed vendor key of a route. It holds the gateway's key ring (ruling
+    /// F13). `main` always sets it.
+    pub secrets: Option<Arc<dyn crate::application::model_routes::SecretResolver>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -213,26 +216,23 @@ pub fn router(state: AppState) -> Router {
             .route("/v1/messages/count_tokens", any(anthropic_error::not_found)),
     };
 
-    // SMA-750 D11, D20: `GET /v1/models` is a group of its own, mounted with `[messages]`. The
-    // `anthropic-version` check is the OUTERMOST layer, outside auth and the re-render, so an OpenAI
-    // caller always gets the OpenAI-envelope 404 and no credential challenge. With the header, the
-    // request goes through the Anthropic auth, the body limit and the re-render. With `[messages]`
-    // off the path is not mounted and answers the plain 404 of an unknown path.
-    let models = match &state.messages {
-        Some(settings) => {
-            let anthropic_auth = AuthState {
-                accept_x_api_key: true,
-                ..auth_state.clone()
-            };
-            Router::new()
-                .route("/v1/models", get(anthropic_passthrough::list_models).fallback(anthropic_error::method_not_allowed))
-                .route_layer(axum::middleware::from_fn_with_state(anthropic_auth, require_iam_auth))
-                .route_layer(DefaultBodyLimit::max(settings.max_request_bytes))
-                .route_layer(axum::middleware::map_response(anthropic_error::rerender))
-                .route_layer(axum::middleware::from_fn(anthropic_passthrough::require_anthropic_version))
-        }
-        None => Router::new(),
-    };
+    // SMA-986 Task 20: `GET /v1/models` is always mounted, and answers from the org model list. The
+    // `models_list::gate` layer picks the authentication and the error format from the
+    // `anthropic-version` header. With the header: the Anthropic auth and the re-render. Without it:
+    // `require_iam_auth` and the OpenAI format. A method other than GET without the header gets the
+    // OpenAI 404 before auth. GET has no body, so there is no body limit.
+    let models = Router::new()
+        .route("/v1/models", get(models_list::list_models).fallback(models_list::method_not_allowed))
+        .route_layer(axum::middleware::from_fn_with_state(
+            models_list::ModelsAuth {
+                anthropic: AuthState {
+                    accept_x_api_key: true,
+                    ..auth_state.clone()
+                },
+                openai: auth_state.clone(),
+            },
+            models_list::gate,
+        ));
 
     // SMA-756 § 5.2: the MCP group exists only with `[mcp] enabled = true`; otherwise the path is
     // the plain 404 of an unknown path. Its auth layer asks `InvokeMcpTool`, not `InvokeModel`.
@@ -417,12 +417,12 @@ fn iam_not_ready() -> Response {
 mod tests {
     use super::*;
     use crate::adapters::iam::{CallerCredential, DpopContext, IamError};
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
     use crate::config::OpenAiConfig;
     use crate::debug_guard::assert_no_debug;
     use axum::body::Body;
     use axum::http::Request;
     use paigasus_proto::paigasus::iam::v1::IntrospectApiKeyResponse;
-    use secrecy::SecretString;
     use std::time::Duration;
     use tonic::Status;
     use tower::ServiceExt; // for `oneshot`
@@ -575,13 +575,21 @@ mod tests {
 
     /// An OpenAI client that points nowhere in particular — the health/readiness routes never call
     /// the upstream, so it is only there to satisfy [`AppState`].
-    fn unused_openai() -> OpenAiClient {
+    fn unused_openai() -> ModelClients {
         let cfg = OpenAiConfig {
             base_url: "http://127.0.0.1:1".to_string(),
-            api_key: SecretString::from("sk-unused".to_string()),
             extra_ca_bundle_path: None,
         };
-        OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+        ModelClients::operator(
+            &cfg,
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(1),
+                first_byte: Duration::from_secs(1),
+                stream_idle: Duration::from_secs(1),
+            },
+        )
+        .expect("clients build")
     }
 
     /// A test `AppState` over the given IAM port (the OpenAI client is never called by these routes).
@@ -590,9 +598,11 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            model_routes: None,
+            secrets: None,
             agent_screen: None,
             iam,
-            openai: Arc::new(unused_openai()),
+            clients: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities {
@@ -604,7 +614,6 @@ mod tests {
             tool_interception: None,
             tool_policy: None,
             responses: None,
-            anthropic: None,
             messages: None,
         }
     }

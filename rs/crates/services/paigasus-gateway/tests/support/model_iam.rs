@@ -1,0 +1,616 @@
+// SPDX-License-Identifier: Apache-2.0
+//! SMA-986: the shared fake IAM `ModelService` of the gateway tests (ruling F8). It serves
+//! `GetModelRoutes` on a loopback port. A test sets the routes of an org, counts the calls, reads the
+//! `authorization` metadata of each call, and makes IAM fail or hang. Later tasks extend it with the
+//! other `ModelService` calls and with more scripted behaviour.
+//!
+//! A test binary uses only part of the interface, so the dead-code lint is off for the whole file.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use paigasus_proto::paigasus::iam::v1 as pb;
+use paigasus_proto::paigasus::iam::v1::model_service_server::{ModelService, ModelServiceServer};
+use tonic::transport::{Channel, Endpoint, Server};
+use tonic::{Request, Response, Status};
+use uuid::Uuid;
+
+/// The PRN of an organization.
+pub fn org_prn(org: Uuid) -> String {
+    format!("prn:pgs:iam:::organization/{}", org.hyphenated())
+}
+
+/// The PRN of a team in `org`.
+pub fn team_prn(org: Uuid, team: Uuid) -> String {
+    format!("prn:pgs:iam::{}:team/{}", org.hyphenated(), team.hyphenated())
+}
+
+/// The PRN of a project in `org`.
+pub fn project_prn(org: Uuid, project: Uuid) -> String {
+    format!("prn:pgs:iam::{}:project/{}", org.hyphenated(), project.hyphenated())
+}
+
+/// One call that reached `GetModelRoutes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutesCall {
+    /// The `org_prn` of the request.
+    pub org_prn: String,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+}
+
+/// How the fake answers `GetModelRoutes`.
+#[derive(Clone, Debug)]
+enum Behavior {
+    /// The routes set for the org, or an empty answer.
+    Serve,
+    /// Every call fails with this status.
+    Fail(Status),
+    /// Every call waits for ever, after it is recorded.
+    Hang,
+}
+
+struct State {
+    routes: Mutex<HashMap<String, pb::GetModelRoutesResponse>>,
+    /// Every sealed blob that `set_routes` stored, so that a log check can search for each one.
+    blobs: Mutex<Vec<Vec<u8>>>,
+    behavior: Mutex<Behavior>,
+    calls: Mutex<Vec<RoutesCall>>,
+}
+
+#[derive(Clone)]
+struct Fake(Arc<State>);
+
+fn unimplemented<T>() -> Result<Response<T>, Status> {
+    Err(Status::unimplemented("not part of this test"))
+}
+
+#[tonic::async_trait]
+impl ModelService for Fake {
+    async fn get_model_routes(&self, request: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+        let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let org_prn = request.into_inner().org_prn;
+        self.0.calls.lock().unwrap().push(RoutesCall {
+            org_prn: org_prn.clone(),
+            authorization,
+        });
+        let behavior = self.0.behavior.lock().unwrap().clone();
+        match behavior {
+            Behavior::Fail(status) => Err(status),
+            Behavior::Hang => std::future::pending().await,
+            Behavior::Serve => Ok(Response::new(self.0.routes.lock().unwrap().get(&org_prn).cloned().unwrap_or_default())),
+        }
+    }
+
+    async fn put_model_credential(&self, _: Request<pb::PutModelCredentialRequest>) -> Result<Response<pb::PutModelCredentialResponse>, Status> {
+        unimplemented()
+    }
+    async fn replace_model_credential_secret(&self, _: Request<pb::ReplaceModelCredentialSecretRequest>) -> Result<Response<pb::ReplaceModelCredentialSecretResponse>, Status> {
+        unimplemented()
+    }
+    async fn delete_model_credential(&self, _: Request<pb::DeleteModelCredentialRequest>) -> Result<Response<pb::DeleteModelCredentialResponse>, Status> {
+        unimplemented()
+    }
+    async fn list_model_credentials(&self, _: Request<pb::ListModelCredentialsRequest>) -> Result<Response<pb::ListModelCredentialsResponse>, Status> {
+        unimplemented()
+    }
+    async fn put_model(&self, _: Request<pb::PutModelRequest>) -> Result<Response<pb::PutModelResponse>, Status> {
+        unimplemented()
+    }
+    async fn delete_model(&self, _: Request<pb::DeleteModelRequest>) -> Result<Response<pb::DeleteModelResponse>, Status> {
+        unimplemented()
+    }
+    async fn list_models(&self, _: Request<pb::ListModelsRequest>) -> Result<Response<pb::ListModelsResponse>, Status> {
+        unimplemented()
+    }
+    async fn put_model_grant(&self, _: Request<pb::PutModelGrantRequest>) -> Result<Response<pb::PutModelGrantResponse>, Status> {
+        unimplemented()
+    }
+    async fn delete_model_grant(&self, _: Request<pb::DeleteModelGrantRequest>) -> Result<Response<pb::DeleteModelGrantResponse>, Status> {
+        unimplemented()
+    }
+    async fn list_model_grants(&self, _: Request<pb::ListModelGrantsRequest>) -> Result<Response<pb::ListModelGrantsResponse>, Status> {
+        unimplemented()
+    }
+    async fn list_available_models(&self, _: Request<pb::ListAvailableModelsRequest>) -> Result<Response<pb::ListAvailableModelsResponse>, Status> {
+        unimplemented()
+    }
+}
+
+/// A running fake IAM on `127.0.0.1`. The server task ends with the test runtime.
+pub struct FakeModelIam {
+    pub addr: std::net::SocketAddr,
+    state: Arc<State>,
+}
+
+impl FakeModelIam {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let state = Arc::new(State {
+            routes: Mutex::default(),
+            blobs: Mutex::default(),
+            behavior: Mutex::new(Behavior::Serve),
+            calls: Mutex::default(),
+        });
+        let svc = ModelServiceServer::new(Fake(Arc::clone(&state)));
+        tokio::spawn(async move {
+            Server::builder()
+                .add_service(svc)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+                .expect("serve");
+        });
+        Self { addr, state }
+    }
+
+    /// A lazy channel to the fake.
+    pub fn channel(&self) -> Channel {
+        Endpoint::from_shared(format!("http://{}", self.addr)).expect("uri").connect_lazy()
+    }
+
+    /// Set the answer of `GetModelRoutes` for `org`. An org with no routes gets an empty answer.
+    pub fn set_routes(&self, org: Uuid, routes: pb::GetModelRoutesResponse) {
+        let mut blobs = self.state.blobs.lock().unwrap();
+        for c in &routes.credentials {
+            if let Some(pb::route_credential::Source::Sealed(s)) = &c.source {
+                blobs.push(s.blob.to_vec());
+            }
+        }
+        self.state.routes.lock().unwrap().insert(org_prn(org), routes);
+    }
+
+    /// Every sealed blob that [`FakeModelIam::set_routes`] stored so far.
+    pub fn blobs(&self) -> Vec<Vec<u8>> {
+        self.state.blobs.lock().unwrap().clone()
+    }
+
+    /// Make every later `GetModelRoutes` call fail with `status`.
+    pub fn fail_with(&self, status: Status) {
+        *self.state.behavior.lock().unwrap() = Behavior::Fail(status);
+    }
+
+    /// Make every later `GetModelRoutes` call wait for ever.
+    pub fn hang(&self) {
+        *self.state.behavior.lock().unwrap() = Behavior::Hang;
+    }
+
+    /// Serve the routes again after `fail_with` or `hang`.
+    pub fn serve(&self) {
+        *self.state.behavior.lock().unwrap() = Behavior::Serve;
+    }
+
+    /// The `GetModelRoutes` calls so far, oldest first.
+    pub fn calls(&self) -> Vec<RoutesCall> {
+        self.state.calls.lock().unwrap().clone()
+    }
+
+    /// The number of `GetModelRoutes` calls so far.
+    pub fn call_count(&self) -> usize {
+        self.state.calls.lock().unwrap().len()
+    }
+}
+
+// ---- An in-process route source and key resolver for the proxy tests (SMA-986 Task 19) ----------
+
+use async_trait::async_trait;
+use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
+use paigasus_gateway::domain::limits::SystemClock;
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
+use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet};
+
+/// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
+/// the body that reaches the mock upstream is the body that the test sent.
+pub const OPENAI_MODELS: &[&str] = &["gpt-4o-mini", "gpt-6", "gpt-4o", "m"];
+/// The Anthropic model names that the proxy tests send, with the same rule.
+pub const ANTHROPIC_MODELS: &[&str] = &["claude-x", "claude-y", "claude-sonnet-5-5", "claude-sonnet-4-6"];
+
+/// A route source that answers for any org. Each scope in `scopes` (the org itself, and each team
+/// and project) owns one `openai` and one `anthropic` credential with no base URL (the operator
+/// clients of the test), and one model of each name in [`OPENAI_MODELS`] and
+/// [`ANTHROPIC_MODELS`]. A test may add models with another vendor id.
+#[derive(Clone, Default)]
+pub struct StaticRoutes {
+    /// The teams that own models, besides the org.
+    pub teams: Vec<Uuid>,
+    /// The projects that own models, besides the org.
+    pub projects: Vec<Uuid>,
+    /// Extra org models: `(name, vendor id, provider)`.
+    pub extra: Vec<(String, String, ModelProvider)>,
+}
+
+fn route_id(org: Uuid, n: u128) -> Uuid {
+    Uuid::from_u128(org.as_u128() ^ n)
+}
+
+impl StaticRoutes {
+    /// The routes of `org`.
+    pub fn set(&self, org: Uuid) -> RouteSet {
+        let mut owners = vec![OwnerScope::Org];
+        owners.extend(self.teams.iter().map(|t| OwnerScope::Team(*t)));
+        owners.extend(self.projects.iter().map(|p| OwnerScope::Project(*p)));
+        let mut credentials = Vec::new();
+        let mut models = Vec::new();
+        let mut n: u128 = 1;
+        for (i, owner) in owners.into_iter().enumerate() {
+            let openai = route_id(org, 0x1000 + i as u128);
+            let anthropic = route_id(org, 0x2000 + i as u128);
+            for (id, provider) in [(openai, ModelProvider::OpenAi), (anthropic, ModelProvider::Anthropic)] {
+                credentials.push(RouteCredential {
+                    id,
+                    owner,
+                    provider,
+                    base_url: None,
+                    state: RecordState::Active,
+                    generation: 1,
+                });
+            }
+            let mut add = |name: &str, vendor: &str, credential_id: Uuid| {
+                n += 1;
+                models.push(RouteModel {
+                    id: route_id(org, 0x9000_0000 + n),
+                    owner,
+                    name: name.to_owned(),
+                    vendor_model: vendor.to_owned(),
+                    credential_id,
+                    state: RecordState::Active,
+                    max_output_tokens: 4096,
+                    context_window_tokens: 200_000,
+                    prices: Prices::default(),
+                    created_at: chrono::DateTime::UNIX_EPOCH,
+                });
+            };
+            for name in OPENAI_MODELS {
+                add(name, name, openai);
+            }
+            for name in ANTHROPIC_MODELS {
+                add(name, name, anthropic);
+            }
+            if owner == OwnerScope::Org {
+                for (name, vendor, provider) in &self.extra {
+                    add(name, vendor, if *provider == ModelProvider::Anthropic { anthropic } else { openai });
+                }
+            }
+        }
+        RouteSet {
+            org,
+            credentials,
+            models,
+            grants: Vec::new(),
+            project_teams: HashMap::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl ModelRouteSource for StaticRoutes {
+    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        let set = self.set(org);
+        // A placeholder blob for each credential: the fake resolver does not open it, and a real
+        // resolver fails to open it (`format`). A log check can search for it.
+        let sealed = set.credentials.iter().map(|c| (c.id, SealedSecret::new(TEST_BLOB.to_vec()))).collect();
+        Ok(OrgRoutes { set, sealed })
+    }
+}
+
+/// The placeholder blob of every [`StaticRoutes`] credential.
+pub const TEST_BLOB: &[u8] = b"sealed-blob-marker-7f3a";
+
+/// A key resolver that gives one fixed key for every route, or fails when `key` is `None`.
+pub struct FixedKey {
+    pub key: Option<String>,
+}
+
+#[async_trait]
+impl SecretResolver for FixedKey {
+    async fn resolve(&self, _org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+        match &self.key {
+            Some(k) => Ok(UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))),
+            None => Err(ResolveError::Missing),
+        }
+    }
+    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+}
+
+/// The route cache over `routes`.
+pub fn route_cache(routes: StaticRoutes) -> Arc<ModelRouteCache> {
+    ModelRouteCache::new(Arc::new(routes), ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))
+}
+
+/// A key resolver that gives the key of the caller's org, and fails for an org with no key. A
+/// test of two orgs uses it to show that each call gets the key of its own org (A2).
+pub struct OrgKeys(pub HashMap<Uuid, String>);
+
+#[async_trait]
+impl SecretResolver for OrgKeys {
+    async fn resolve(&self, org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+        self.0.get(&org).map(|k| UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))).ok_or(ResolveError::Missing)
+    }
+    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+}
+
+/// The routes of [`StaticRoutes`], with the base URL of each credential set for each org. An org
+/// with no base URL here has no routes.
+pub struct OrgBaseUrls {
+    pub routes: StaticRoutes,
+    pub base_urls: HashMap<Uuid, String>,
+}
+
+#[async_trait]
+impl ModelRouteSource for OrgBaseUrls {
+    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        let Some(base) = self.base_urls.get(&org) else {
+            return Ok(OrgRoutes {
+                set: RouteSet {
+                    org,
+                    credentials: Vec::new(),
+                    models: Vec::new(),
+                    grants: Vec::new(),
+                    project_teams: HashMap::new(),
+                },
+                sealed: HashMap::new(),
+            });
+        };
+        let mut r = self.routes.routes(org).await?;
+        for c in &mut r.set.credentials {
+            c.base_url = Some(base.clone());
+        }
+        Ok(r)
+    }
+}
+
+/// The team and the project that the proxy tests use in their key scopes (`TEAM_IN_A`,
+/// `PROJECT_IN_A`). The fake routes give them models in every org.
+pub const TEST_TEAM: Uuid = Uuid::from_u128(0x0190a1b2_0000_7000_8000_0000000000c3);
+pub const TEST_PROJECT: Uuid = Uuid::from_u128(0x0190a1c3_0000_7000_8000_0000000000d4);
+
+impl StaticRoutes {
+    /// The routes of the proxy tests: the org, [`TEST_TEAM`] and [`TEST_PROJECT`] each own the
+    /// models.
+    pub fn for_tests() -> Self {
+        Self {
+            teams: vec![TEST_TEAM],
+            projects: vec![TEST_PROJECT],
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// The `model_routes` field of a test `AppState`: [`StaticRoutes::for_tests`], for any org.
+pub fn test_routes() -> Option<Arc<ModelRouteCache>> {
+    Some(route_cache(StaticRoutes::for_tests()))
+}
+
+/// The `secrets` field of a test `AppState`: the vendor key `key` for every route.
+pub fn test_key(key: &str) -> Option<Arc<dyn SecretResolver>> {
+    Some(Arc::new(FixedKey { key: Some(key.to_owned()) }))
+}
+
+/// A vendor error body that repeats `key`, in three chunks: the key is split in its middle, so a
+/// scrub that works chunk by chunk misses it (SMA-986 A1).
+#[must_use]
+pub fn key_echo_chunks(key: &str) -> Vec<String> {
+    let mid = key.len() / 2;
+    vec![
+        r#"{"error":{"message":"Incorrect API key provided: "#.to_owned(),
+        key[..mid].to_owned(),
+        format!(r#"{}","type":"invalid_request_error"}}}}"#, &key[mid..]),
+    ]
+}
+
+/// The text the scrubbed body of [`key_echo_chunks`] has in place of the key.
+pub const KEY_ECHO_SCRUBBED: &str = r#"{"error":{"message":"Incorrect API key provided: [redacted]","type":"invalid_request_error"}}"#;
+
+// ---- Sealed routes for the end-to-end tests (SMA-986 Task 21) ---------------------------------
+
+use paigasus_model_seal::{CredentialAad, KeyRing, RecipientPublicKey, ScopeRef};
+
+/// The X25519 private key of the test gateway (RFC 7748 section 6.1, Alice).
+pub const TEST_PRIVATE_KEY: [u8; 32] = hex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+/// The public key of [`TEST_PRIVATE_KEY`]. The fake IAM seals to it.
+pub const TEST_PUBLIC_KEY: [u8; 32] = hex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+/// A public key with no private key in the test ring (RFC 7748 section 6.1, Bob). A blob sealed to
+/// it fails to open with `unknown_key_id`.
+pub const OTHER_PUBLIC_KEY: [u8; 32] = hex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+
+const fn hex32(s: &str) -> [u8; 32] {
+    const fn nibble(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => panic!("not lower-case hex"),
+        }
+    }
+    let b = s.as_bytes();
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = (nibble(b[2 * i]) << 4) | nibble(b[2 * i + 1]);
+        i += 1;
+    }
+    out
+}
+
+/// The key ring of the test gateway: [`TEST_PRIVATE_KEY`] only.
+pub fn test_key_ring() -> Arc<KeyRing> {
+    Arc::new(KeyRing::new(vec![zeroize::Zeroizing::new(TEST_PRIVATE_KEY)]).expect("a ring"))
+}
+
+/// The scope PRN of `owner` in `org`.
+pub fn scope_prn(org: Uuid, owner: OwnerScope) -> String {
+    match owner {
+        OwnerScope::Org => org_prn(org),
+        OwnerScope::Team(t) => team_prn(org, t),
+        OwnerScope::Project(p) => project_prn(org, p),
+    }
+}
+
+/// The fields of a credential that its AAD covers (spec 5.3).
+#[derive(Clone, Debug)]
+pub struct SealFields<'a> {
+    pub org: Uuid,
+    pub owner: OwnerScope,
+    pub credential_id: Uuid,
+    pub generation: i64,
+    pub provider: ModelProvider,
+    pub base_url: Option<&'a str>,
+}
+
+impl SealFields<'_> {
+    /// The AAD, built as IAM builds it (`application::models::credentials`).
+    pub fn aad(&self) -> CredentialAad<'_> {
+        CredentialAad {
+            org: self.org,
+            scope: match self.owner {
+                OwnerScope::Org => ScopeRef::Org,
+                OwnerScope::Team(t) => ScopeRef::Team(t),
+                OwnerScope::Project(p) => ScopeRef::Project(p),
+            },
+            credential_id: self.credential_id,
+            generation: self.generation,
+            provider: self.provider.as_str(),
+            base_url: self.base_url,
+        }
+    }
+}
+
+/// Seal `secret` for the credential `fields` to `public_key`, with the seal function that IAM calls.
+pub fn seal_to(public_key: [u8; 32], fields: &SealFields<'_>, secret: &str) -> Vec<u8> {
+    paigasus_model_seal::seal(&RecipientPublicKey::from_bytes(public_key), &fields.aad(), secret).expect("seal")
+}
+
+/// Seal `secret` for the credential `fields` to the test gateway's key.
+pub fn seal_for(fields: &SealFields<'_>, secret: &str) -> Vec<u8> {
+    seal_to(TEST_PUBLIC_KEY, fields, secret)
+}
+
+/// Builds the `GetModelRoutes` answer of one org, with a sealed blob for each credential.
+#[derive(Clone, Debug)]
+pub struct RoutesBuilder {
+    pub org: Uuid,
+    pub response: pb::GetModelRoutesResponse,
+    next: u128,
+}
+
+fn pb_provider(p: ModelProvider) -> i32 {
+    match p {
+        ModelProvider::Anthropic => pb::ModelProvider::Anthropic as i32,
+        ModelProvider::OpenAi => pb::ModelProvider::Openai as i32,
+        ModelProvider::OpenAiCompatible => pb::ModelProvider::OpenaiCompatible as i32,
+    }
+}
+
+impl RoutesBuilder {
+    pub fn new(org: Uuid) -> Self {
+        Self {
+            org,
+            response: pb::GetModelRoutesResponse::default(),
+            next: 1,
+        }
+    }
+
+    fn id(&mut self) -> Uuid {
+        self.next += 1;
+        Uuid::from_u128(self.org.as_u128() ^ (0x5eed_0000 + self.next))
+    }
+
+    /// An active `openai` credential of `owner` at `base_url`, generation 1, sealed for the test key.
+    pub fn credential(&mut self, owner: OwnerScope, base_url: Option<&str>, secret: &str) -> Uuid {
+        let id = self.id();
+        self.credential_raw(
+            id,
+            owner,
+            ModelProvider::OpenAi,
+            base_url,
+            1,
+            Some(seal_for(&self.fields(id, owner, ModelProvider::OpenAi, base_url, 1), secret)),
+        );
+        id
+    }
+
+    /// The seal fields of a credential of this org.
+    pub fn fields<'a>(&self, id: Uuid, owner: OwnerScope, provider: ModelProvider, base_url: Option<&'a str>, generation: i64) -> SealFields<'a> {
+        SealFields {
+            org: self.org,
+            owner,
+            credential_id: id,
+            generation,
+            provider,
+            base_url,
+        }
+    }
+
+    /// Add or replace the credential `id` with any blob (or none).
+    pub fn credential_raw(&mut self, id: Uuid, owner: OwnerScope, provider: ModelProvider, base_url: Option<&str>, generation: i64, blob: Option<Vec<u8>>) {
+        self.response.credentials.retain(|c| c.id != id.to_string());
+        self.response.credentials.push(pb::RouteCredential {
+            id: id.to_string(),
+            scope_prn: scope_prn(self.org, owner),
+            provider: pb_provider(provider),
+            base_url: base_url.map(str::to_owned),
+            state: pb::ModelState::Active as i32,
+            generation,
+            source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.into() })),
+        });
+    }
+
+    /// Replace the secret of the `openai` credential `id`, as IAM does: the generation goes up by
+    /// one and the new blob binds it.
+    pub fn replace_secret(&mut self, id: Uuid, secret: &str) {
+        let old = self.response.credentials.iter().find(|c| c.id == id.to_string()).cloned().expect("a known credential");
+        let owner = self.owner_of(&old.scope_prn);
+        let generation = old.generation + 1;
+        let base_url = old.base_url.clone();
+        let blob = seal_for(&self.fields(id, owner, ModelProvider::OpenAi, base_url.as_deref(), generation), secret);
+        self.credential_raw(id, owner, ModelProvider::OpenAi, base_url.as_deref(), generation, Some(blob));
+    }
+
+    fn owner_of(&self, prn: &str) -> OwnerScope {
+        if prn == org_prn(self.org) {
+            return OwnerScope::Org;
+        }
+        let (kind, id) = prn.rsplit_once(':').and_then(|(_, r)| r.split_once('/')).expect("a tenancy PRN");
+        let id = Uuid::parse_str(id).expect("a UUID");
+        match kind {
+            "team" => OwnerScope::Team(id),
+            "project" => OwnerScope::Project(id),
+            _ => panic!("not a team or a project: {prn}"),
+        }
+    }
+
+    /// An active model `name` of `owner` with the vendor id `vendor`, on the credential `credential`.
+    pub fn model(&mut self, owner: OwnerScope, name: &str, vendor: &str, credential: Uuid) -> Uuid {
+        let id = self.id();
+        self.response.models.push(pb::RouteModel {
+            id: id.to_string(),
+            scope_prn: scope_prn(self.org, owner),
+            name: name.to_owned(),
+            vendor_model: vendor.to_owned(),
+            credential_id: credential.to_string(),
+            prices: None,
+            created_at: Some(prost_types::Timestamp { seconds: 1_700_000_000, nanos: 0 }),
+            max_output_tokens: 4096,
+            context_window_tokens: 200_000,
+            state: pb::ModelState::Active as i32,
+        });
+        id
+    }
+
+    /// Grant the org model `model` to `grantee` (a team or a project PRN).
+    pub fn grant(&mut self, model: Uuid, grantee_prn: String) {
+        self.response.grants.push(pb::ModelGrant {
+            model_id: model.to_string(),
+            grantee_prn,
+            created_at: None,
+        });
+    }
+
+    /// `project` is in `team`.
+    pub fn parent(&mut self, project: Uuid, team: Uuid) {
+        self.response.project_parents.push(pb::ProjectParent {
+            project_id: project.to_string(),
+            team_id: team.to_string(),
+        });
+    }
+}

@@ -340,7 +340,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   task: `tests/unit/e2e-read-only.test.ts` is an allowlist scan that reds any `fs` write form
   (`require`, a dynamic `import(...)` and `process.getBuiltinModule(...)` included — the latter
   two also catch a plain backtick specifier, not only `'`/`"`) in `tests/e2e/**` or
-  `playwright.config.ts` (its `ALLOWED_EXCEPTIONS` ships empty), AND separately extracts the
+  `playwright.config.ts` (its `ALLOWED_EXCEPTIONS` is empty, except one gateway-console entry:
+  `tests/e2e/support/gateway-secrets.ts` writes the model key and the IAM service credential of the
+  real gateway into a new `mkdtemp` directory, SMA-986), AND separately extracts the
   `test-e2e` task's own `script:` block from `moon.yml` by indentation and checks it against an
   ALLOWLIST, not a denylist of mutating command words — a denylist missed `sed -i`, `truncate`,
   `dd` and a `node -e` fs call — so every non-empty trimmed line must be exactly one of

@@ -917,7 +917,8 @@ The hand-written examples in section 7 stay valid. They do not use the `grant/` 
 ### When a change takes effect
 
 A grant save publishes the event `iam.policy.tool_set.published`. The gateway drops its cached
-sets on this event only when it has the `[tool_policy.nats]` subscription. Then the next request
+sets on this event only when it has the `[iam_events.nats]` subscription (the deprecated name is
+`[tool_policy.nats]`). Then the next request
 loads the new rules. Without the subscription, the change arrives at the next refresh. The
 setting is `tool_policy.refresh_secs` and the default is 30 seconds. So a change takes effect at
 the next load, not at the moment of the save.

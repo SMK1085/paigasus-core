@@ -14,6 +14,7 @@ pub mod decision_trace;
 pub mod detectors;
 pub mod limits;
 pub mod mcp;
+pub mod model_routes;
 pub mod tool_history;
 pub mod tool_policy;
 pub(crate) mod warn_limit;

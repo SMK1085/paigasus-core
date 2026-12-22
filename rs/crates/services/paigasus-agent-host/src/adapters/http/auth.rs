@@ -243,7 +243,7 @@ fn preserve_outage(key_inconclusive: bool, mapped: ApiError) -> ApiError {
 /// unprovisioned principal: a 401, not a 403. Every other code is an IAM failure (503).
 fn introspect_error(err: IamError) -> ApiError {
     match err {
-        IamError::Connect(_) => ApiError::IamUnavailable,
+        IamError::Connect(_) | IamError::BadAnswer(_) => ApiError::IamUnavailable,
         IamError::Rpc(status) => match status.code() {
             Code::Unauthenticated | Code::PermissionDenied => ApiError::InvalidToken,
             _ => ApiError::IamUnavailable,
@@ -404,6 +404,10 @@ mod tests {
 
         async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
             unimplemented!("this fake serves no caller email")
+        }
+
+        async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+            Ok(Vec::new())
         }
     }
 

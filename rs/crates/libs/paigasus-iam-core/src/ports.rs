@@ -399,6 +399,9 @@ pub trait IdGenerator: Send + Sync {
     /// A bare UUIDv7 correlating a [`DomainEvent`] with the audit-log entry (and any other
     /// artifacts) produced by the same mutation (SMA-446, Slice B).
     fn new_correlation_id(&self) -> Uuid;
+    /// A bare UUIDv7 for a row of the model registry: a credential, a model or a grant (SMA-986).
+    /// No PRN wrapper: these rows are not authz resources.
+    fn new_model_record_id(&self) -> Uuid;
 }
 
 /// A source of the current time, truncated to microseconds so values round-trip through

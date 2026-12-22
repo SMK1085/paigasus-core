@@ -19,12 +19,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use secrecy::SecretString;
 use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, Membership};
@@ -33,7 +32,8 @@ use tonic::Status;
 
 const CALLER_KEY: &str = "sk-caller-secret";
 const CALLER_SA: &str = "prn:paigasus:iam:default:sa/gw-caller";
-const CALLER_SCOPE: &str = "prn:paigasus:iam:default:scope/team-a";
+/// SMA-986: an org key, so the caller has the org models of the fake routes.
+const CALLER_SCOPE: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000b2";
 const CALLER_KEY_ID: &str = "key-abc123";
 
 const NON_STREAM_BODY: &str = r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#;
@@ -119,13 +119,21 @@ impl Iam for AllowedIam {
 }
 
 /// An `OpenAiClient` pointed nowhere in particular — used only where the upstream is never called.
-fn unused_openai() -> OpenAiClient {
+fn unused_openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
-    OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+    ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(1),
+            first_byte: Duration::from_secs(1),
+            stream_idle: Duration::from_secs(1),
+        },
+    )
+    .expect("clients build")
 }
 
 fn unused_state() -> AppState {
@@ -133,9 +141,11 @@ fn unused_state() -> AppState {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(UnusedIam),
-        openai: Arc::new(unused_openai()),
+        clients: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -147,7 +157,6 @@ fn unused_state() -> AppState {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     }
 }
@@ -190,19 +199,29 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
-    let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
+    let openai = ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(10),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(300),
+        },
+    )
+    .expect("clients build");
 
     let handle = paigasus_observability::init("test-gateway-proxy-metrics");
     let state = AppState {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(AllowedIam),
-        openai: Arc::new(openai),
+        clients: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -214,7 +233,6 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     };
     let app: Router = router(state).merge(paigasus_observability::metrics_router(handle.clone()));
@@ -293,18 +311,28 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
-    let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
+    let openai = ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(10),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(300),
+        },
+    )
+    .expect("clients build");
     let handle = paigasus_observability::init("test-gateway-oidc-metrics");
     let state = AppState {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(UserIam),
-        openai: Arc::new(openai),
+        clients: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -316,7 +344,6 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     };
     let app: Router = router(state).merge(paigasus_observability::metrics_router(handle.clone()));
@@ -356,18 +383,28 @@ async fn the_upstream_counter_carries_the_endpoint() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
     let cfg = OpenAiConfig {
         base_url: mock.base_url.clone(),
-        api_key: SecretString::from("sk-real-openai-key".to_string()),
         extra_ca_bundle_path: None,
     };
-    let openai = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds");
+    let openai = ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(10),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(300),
+        },
+    )
+    .expect("clients build");
     let handle = paigasus_observability::init("test-gateway-endpoint-label");
     let state = AppState {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: None,
         iam: Arc::new(AllowedIam),
-        openai: Arc::new(openai),
+        clients: Arc::new(openai),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -383,7 +420,6 @@ async fn the_upstream_counter_carries_the_endpoint() {
             max_record_bytes: 1_048_576,
             max_held_bytes: 2_097_152,
         })),
-        anthropic: None,
         messages: None,
     };
     let app: Router = router(state).merge(paigasus_observability::metrics_router(handle.clone()));
