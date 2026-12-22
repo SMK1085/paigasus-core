@@ -24,13 +24,20 @@ import {
   AuthorizationService,
   BulkReplayDeadLettersRequestSchema,
   BulkReplayDeadLettersResponseSchema,
+  AcceptInvitationRequestSchema,
+  AcceptInvitationResponseSchema,
   CreateUserRequestSchema,
   CreateUserResponseSchema,
   DiscardDeadLetterRequestSchema,
   DiscardDeadLetterResponseSchema,
+  InvitationService,
   ListDeadLettersRequestSchema,
   ListDeadLettersResponseSchema,
   OutboxService,
+  PreviewInvitationRequestSchema,
+  PreviewInvitationResponseSchema,
+  RenewInvitationLinkRequestSchema,
+  RenewInvitationLinkResponseSchema,
   ReplayDeadLetterRequestSchema,
   ReplayDeadLetterResponseSchema,
   RetireSystemPolicyRequestSchema,
@@ -260,6 +267,24 @@ describe('SMA-575 AC 1 — the factory types are the generated contract types', 
 
     expectTypeOf<Parameters<Ops<typeof OutboxService>['discardDeadLetter']>[0]>().toEqualTypeOf<MessageInitShape<typeof DiscardDeadLetterRequestSchema>>();
     expectTypeOf<Awaited<ReturnType<Ops<typeof OutboxService>['discardDeadLetter']>>>().toEqualTypeOf<MessageShape<typeof DiscardDeadLetterResponseSchema>>();
+  });
+});
+
+// SMA-974. The three invite link RPCs are reachable through the factory with the generated types.
+describe('SMA-974 — the invite link RPCs of InvitationService', () => {
+  it('InvitationService carries the three existing RPCs and the three invite link RPCs', () => {
+    expect(InvitationService.methods.map((m) => m.name).sort()).toEqual(['AcceptInvitation', 'CancelInvitation', 'CreateInvitation', 'ListInvitations', 'PreviewInvitation', 'RenewInvitationLink']);
+  });
+
+  it('uses generated request and response types for the three invite link RPCs', () => {
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['renewInvitationLink']>[0]>().toEqualTypeOf<MessageInitShape<typeof RenewInvitationLinkRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['renewInvitationLink']>>>().toEqualTypeOf<MessageShape<typeof RenewInvitationLinkResponseSchema>>();
+
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['previewInvitation']>[0]>().toEqualTypeOf<MessageInitShape<typeof PreviewInvitationRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['previewInvitation']>>>().toEqualTypeOf<MessageShape<typeof PreviewInvitationResponseSchema>>();
+
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['acceptInvitation']>[0]>().toEqualTypeOf<MessageInitShape<typeof AcceptInvitationRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['acceptInvitation']>>>().toEqualTypeOf<MessageShape<typeof AcceptInvitationResponseSchema>>();
   });
 });
 

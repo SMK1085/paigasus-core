@@ -314,28 +314,30 @@ chart renders the list into the one issuer entry of `IAM_AUTHN__ISSUERS`, after 
 `tests/refusals.sh` holds one row for each refusal and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
-## Invitations before the first login (`oidc.assumeEmailVerified`)
+## Invitations and the deprecated `oidc.assumeEmailVerified`
 
-IAM can apply an invitation at the first login of a new identity (SMA-930). The chart exposes
-one setting, `oidc.assumeEmailVerified`. The chart configures one issuer, so the IAM setting
-`accept_invitations` is on by default and the chart does not expose it.
+An admin invites a person with an invite link (SMA-974). IAM stores only a hash of the link token.
+The chart needs no value for this flow. The setting `oidc.assumeEmailVerified` is deprecated.
+It has no effect since IAM `0.8.0`, and a later release removes it (SMA-930, SMA-974).
 
 - **`false` (the default).** The chart adds nothing. The render is byte-identical to a chart
   without the value. A key that is absent or nil, as under `--reuse-values` from an older
   release, counts as `false` (`dig`).
-- **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` gets `,assume_email_verified=true` after
-  the audiences and after the two claim lists. One more YAML comment line renders above
-  `IAM_AUTHN__ISSUERS`:
-  `# oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.`
+- **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` still gets `,assume_email_verified=true`.
+  IAM `0.8.0` ignores the key and writes one `warn` line at boot. One more YAML comment line
+  renders above `IAM_AUTHN__ISSUERS`:
+  `# oidc.assumeEmailVerified is set: IAM 0.8.0 and later ignore it and write one warn line at boot.`
 - **The render fails** for a value that is not a boolean, such as the string `"true"`. The message
   names `oidc.assumeEmailVerified` (`paigasus.validateIamAssumeEmailVerified`).
 - A change of the value restarts the IAM pod and no console pod.
-- **Needs the IAM image `0.7.0` or later (SMA-930).** An older image ignores the unknown key
-  `assume_email_verified`: it starts with no error, and it applies no invitation.
+- **The first login never applies an invite.** The IAM setting `accept_invitations` is also
+  deprecated. The chart does not expose it.
+- **Needs the IAM image `0.8.0` or later for the invite link.** Upgrade IAM before the console.
+  Send no link before every IAM replica runs `0.8.0`.
 
 `tests/env.sh` holds the rows `V1 default` to `V4 explicit-false`, with a row counter.
 `tests/refusals.sh` holds one refusal row and one valid render. See `docs/ops/RUNBOOK-chart.md`
-§ 6 for the rule of the setting.
+§ 6 for the invite flow and the Zitadel steps.
 
 ## DPoP on the gateway path (`zones.iam.backend.dpop`)
 

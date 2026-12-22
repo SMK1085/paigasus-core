@@ -50,7 +50,6 @@ use axum::{Json, Router, extract::State, http::StatusCode, response::IntoRespons
 use paigasus_iam_core::{Authenticator, AuthnError, Authorizer, Issuer, TokenScheme, ValidatedClaims};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
@@ -85,7 +84,8 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
-use crate::application::first_login::{FirstLoginDeps, FirstLoginService};
+use crate::application::invitation_accept::{InvitationAcceptDeps, InvitationAcceptService};
+use crate::application::invitation_links::LinkIssuer;
 use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
 use crate::application::organizations::{OrganizationService, OrganizationServiceDeps};
@@ -292,6 +292,9 @@ pub struct AppState {
     /// `DELETE /v1/invitations/{id}` and the three `InvitationService` RPCs call through this. It
     /// authorizes each call itself, with no `enforce_tenancy` gate.
     pub invitations: InvitationService,
+    /// The preview and the accept of an invite link (SMA-974). It authorizes the caller itself:
+    /// only a human user with an OIDC token may call, and the token of the link is the permission.
+    pub invitation_accept: InvitationAcceptService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a
     /// `PolicySvc` method: it drives the privileged `SystemRowRetirer` port, which bypasses
@@ -851,7 +854,7 @@ impl AppState {
             grants: role_grant_store.clone(),
             authorize: authorize.clone(),
             nodes: tenancy_nodes.clone(),
-            hasher: api_key_hasher,
+            hasher: api_key_hasher.clone(),
             entropy: OsRngKeyEntropy,
             cache: api_key_cache,
             uow: api_key_uow,
@@ -925,32 +928,11 @@ impl AppState {
             SystemClock,
             JitPolicy::from_issuers(&jit_flags),
         );
-        // SMA-930: the write of a first login, which also applies the pending invites of the email.
-        // It shares the uow/outbox/audit/gen_bumper instances of `roles`, so a grant from an invite
-        // is written and audited like an operator-issued one, and its bump moves the counter that
-        // `authz` polls. `issuers` holds only the issuers that can accept invites (spec 8.1).
         let invitation_store: Arc<dyn InvitationStore> = Arc::new(PgInvitationStore::new(db.clone()));
-        let invitation_issuers = authn_cfg
-            .invitation_issuers()
-            .into_iter()
-            .map(|issuer_cfg| Issuer::parse(&issuer_cfg.issuer))
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(|e| AuthnError::Backend(e.to_string().into()))?;
-        let authn = authn.with_first_login(Arc::new(FirstLoginService::new(FirstLoginDeps {
-            writer: Arc::new(PgExternalIdentityRepository::new(db.clone())),
-            invitations: invitation_store.clone(),
-            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
-            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
-            grants: role_grant_store.clone(),
-            authorize: authorize.clone(),
-            uow: role_uow.clone(),
-            outbox: role_outbox.clone(),
-            audit: audit_log.clone(),
-            gen_bumper: role_gen_bumper.clone(),
-            ids: Arc::new(KernelIdGenerator),
-            clock: Arc::new(SystemClock),
-            issuers: invitation_issuers,
-        })));
+        // SMA-974: both issuer settings are deprecated and have no effect. One `warn` per set value.
+        for (issuer, setting) in authn_cfg.deprecated_invitation_settings() {
+            tracing::warn!(issuer, setting, "this issuer setting has no effect since IAM 0.8.0 and a later release removes it");
+        }
         // SMA-700: ONE replay store for the whole process, shared by every `AppState` clone through
         // the verifier's `Arc` (D3). Correct only with one IAM replica (R2).
         let authn = if authn_cfg.dpop.enabled {
@@ -1002,9 +984,28 @@ impl AppState {
             clock: Arc::new(SystemClock),
         });
 
-        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create and the cancel
-        // with their audit record on the shared `audit_log` handle. `available` is true when at
-        // least one issuer can accept invites (spec 8.1).
+        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create, the renew and
+        // the cancel with their audit record on the shared `audit_log` handle. SMA-974: the link
+        // token uses the entropy and the keyed hasher of the API keys, with its own hash prefix.
+        let links = LinkIssuer::new(Arc::new(OsRngKeyEntropy), Arc::new(api_key_hasher.clone()));
+        // SMA-974: the accept writes the membership, the role, their events and their audit
+        // records, and bumps the policy generation after the commit, as `RoleService` does.
+        let invitation_accept = InvitationAcceptService::new(InvitationAcceptDeps {
+            authorize: authorize.clone(),
+            nodes: tenancy_nodes.clone(),
+            invitations: invitation_store.clone(),
+            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
+            service_accounts: Arc::new(PgServiceAccountRepository::new(db.clone())),
+            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
+            grants: role_grant_store.clone(),
+            links: links.clone(),
+            uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            outbox: Arc::new(PgOutbox::new(cfg.outbox.wake_on_commit)),
+            audit: audit_log.clone(),
+            gen_bumper: role_gen_bumper.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+        });
         let invitations = InvitationService::new(InvitationDeps {
             authorize: authorize.clone(),
             nodes: tenancy_nodes,
@@ -1013,7 +1014,7 @@ impl AppState {
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
             clock: Arc::new(SystemClock),
-            available: !cfg.authn.invitation_issuers().is_empty(),
+            links,
         });
 
         if !authz_cfg.enforce_tenancy {
@@ -1051,6 +1052,7 @@ impl AppState {
             user_identities,
             user_directory,
             invitations,
+            invitation_accept,
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,

@@ -1264,7 +1264,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
 | `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
-| `agents.authoring` | 15 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
+| `agents.authoring` | 16 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. Without

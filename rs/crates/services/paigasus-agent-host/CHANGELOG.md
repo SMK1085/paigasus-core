@@ -28,7 +28,7 @@ manifest sets `publish = false`.
 - The capability `agents.timers` (14). The host reports it when `grpc_addr` is set.
 - The gRPC call `AgentService.GetAgentOptions` (SMA-1001). It gives the models, the tools and the
   permitted egress domains of a new agent in an organization. It needs `ManageAgents`.
-- The capability `agents.authoring` (15). The host reports it when `grpc_addr` is set.
+- The capability `agents.authoring` (16). The host reports it when `grpc_addr` is set.
 - The counter `agent_host_timer_operator_changes_total{action,result}`.
 
 ### Changed

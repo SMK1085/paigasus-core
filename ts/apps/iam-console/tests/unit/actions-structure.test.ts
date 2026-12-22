@@ -32,12 +32,15 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     'inviteMemberAction',
     'lookupUserAction',
     'removeMemberAction',
+    'renewLinkAction',
     'searchUsersAction',
   ],
   '(console)/orgs/_tools/actions.ts': ['inheritToolGrantAction', 'saveToolGrantAction'],
   '(console)/orgs/[org]/actions.ts': ['archiveOrganizationAction', 'createTeamAction', 'renameOrganizationAction', 'restoreOrganizationAction'],
   '(console)/orgs/[org]/teams/[team]/actions.ts': ['archiveTeamAction', 'createProjectAction', 'renameTeamAction', 'restoreTeamAction'],
   '(console)/orgs/[org]/teams/[team]/projects/[project]/actions.ts': ['archiveProjectAction', 'renameProjectAction', 'restoreProjectAction'],
+  // SMA-974: the accept action of the invite page. It reads the token from the request header that proxy.ts sets.
+  '(invite)/invite/[token]/actions.ts': ['acceptInviteAction'],
 };
 
 // SMA-630 spec § 4.4, D2. A Server Action never navigates. redirect() and permanentRedirect() from
@@ -227,6 +230,62 @@ describe('every Server Action gets its client through iamClientsForAction() (spe
           `${header}// Never call forbidden() here.\nexport async function a() { const c = await iamClientsForAction(); return c.ok ? 'fine' : c.error.presentation === 'forbidden'; }`,
         ).violations,
       ).toEqual([]);
+    });
+  });
+});
+
+// SMA-974 plan D7. The accept action reads the invite token from the request header that proxy.ts sets, and
+// from nothing that the browser sends in the form: a hidden field or a bound argument would put the token into
+// client JavaScript. The form is parsed with zod, and the only use of the FormData is `formFields(form, [])`.
+describe('the accept action of the invite page reads the token from the header (SMA-974)', () => {
+  const FILE = '(invite)/invite/[token]/actions.ts';
+
+  function checkAcceptAction(text: string): string[] {
+    const source = ts.createSourceFile('accept.ts', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+    const violations: string[] = [];
+    const action = source.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === 'acceptInviteAction');
+    if (action?.body === undefined) return ['no acceptInviteAction'];
+    const formParam = action.parameters[1]?.name;
+    if (formParam === undefined || !ts.isIdentifier(formParam)) return ['the action has no FormData parameter'];
+    if (!/\.safeParse\(/.test(action.body.getText(source))) violations.push('does not parse the form with zod');
+    if (!namesIdentifier(action.body, 'headers') || !namesIdentifier(action.body, 'INVITE_TOKEN_HEADER')) violations.push('does not read the token header');
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && node.text === formParam.text && node.parent !== action.parameters[1]) {
+        const call = node.parent;
+        const allowed =
+          ts.isCallExpression(call) &&
+          ts.isIdentifier(call.expression) &&
+          call.expression.text === 'formFields' &&
+          call.arguments[0] === node &&
+          call.arguments[1] !== undefined &&
+          ts.isArrayLiteralExpression(call.arguments[1]) &&
+          call.arguments[1].elements.length === 0;
+        if (!allowed) violations.push(`reads the form: ${call.getText(source)}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(action.body);
+    return violations;
+  }
+
+  it('holds for the real action', () => {
+    expect(checkAcceptAction(readFileSync(path.join(APP_DIR, FILE), 'utf8'))).toEqual([]);
+  });
+
+  describe('negative controls', () => {
+    const head = "'use server';\nimport { headers } from 'next/headers';\n";
+    const good = 'const c = await iamClientsForAction(); const p = acceptForm.safeParse(formFields(form, [])); const t = (await headers()).get(INVITE_TOKEN_HEADER); return t;';
+    it.each([
+      ['a token from a form field', good.replace('(await headers()).get(INVITE_TOKEN_HEADER)', "form.get('token')"), 'reads the form'],
+      ['a named form field', good.replace('formFields(form, [])', "formFields(form, ['token'])"), 'reads the form'],
+      ['no zod', good.replace('acceptForm.safeParse(formFields(form, []))', 'formFields(form, [])'), 'does not parse the form with zod'],
+      ['no header read', good.replace('(await headers()).get(INVITE_TOKEN_HEADER)', "'x'"), 'does not read the token header'],
+    ])('%s', (_label, body, message) => {
+      expect(checkAcceptAction(`${head}export async function acceptInviteAction(_p: unknown, form: FormData) { ${body} }`).join('\n')).toContain(message);
+    });
+
+    it('accepts the good shape', () => {
+      expect(checkAcceptAction(`${head}export async function acceptInviteAction(_p: unknown, form: FormData) { ${good} }`)).toEqual([]);
     });
   });
 });

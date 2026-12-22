@@ -166,8 +166,7 @@ enum Capability {
   CAPABILITY_AGENTS_REGISTRY = 9;
 
   // "iam.invitations" — an admin can invite a person by email before the first login
-  // (InvitationService, SMA-930). Present when at least one configured issuer can accept
-  // invites. Absent otherwise.
+  // (InvitationService, SMA-930). Always present.
   CAPABILITY_IAM_INVITATIONS = 10;
 
   // "agents.operations" — the agent host serves OperatorService over gRPC: operators can read
@@ -187,10 +186,14 @@ enum Capability {
   // through OperatorService.
   CAPABILITY_AGENTS_TIMERS = 14;
 
+  // "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+  // (SMA-974). Always present.
+  CAPABILITY_IAM_INVITATION_LINKS = 15;
+
   // "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
   // models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
   // served.
-  CAPABILITY_AGENTS_AUTHORING = 15;
+  CAPABILITY_AGENTS_AUTHORING = 16;
 }
 
 message GetServiceInfoRequest {}

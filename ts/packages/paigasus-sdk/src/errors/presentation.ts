@@ -171,6 +171,16 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.USER_ALREADY_EXISTS]: 'from-transport',
   [ErrorReason.INVITATION_ALREADY_EXISTS]: 'from-transport',
   [ErrorReason.INVITATIONS_UNAVAILABLE]: 'from-transport',
+  // SMA-974. The invite link rejections: a 404, a 410, four 403 and a 409. The transport table's
+  // answer applies to each, except the 410. A 410 has no row there, so an expired invite would show
+  // `generic` over REST and `conflict` over gRPC. The pin gives `conflict` on both transports.
+  [ErrorReason.INVITATION_INVALID]: 'from-transport',
+  [ErrorReason.INVITATION_EXPIRED]: 'conflict',
+  [ErrorReason.INVITATION_EMAIL_MISMATCH]: 'from-transport',
+  [ErrorReason.INVITATION_EMAIL_NOT_VERIFIED]: 'from-transport',
+  [ErrorReason.INVITATION_NODE_ARCHIVED]: 'from-transport',
+  [ErrorReason.INVITATION_INVITER_NOT_PERMITTED]: 'from-transport',
+  [ErrorReason.INVITATION_ORG_MEMBERSHIP_REQUIRED]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',

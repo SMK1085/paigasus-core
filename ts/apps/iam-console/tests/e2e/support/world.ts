@@ -20,7 +20,7 @@
 // PRNs are literal strings: @paigasus/console-core's prn-tenancy.ts imports server-only, which
 // throws under Playwright. NodeStatus comes from @paigasus/sdk's guard-free ./iam/types entry, and
 // IamAction is a TYPE import, which the compiler erases (SMA-630).
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -107,10 +107,10 @@ export const DEAD_LETTER_B_ID = '0190a1f0-0000-7000-8000-0000000000d2';
 export const DEAD_LETTERS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters'] };
 
 /**
- * An IAM that takes invites (SMA-930). Like DEAD_LETTERS_DESCRIPTOR it is not the default: a test that does not
- * ask for it meets an IAM with no `iam.invitations`, and the page shows no invite controls.
+ * An IAM that takes invites and invite links (SMA-930, SMA-974). Like DEAD_LETTERS_DESCRIPTOR it is not the default:
+ * a test that does not ask for it meets an IAM with no `iam.invitation.links`, and the page shows no invite controls.
  */
-export const INVITATIONS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.invitations'] };
+export const INVITATIONS_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.invitations', 'iam.invitation.links'] };
 
 /** R11 (SMA-917): the dead letters AND the tool policies, so the Tools pages show the panel. */
 export const DEAD_LETTERS_AND_TOOLS_DESCRIPTOR: Descriptor = {
@@ -126,6 +126,12 @@ export type WorldOptions = {
   readonly memberships?: boolean;
   /** What GET /v1/service-info answers. Default: DEFAULT_DESCRIPTOR. */
   readonly descriptor?: Descriptor;
+  /**
+   * The verified email of the signed-in user, as the invite preview compares it (SMA-974). Default: absent, and
+   * every invite matches. A value that is not the email of the invite makes the preview answer
+   * `emailMatches: false`.
+   */
+  readonly signedInEmail?: string;
   /** Replace single handlers, for example with one that throws denial(). */
   readonly overrides?: FakeIamHandlers;
 };
@@ -218,17 +224,41 @@ export type InvitationFixture = {
   expiresAt: { seconds: bigint; nanos: number };
   state: InvitationState;
   failure: InvitationFailure;
+  hasLink: boolean;
+  linkCreatedAt?: { seconds: bigint; nanos: number };
 };
 
 const INVITE_LIFETIME_SECONDS = 14n * 24n * 60n * 60n;
 
+/** The inviter that the preview names. */
+export const INVITER_NAME = 'Ada Admin';
+
 /**
- * The three invitation handlers over one map (SMA-930). Create stores a pending invite that expires 14 days
- * from now, as IAM does, and a live invite for the same email (ASCII lower case) at the node answers
- * AlreadyExists `invitation-already-exists`. List answers the invites of the node, oldest first. Cancel removes
- * one, and an unknown id answers NotFound. Each worldHandlers() call starts with its own empty map.
+ * The invitation handlers over one map (SMA-930, SMA-974). Create stores a pending invite with a link that expires
+ * 14 days from now, as IAM does, and answers the link token once. A live invite for the same email (ASCII lower
+ * case) at the node answers AlreadyExists `invitation-already-exists`. List answers the invites of the node,
+ * oldest first, with `hasLink` and no token. Renew makes a new token and ends the old one. Preview and Accept
+ * find the invite by token: an unknown, used or replaced token answers NotFound `invitation-invalid`, and the
+ * first Accept wins. Accept removes the invite from the list. Cancel removes one, and an unknown id answers
+ * NotFound. Each worldHandlers() call starts with its own empty map and its own tokens.
  */
-export function invitationHandlers(invites: Map<string, InvitationFixture>): FakeIamHandlers {
+export function invitationHandlers(invites: Map<string, InvitationFixture>, options: { readonly signedInEmail?: string } = {}): FakeIamHandlers {
+  const tokens = new Map<string, string>();
+  const invalid = (): Error => denial({ code: Code.NotFound, reason: 'invitation-invalid' });
+  const byToken = (token: string): InvitationFixture => {
+    const id = tokens.get(token);
+    const invite = id === undefined ? undefined : invites.get(id);
+    if (invite === undefined) throw invalid();
+    return invite;
+  };
+  const newLink = (invite: InvitationFixture): string => {
+    for (const [token, id] of tokens) if (id === invite.id) tokens.delete(token);
+    const token = randomBytes(32).toString('base64url');
+    tokens.set(token, invite.id);
+    invite.hasLink = true;
+    invite.linkCreatedAt = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
+    return token;
+  };
   return {
     'invitations.createInvitation': (req) => {
       const email = req.email.trim();
@@ -247,14 +277,42 @@ export function invitationHandlers(invites: Map<string, InvitationFixture>): Fak
         expiresAt: { seconds: now + INVITE_LIFETIME_SECONDS, nanos: 0 },
         state: InvitationState.PENDING,
         failure: InvitationFailure.UNSPECIFIED,
+        hasLink: false,
       };
       invites.set(invitation.id, invitation);
-      return { invitation };
+      const linkToken = newLink(invitation);
+      return { invitation, linkToken };
     },
     'invitations.listInvitations': (req) => ({ invitations: [...invites.values()].filter((invite) => invite.nodePrn === req.nodePrn) }),
     'invitations.cancelInvitation': (req) => {
       if (!invites.delete(req.id)) throw notFound();
+      for (const [token, id] of tokens) if (id === req.id) tokens.delete(token);
       return {};
+    },
+    'invitations.renewInvitationLink': (req) => {
+      const invitation = invites.get(req.id);
+      if (invitation === undefined) throw notFound();
+      const linkToken = newLink(invitation);
+      return { invitation, linkToken };
+    },
+    'invitations.previewInvitation': (req) => {
+      const invite = byToken(req.linkToken);
+      return {
+        nodePrn: invite.nodePrn,
+        nodeName: ORG_NAME,
+        orgName: '',
+        roleKey: invite.roleKey,
+        inviterName: INVITER_NAME,
+        email: invite.email,
+        expiresAt: invite.expiresAt,
+        emailMatches: options.signedInEmail === undefined || options.signedInEmail.toLowerCase() === invite.email.toLowerCase(),
+      };
+    },
+    'invitations.acceptInvitation': (req) => {
+      const invite = byToken(req.linkToken);
+      tokens.delete(req.linkToken);
+      invites.delete(invite.id);
+      return { nodePrn: invite.nodePrn };
     },
   };
 }
@@ -514,7 +572,7 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
     'users.lookupUserForMembership': () => {
       throw notFound();
     },
-    ...invitationHandlers(new Map()),
+    ...invitationHandlers(new Map(), options.signedInEmail === undefined ? {} : { signedInEmail: options.signedInEmail }),
     // SMA-917: the tool grants, over this world's own state.
     ...toolGrantHandlers(newToolGrantWorld()),
     ...options.overrides,

@@ -10,7 +10,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { editRolesAction, inviteMemberAction, lookupUserAction, searchUsersAction } from '../../app/(console)/orgs/actions';
+import { editRolesAction } from '../../app/(console)/orgs/actions';
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
@@ -26,6 +26,7 @@ vi.mock('../../app/(console)/orgs/actions', () => ({
   editRolesAction: vi.fn(),
   inviteMemberAction: vi.fn(),
   removeMemberAction: vi.fn(),
+  renewLinkAction: vi.fn(),
   searchUsersAction: vi.fn(),
   lookupUserAction: vi.fn(),
 }));
@@ -57,7 +58,7 @@ function page(over: Partial<MembersPageView> = {}): MembersPageView {
     total: 1,
     roleChoices: ['team_admin', 'agent_host'],
     notices: { truncated: false, rolesUnavailable: false, namesUnavailable: false },
-    add: { allowed: true, withRole: true, invite: false },
+    add: { allowed: true, withRole: true, invite: false, orgPicker: false },
     invites: null,
     canSearchAll: false,
     level: 'team',
@@ -192,47 +193,30 @@ describe('MembersView', () => {
     mount(page());
     expect(screen.getByRole('button', { name: 'Add a member' })).toBeTruthy();
     cleanup();
-    mount(page({ add: { allowed: false, withRole: false, invite: false } }));
+    mount(page({ add: { allowed: false, withRole: false, invite: false, orgPicker: false } }));
     expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
   });
 
-  // SMA-930: the page wires the invite action into the dialog only when `view.add.invite` is true.
-  it.each([
-    [true, 1],
-    [false, 0],
-  ])('wires_the_invite_action_when_add_invite_is_%s', async (invite, calls) => {
+  // SMA-974 D10: with the capability the page shows the invite dialog in place of the add dialog.
+  it('shows_the_invite_dialog_in_place_of_the_add_dialog_when_add_invite_is_true', async () => {
     class ResizeObserverStub {
       observe(): void {}
       unobserve(): void {}
       disconnect(): void {}
     }
     globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
-    vi.mocked(inviteMemberAction).mockClear().mockResolvedValue({ ok: true });
-    vi.mocked(lookupUserAction).mockResolvedValue({
-      ok: false,
-      error: {
-        presentation: 'not-found',
-        domain: null,
-        reason: null,
-        rawReason: null,
-        rawDomain: null,
-        message: 'x',
-        correlationId: 'c',
-        requestId: null,
-        retryable: false,
-        metadata: {},
-        transport: { kind: 'http', status: 404 },
-      },
-    });
-    vi.mocked(searchUsersAction).mockResolvedValue({ ok: true, value: [] });
     const user = userEvent.setup();
-    mount(page({ add: { allowed: true, withRole: true, invite } }));
-    await user.click(screen.getByRole('button', { name: 'Add a member' }));
-    await user.type(screen.getByLabelText('User'), 'nobody@example.com');
-    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
-    if (invite) await user.click(await screen.findByRole('button', { name: 'Invite' }));
-    else expect(await screen.findByText(/No user has this email, or this organization/)).toBeTruthy();
-    await waitFor(() => expect(inviteMemberAction).toHaveBeenCalledTimes(calls));
+    mount(page({ add: { allowed: true, withRole: true, invite: true, orgPicker: false } }));
+    expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    expect(screen.getByRole('dialog', { name: 'Invite a person' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Make invite' })).toBeTruthy();
+  });
+
+  it('keeps_the_add_dialog_when_add_invite_is_false', () => {
+    mount(page({ add: { allowed: true, withRole: true, invite: false, orgPicker: false } }));
+    expect(screen.getByRole('button', { name: 'Add a member' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull();
   });
 
   it('shows_the_row_menu_only_when_the_row_has_an_action', () => {
@@ -242,8 +226,8 @@ describe('MembersView', () => {
 });
 
 describe('MembersView: the Invited section', () => {
-  const INVITE = { id: 'inv-1', email: 'new@example.com', roleKey: 'team_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending' as const, failure: null };
-  const INVITES = { rows: [INVITE], unavailable: false, truncated: false, canCancel: true };
+  const INVITE = { id: 'inv-1', email: 'new@example.com', roleKey: 'team_member', expiresAt: '2027-01-02T00:00:00.000Z', status: 'pending' as const, linkCreatedAt: null };
+  const INVITES = { rows: [INVITE], unavailable: false, truncated: false, canCancel: true, canRenew: true };
 
   it('shows_no_section_for_an_IAM_without_the_capability', () => {
     mount(page({ invites: null }));
