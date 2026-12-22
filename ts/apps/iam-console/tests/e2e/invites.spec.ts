@@ -7,11 +7,12 @@
 // page, the view for another email with its Log out form, and an IAM without `iam.invitation.links`.
 import type { Locator, Page } from '@playwright/test';
 import { signIn, waitForHydration } from './support/login';
-import { INVITATIONS_DESCRIPTOR, INVITER_NAME, ORG_ID, ORG_NAME } from './support/world';
+import { INVITATIONS_DESCRIPTOR, INVITER_NAME, ORG_ID, ORG_NAME, TEAM_ID } from './support/world';
 import { expect, test, type Harness } from './support/harness';
 
 const EMAIL = 'new.person@example.com';
 const MEMBERS = `/iam/orgs/${ORG_ID}/members`;
+const TEAM_MEMBERS = `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/members`;
 const TOKEN_PATH = /\/iam\/invite\/([A-Za-z0-9_-]{43})$/;
 
 /** The admin opens Members, makes an invite for `email`, and reads the link out of the link view. Done closes the view. */
@@ -173,20 +174,24 @@ test('R23f: an IAM without iam.invitation.links shows no Invite button and the a
   expect(harness.iam.callsTo('invitations.previewInvitation')).toHaveLength(before);
 });
 
-test('R23b: an IAM without iam.invitations offers no invite after a missing email (SMA-930)', async ({ page, harness }) => {
-  await signIn(page, harness);
-  await page.goto(harness.url(`/iam/orgs/${ORG_ID}/members`));
-  await waitForHydration(page);
-  const before = { create: harness.iam.callsTo('invitations.createInvitation').length, list: harness.iam.callsTo('invitations.listInvitations').length };
+test('R23b: the org picker of the Invite dialog shows only the not-found text after a missing email, and no invite choice, when IAM offers invite links (SMA-974)', async ({ page, harness }) => {
+  harness.useWorld({ descriptor: INVITATIONS_DESCRIPTOR });
+  await signIn(page, harness, TEAM_MEMBERS);
+  const before = harness.iam.callsTo('invitations.createInvitation').length;
 
-  await page.getByRole('button', { name: 'Add a member' }).click();
-  const form = page.getByRole('form', { name: 'Add member' });
+  // With invite links, the Invite button replaces Add a member. At a team it also adds a member of the parent org.
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Invite a person' });
+  await dialog.getByRole('radio', { name: 'Someone in this organization' }).check();
+  const form = dialog.getByRole('form', { name: 'Add member' });
   await form.getByLabel('User').fill(EMAIL);
   await page.getByRole('option', { name: `Find ${EMAIL}` }).click();
 
   await expect(form.getByText('No user has this email, or this organization, team or project no longer exists.')).toBeVisible();
+  // The old invite choice (SMA-930) must not come back inside the add form: no radio, no Invite button, no invite form.
   await expect(form.getByRole('radio')).toHaveCount(0);
+  await expect(form.getByRole('button', { name: /invite/i })).toHaveCount(0);
+  await expect(dialog.getByRole('form', { name: 'Invite a person' })).toHaveCount(0);
   await expect(form.getByRole('button', { name: 'Add member', exact: true })).toBeDisabled();
-  expect(harness.iam.callsTo('invitations.createInvitation')).toHaveLength(before.create);
-  expect(harness.iam.callsTo('invitations.listInvitations')).toHaveLength(before.list);
+  expect(harness.iam.callsTo('invitations.createInvitation')).toHaveLength(before);
 });

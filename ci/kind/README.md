@@ -136,4 +136,4 @@ bash ci/kind/run.sh down
 
 ## The invite journey
 
-`tests/cluster/phase-a/invites.spec.ts` (SMA-974) makes an invite link as Root. It then logs in as the realm user `paigasus-kind-invited` in a new browser context, opens the link and accepts. IAM matches the invite to the email at the accept, so the user row does not matter. The journey needs no fresh cluster, and a second run on the same cluster passes. It makes a new organization on each run.
+`tests/cluster/phase-a/invites.spec.ts` (SMA-974) makes an invite link as Root. It then logs in as the realm user `paigasus-kind-invited` in a new browser context, opens the link and accepts. IAM matches the invite to the email at the accept, so the user row does not matter with IAM 0.8.0 and later. The journey needs no fresh cluster, and a second run on the same cluster passes. It makes a new organization on each run.
