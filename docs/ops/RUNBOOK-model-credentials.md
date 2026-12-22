@@ -39,6 +39,8 @@ On macOS, `/usr/bin/openssl` is LibreSSL. It has no X25519 and fails with
 (OpenSSL 3 or later), or run the commands in a container, for example `alpine/openssl`.
 
 ```bash
+# 0. Make new files readable only by you (mode 0600). Do this before step 1.
+umask 077
 # 1. Make the key pair in PEM form.
 openssl genpkey -algorithm X25519 -out k.pem
 # 2. Write the private key: the last 32 bytes of the DER form.
@@ -191,7 +193,8 @@ The steps of spec § 5.4:
    old key in the list. Restart each gateway.
 2. Give IAM the new public key (section 3.1). New seals use the new key.
 3. Seal the old blobs again with the new key.
-4. Remove the old key from the gateways.
+4. Remove the old key from the gateways. Restart each gateway. A running gateway keeps the old
+   key in memory until it restarts, and it can open blobs sealed to that key until then.
 
 The gateway opens a blob with the key whose id is in the blob. So during the rotation, a gateway
 with both keys opens old and new blobs.
