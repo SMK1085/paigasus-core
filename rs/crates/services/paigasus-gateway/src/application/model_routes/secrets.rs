@@ -16,6 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -110,6 +111,10 @@ pub struct SealedResolver {
     ring: Arc<KeyRing>,
     open: Box<OpenFn>,
     opened: Mutex<HashMap<Slot, Opened>>,
+    /// The cleanup epoch. `retain` and `forget` advance it while they hold the `opened` lock. An
+    /// open that started in an older epoch returns its key but does not cache it, so a key that a
+    /// cleanup dropped during the open does not come back into the cache.
+    epoch: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -140,12 +145,19 @@ impl SealedResolver {
     }
 
     fn with_open(ring: Arc<KeyRing>, open: Box<OpenFn>) -> Self {
-        Self { ring, open, opened: Mutex::default() }
+        Self {
+            ring,
+            open,
+            opened: Mutex::default(),
+            epoch: AtomicU64::new(0),
+        }
     }
 
     /// Drop every key of `org`.
     fn forget(&self, org: Uuid) {
-        lock(&self.opened).retain(|(o, _, _), _| *o != org);
+        let mut opened = lock(&self.opened);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        opened.retain(|(o, _, _), _| *o != org);
     }
 
     /// Log the failure (no blob, no key) and return it.
@@ -175,11 +187,15 @@ impl SecretResolver for SealedResolver {
         let aad = aad_of(org, route);
         let aad_bytes = aad.encode();
         let slot = (org, cred.id, cred.generation);
-        if let Some(found) = lock(&self.opened).get(&slot)
-            && found.aad == aad_bytes
-        {
-            return Ok(found.key.clone());
-        }
+        let epoch = {
+            let opened = lock(&self.opened);
+            if let Some(found) = opened.get(&slot)
+                && found.aad == aad_bytes
+            {
+                return Ok(found.key.clone());
+            }
+            self.epoch.load(Ordering::SeqCst)
+        };
         let Some(sealed) = sealed else {
             return Err(Self::fail(org, cred.id, ResolveError::Missing));
         };
@@ -187,7 +203,11 @@ impl SecretResolver for SealedResolver {
         match (self.open)(&self.ring, &aad, sealed.as_bytes()) {
             Ok(secret) => {
                 let key = UpstreamKey::new(secret);
-                lock(&self.opened).insert(slot, Opened { aad: aad_bytes, key: key.clone() });
+                let mut opened = lock(&self.opened);
+                // A cleanup ran during the open: the key serves this call but stays out of the cache.
+                if self.epoch.load(Ordering::SeqCst) == epoch {
+                    opened.insert(slot, Opened { aad: aad_bytes, key: key.clone() });
+                }
                 Ok(key)
             }
             Err(e) => {
@@ -199,7 +219,9 @@ impl SecretResolver for SealedResolver {
 
     fn retain(&self, org: Uuid, routes: &OrgRoutes) {
         let live: HashSet<(Uuid, i64)> = routes.set.credentials.iter().filter(|c| c.state == RecordState::Active).map(|c| (c.id, c.generation)).collect();
-        lock(&self.opened).retain(|(o, id, generation), _| *o != org || live.contains(&(*id, *generation)));
+        let mut opened = lock(&self.opened);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        opened.retain(|(o, id, generation), _| *o != org || live.contains(&(*id, *generation)));
     }
 }
 
@@ -409,6 +431,43 @@ mod tests {
         // The next call opens again, on demand.
         resolver.resolve(ORG, &route(cred), Some(&sealed)).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// A cleanup that runs during an open: the call gets its key, and the key does not come back
+    /// into the cache. The next call opens again.
+    #[tokio::test]
+    async fn a_key_opened_across_a_cleanup_is_returned_but_not_cached() {
+        for cleanup in ["forget", "retain"] {
+            let cell: Arc<std::sync::OnceLock<Arc<SealedResolver>>> = Arc::new(std::sync::OnceLock::new());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (seen_cell, seen_calls) = (Arc::clone(&cell), Arc::clone(&calls));
+            let resolver = Arc::new(SealedResolver::with_open(
+                ring(),
+                Box::new(move |ring: &KeyRing, aad: &CredentialAad<'_>, blob: &[u8]| {
+                    // The first open races a cleanup of the org.
+                    if seen_calls.fetch_add(1, Ordering::SeqCst) == 0
+                        && let Some(r) = seen_cell.get()
+                    {
+                        if cleanup == "forget" {
+                            ModelRouteObserver::evicted(r.as_ref(), ORG);
+                        } else {
+                            SecretResolver::retain(r.as_ref(), ORG, &routes_with(vec![]));
+                        }
+                    }
+                    paigasus_model_seal::open(ring, aad, blob)
+                }),
+            ));
+            cell.set(Arc::clone(&resolver)).unwrap_or_else(|_| panic!("set once"));
+            let cred = credential(CRED, 1);
+            let sealed = sealed_for(ORG, &cred, PK1, SECRET);
+            let key = resolver.resolve(ORG, &route(cred.clone()), Some(&sealed)).await.expect("opens");
+            assert_eq!(key.expose(), SECRET, "{cleanup}: the call still gets its key");
+            assert_eq!(opened_count(&resolver), 0, "{cleanup}: the key is not cached");
+            // With no cleanup, the next call opens and caches the key.
+            resolver.resolve(ORG, &route(cred), Some(&sealed)).await.expect("opens");
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "{cleanup}");
+            assert_eq!(opened_count(&resolver), 1, "{cleanup}");
+        }
     }
 
     #[tokio::test]
