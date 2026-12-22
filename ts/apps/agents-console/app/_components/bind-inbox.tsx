@@ -85,6 +85,11 @@ export function BindInbox(props: BindInboxProps): ReactElement {
         </DialogTrigger>
         <DialogContent
           closeDisabled={pending}
+          // On the second step a click or a tap outside does not close the dialog. That step can be
+          // smaller than the first one, so the second click of a double click on Continue can be outside.
+          onPointerDownOutside={(event) => {
+            if (step === 'confirm') event.preventDefault();
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             closeFocus(boundRef, {

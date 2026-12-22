@@ -216,7 +216,8 @@ export function BindConfirmStep(props: BindConfirmStepProps): ReactElement {
           className={PRIMARY_BUTTON_CLASS}
           disabled={props.busy}
           onClick={(event) => {
-            // This button is where Continue was. The second click of a double click must not bind.
+            // A double click on Continue can put its second click on this button: the place of the button
+            // depends on the height of the two steps. That click must not bind.
             if (event.detail > 1) return;
             props.onConfirm();
           }}

@@ -77,6 +77,16 @@ async function toSecondStep(page: Page): Promise<void> {
   await expect(page.getByTestId('bind-inbox-confirm')).toBeVisible();
 }
 
+/**
+ * The dialog is open on the second step and names `principal`. A closing dialog stays visible for its
+ * animation, so this reads `data-state`.
+ */
+async function expectSecondStep(page: Page, principal: string): Promise<void> {
+  await expect(page.locator('[role="dialog"][data-state="open"]')).toHaveCount(1);
+  await expect(page.getByRole('dialog')).toContainText(`Bind an inbox for ${principal}?`);
+  await expect(confirmButton(page)).toBeEnabled();
+}
+
 test('a user creates an agent from the organization page, then binds an inbox to "Me" and to a service account', async ({ page, harness }) => {
   await signIn(page, harness, ORG_PATH);
   await page.getByRole('link', { name: 'Create agent' }).click();
@@ -215,10 +225,17 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   expect(actions).toHaveLength(0);
   expect(binds(harness)).toHaveLength(0);
 
-  // A real double click on Continue. The second step is smaller than the first, so the second click can
-  // land outside the dialog and close it. The test asserts only that nothing binds, in each case.
+  // A real double click on Continue. The second step is smaller than the first, so the second click lands
+  // outside the dialog. The dialog must stay open on the second step.
+  await page.getByRole('radio', { name: 'A service account of this organization' }).check();
   await page.getByRole('button', { name: 'Continue' }).dblclick();
-  await page.keyboard.press('Escape');
+  await expectSecondStep(page, 'build-bot');
+  expect(actions).toHaveLength(0);
+
+  // On the first step, a click outside closes the dialog, as before.
+  await backButton(page).click();
+  await expect(page.getByTestId('bind-inbox-choose')).toBeVisible();
+  await page.mouse.click(4, 4);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   // The list of the new opening comes after each earlier action, so a bind would be here now.
   await openDialog(page);
@@ -226,7 +243,26 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
   expect(binds(harness)).toHaveLength(0);
 });
 
-test('the second click of a double click on the place of Continue does not bind', async ({ page, harness }) => {
+test.describe('with touch input', () => {
+  test.use({ hasTouch: true });
+
+  test('a tap outside closes the first step and not the second step', async ({ page, harness }) => {
+    await signIn(page, harness, AGENT_PATH);
+    await openDialog(page);
+    await page.touchscreen.tap(4, 4);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await openDialog(page);
+    await toSecondStep(page);
+    await page.touchscreen.tap(4, 4);
+    await expectSecondStep(page, 'Ada Lovelace');
+    await backButton(page).click();
+    await expect(page.getByTestId('bind-inbox-choose')).toBeVisible();
+    expect(binds(harness)).toHaveLength(0);
+  });
+});
+
+test('a click with detail 2 on Bind inbox, the second click of a double click, does not bind', async ({ page, harness }) => {
   await signIn(page, harness, AGENT_PATH);
   await openDialog(page);
   await toSecondStep(page);
