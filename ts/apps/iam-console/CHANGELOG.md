@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-22
 
 ### Added
 
