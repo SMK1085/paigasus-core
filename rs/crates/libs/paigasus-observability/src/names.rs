@@ -205,7 +205,7 @@ pub const AGENT_HOST_TIMER_FIRED_TOTAL: &str = "agent_host_timer_fired_total";
 pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_errors_total";
 /// Timer rows that a pass set to `failed`. Labels: `kind`, `origin`.
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
-/// Buffered timer cancels that found the timer not active.
+/// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";

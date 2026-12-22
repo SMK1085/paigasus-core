@@ -1161,7 +1161,7 @@ fn describe_agent_host_metrics() {
         "Timer rows that a scheduler pass could not fire, labeled by class (permanent or transient)."
     );
     describe_counter!(names::AGENT_HOST_TIMER_FAILED_TOTAL, "Timer rows set to failed, labeled by kind and origin.");
-    describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not active.");
+    describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not live.");
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(
         names::AGENT_HOST_SCHEDULER_LAG_SECONDS,

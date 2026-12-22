@@ -124,13 +124,14 @@ The scheduler series that follow exist only when `timers.enabled` is true.
 | `agent_host_timer_fired_total` | counter | `kind`, `origin`, `outcome` | Timer firings. |
 | `agent_host_timer_fire_errors_total` | counter | `class` (`permanent`, `transient`) | Timer rows that a pass could not fire. |
 | `agent_host_timer_failed_total` | counter | `kind`, `origin` | Timer rows that a pass set to `failed`. |
-| `agent_host_timer_cancel_not_active_total` | counter | none | Timer cancels that found the timer not active. |
+| `agent_host_timer_cancel_not_active_total` | counter | none | Timer cancels that found the timer not live. |
 | `agent_host_timer_tool_calls_total` | counter | `tool`, `outcome` | Calls of the timer tools. |
+| `agent_host_timer_operator_changes_total` | counter | `action` (`pause`, `resume`, `cancel`), `result` (`changed`, `not_active`, `not_found`, `archived`, `forbidden`, `error`) | Operator changes of agent timers. A resume that ends as `failed` counts as `changed`. The host sets each series to zero at boot. |
 | `agent_host_scheduler_pass_duration_seconds` | histogram | none | The duration of one scheduler pass. |
 | `agent_host_scheduler_lag_seconds` | gauge | none | The age of the oldest due active timer after a pass. 0 when none is due. |
 | `agent_host_scheduler_last_pass_timestamp_seconds` | gauge | none | The Unix time of the last pass that finished. |
 | `agent_host_scheduler_last_success_timestamp_seconds` | gauge | none | The Unix time of the last pass whose lag read succeeded. |
-| `agent_host_timer_fire_lag_seconds` | histogram | `kind` | Seconds from `scheduled_at` to the fire that inserted an event. |
+| `agent_host_timer_fire_lag_seconds` | histogram | `kind` | Seconds from `scheduled_at` to the fire that inserted an event. A resumed follow-up that is in the past keeps its `scheduled_at`, so the value is the length of the pause plus the wait. |
 
 The scheduler writes `agent_host_scheduler_last_success_timestamp_seconds` once at its start, then
 only after a good pass. After a restart, a scheduler that never succeeds looks fresh until its
@@ -1057,12 +1058,45 @@ are nullable or have a default. This is true for the schema only. It does not ma
 upgrade safe. An old pod that RESTARTS after m0014 does not start. To roll back, see the README of the
 agent host, section "Rollback", `#### m0014`. Run the m0014 block before the m0013 block.
 
+#### Upgrade order for migration m0015 (agent timers)
+
+Migration `m0015_add_timer_paused` lets a timer have the status `paused`. It replaces the status
+CHECK and two indexes of `timer`. The egress sidecar waits for it, as it waits for the last
+migration. So the sidecar of the new release does not start until a new agent host pod has applied
+m0015. Do the upgrade in this order:
+
+1. Run m0015 first. Deploy the new agent host. Its boot applies the migration.
+2. Deploy the new egress sidecar after that, or together with the host.
+3. Replace ALL replicas of the agent host before an operator pauses a timer. An old replica
+   selects only `active` rows, in its scheduler and in its tools. So it ignores a `paused` timer.
+   An archive on an old replica does not cancel a `paused` timer. The timer then stays paused.
+4. Do not list a timer tool in an agent definition before the console with the Timers tab is
+   deployed. Until then, the four timer RPCs are the only operator control. A run gets a timer tool
+   only when the definition lists it. A definition that lists `schedule_follow_up` or
+   `create_schedule` must also list `list_timers` and `cancel_timer`.
+5. Run the check A1 (below) before the upgrade and after it.
+
+**Check A1.** The query lists each live agent whose definition lists a timer tool:
+
+```sql
+SELECT org_id, id, name FROM agent WHERE archived_at IS NULL AND tools && ARRAY['schedule_follow_up','create_schedule','list_timers','cancel_timer'];
+```
+
+Before the console is deployed, the query must return no row. A row means that an agent can wake
+itself, and no console shows its timers. Remove the timer tools from that definition, or deploy the
+console.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0015`. The block sets each
+`paused` timer to `cancelled`. The README also holds an optional statement that cancels the active
+`agent` timers. Use it when the old binary will run and an operator can no longer control the
+timers. Run the m0015 block before the m0014 block.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0014.
-   The egress sidecar of the same release waits for the last migration, `m0014_add_replay`. Deploy
+2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0015.
+   The egress sidecar of the same release waits for the last migration, `m0015_add_timer_paused`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1224,6 +1258,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.operations` | 11 | `grpc_addr` is set. It shows that the host serves `OperatorService`. |
 | `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
 | `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
+| `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. Without
@@ -1245,6 +1280,8 @@ another answer as follows:
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
 - No `agents.approvals`: `[approvals]` is not set. The console shows "Approvals are not
   configured on this host".
+- No `agents.timers`: `grpc_addr` is not set, or the host is too old. The console shows no Timers
+  tab.
 - No `agents.memory`: `memory.backend` is `s3`, or the host is too old. The inbox page has no
   Memory tab. The memory RPCs still answer on an `s3` host, but a run reads only the Postgres
   store, so the console does not offer the editor.
@@ -1257,14 +1294,15 @@ call.
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014", gives the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and "Upgrade order for migration m0015", give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014 and m0015. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
-   table `agent_host_migrations` must hold the row `m0014_add_replay`. No pod may wait for it.
+   table `agent_host_migrations` must hold the rows `m0014_add_replay` and `m0015_add_timer_paused`.
+   No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
 
@@ -1412,6 +1450,31 @@ The line has no row id, because the only id of a file is its path, and a path ne
   crashed run that no claim has closed yet keeps it true.
 - **A lost answer.** If the console loses the answer of a save or a delete, it says that the result
   is not known. Load the file to see its state.
+
+#### Pause, resume or cancel an agent timer
+
+An agent that lists the timer tools makes follow-ups and schedules. The owner of the inbox, and an
+admin, can control them with four RPCs of `OperatorService`: `ListTimers`, `PauseTimer`,
+`ResumeTimer` and `CancelTimer`. The host must report `agents.timers`. The agents console has a
+Timers tab for them after its release. Before that release, call the RPCs directly.
+
+1. Call `ListTimers` with the inbox PRN. The filter `live` shows `active` and `paused` timers. The
+   filter `failed` shows `failed` timers. An admin of a person's inbox does not get the fields `note`
+   and `failure`.
+2. Call `PauseTimer` for an `active` timer. The timer does not fire until a resume. A paused timer
+   still counts against `timers.max_active_per_inbox`.
+3. Call `ResumeTimer` for a `paused` timer. A follow-up fires at the next scheduler tick if its time
+   is past. A schedule goes to its next slot after the database time. A missed slot does not fire.
+   If the schedule cannot be computed, the answer shows the timer as `failed`.
+4. Call `CancelTimer` for an `active` or `paused` timer. A cancel cannot be undone.
+
+If a timer is not in the status that the change needs, the host answers `timer-not-active` (HTTP
+409, gRPC `FAILED_PRECONDITION`). Read the list again and look at the current status. This happens
+when a follow-up fired between your list and your call. If the agent is archived, the answer is
+`agent-archived`. Use the counter `agent_host_timer_operator_changes_total` to see the results. The
+host writes one `info` line for each change. The line has no note and no failure text.
+
+The agent sees a paused timer in `list_timers`. It can cancel the timer. It cannot resume it.
 
 #### Inboxes of a service account
 

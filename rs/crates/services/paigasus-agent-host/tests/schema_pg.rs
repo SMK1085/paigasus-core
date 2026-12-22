@@ -1405,3 +1405,50 @@ async fn m0015_down_then_up_again_works() {
     }
     assert!(!has_index(&db, "timer_inbox_active").await);
 }
+
+/// The README section about the rollback of m0015. The test runs the first SQL block on a database
+/// with a `paused` and an `active` agent timer. After it, m0015 is as if it was never applied: the
+/// paused row is `cancelled`, the old CHECK and the old index are back, and the migration row is
+/// gone. Then it runs the optional statement, which cancels the active row. `up` applies m0015 again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0015_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    insert_timer(&db, 7001, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("a paused agent row");
+    insert_timer(&db, 7002, &FOLLOW_UP, &[]).await.expect("an active agent row");
+
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0015: the paused timer status").nth(1).expect("the m0015 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let mut blocks = section.split("```sql\n").skip(1).map(|b| b.split("```").next().expect("the end of the block"));
+    let rollback = blocks.next().expect("the first SQL block");
+    let optional = blocks.next().expect("the second SQL block");
+    assert!(blocks.next().is_none(), "the section holds two SQL blocks");
+
+    let statements: Vec<&str> = rollback.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert_eq!(statements.get(1).copied(), Some("LOCK TABLE timer IN ACCESS EXCLUSIVE MODE"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    db.execute_unprepared(rollback).await.unwrap_or_else(|e| panic!("the README block does not run as written: {e}"));
+
+    let status = |n: u128| format!("SELECT status = 'cancelled' AS v FROM timer WHERE id = '{}'", id(n));
+    assert!(support::scalar_bool(&db, &status(7001)).await, "the paused row must be cancelled");
+    assert!(!support::scalar_bool(&db, &status(7002)).await, "the active row stays active after the first block");
+    assert_check_violation(insert_timer(&db, 7003, &FOLLOW_UP, &[("status", "'paused'")]).await, "paused after the rollback");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_check".to_string()]);
+    assert!(has_index(&db, "timer_inbox_active").await, "timer_inbox_active must exist");
+    assert!(!has_index(&db, "timer_inbox_live").await);
+    assert!(!has_index(&db, "timer_inbox_agent_listed").await);
+    let row = "SELECT count(*) AS n FROM agent_host_migrations WHERE version = 'm0015_add_timer_paused'";
+    assert_eq!(support::scalar_i64(&db, row).await, 0, "the m0015 row must be gone");
+
+    db.execute_unprepared(optional).await.unwrap_or_else(|e| panic!("the optional statement does not run as written: {e}"));
+    assert!(support::scalar_bool(&db, &status(7002)).await, "the active row must be cancelled by the optional statement");
+
+    Migrator::up(&db, None).await.expect("up applies m0015 again");
+    assert_eq!(support::scalar_i64(&db, row).await, 1);
+    insert_timer(&db, 7004, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("paused is accepted again");
+}
