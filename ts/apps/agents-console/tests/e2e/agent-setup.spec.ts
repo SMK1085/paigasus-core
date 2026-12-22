@@ -13,7 +13,7 @@ import { agentsError } from '@paigasus/console-core/testing';
 import { expect, test, type Harness } from './support/harness';
 import { signIn, waitForHydration } from './support/login';
 import { open, ORG_PATH } from './support/ops-page';
-import { agentId, agentPrn, BUILD_BOT_PRN, iamHandlers, NEW_AGENT_ID, newInboxId, ORG_PRN, PRINCIPAL_PRN } from './support/world';
+import { AGENT_OPTIONS, agentId, agentPrn, BUILD_BOT_PRN, iamHandlers, NEW_AGENT_ID, newInboxId, ORG_PRN, PRINCIPAL_PRN } from './support/world';
 
 const NEW_PATH = `${ORG_PATH}/agents/new`;
 const NEW_AGENT_PATH = `${ORG_PATH}/agents/${NEW_AGENT_ID}`;
@@ -202,6 +202,27 @@ test('after an error the focus goes to the wrong field or to the message, and th
   await page.getByLabel('Name').fill('Taken2');
   await expect(page.getByLabel('Name')).not.toHaveAttribute('aria-invalid', 'true');
   await expect(page.locator('#create-agent-message')).not.toContainText('has this name');
+});
+
+test('the timer tools are a set: a broken set gives an error at Tools, and a complete set creates the agent', async ({ page, harness }) => {
+  harness.useWorld({ agents: { getAgentOptions: () => ({ ...AGENT_OPTIONS, tools: ['memory', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'] }) } });
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Name').fill('Timed');
+  await page.getByLabel('Instructions').fill('Answer.');
+  const maker = page.getByRole('checkbox', { name: 'schedule_follow_up' });
+  await expect(maker).toHaveAccessibleDescription('To use schedule_follow_up or create_schedule, also select list_timers and cancel_timer.');
+  await maker.check();
+  await createButton(page).click();
+  await expect(maker).toHaveAttribute('aria-invalid', 'true');
+  await expect(maker).toHaveAccessibleDescription(/or clear schedule_follow_up and create_schedule\.$/);
+  await expect(page.getByRole('checkbox', { name: 'memory' })).toBeFocused();
+  expect(creates(harness)).toHaveLength(0);
+
+  await page.getByRole('checkbox', { name: 'list_timers' }).check();
+  await page.getByRole('checkbox', { name: 'cancel_timer' }).check();
+  await createButton(page).click();
+  await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  expect(creates(harness).map((create) => create.tools)).toEqual([['schedule_follow_up', 'list_timers', 'cancel_timer']]);
 });
 
 test('the dialog reads the list each time it opens, and Continue and a double click on it bind nothing', async ({ page, harness }) => {

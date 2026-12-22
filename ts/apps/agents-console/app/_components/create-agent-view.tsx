@@ -17,7 +17,7 @@ import type { AgentField, CreateAgentResult } from '../(console)/orgs/[org]/agen
 import { FIELD_IDS, MESSAGE_ID } from './create-agent-submit';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
-import { CHECK_LIST_LINK, CREATE_FAILURE_COPY, CREATE_FIELD_COPY } from './setup-copy';
+import { CHECK_LIST_LINK, CREATE_FAILURE_COPY, CREATE_FIELD_COPY, TIMER_TOOLS_RULE } from './setup-copy';
 
 export type CreateAgentValues = {
   readonly name: string;
@@ -46,6 +46,7 @@ export type CreateAgentViewProps = {
 
 const CONTROL_CLASS = 'border-input bg-background text-foreground focus-visible:ring-ring rounded-pgs w-full border px-3 py-1 text-sm focus-visible:ring-1 focus-visible:outline-hidden';
 const TOOLS_ERROR_ID = 'create-agent-tools-error';
+const TOOLS_HINT_ID = 'create-agent-tools-hint';
 
 function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'outcome' | 'orgHref' | 'returnTo'>): ReactElement | null {
   if (outcome === null || outcome.kind === 'created') return null;
@@ -88,6 +89,8 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
   const errorOf = (field: AgentField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: CREATE_FIELD_COPY[field] } : {});
   const nameError = outcome?.kind === 'failure' && outcome.failure === 'name-taken' ? { error: CREATE_FAILURE_COPY['name-taken'] } : errorOf('name');
   const toolsError = errorOf('tools').error;
+  const timerRule = props.tools.includes('schedule_follow_up') || props.tools.includes('create_schedule');
+  const toolsDescribedBy = [timerRule ? TOOLS_HINT_ID : null, toolsError === undefined ? null : TOOLS_ERROR_ID].filter((id) => id !== null).join(' ');
   return (
     <form
       className="flex max-w-xl flex-col gap-4"
@@ -143,7 +146,8 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
                 id={`create-agent-tool-${String(index)}`}
                 type="checkbox"
                 checked={values.tools.includes(tool)}
-                {...(toolsError === undefined ? {} : { 'aria-invalid': true, 'aria-describedby': TOOLS_ERROR_ID })}
+                {...(toolsError === undefined ? {} : { 'aria-invalid': true })}
+                {...(toolsDescribedBy === '' ? {} : { 'aria-describedby': toolsDescribedBy })}
                 onChange={(event) => {
                   props.onChange({ tools: event.currentTarget.checked ? [...values.tools, tool] : values.tools.filter((name) => name !== tool) });
                 }}
@@ -152,6 +156,11 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
             </label>
           ))}
         </div>
+        {timerRule ? (
+          <p id={TOOLS_HINT_ID} className="text-muted-foreground text-sm">
+            {TIMER_TOOLS_RULE}
+          </p>
+        ) : null}
         {toolsError === undefined ? null : (
           <p id={TOOLS_ERROR_ID} className="text-destructive text-sm">
             {toolsError}

@@ -132,6 +132,22 @@ describe('CreateAgentView', () => {
     expect(html).toContain('id="create-agent-tools-error"');
   });
 
+  const RULE = 'To use schedule_follow_up or create_schedule, also select list_timers and cancel_timer.';
+
+  it('shows the rule of the timer tools only when such a tool is offered, and links it to each checkbox', () => {
+    expect(view()).not.toContain(RULE);
+    const html = view({ tools: ['memory', 'create_schedule'] });
+    expect(html).toContain(`<p id="create-agent-tools-hint" class="text-muted-foreground text-sm">${RULE}</p>`);
+    expect(html.match(/type="checkbox" aria-describedby="create-agent-tools-hint"/g)).toHaveLength(2);
+    expect(html).not.toContain('aria-invalid');
+  });
+
+  it('keeps the rule next to a tools error, and the error names the rule', () => {
+    const html = view({ tools: ['memory', 'create_schedule'], outcome: { kind: 'invalid', field: 'tools' } });
+    expect(html.match(/aria-describedby="create-agent-tools-hint create-agent-tools-error"/g)).toHaveLength(2);
+    expect(html).toContain('Also select list_timers and cancel_timer, or clear schedule_follow_up and create_schedule.');
+  });
+
   it('shows a message for input that the action does not accept', () => {
     expect(view({ outcome: { kind: 'invalid', field: null } })).toContain('The request was not valid');
   });

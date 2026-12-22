@@ -27,9 +27,13 @@ export const CREATE_FIELD_COPY: Readonly<Record<AgentField, string>> = {
   name: 'Enter a name of 1 to 64 characters, with no control characters.',
   model: 'The host does not accept this model.',
   instructions: 'Enter instructions. The limit is 32,768 characters. Some characters, for example accented letters and emoji, count as two or more.',
-  tools: 'The host does not accept these tools.',
+  // The only set that the form can get wrong: the console never sends a tool two times.
+  tools: 'The tools are not a valid set. Also select list_timers and cancel_timer, or clear schedule_follow_up and create_schedule.',
   egressDomains: 'A domain is not valid, this host does not permit it, or there are more than 64.',
 };
+
+/** The rule of the host for the timer tools, at the Tools field. */
+export const TIMER_TOOLS_RULE = 'To use schedule_follow_up or create_schedule, also select list_timers and cancel_timer.';
 
 /** The refusals of Bind inbox. */
 export const BIND_FAILURE_COPY = {

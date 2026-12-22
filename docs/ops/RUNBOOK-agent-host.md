@@ -1081,7 +1081,8 @@ m0015. Do the upgrade in this order:
    deployed. Until then, the four timer RPCs are the only operator control. A run gets a timer tool
    only when the definition lists it. A definition that lists `schedule_follow_up` or
    `create_schedule` must also list `list_timers` and `cancel_timer`. The **Create agent** page of
-   the agents console does not offer the four timer tools until the console has the Timers tab.
+   the agents console offers the four timer tools only when the host has the capability
+   `agents.timers`.
 5. Run the check A1 (below) before the upgrade and after it.
 
 **Check A1.** The query lists each live agent whose definition lists a timer tool:
