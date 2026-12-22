@@ -134,7 +134,9 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         let corr = self.ids.new_correlation_id();
         let tx = self.uow.begin().await?;
         self.repo.lock_org(&*tx, owner.org).await?;
-        // The model can change between the first read and the lock: read it again.
+        // The org advisory lock serializes every writer of this org, so the model and its grants
+        // cannot change between this read and the write below. The reads go through the pool, not
+        // `tx`: the lock, not the transaction, gives the guarantee.
         let model = self.repo.model_by_id(model_id).await?.ok_or(TenancyError::NotFound)?;
         check_model_owner(&model, &owner)?;
         let existing = self.repo.grants_of_model(model_id).await?;
