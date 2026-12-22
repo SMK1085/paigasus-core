@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TimerView } from '../../lib/operator-view';
 import { accessOf } from '../../lib/operator-view';
 import { InboxAccess } from '@paigasus/sdk/agents';
-import { needsReload, nextHrefOf, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
+import { needsReload, newAskTracker, nextHrefOf, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
 import type { TimerChangeResult, TimerListResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const at = (text: string): TimerView['nextFireAt'] => ({ iso: '2026-12-22T08:00:00Z', text, zone: 'own' });
@@ -90,7 +90,19 @@ describe('timeLines', () => {
 
 const A = view({ timerId: 'a', status: 'active' });
 const B = view({ timerId: 'b', status: 'active' });
-const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: accessOf(InboxAccess.OWNER), nextPageToken: '', rowSeq: {}, listedAtSeq: 0 };
+const start: PanelState = {
+  timers: [A, B],
+  busy: null,
+  seq: 0,
+  notice: null,
+  reloading: false,
+  changedAt: 0,
+  access: accessOf(InboxAccess.OWNER),
+  nextPageToken: '',
+  rowSeq: {},
+  listedAtSeq: 0,
+  archived: false,
+};
 const changed = (timer: TimerView, change: 'pause' | 'resume' | 'cancel'): TimerChangeResult => ({ kind: 'changed', change, timer });
 
 describe('panelReducer', () => {
@@ -194,6 +206,30 @@ describe('panelReducer', () => {
     expect(next.timers).toEqual([A, B]);
     expect(next.busy).toBeNull();
     expect(next.notice).toEqual({ kind: 'archived' });
+    expect(next.archived).toBe(true);
+    for (const row of next.timers) expect(rowActions(row, { archived: next.archived, access: next.access })).toEqual([]);
+  });
+
+  it('a new render with archived false after an archived answer gives the actions back', () => {
+    const archived = { ...start, archived: true };
+    expect(panelReducer(archived, { type: 'rendered', timers: [A], archived: false }).archived).toBe(false);
+    expect(panelReducer(archived, { type: 'rendered', timers: [A] }).archived).toBe(true);
+  });
+
+  it('a list read that began before a new render does not overwrite the rendered rows', () => {
+    const rendered = panelReducer(start, { type: 'rendered', timers: [B], at: 5 });
+    const old = panelReducer(rendered, { type: 'listed', seq: 0, startedAt: 4, cause: 'asked', result: okList([A]) });
+    expect(old).toBe(rendered);
+    const fresh = panelReducer(rendered, { type: 'listed', seq: 0, startedAt: 6, cause: 'asked', result: okList([A]) });
+    expect(fresh.timers).toEqual([A]);
+  });
+
+  it('only the newest manual read owns the asking state', () => {
+    const tracker = newAskTracker();
+    const first = tracker.begin();
+    const second = tracker.begin();
+    expect(tracker.owns(first)).toBe(false);
+    expect(tracker.owns(second)).toBe(true);
   });
 
   it('a failed reload keeps the rows and gives reload-failed', () => {

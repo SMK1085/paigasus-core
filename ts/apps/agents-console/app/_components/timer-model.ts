@@ -67,10 +67,12 @@ export type PanelState = {
   readonly rowSeq: Readonly<Record<string, number>>;
   /** The send number that was current when a list (or a render) last replaced the rows. */
   readonly listedAtSeq: number;
+  /** True when the agent is archived: the render said so, or a change answered `archived`. No row has an action. */
+  readonly archived: boolean;
 };
 
 export type PanelEvent =
-  | { readonly type: 'rendered'; readonly timers: readonly TimerView[]; readonly access?: AccessView; readonly nextPageToken?: string }
+  | { readonly type: 'rendered'; readonly timers: readonly TimerView[]; readonly access?: AccessView; readonly nextPageToken?: string; readonly archived?: boolean; readonly at?: number }
   | { readonly type: 'sent'; readonly timerId: string }
   | { readonly type: 'answered'; readonly seq: number; readonly at?: number; readonly result: TimerChangeResult }
   | { readonly type: 'elapsed'; readonly seq: number }
@@ -111,10 +113,42 @@ function lateChange(state: PanelState, event: Extract<PanelEvent, { type: 'answe
   };
 }
 
+/** A counter for the panel: each row change, render and list read takes the next tick. */
+export function newClock(): { tick: () => number } {
+  let now = 0;
+  return {
+    tick: () => {
+      now += 1;
+      return now;
+    },
+  };
+}
+
+/** Gives each manual "Load the list" read a number. Only the newest read owns the asking state and its deadline. */
+export function newAskTracker(): { begin: () => number; owns: (id: number) => boolean } {
+  let latest = 0;
+  return {
+    begin: () => {
+      latest += 1;
+      return latest;
+    },
+    owns: (id) => id === latest,
+  };
+}
+
 export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
   switch (event.type) {
     case 'rendered':
-      return { ...state, timers: event.timers, access: event.access ?? state.access, nextPageToken: event.nextPageToken ?? state.nextPageToken, listedAtSeq: state.seq };
+      return {
+        ...state,
+        timers: event.timers,
+        access: event.access ?? state.access,
+        nextPageToken: event.nextPageToken ?? state.nextPageToken,
+        listedAtSeq: state.seq,
+        archived: event.archived ?? state.archived,
+        // A read that began before this render is old: it must not overwrite the newer rows.
+        changedAt: Math.max(state.changedAt, event.at ?? 0),
+      };
     case 'sent':
       // An unknown result of an earlier send keeps its "Load the list" prompt until the new send ends.
       return { ...state, busy: event.timerId, seq: state.seq + 1, notice: state.notice?.kind === 'unknown-result' ? state.notice : null, reloading: false };
@@ -146,7 +180,7 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       }
       // The page reads the list next and clears `busy` with the answer of that read.
       if (needsReload(result)) return { ...state, reloading: true };
-      return { ...state, busy: null, notice: result };
+      return { ...state, busy: null, archived: state.archived || result.kind === 'archived', notice: result };
     }
     case 'listed': {
       // A read that began before the latest send is old: it must not clear `busy` or replace newer rows.

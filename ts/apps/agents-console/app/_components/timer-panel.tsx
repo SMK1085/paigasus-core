@@ -16,7 +16,7 @@ import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { timerCalls, type TimerActions } from './timer-calls';
 import { TimerCancel } from './timer-cancel';
 import { TIMER_COPY } from './timer-copy';
-import { needsReload, nextHrefOf, panelReducer, rowActions, type TimerNotice } from './timer-model';
+import { needsReload, newAskTracker, newClock, nextHrefOf, panelReducer, rowActions, type TimerNotice } from './timer-model';
 import { TimerRows } from './timer-rows';
 import type { TimerChange } from '../(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
@@ -133,16 +133,18 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     nextPageToken,
     rowSeq: {},
     listedAtSeq: 0,
+    archived,
   });
+  // A tick for every row change, every render and every list read, so a read that began before is old.
+  const [clock] = useState(newClock);
   const [seen, setSeen] = useState(initial);
   if (seen !== initial) {
     setSeen(initial);
-    dispatch({ type: 'rendered', timers: initial.timers, access: initial.access, nextPageToken });
+    dispatch({ type: 'rendered', timers: initial.timers, access: initial.access, nextPageToken, archived, at: clock.tick() });
   }
   const [asking, setAsking] = useState(false);
+  const [asks] = useState(newAskTracker);
   const clickedRef = useRef(false);
-  // A tick for every row change and every list read, so a read that began before a change answer is old.
-  const clockRef = useRef(0);
   const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     clickedRef.current = false;
@@ -168,8 +170,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
   // No send while the list reloads: a second send would drop the answer of that read.
   const enabled = hydrated && busy === null && !asking && !reloading;
   const read = async (cause: 'not-active' | 'not-found' | 'asked', readSeq: number): Promise<void> => {
-    clockRef.current += 1;
-    const startedAt = clockRef.current;
+    const startedAt = clock.tick();
     const result = await listCall({ inboxPrn, filter, pageToken });
     dispatch({ type: 'listed', seq: readSeq, startedAt, cause, result });
   };
@@ -179,8 +180,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     const sentSeq = state.seq + 1;
     dispatch({ type: 'sent', timerId: view.timerId });
     void changeCall({ inboxPrn, timerId: view.timerId, change }).then(async (result) => {
-      clockRef.current += 1;
-      dispatch({ type: 'answered', seq: sentSeq, at: clockRef.current, result });
+      dispatch({ type: 'answered', seq: sentSeq, at: clock.tick(), result });
       if (needsReload(result)) await read(result.kind, sentSeq);
     });
   };
@@ -188,19 +188,21 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     if (asking || busy !== null || reloading) return;
     setAsking(true);
     const askedSeq = state.seq;
+    const askId = asks.begin();
     // The read has its own deadline. When it ends first, the controls come back and the notice says so.
     // A late answer still applies under the rules of the reducer.
     const stop = startPendingGuard(() => {
+      if (!asks.owns(askId)) return;
       setAsking(false);
       dispatch({ type: 'askElapsed', seq: askedSeq });
     }, browserEnv);
     void read('asked', askedSeq).finally(() => {
       stop();
-      setAsking(false);
+      if (asks.owns(askId)) setAsking(false);
     });
   };
 
-  const ctx = { archived, access: state.access };
+  const ctx = { archived: state.archived, access: state.access };
   return (
     <div className="flex flex-col gap-4" data-testid="timer-panel">
       <div ref={noticeRef} tabIndex={-1} role="status" aria-live="polite" data-testid="timer-notice" className="outline-none">
