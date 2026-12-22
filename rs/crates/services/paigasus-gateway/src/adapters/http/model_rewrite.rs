@@ -102,6 +102,9 @@ fn model_value_range(body: &[u8]) -> Result<(usize, usize), RewriteError> {
     let mut model_value_next = false;
     let mut keys = 0usize;
     let mut value: Option<(usize, usize)> = None;
+    // A top-level `model` value was not a string. The scan goes on, so that a later duplicate
+    // `model` key is still counted: a duplicate wins over a non-string value.
+    let mut non_string = false;
     while i < body.len() {
         let b = body[i];
         match b {
@@ -122,7 +125,8 @@ fn model_value_range(body: &[u8]) -> Result<(usize, usize), RewriteError> {
             }
             b'{' | b'[' => {
                 if model_value_next {
-                    return Err(RewriteError::NotAString);
+                    non_string = true;
+                    model_value_next = false;
                 }
                 depth += 1;
                 expect_key = b == b'{' && depth == 1;
@@ -143,7 +147,8 @@ fn model_value_range(body: &[u8]) -> Result<(usize, usize), RewriteError> {
             _ => {
                 // A number, `true`, `false` or `null`.
                 if depth == 1 && model_value_next {
-                    return Err(RewriteError::NotAString);
+                    non_string = true;
+                    model_value_next = false;
                 }
             }
         }
@@ -156,6 +161,9 @@ fn model_value_range(body: &[u8]) -> Result<(usize, usize), RewriteError> {
         0 => return Err(RewriteError::NoModel),
         1 => {}
         _ => return Err(RewriteError::Duplicate),
+    }
+    if non_string {
+        return Err(RewriteError::NotAString);
     }
     value.ok_or(RewriteError::NotAString)
 }
@@ -190,6 +198,19 @@ mod tests {
         assert_eq!(rewrite(r#"{"model":"a","model":"b"}"#, "x"), Err(RewriteError::Duplicate));
         // An escaped key is the same key.
         assert_eq!(rewrite(r#"{"model":"a","mod\u0065l":"b"}"#, "x"), Err(RewriteError::Duplicate));
+    }
+
+    #[test]
+    fn a_duplicate_model_is_found_after_a_non_string_value() {
+        // Every top-level `model` key counts, also after a value that is not a string.
+        assert!(has_duplicate_model(br#"{"model":"expensive","model":null,"model":"cheap"}"#));
+        assert!(has_duplicate_model(br#"{"model":{"a":"model"},"model":"cheap"}"#));
+        assert!(has_duplicate_model(br#"{"model":[1,2],"model":"cheap"}"#));
+        assert!(has_duplicate_model(br#"{"model":12,"model":"cheap"}"#));
+        // One non-string value alone stays `NotAString`.
+        for body in [r#"{"model":null}"#, r#"{"model":{"a":1}}"#, r#"{"model":[1],"x":"model"}"#, r#"{"model":true,"x":1}"#] {
+            assert_eq!(rewrite(body, "x"), Err(RewriteError::NotAString), "{body}");
+        }
     }
 
     #[test]

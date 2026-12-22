@@ -82,6 +82,11 @@ async fn route_call(state: &AppState, caller: &CallerContext, body: &[u8]) -> Re
         serde_json::error::Category::Data => GatewayError::InvalidRequestSchema,
         serde_json::error::Category::Syntax | serde_json::error::Category::Eof | serde_json::error::Category::Io => GatewayError::BadRequestBody,
     })?;
+    // A derived struct also reads a JSON array (`["fast"]`). The model rewrite needs an object, so
+    // a body that is not one is a client error here, before the route lookup.
+    if body.trim_ascii_start().first() != Some(&b'{') {
+        return Err(GatewayError::InvalidRequestSchema);
+    }
     let selected = pipeline::select(state, caller, &model, EndpointFamily::Anthropic).await?;
     let client = match pipeline::route_client(state, &selected)?.as_ref() {
         ProviderClient::Anthropic(client) => client.clone(),

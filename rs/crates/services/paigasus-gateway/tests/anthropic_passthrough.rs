@@ -173,6 +173,10 @@ async fn count_tokens_uses_the_route_key_and_rewrites_only_the_model() {
     // An OpenAI model on the Anthropic route: 400.
     let mismatch = read(&state_app, req("POST", "/v1/messages/count_tokens", r#"{"model":"gpt-6"}"#, Some(CALLER_KEY), &VERSION)).await;
     assert_eq!(mismatch.status, StatusCode::BAD_REQUEST, "{}", mismatch.text());
+    // A JSON array that names the alias: a client error, not a failed rewrite (500).
+    let array = read(&state_app, req("POST", "/v1/messages/count_tokens", r#"["fast"]"#, Some(CALLER_KEY), &VERSION)).await;
+    assert_eq!(array.status, StatusCode::BAD_REQUEST, "{}", array.text());
+    assert_eq!(envelope_type(&array), "invalid_request_error");
     assert_eq!(mock.request_count(), 1);
 }
 
