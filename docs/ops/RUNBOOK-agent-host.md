@@ -1065,11 +1065,13 @@ CHECK and two indexes of `timer`. The egress sidecar waits for it, as it waits f
 migration. So the sidecar of the new release does not start until a new agent host pod has applied
 m0015. Do the upgrade in this order:
 
-1. Run m0015 first. Deploy the new agent host. Its boot applies the migration.
+1. Run m0015 before an agent definition lists a timer tool. Deploy the new agent host. Its boot
+   applies the migration.
 2. Deploy the new egress sidecar after that, or together with the host.
 3. Replace ALL replicas of the agent host before an operator pauses a timer. An old replica
    selects only `active` rows, in its scheduler and in its tools. So it ignores a `paused` timer.
-   An archive on an old replica does not cancel a `paused` timer. The timer then stays paused.
+   An archive on an old replica does not cancel a `paused` timer. The timer then stays paused. An
+   old replica that restarts after m0015 does not start, because it does not know the migration.
 4. Do not list a timer tool in an agent definition before the console with the Timers tab is
    deployed. Until then, the four timer RPCs are the only operator control. A run gets a timer tool
    only when the definition lists it. A definition that lists `schedule_follow_up` or

@@ -772,10 +772,12 @@ rollback past a migration always needs a manual step.
 Migration `m0015_add_timer_paused` lets a timer have the status `paused`. It replaces the CHECK
 `timer_status_check` with `timer_status_words`. It replaces the index `timer_inbox_active` with
 `timer_inbox_live`, and it adds the index `timer_inbox_agent_listed`. An old binary does not know
-the status `paused`. It never selects a `paused` row, so a paused timer does not fire, and an
-archive on an old binary does not cancel it. An old binary that RESTARTS after m0015 does not
-start, because it does not know the migration. So stop every old pod before the new pod applies
-m0015, or replace all pods in one step.
+the status `paused`. It never selects a `paused` row, so it ignores a paused timer, and an archive
+on an old binary does not cancel a paused timer. An old binary that RESTARTS after m0015 does not
+start, because it does not know the migration. The upgrade rule is the same as in the CHANGELOG
+and the runbook: run m0015 before an agent definition lists a timer tool. Replace all replicas
+before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
+order for migration m0015", gives the steps.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -1685,7 +1687,7 @@ the `inbox_lease` row exists. `apply_in` uses a savepoint, so an error leaves th
 |---|---|
 | `Ok(report)` | Commit the run. A cancel of a timer that is not live is reported as `NotActive`. |
 | `CapExceeded` or `BudgetExceeded` | Roll back the whole run as transient. The next attempt runs again. |
-| `InboxMismatch` or `InvalidInsert` | Log at `error` and roll back the whole run. These are bugs. |
+| `InboxMismatch` or `InvalidInsert` | Log one `error` line that names the variant. The commit is `Refused`, so the run transaction rolls back. The worker then writes a deterministic failure commit, and that commit skips step 5c. These are bugs. |
 | A database error | Roll back the whole run and retry it. |
 
 Timer changes do not commit with a `failed` run. A `failed` run keeps its claimed events
