@@ -18,7 +18,7 @@ A maintainer writes this file by hand. The version source is the `version` field
   shows Events. The tab order is Events, Runs, Approvals, Timers and Memory.
 - An admin of a person's inbox sees "Only the owner can see this" in place of the note and the
   failure text of a timer. The page drops both fields for an admin, also when the host sends them.
-- A paused timer of an archived agent has no button, and the page says that the agent is archived.
+- A timer of an archived agent has no button, and the page says that the agent is archived.
 - A change that finds the timer not live (`timer-not-active`) or not found reloads the list with the
   same filter and page, and shows a notice. A cancel needs a confirmation.
 
