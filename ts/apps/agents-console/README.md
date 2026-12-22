@@ -29,6 +29,8 @@ calls `OperatorService` on it.
 
 The link **Create agent** is in the Agents section of the organization page. It needs the capability
 `agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
+The models are the Anthropic models in IAM of the organization of the agent host. Another organization
+gets no model.
 It does not offer the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`)
 until the console has the Timers tab (SMA-963).
 

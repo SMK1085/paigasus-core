@@ -8,8 +8,8 @@ import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
  * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
  * service, and it is no refusal that the console can read (a timeout, a transport error). It is also so
  * for `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
- * (in the agent host: approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating`
- * come before any write, so they stay `unavailable`. `Unimplemented` is no unknown result: the service
+ * (in the agent host: approval_store.rs, operator_store.rs). `iam-unavailable`, `service-migrating`
+ * and `model-registry-unavailable` come before any write, so they stay `unavailable`. `Unimplemented` is no unknown result: the service
  * said that it does not serve the call, so nothing happened.
  */
 export function resultUnknown(error: PaigasusError): boolean {

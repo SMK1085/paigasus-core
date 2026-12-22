@@ -45,6 +45,8 @@ cannot do this.
   unknown principal give the same `forbidden` answer.
 - An agent has at most one inbox for one principal.
 - Only one organization can have active agents on gateway models (`gateway-org-taken`).
+- The models come from IAM, not from the host config (SMA-986). The gateway key of the host fixes
+  one organization. Only that organization can use these models, and only the `anthropic` ones.
 - Server Actions never redirect and never consult `mayI`. IAM and the host decide.
 
 ## Approaches
@@ -53,7 +55,7 @@ How the agents console gets the valid models, tools and egress limit:
 
 | Approach | For | Against |
 |---|---|---|
-| **1. New RPC on `AgentService`** (decided by Sven) | Always agrees with the host config. Has an organization and a permission check. | Proto change. The host must have the RPC before the console can use it. |
+| **1. New RPC on `AgentService`** (decided by Sven) | Always agrees with the checks of the host. Has an organization and a permission check. | Proto change. The host must have the RPC before the console can use it. |
 | 2. More data in service-info | No new RPC | That response has no organization and no permission check for this data. |
 | 3. A copy in the console config | No host change | Two lists can differ, and then `unknown-model` comes back. |
 
@@ -68,10 +70,11 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
 
 - Request: `org_prn = 1`.
 - Response:
-  - `repeated string models = 1`: the models that a new agent can use, sorted. The source is
-    `RunCapabilities::model_ids()`, the registry that `has_model` reads. The host removes a model when
-    `ContextPolicy::default().validate(...)` fails with the limits of that model, because
-    `CreateAgent` then refuses it. The host README states this rule.
+  - `repeated string models = 1`: the models that a new agent of this organization can use, sorted.
+    The source is `RunCapabilities::model_ids()`. The host keeps a model only when the admission
+    rule of `CreateAgent` (`check_model`) accepts it for this organization, and when
+    `ContextPolicy::default().validate(...)` passes with the limits that the rule read. The host
+    README states this rule.
   - `repeated string tools = 2`: the tool names that `CreateAgent` accepts on this host. `Bash` is
     absent when the host has no `[sandbox]`. The order is that of `KNOWN_TOOLS`. As in `CreateAgent`,
     only the config counts, so `Bash` is present also when the sandbox probe failed at boot.
@@ -80,11 +83,12 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
     `to_string()` adds the port, and the host refuses that form. Decided by Sven: every `agent_admin`
     can see this list, although it is for the whole host.
   - `bool gateway_org_taken = 4`: true when an active agent of another organization uses a gateway
-    model. The host reads it with the query of the write rule. The write rule stays, because the
+    model (a served model of the IAM list). The host reads it with the query of the write rule. The write rule stays, because the
     state can change between the two calls. A `scripted` model of a test build is not a gateway model.
 - Authorization: `authorize_org` with `ManageAgents`, before any other work. The errors are those of
   the other methods: `invalid-token`, `forbidden`, `iam-unavailable`, `store-unavailable`,
-  `invalid-agent-field` (`org_prn`).
+  `invalid-agent-field` (`org_prn`). While the host has no model list and no model is usable, the
+  answer is `model-registry-unavailable` (UNAVAILABLE), not an empty list.
 - `RunCapabilities` gets a method that lists the tool names. `HelikonCapabilities` returns
   `KNOWN_TOOLS`. `AgentAdmin` removes `Bash` when no sandbox is configured, next to the check that
   refuses it.
@@ -214,8 +218,8 @@ Egress domains (optional), one per line
               [Cancel] [Create agent]
 ```
 
-- **Model:** a native select with the models of the host. With no model, the page says that an
-  operator must configure one, and it shows no form. With `gateway_org_taken`, the page shows the text
+- **Model:** a native select with the models of the host. With no model, the page says that no model
+  is available for this organization, and it shows no form. With `gateway_org_taken`, the page shows the text
   of `gateway-org-taken` and no form.
 - **Tools:** checkboxes with the tools of the host. None is selected at the start (my call). The Create
   agent page hides the four timer tools until the Timers tab of SMA-963 exists.
@@ -236,12 +240,13 @@ Egress domains (optional), one per line
 | Reason | Text |
 |---|---|
 | `agent-name-taken` | An active agent of this organization has this name. |
-| `unknown-model`, `unknown-tool`, `sandbox-not-configured` | The options of the host changed. Reload the page. |
+| `unknown-model`, `model-provider-unsupported`, `unknown-tool`, `sandbox-not-configured` | The options of the host changed. Reload the page. |
 | `invalid-agent-field` with `name`, `instructions`, `tools` or `egress_domains` | A text at that field. For `egress_domains`: a domain is not valid, this host does not permit it, or there are more than 64. |
 | `gateway-org-taken` | Another organization already uses the models of this host. |
 | `forbidden` | You need the role Agent admin on this organization. |
 
-Any other error uses the present copy of the zone. No text repeats a message of the host.
+Any other error uses the present copy of the zone. This includes `model-registry-unavailable`: the
+host wrote nothing, and the user can try again. No text repeats a message of the host.
 
 ## Part 4: the agents console, Bind inbox
 
@@ -304,8 +309,9 @@ You cannot remove or move this inbox later. Only archiving the agent stops it.
 ## Tests
 
 - **Host:** options for a caller with and without `ManageAgents`, for an unknown organization, and
-  with and without a sandbox and an egress section. One configured model is too small for the default
-  policy, and one other organization uses a gateway model. Each returned model, tool and domain passes
+  with and without a sandbox and an egress section. One IAM model is too small for the default
+  policy, one has another provider, and one other organization uses a gateway model. Also another
+  organization, and a host with no model list. Each returned model, tool and domain passes
   `CreateAgent`. This is the test that keeps the options and the checks equal.
 - **Capability:** the Rust, TypeScript and Python vocabularies hold `agents.authoring`.
 - **`editRoles`:** add and remove in one save, a concurrent change, the last admin, own admin role

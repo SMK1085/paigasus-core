@@ -152,6 +152,10 @@ describe('createAgentAction', () => {
     ['unknown-model', Code.InvalidArgument, undefined, { kind: 'failure', failure: 'options-changed' }],
     ['unknown-tool', Code.InvalidArgument, undefined, { kind: 'failure', failure: 'options-changed' }],
     ['sandbox-not-configured', Code.FailedPrecondition, undefined, { kind: 'failure', failure: 'options-changed' }],
+    // SMA-986: the models come from IAM. A model can change its provider there after the page opened.
+    ['model-provider-unsupported', Code.InvalidArgument, { provider: 'openai' }, { kind: 'failure', failure: 'options-changed' }],
+    // The host has no model list yet, so it wrote nothing. The same input can pass later.
+    ['model-registry-unavailable', Code.Unavailable, undefined, { kind: 'failure', failure: 'other', presentation: 'degraded' }],
     ['gateway-org-taken', Code.FailedPrecondition, undefined, { kind: 'failure', failure: 'gateway-org-taken' }],
     ['forbidden', Code.PermissionDenied, undefined, { kind: 'failure', failure: 'forbidden' }],
     ['store-unavailable', Code.Unavailable, undefined, { kind: 'failure', failure: 'unknown' }],
@@ -162,7 +166,7 @@ describe('createAgentAction', () => {
     ['invalid-agent-field', Code.InvalidArgument, { field: 'tools' }, { kind: 'invalid', field: 'tools' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'egress_domains' }, { kind: 'invalid', field: 'egressDomains' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'model' }, { kind: 'invalid', field: 'model' }],
-    // The host answers these when the operator lowered the limits of a model after the page opened.
+    // The host answers these when a person lowered the limits of a model in IAM after the page opened.
     ['invalid-agent-field', Code.InvalidArgument, { field: 'compact_at_tokens' }, { kind: 'failure', failure: 'options-changed' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'summary_max_tokens' }, { kind: 'failure', failure: 'options-changed' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'overhead_budget_tokens' }, { kind: 'failure', failure: 'options-changed' }],
@@ -251,7 +255,7 @@ describe('the create page', () => {
   it('has no form with no model', async () => {
     env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, models: [] }) });
     const html = await renderPage();
-    expect(html).toContain('No model is configured. An operator must configure one in the agent host.');
+    expect(html).toContain('No model is available for this organization. The agent host uses only the Anthropic models of one organization in IAM.');
     expect(html).not.toContain('<form');
   });
 
@@ -292,6 +296,19 @@ describe('the create page', () => {
     const html = await renderPage();
     expect(html).toContain('Agents are not available');
     expect(html).not.toContain('data-testid="page-error"');
+  });
+
+  it('shows the unavailable error state, not the empty state, before the host has a model list', async () => {
+    env.agents.setHandlers({
+      getAgentOptions: () => {
+        throw agentsError(Code.Unavailable, 'model-registry-unavailable', 'HOST-MESSAGE-4711');
+      },
+    });
+    const html = await renderPage();
+    expect(html).toContain('data-testid="page-error"');
+    expect(html).not.toContain('No model is available');
+    expect(html).not.toContain('<form');
+    expect(html).not.toContain('HOST-MESSAGE');
   });
 
   it('shows the error state for an unavailable host', async () => {

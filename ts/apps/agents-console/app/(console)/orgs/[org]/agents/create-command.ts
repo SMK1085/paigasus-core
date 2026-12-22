@@ -38,8 +38,8 @@ const FIELDS: ReadonlyMap<string, AgentField> = new Map([
 ]);
 
 /**
- * The fields that the form does not have, and that the host checks against the limits of the model. The
- * operator can lower those limits while the page is open, so the options of the page are then old.
+ * The fields that the form does not have, and that the host checks against the limits of the model. A
+ * person can lower those limits in IAM while the page is open, so the options of the page are then old.
  */
 const MODEL_LIMIT_FIELDS: ReadonlySet<string> = new Set(['compact_at_tokens', 'summary_max_tokens', 'overhead_budget_tokens']);
 
@@ -61,6 +61,7 @@ function resultOf(error: PaigasusError): CreateAgentResult {
     case ErrorReason.AGENT_NAME_TAKEN:
       return failure('name-taken');
     case ErrorReason.UNKNOWN_MODEL:
+    case ErrorReason.MODEL_PROVIDER_UNSUPPORTED:
     case ErrorReason.UNKNOWN_TOOL:
     case ErrorReason.SANDBOX_NOT_CONFIGURED:
       return failure('options-changed');
