@@ -285,6 +285,9 @@ describe('editRolesAction', () => {
 
   it('reads_every_base_value_so_a_kept_role_is_not_granted_again', async () => {
     authz.grantRole.mockClear();
+    // The command refuses a save with no change when IAM holds other roles, so IAM holds these two.
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
 
     expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member', 'mcp_user']))).toEqual({ ok: true });
 
