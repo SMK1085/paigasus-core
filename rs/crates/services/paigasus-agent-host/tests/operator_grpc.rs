@@ -1832,3 +1832,63 @@ async fn the_timer_list_filters_pages_and_hides_private_fields() {
     assert_eq!(ids(&second), vec![I1.paused_timer.to_string()]);
     assert!(second.next_page_token.is_empty());
 }
+
+/// A schedule row crosses the wire with its kind, cron, zone and last fire time. A filter number
+/// that the enum does not know is `invalid-argument`. A resume of an active timer gives
+/// `timer-not-active`, and the row stays as it is.
+#[tokio::test]
+async fn a_schedule_a_bad_filter_and_a_resume_of_an_active_timer() {
+    let Some(mut f) = fixture().await else { return };
+    let t = target(&I1);
+    let schedule = Uuid::from_u128(0x7004);
+    exec(
+        &f.db,
+        "INSERT INTO timer (id, inbox_id, kind, origin, status, note, cron, tz, next_slot, next_slot_second, scheduled_at, next_fire_at, last_fired_at, fire_count, created_at) \
+         VALUES ($1, $2, 'schedule', 'agent', 'active', 'schedule note', '30 7 * * 1', 'Europe/Berlin', '2030-01-07T07:30:00'::timestamp, false, \
+                 date_trunc('second', now()), date_trunc('second', now() + interval '1 day'), date_trunc('second', now() - interval '1 day'), 1, now())",
+        [schedule.into(), I1.inbox.into()],
+    )
+    .await;
+    let live =
+        f.op.list_timers(req(
+            pb::ListTimersRequest {
+                inbox_prn: t.inbox.clone(),
+                filter: pb::TimerListFilter::Live.into(),
+                page_size: 0,
+                page_token: String::new(),
+            },
+            Who::Owner,
+        ))
+        .await
+        .expect("live")
+        .into_inner();
+    let row = live.timers.iter().find(|r| r.timer_id == schedule.to_string()).expect("the schedule row is listed");
+    assert_eq!((row.kind(), row.status()), (pb::TimerKind::Schedule, pb::TimerStatus::Active));
+    assert_eq!((row.cron.as_deref(), row.tz.as_deref()), (Some("30 7 * * 1"), Some("Europe/Berlin")));
+    assert!(row.last_fired_at.is_some(), "the last fire time crosses the wire: {row:?}");
+    assert_eq!(row.fire_count, 1);
+
+    let bad =
+        f.op.list_timers(req(
+            pb::ListTimersRequest {
+                inbox_prn: t.inbox.clone(),
+                filter: 99,
+                page_size: 0,
+                page_token: String::new(),
+            },
+            Who::Owner,
+        ))
+        .await
+        .expect_err("an unknown filter is refused");
+    assert_eq!(bad.code(), Code::InvalidArgument, "{bad:?}");
+
+    let active = Target {
+        paused_timer: I1.active_timer.to_string(),
+        label: "resume of an active timer",
+        ..t.clone()
+    };
+    let (seen, _) = f.call(Rpc::ResumeTimer, Who::Owner, &active).await;
+    assert_eq!(seen, Err((Code::FailedPrecondition, "timer-not-active".to_owned())));
+    let status = text(&f.db, &format!("SELECT status AS v FROM timer WHERE id = '{}'", I1.active_timer)).await;
+    assert_eq!(status, "active");
+}

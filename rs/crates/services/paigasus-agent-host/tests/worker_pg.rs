@@ -375,12 +375,18 @@ fn follow_up_call() -> (String, String, serde_json::Value) {
 struct FollowUpThenCut {
     finish: Option<FinishReason>,
     calls: AtomicUsize,
+    /// The requests of the later turns, as debug text. They hold the tool result of the first turn.
+    later: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 #[async_trait]
 impl Model for FollowUpThenCut {
-    async fn invoke(&self, _request: ModelRequest, _cancel: paigasus_helikon::core::CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
-        let events = if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+    async fn invoke(&self, request: ModelRequest, _cancel: paigasus_helikon::core::CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        if !first {
+            self.later.lock().expect("the request log").push(format!("{request:?}"));
+        }
+        let events = if first {
             let (call_id, name, args) = follow_up_call();
             vec![
                 ModelEvent::ToolCallDelta {
@@ -460,8 +466,20 @@ async fn a_failed_run_writes_no_timer() {
     };
     for (finish, class) in [(None, "transient"), (Some(FinishReason::Length), "deterministic")] {
         let f = fixture_with_tools(&db, &TIMER_TOOLS).await;
-        let model = FollowUpThenCut { finish, calls: AtomicUsize::new(0) };
-        serve_once_with_timers(&db, &f, model, Some(timer_ports(&db, counting_clocks(&db)))).await;
+        let later = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let model = FollowUpThenCut {
+            finish,
+            calls: AtomicUsize::new(0),
+            later: Arc::clone(&later),
+        };
+        let clocks = counting_clocks(&db);
+        serve_once_with_timers(&db, &f, model, Some(timer_ports(&db, clocks.clone()))).await;
+        // The insert reached the timer workspace: the run read the clock, and the second turn got
+        // the success text of `schedule_follow_up`, not a refusal.
+        assert_eq!(clocks.calls(), 1, "{class}: the run reads the clock once");
+        let later = later.lock().expect("the request log").clone();
+        assert!(!later.is_empty(), "{class}: the model got a second turn");
+        assert!(later[0].contains("Follow-up ") && later[0].contains(" is set for "), "{class}: the follow-up is not set: {}", later[0]);
 
         let runs = support::scalar_i64(
             &db,

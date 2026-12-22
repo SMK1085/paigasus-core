@@ -671,13 +671,14 @@ async fn a_refused_name_in_the_flush_is_denied_and_recorded() {
 }
 
 /// A timer call in the flush turn does not run: the tier map holds `memory` only, so the call gets
-/// the local Deny and a record, and no timer row is written.
+/// the local Deny and a record, and no timer row is written. The call is `schedule_follow_up`, a
+/// write tool, so a call that ran could write a row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_timer_call_in_the_flush_turn_gets_the_refusal() {
     use paigasus_agent_host_core::permission::TOOL_NOT_AVAILABLE;
     use sea_orm::ConnectionTrait as _;
 
-    let call = tool_use_sse("toolu_list", "list_timers", &json!({}));
+    let call = tool_use_sse("toolu_follow_up", "schedule_follow_up", &json!({"in_seconds": 3600, "note": "check the build"}));
     let rig = rig_or_skip!(vec![Reply::Sse(call), Reply::Sse(TEXT_STREAM.to_owned())]);
     store(&rig, &run_b()).await;
     let mut spec = flush_spec(&rig, PromptCache::FiveMinutes, workspace(&rig), 5);
