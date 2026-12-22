@@ -58,6 +58,7 @@ describe('capability vocabulary', () => {
       'agents.approvals',
       'agents.memory',
       'agents.timers',
+      'iam.invitation.links',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());
   });

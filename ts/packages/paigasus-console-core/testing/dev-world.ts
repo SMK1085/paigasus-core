@@ -15,7 +15,7 @@
 // the three fixtures below. A developer who creates, renames, archives or restores a node sees
 // that change reflected in every later get/list — the whole point of a fixture a person clicks
 // through rather than a database.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
 import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerListFilter } from '@paigasus/proto/agents';
@@ -48,13 +48,13 @@ type ProjectNode = typeof PROJECT;
 /**
  * iam.authz.cedar gates myScopes() (src/scopes.ts:116-118); iam.audit gates the audit page;
  * iam.deadletters gates the dead-letters page (SMA-629 D2); iam.authn.grants means WhoAmI
- * populates role_grants (SMA-633 D9); iam.invitations means IAM takes invites (SMA-930). A current IAM always
- * reports the last three.
+ * populates role_grants (SMA-633 D9); iam.invitations means IAM takes invites (SMA-930); iam.invitation.links means
+ * an invite has a link and an accept page (SMA-974). A current IAM always reports the last four.
  */
 export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
   service: 'iam',
   version: '0.0.0-dev',
-  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations'],
+  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links'],
 };
 
 export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream'] };
@@ -174,8 +174,26 @@ export function devWorld(): FakeIamHandlers {
     expiresAt: { seconds: bigint; nanos: number };
     state: InvitationState;
     failure: InvitationFailure;
+    hasLink: boolean;
+    linkCreatedAt?: { seconds: bigint; nanos: number };
   };
   const invitations = new Map<string, DevInvitation>();
+  // SMA-974: the link tokens of the invites. The dev world is one user, so every preview matches.
+  const linkTokens = new Map<string, string>();
+  const newLink = (invite: DevInvitation): string => {
+    for (const [token, id] of linkTokens) if (id === invite.id) linkTokens.delete(token);
+    const token = randomBytes(32).toString('base64url');
+    linkTokens.set(token, invite.id);
+    invite.hasLink = true;
+    invite.linkCreatedAt = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
+    return token;
+  };
+  const inviteOfToken = (token: string): DevInvitation => {
+    const id = linkTokens.get(token);
+    const invite = id === undefined ? undefined : invitations.get(id);
+    if (invite === undefined) throw denial({ code: Code.NotFound, reason: 'invitation-invalid' });
+    return invite;
+  };
   const grants: DevGrant[] = [{ id: '0190a1d4-0000-7000-8000-00000000d103', principalPrn: PRINCIPAL_PRN, roleKey: 'project_viewer', scopePrn: PROJECT_PRN }];
 
   function takeDeadLetter(id: string): DeadLetterFixture {
@@ -244,9 +262,35 @@ export function devWorld(): FakeIamHandlers {
         expiresAt: { seconds: now + 14n * 24n * 60n * 60n, nanos: 0 },
         state: InvitationState.PENDING,
         failure: InvitationFailure.UNSPECIFIED,
+        hasLink: false,
       };
       invitations.set(invitation.id, invitation);
-      return { invitation };
+      return { invitation, linkToken: newLink(invitation) };
+    },
+    'invitations.renewInvitationLink': (req) => {
+      const invitation = invitations.get(req.id);
+      if (invitation === undefined) throw notFound();
+      return { invitation, linkToken: newLink(invitation) };
+    },
+    'invitations.previewInvitation': (req) => {
+      const invite = inviteOfToken(req.linkToken);
+      const org = organizations.get(invite.nodePrn);
+      return {
+        nodePrn: invite.nodePrn,
+        nodeName: org?.name ?? 'Dev node',
+        orgName: '',
+        roleKey: invite.roleKey,
+        inviterName: '',
+        email: invite.email,
+        expiresAt: invite.expiresAt,
+        emailMatches: true,
+      };
+    },
+    'invitations.acceptInvitation': (req) => {
+      const invite = inviteOfToken(req.linkToken);
+      linkTokens.delete(req.linkToken);
+      invitations.delete(invite.id);
+      return { nodePrn: invite.nodePrn };
     },
     // The state follows IAM: a stored failure, then a user with the email (the dev world has no other user), then expired, then pending.
     'invitations.listInvitations': (req) => {

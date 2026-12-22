@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// SMA-930 journey: Root invites an email before its first login, and the person who logs in with that
-// email sees the organization. The invited user is `paigasus-kind-invited` (ci/kind/realm/paigasus-realm.json).
-// It has a verified email, and the kind IAM has one issuer, so a first login can accept an invite.
+// SMA-974 journey: Root makes an organization and an invite link for an email, and the person who logs in with
+// that email opens the link, accepts, and sees the organization. The invited user is `paigasus-kind-invited`
+// (ci/kind/realm/paigasus-realm.json). It has a verified email, which IAM needs to accept an invite.
 //
-// THIS JOURNEY RUNS ONCE PER CLUSTER. The first login of `paigasus-kind-invited` makes its user row, and IAM
-// then refuses an invite for that email (`user-already-exists`). No other spec may log in as this user.
-// There is no retry: `tests/cluster/playwright.config.ts` sets `retries: 0`, and every CI job makes a new
-// cluster, so a re-run of the job starts with no user. A second run on the SAME cluster (a local re-run) cannot
-// pass. It does not fail with a vague timeout: the lookup finds the user, and the spec stops at once with
-// ALREADY_LOGGED_IN below.
+// The journey needs no fresh cluster. IAM matches an invite to the email that the person logs in with when the
+// person accepts, so it does not matter whether `paigasus-kind-invited` has a user row. Each run makes its own
+// organization with its own slug. A second run on the same cluster passes.
 //
-// Each login uses its own browser context, and a Keycloak page is never reused (SMA-652).
+// Each login uses its own browser context, and a Keycloak page is never reused (SMA-652). The link is read out
+// of the link view of the dialog. This journey is the first run of the link flow against a real IAM and a real
+// Keycloak: the e2e tier (tests/e2e/invites.spec.ts) covers it with fakes.
 import { expect, test } from '@playwright/test';
 import { CONSOLE_HOST, loginAt, waitForHydration } from '../support/login';
 
 const ROOT_USER = 'paigasus-kind-root';
 const INVITED_USER = 'paigasus-kind-invited';
 const INVITED_EMAIL = 'paigasus-kind-invited@paigasus.test';
-const ALREADY_LOGGED_IN = `${INVITED_USER} already has a user row on this cluster, so IAM refuses an invite for ${INVITED_EMAIL}. This journey runs once per cluster: run 'ci/kind/run.sh down' and 'ci/kind/run.sh up' for a new cluster.`;
 
-test('SMA-930: Root invites an email, and the person sees the organization after the first login', async ({ page, browser }) => {
+test('SMA-974: Root makes an invite link, and the invited person accepts it and sees the organization', async ({ page, browser }) => {
   // Step 1: Root makes an organization.
   await loginAt(page, '/iam/orgs', ROOT_USER);
-  const slug = `sma930-${Date.now().toString(36)}`;
-  const orgName = `SMA-930 ${slug}`;
+  const slug = `sma974-${Date.now().toString(36)}`;
+  const orgName = `SMA-974 ${slug}`;
   await page.getByRole('button', { name: 'Add organization' }).click();
   const create = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
   await create.getByLabel('Slug').fill(slug);
@@ -35,37 +33,35 @@ test('SMA-930: Root invites an email, and the person sees the organization after
   const orgId = new URL(page.url()).pathname.split('/').at(-1) ?? '';
   expect(orgId).not.toBe('');
 
-  // Step 2: Root looks up the email. A user with this email means that an earlier run on this cluster
-  // already logged in as the invited user.
+  // Step 2: Root makes an invite for the email as an org member, and reads the link out of the link view.
   await page.goto(`/iam/orgs/${orgId}/members`);
   await waitForHydration(page);
-  await page.getByRole('button', { name: 'Add a member' }).click();
-  const add = page.getByRole('form', { name: 'Add member' });
-  await add.getByLabel('User').fill(INVITED_EMAIL);
-  // On a reused cluster the search finds the user, and the picker shows no `Find` option. Wait for either option.
-  const find = page.getByRole('option', { name: `Find ${INVITED_EMAIL}` });
-  const known = page.getByRole('option', { name: new RegExp(`<${INVITED_EMAIL}>`, 'i') });
-  await expect.poll(async () => (await find.count()) + (await known.count())).toBeGreaterThan(0);
-  if ((await find.count()) === 0) throw new Error(ALREADY_LOGGED_IN);
-  await find.click();
-  const radio = add.getByRole('radio', { name: `Invite ${INVITED_EMAIL}` });
-  // A miss shows the radio. A hit puts `Name <email>` in the box instead of the typed email.
-  await expect.poll(async () => (await radio.count()) > 0 || /</.test(await add.getByLabel('User').inputValue())).toBe(true);
-  if ((await radio.count()) === 0) throw new Error(ALREADY_LOGGED_IN);
-
-  // Step 3: Root invites the email as an org member.
-  await expect(radio).toBeChecked();
-  await add.getByLabel('Role').selectOption('member');
-  await add.getByRole('button', { name: 'Invite', exact: true }).click();
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Invite a person' });
+  await dialog.getByLabel('Email').fill(INVITED_EMAIL);
+  await dialog.getByLabel('Role').selectOption('member');
+  await dialog.getByRole('button', { name: 'Make invite' }).click();
+  const field = page.getByRole('textbox', { name: 'Invite link' });
+  await expect(field).toBeVisible();
+  const link = new URL(await field.inputValue());
+  expect(link.hostname).toBe(CONSOLE_HOST);
+  expect(link.pathname).toMatch(/^\/iam\/invite\/[A-Za-z0-9_-]{43}$/);
+  await page.getByRole('button', { name: 'Done' }).click();
   const invited = page.getByRole('region', { name: 'Invited' });
-  await expect(invited.getByRole('row').filter({ hasText: INVITED_EMAIL })).toContainText('Org member');
-  await expect(invited.getByRole('row').filter({ hasText: INVITED_EMAIL })).toContainText('Expires');
+  await expect(invited.getByRole('row').filter({ hasText: INVITED_EMAIL })).toContainText('Made today');
 
-  // Step 4: the invited person logs in for the first time, in a new context, and sees the organization.
+  // Step 3: the invited person logs in through the link, in a new context, and accepts on the hydrated page.
   const context = await browser.newContext({ baseURL: `https://${CONSOLE_HOST}`, ignoreHTTPSErrors: true });
   try {
     const guest = await context.newPage();
-    await loginAt(guest, '/iam/orgs', INVITED_USER);
+    await loginAt(guest, link.pathname, INVITED_USER);
+    await expect(guest.getByRole('heading', { name: `Join ${orgName}` })).toBeVisible();
+    await guest.getByRole('button', { name: 'Accept' }).click();
+    await guest.waitForURL((url) => url.pathname === `/iam/orgs/${orgId}`);
+
+    // Step 4: "Your organizations" shows the organization.
+    await guest.goto('/iam/orgs');
+    await waitForHydration(guest);
     await expect(guest.getByRole('region', { name: 'Your organizations' }).getByRole('link', { name: orgName })).toBeVisible();
   } finally {
     await context.close();

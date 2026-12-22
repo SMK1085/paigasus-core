@@ -18,6 +18,8 @@ import {
   changeRoleForm,
   inviteMember,
   inviteMemberForm,
+  renewLink,
+  renewLinkForm,
   lastAdminError,
   removeMember,
   removeMemberForm,
@@ -672,7 +674,8 @@ describe('cancelInvite', () => {
 });
 
 describe('inviteMember', () => {
-  const created = { invitation: { id: 'inv-1', email: 'new@example.com', nodePrn: TEAM, roleKey: 'team_admin' } };
+  const TOKEN = 'T'.repeat(43);
+  const created = { invitation: { id: 'inv-1', email: 'new@example.com', nodePrn: TEAM, roleKey: 'team_admin', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: TOKEN };
 
   it('maps_admin_at_a_team_to_team_admin_and_sends_the_email', async () => {
     iam.setHandlers({ 'invitations.createInvitation': () => created });
@@ -680,8 +683,17 @@ describe('inviteMember', () => {
 
     const result = await inviteMember(deps(), { inviteEmail: 'New@Example.com', nodePrn: TEAM, role: 'admin' });
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, value: { token: TOKEN, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' } });
     expect(bodies(calls('invitations.createInvitation'))).toEqual([expect.objectContaining({ nodePrn: TEAM, email: 'New@Example.com', roleKey: 'team_admin' })]);
+  });
+
+  it('gives_an_error_when_IAM_sends_no_link_token', async () => {
+    iam.setHandlers({ 'invitations.createInvitation': () => ({ invitation: created.invitation, linkToken: '' }) });
+
+    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: TEAM, role: 'member' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('generic');
   });
 
   it.each([
@@ -716,11 +728,7 @@ describe('inviteMember', () => {
     expect(calls('invitations.createInvitation')).toEqual([]);
   });
 
-  it.each([
-    ['user-already-exists', Code.AlreadyExists, ErrorReason.USER_ALREADY_EXISTS],
-    ['invitation-already-exists', Code.AlreadyExists, ErrorReason.INVITATION_ALREADY_EXISTS],
-    ['invitations-unavailable', Code.FailedPrecondition, ErrorReason.INVITATIONS_UNAVAILABLE],
-  ] as const)('keeps_the_reason_of_%s', async (reason, code, expected) => {
+  it.each([['invitation-already-exists', Code.AlreadyExists, ErrorReason.INVITATION_ALREADY_EXISTS]] as const)('keeps_the_reason_of_%s', async (reason, code, expected) => {
     iam.setHandlers({
       'invitations.createInvitation': () => {
         throw denial({ code, reason });
@@ -735,9 +743,10 @@ describe('inviteMember', () => {
   });
 
   it.each([
+    ['org', ORG],
     ['team', TEAM],
     ['project', PROJECT],
-  ] as const)('marks_forbidden_at_a_%s_with_the_invite_rule', async (_level, node) => {
+  ] as const)('keeps_the_general_forbidden_at_a_%s', async (_level, node) => {
     iam.setHandlers({
       'invitations.createInvitation': () => {
         throw denial({ code: Code.PermissionDenied });
@@ -745,20 +754,6 @@ describe('inviteMember', () => {
     });
 
     const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: node, role: 'member' });
-
-    if (result.ok) throw new Error('expected a failure');
-    expect(result.error.presentation).toBe('forbidden');
-    expect(consoleRuleOf(result.error)).toBe('invite-forbidden');
-  });
-
-  it('keeps_the_general_forbidden_for_an_org_invite', async () => {
-    iam.setHandlers({
-      'invitations.createInvitation': () => {
-        throw denial({ code: Code.PermissionDenied });
-      },
-    });
-
-    const result = await inviteMember(deps(), { inviteEmail: 'new@example.com', nodePrn: ORG, role: 'member' });
 
     if (result.ok) throw new Error('expected a failure');
     expect(result.error.presentation).toBe('forbidden');
@@ -774,5 +769,66 @@ describe('inviteMember', () => {
     expect(inviteMemberForm.safeParse({ ...base, inviteEmail: 'a@b' }).success).toBe(true);
     expect(inviteMemberForm.safeParse({ ...base }).success).toBe(false);
     expect(inviteMemberForm.safeParse({ ...base, inviteEmail: 'a@b.c', role: null }).success).toBe(false);
+  });
+});
+
+describe('renewLink', () => {
+  const GONE = 'This invite no longer exists. It was cancelled, or the person has logged in.';
+  const TOKEN = 'T'.repeat(43);
+  // 2027-01-02T00:00:00Z
+  const renewed = { invitation: { id: 'inv-1', email: 'new@example.com', nodePrn: TEAM, roleKey: 'team_admin', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: TOKEN };
+
+  it('sends_the_id_and_returns_the_token_the_email_and_the_expiry', async () => {
+    iam.setHandlers({ 'invitations.renewInvitationLink': () => renewed });
+    const calls = callsSince(iam);
+
+    const result = await renewLink(deps(), { invitationId: 'inv-1' });
+
+    expect(result).toEqual({ ok: true, value: { token: TOKEN, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' } });
+    expect(bodies(calls('invitations.renewInvitationLink'))).toEqual([expect.objectContaining({ id: 'inv-1' })]);
+  });
+
+  it('on_not_found_gives_the_gone_text', async () => {
+    iam.setHandlers({
+      'invitations.renewInvitationLink': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    });
+
+    const result = await renewLink(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('not-found');
+    expect(result.error.message).toBe(GONE);
+    expect(consoleRuleOf(result.error)).toBe('invite-gone');
+  });
+
+  it('keeps_any_other_error_as_it_is', async () => {
+    iam.setHandlers({
+      'invitations.renewInvitationLink': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const result = await renewLink(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(consoleRuleOf(result.error)).toBeNull();
+  });
+
+  it('refuses_an_answer_without_a_token_or_an_invitation', async () => {
+    iam.setHandlers({ 'invitations.renewInvitationLink': () => ({ linkToken: '' }) });
+
+    const result = await renewLink(deps(), { invitationId: 'inv-1' });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('generic');
+  });
+
+  it('bounds_the_form', () => {
+    expect(renewLinkForm.safeParse({ invitationId: ' inv-1 ' })).toMatchObject({ success: true, data: { invitationId: 'inv-1' } });
+    expect(renewLinkForm.safeParse({ invitationId: '' }).success).toBe(false);
+    expect(renewLinkForm.safeParse({ invitationId: 'x'.repeat(65) }).success).toBe(false);
   });
 });

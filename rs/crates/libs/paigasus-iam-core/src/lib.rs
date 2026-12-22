@@ -24,7 +24,7 @@ pub mod value;
 pub use api_key::{ApiKey, ApiKeyDefect, ApiKeyId, ApiKeyStatus, NewApiKey, ParsedToken, display_prefix, format_token, parse_token};
 pub use audit::{AuditEntry, AuditFilter, AuditOutcome};
 pub use authn::{
-    AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenScheme,
+    AuthnError, AuthnPrincipal, Credential, EmailVerification, ExternalIdentity, Issuer, Jkt, MAX_PROOF_BYTES, PrincipalContext, ProofDefect, ProvisioningDefect, TokenDefect, TokenEmail, TokenScheme,
     ValidatedClaims,
 };
 pub use authz::retirement::{GrantRef, RetireOutcome, StoredPolicy, StoredRole, SurvivingGrants, SystemRowRetirer};
@@ -34,7 +34,7 @@ pub use authz::{
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};
-pub use invitation::{INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationFailure, InvitationState, InvitationView};
+pub use invitation::{INVITATION_LINK_HASH_PREFIX, INVITATION_RETENTION_DAYS, INVITATION_TTL_DAYS, Invitation, InvitationLink, InvitationState, LinkHash, LinkToken};
 pub use ports::{
     ApiKeyRepository, AuditLog, Authenticator, Clock, ConflictKind, DpopProofChecker, EmailChange, EntityGenBumper, EventPublisher, ExternalIdentityRepository, FollowUpClaims, IdGenerator,
     IdentityLinkStore, InvitationStore, KeyEntropy, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Mutated, NewProof, NodeView, OrganizationRepository, Outbox,

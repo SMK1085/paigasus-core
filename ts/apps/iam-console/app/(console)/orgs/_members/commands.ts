@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. SMA-930 adds the cancel of an invite. A command takes its IAM
+// The member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. SMA-930 adds the cancel of an invite,
+// SMA-974 the new link of an invite. A command takes its IAM
 // clients as ports and takes NO mayI: IAM decides. Each command first rebuilds the canonical node PRN and
 // principal PRN (plan D4), so a form that spells a UUID in upper case still finds its grants, and a PRN
 // that does not parse reaches IAM not at all.
@@ -31,6 +32,7 @@ import {
   type IamResult,
 } from '@paigasus/console-core';
 import { readBounded } from '../../../../lib/bounded-read';
+import { timestampIso } from '../../../../lib/time';
 import { INVITES_COPY } from './invites';
 import { CONSOLE_RULE_KEY, LEVEL_ROLE_KEYS, MEMBERS_COPY, type ConsoleRule, type NodeLevel } from './roles';
 
@@ -228,17 +230,51 @@ export const inviteMemberForm = z.object({ inviteEmail: z.string().trim().min(3)
 export type InviteMemberInput = z.infer<typeof inviteMemberForm>;
 
 /**
- * SMA-930 spec § 9.1: invite an email that no user has yet. The role is the admin or member key of the node's
- * level. A `forbidden` answer at a team or a project often means that the admin cannot add people to the org,
- * so it gets the text that says who can: the rule marks it for `consoleRuleMessage`. An org invite keeps the
- * general text. A PRN that does not parse reaches IAM not at all.
+ * SMA-974 spec § 9.1: invite an email. IAM makes the invite and a link token, and the token leaves this command
+ * once, to the action that builds the link. The role is the admin or member key of the node's level. A PRN that
+ * does not parse reaches IAM not at all. Every refusal keeps the error of IAM: `invitation-already-exists` has its text.
  */
-export async function inviteMember(deps: { readonly invitations: Pick<IamClients['invitations'], 'createInvitation'> }, input: InviteMemberInput): Promise<ActionResult> {
+export async function inviteMember(
+  deps: { readonly invitations: Pick<IamClients['invitations'], 'createInvitation'> },
+  input: InviteMemberInput,
+): Promise<IamResult<{ token: string; email: string; expiresAt: string }>> {
   const node = resolveNode(input.nodePrn);
   if (node === null) return { ok: false, error: invalidFormInput() };
   const roleKey = LEVEL_ROLE_KEYS[node.level][input.role];
   const created = await callIam(() => deps.invitations.createInvitation({ nodePrn: node.nodePrn, email: input.inviteEmail, roleKey }));
-  if (created.ok) return { ok: true };
-  if (created.error.presentation === 'forbidden' && node.level !== 'organization') return { ok: false, error: withRule(created.error, 'invite-forbidden') };
-  return { ok: false, error: created.error };
+  if (!created.ok) return created;
+  const { invitation, linkToken } = created.value;
+  // IAM always sends both. An answer without them cannot show a link, so it is an error and not an empty view.
+  if (invitation === undefined || linkToken === '') {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'IAM sent no link.', transport: { kind: 'http', status: 502 } }) };
+  }
+  return { ok: true, value: { token: linkToken, email: invitation.email, expiresAt: timestampIso(invitation.expiresAt) ?? '' } };
+}
+
+/** The state of the link action: the link to show once, an error, or nothing yet. */
+export type InviteLinkState = { readonly ok: true; readonly link: string; readonly email: string; readonly expiresAt: string } | { readonly ok: false; readonly error: PaigasusError } | null;
+
+export const renewLinkForm = z.object({ invitationId: z.string().trim().min(1).max(64) });
+export type RenewLinkInput = z.infer<typeof renewLinkForm>;
+
+/**
+ * SMA-974 spec § 9.2: make the link of an invite, or a new one. A new link ends the old one. `not-found`
+ * means that a login or another admin was faster: the admin reads the reason. The token is a secret. It
+ * leaves this command once, to the action that builds the link.
+ */
+export async function renewLink(
+  deps: { readonly invitations: Pick<IamClients['invitations'], 'renewInvitationLink'> },
+  input: RenewLinkInput,
+): Promise<IamResult<{ token: string; email: string; expiresAt: string }>> {
+  const renewed = await callIam(() => deps.invitations.renewInvitationLink({ id: input.invitationId }));
+  if (!renewed.ok) {
+    if (renewed.error.presentation === 'not-found') return { ok: false, error: withRule({ ...renewed.error, message: INVITES_COPY.gone }, 'invite-gone') };
+    return renewed;
+  }
+  const { invitation, linkToken } = renewed.value;
+  // IAM always sends both. An answer without them cannot show a link, so it is an error and not an empty view.
+  if (invitation === undefined || linkToken === '') {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'IAM sent no link.', transport: { kind: 'http', status: 502 } }) };
+  }
+  return { ok: true, value: { token: linkToken, email: invitation.email, expiresAt: timestampIso(invitation.expiresAt) ?? '' } };
 }

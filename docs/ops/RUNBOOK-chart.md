@@ -15,7 +15,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.<id>.console.replicas` | — | Console replicas (default 2) |
 | `zones.iam.backend.image.{repository,tag}` | — | The IAM image. `tag` is pinned to the published IAM version, like the console tags |
 | `zones.iam.backend.apiKeysPepperSecret` | yes | A Secret with key `pepper`: base64 of at least 32 bytes |
-| `zones.iam.backend.apiKeysSecretVersion` | no | Change it after you rotate the pepper Secret, so the IAM pod restarts |
+| `zones.iam.backend.apiKeysSecretVersion` | no | Change it after you rotate the pepper Secret, so the IAM pod restarts. A rotation also ends every open invite link |
 | `zones.iam.backend.bootstrapAdmins` | no | A list of `{issuer, subject}`. IAM grants `platform_admin` at Root to each identity after its first login. Default `[]`: no user can do anything (§ 9) |
 | `zones.iam.backend.extraEnv` | no | More env entries (Kubernetes `EnvVar`) for the IAM container, for example `RUST_LOG`. Default `[]` (§ 9) |
 | `zones.iam.backend.dpop.enabled` | no | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6) |
@@ -38,7 +38,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `oidc.acknowledgeClientIdAudience` | no | Set it to the value of `oidc.clientId` to remove the audience warning (§ 6). It does not change what IAM accepts |
 | `oidc.idTokenMarkerClaims` | no | Claim names that the IdP puts into its ID token and never into its access token. IAM refuses a token that carries one of them. Default `[]`: no such check. Zitadel: `["at_hash", "azp"]` (§ 6) |
 | `oidc.accessTokenRequiredClaims` | no | Claim names that the IdP puts into every access token and into no ID token. IAM refuses a token that does not carry one of them. Default `[]`: no such check. Zitadel: `["jti"]`. The check fails closed (§ 6) |
-| `oidc.assumeEmailVerified` | no | Default `false`. `true`: IAM treats an access token with no `email_verified` claim as verified, so a first login can accept an invitation (SMA-930). Set it only for a provider where a person cannot choose their own email. It must be `true` or `false`, not a string (§ 6) |
+| `oidc.assumeEmailVerified` | no | **Deprecated (SMA-974).** Default `false`. It has no effect since IAM `0.8.0`. IAM logs one `warn` line at boot when it is `true`, and a later release removes it. It must be `true` or `false`, not a string (§ 6) |
 | `oidc.scopes` | no | The scopes that every console requests. Empty: `openid profile email offline_access`. The list must contain `openid`, or the render fails. Keep `offline_access`, except on Keycloak when you want SSO (§ 6, "Keycloak: online tokens and session length"). Without it, Entra ID, Auth0 and Okta issue no refresh token. When set, the consoles also send it on each refresh. Entra ID needs it (§ 6) |
 | `oidc.authorizationAudience` | no | The `audience` parameter that every console sends in the authorization request. Empty: no `audience` parameter. It must equal `oidc.audience`, or the render fails. Auth0 needs it (§ 6) |
 | `oidc.existingSecret` | yes | A Secret with keys `oidc-client-secret` and `session-redis-url` |
@@ -280,59 +280,69 @@ such claims.
   `--set oidc.accessTokenRequiredClaims={}`: Helm makes it a list with one empty name, and the
   chart refuses it.
 
-**An admin invites a person before the first login (SMA-930).** An admin can invite a person by
-email, at an organization, a team or a project. IAM stores the invitation. IAM sends no email,
-and IAM makes no account at the IdP. The person logs in for the first time. IAM then gives the
-membership and the role of each pending invitation for the email of that login. Two settings
-decide whether a login can accept an invitation.
+**An admin invites a person with an invite link (SMA-974).** An admin can invite a person by
+email at an organization, a team or a project. A team admin or a project admin can invite at the
+node of that admin. IAM makes a link token and shows it one time, in the answer of
+`CreateInvitation` and `RenewInvitationLink`. The token has 43 characters.
 
-- **`accept_invitations`** is a setting of each issuer in the IAM configuration
-  (`authn.issuers[]`, `iam.toml.example`). The chart does not expose it. When it is not set, the
-  default is `true` if IAM has exactly one issuer in total, and `false` if IAM has several. The
-  chart configures one issuer, so an invitation works there with no setting. With several
-  issuers, set it to `true` only for the issuers that you trust to verify an email. An upgrade
-  never turns it on for one of several issuers.
-- **`assume_email_verified`** is `oidc.assumeEmailVerified` in the chart. The default is `false`.
+IAM stores only an HMAC hash of the token. The hash uses the pepper of the API keys and the
+prefix `invitation-link:`. The console builds the link `<console origin>/iam/invite/<token>`. The
+admin sends the link on a channel of their choice. IAM sends no email. IAM makes no account at
+the IdP.
 
-**How IAM reads `email_verified`.** IAM reads the claim from the access token. The result is one
-of three values:
+**A rotation of the API-key pepper ends every open invite link.** After a rotation, each open
+link returns `invitation-invalid`. The admins must use "Make new link" for each open invite.
 
-| Claim in the access token | `assume_email_verified` | Result |
-| -- | -- | -- |
-| `true`, or the string `"true"` | any | verified |
-| absent | `true` | verified |
-| absent | `false` | unknown |
-| any other value, `null` included | any | not verified |
+- **A renew.** `RenewInvitationLink` sets a new expiry, 14 days from the renew. It makes a new
+  token, and the old link stops working.
+- **Who can accept.** Only a signed-in human user of an OIDC issuer can use `PreviewInvitation`
+  and `AcceptInvitation`. A service account or an API key gets `forbidden`. IAM refuses a disabled
+  user during authentication (`principal-inactive`).
+- **The email rule.** IAM compares the stored invite email with the `email` claim of the access
+  token, in ASCII lower case. If the token has no `email` claim, IAM uses the stored email of the
+  user. A different email returns `invitation-email-mismatch`.
+- **The `email_verified` claim.** A claim with the value `false`, or any value that is not `true`,
+  returns `invitation-email-not-verified`. An absent claim is accepted.
+- **The organization.** A person who is not a member of the organization needs an inviter with
+  `AttachMembership` on that organization. If the inviter does not have it, accept returns
+  `invitation-org-membership-required`. The invite stays. The person asks an org admin.
 
-Only a verified email accepts an invitation. With an unknown or not verified email, the person
-gets a user with no access, as before. IAM keeps the invitation with a failure reason (see
-`docs/ops/RUNBOOK-observability.md`, "Invitations and the first login"). That invitation never
-works later. The admin adds the new user directly.
+**The residual risk of the email rule.** Some IdPs allow self-registration without email
+verification and send no `email_verified` claim. With such an IdP, a person who has the link can
+register the invited email and accept. With no `email` claim, the stored email of the user
+decides.
 
-**The rule for `assume_email_verified`.** Set it to `true` only for a provider where a person
-cannot choose their own email, and where the provider never sends the claim. If a person can
-choose the email, that person can take any invitation. IAM trusts the claim of the issuer, as it
-trusts every other claim of the issuer.
+To close the risk, make the IdP send `email_verified`. Make the IdP verify an email at
+registration. The Zitadel steps are in § 6, "Zitadel". The link is a secret until a person uses
+it. Send it only to the invited person.
 
-**Which providers are measured.** Keycloak access tokens carry the `email_verified` claim
-(SMA-686). IAM has no measurement of an access token of Entra ID, Auth0 or Okta. Decode a real
-access token of your IdP before you decide. If the claim is absent, the invitation fails with the
-reason `email_verification_unknown` until you set `oidc.assumeEmailVerified`.
+**The first login never applies an invite.** The IAM settings `accept_invitations` and
+`assume_email_verified` still parse, but they have no effect. IAM writes one `warn` line at boot
+for each one that is set. The chart value `oidc.assumeEmailVerified` also has no effect. The chart
+still renders it, and IAM ignores it. A later release removes all three.
 
-**An issuer with JIT off.** The login of a new identity is refused, as before. The invitation
-stays pending until it expires, 14 days after the admin made it. An issuer with JIT off never
-accepts invitations, also when `accept_invitations` is `true`. This matters for an IAM where only
-some issuers have JIT on. The chart configures one issuer, and JIT is on for it.
+Remove the chart value from your values file when you can. An invite from IAM `0.7.0` has no
+link. The admin renews it to get a link, or makes a new one.
+
+**An issuer with JIT off.** A person with no user row cannot log in. So that person cannot
+open the accept page. The accept call does not make a user. The chart configures one issuer, and
+JIT is on for it.
+
+**The ingress access log holds the token.** A request to `/iam/invite/<token>` puts the token in
+the path. A request to `/iam/auth/login?returnTo=…` puts it in the query. Restrict who can read the
+ingress access log. Check that the console, your proxy and your log pipeline do not log request
+paths under `/invite/`.
 
 **Do these steps in this order.**
-1. Upgrade every IAM replica to the version with invitations. An old replica can serve a first
-   login and ignore the invitation. Invite people only after every replica has this version.
-2. Set `oidc.assumeEmailVerified` only if the IdP needs it. A change restarts IAM (§ 5).
-   The value `true` needs the IAM image `0.7.0` or later. An older image ignores the unknown key
-   and starts with no error, but it applies no invitation.
+1. Upgrade every IAM replica to `0.8.0` or later. During a rolling update an old replica can
+   still apply an invite at a first login, as in `0.7.0`.
+2. Upgrade the console after IAM. The console shows the invite controls and the accept page
+   only when IAM reports the capability `iam.invitation.links`. An older IAM does not report it.
+   Then the console hides them.
+3. Send no link before every IAM replica runs `0.8.0`.
 
-The console shows the invite controls only when IAM reports the capability `iam.invitations`.
-IAM reports it when at least one issuer can accept invitations.
+IAM always reports `iam.invitations` and `iam.invitation.links`. The first one does not depend
+on an issuer.
 
 **IAM refuses a sender-constrained token (SMA-690).** IAM refuses an access token that has one
 of these markers:
@@ -605,6 +615,12 @@ Keycloak item is measured.
 
     - The call to `String(...)` is necessary for the reason in the comment.
     - A machine user has no `email`. The Action adds nothing to a machine token.
+    - **For the invite link (SMA-974): send `email_verified` too.** Add one more `setClaim` call
+      to the Action, with the verified state of the user email. Then IAM refuses a token with
+      `email_verified` set to `false`. Without the claim, IAM accepts the token (see "The residual
+      risk of the email rule" above). This is a change of the Zitadel instance, not of the chart.
+    - **Set `EMAIL_VERIFICATION=true` in Zitadel Login V2.** Then a person cannot register with an
+      email that the person has not verified.
   - Set `oidc.idTokenMarkerClaims: ["at_hash", "azp"]`. Every measured Zitadel ID token has both
     claims. No measured Zitadel access token has one of them.
   - Also set `oidc.accessTokenRequiredClaims: ["jti"]`. Measured with Login v1: code flow, refresh

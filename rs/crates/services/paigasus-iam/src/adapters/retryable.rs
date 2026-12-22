@@ -18,7 +18,7 @@ pub(crate) fn tenancy_retryable(class: ErrorClass) -> Retryable {
     match class {
         ErrorClass::Exhausted => Retryable::Yes,
         ErrorClass::Internal | ErrorClass::Unavailable => Retryable::Unknown,
-        ErrorClass::Validation | ErrorClass::NotFound | ErrorClass::Conflict | ErrorClass::Precondition | ErrorClass::Forbidden | ErrorClass::Aborted => Retryable::No,
+        ErrorClass::Validation | ErrorClass::NotFound | ErrorClass::Conflict | ErrorClass::Precondition | ErrorClass::Forbidden | ErrorClass::Aborted | ErrorClass::Gone => Retryable::No,
     }
 }
 

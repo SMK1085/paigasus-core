@@ -23,8 +23,8 @@ use paigasus_iam_core::{
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{
-    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationStore, InvitationView, Issuer, UserBatchQuery, UserDirectory,
-    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
+    UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use std::any::Any;
@@ -64,6 +64,8 @@ pub struct TenancyStore {
     /// SMA-930: the `principal.status` column, read by [`InMemoryTenancyPrincipals`]. A principal
     /// with no entry is `Active`.
     pub principal_statuses: Arc<Mutex<HashMap<Uuid, PrincipalStatus>>>,
+    /// SMA-974: the `user` rows that [`InMemoryTenancyPrincipals::find_user`] reads.
+    pub users: Arc<Mutex<HashMap<Uuid, User>>>,
 }
 
 /// In-memory `OrganizationRepository` fake, faithful to the port's doc contracts:
@@ -768,15 +770,18 @@ pub struct InMemoryTenancyPrincipals(pub TenancyStore);
 #[async_trait]
 impl PrincipalRepository for InMemoryTenancyPrincipals {
     async fn create_user(&self, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
     async fn create_user_in(&self, _tx: &dyn Transaction, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
-    async fn find_user(&self, _id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+    async fn find_user(&self, id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
+        let Some(user) = self.0.users.lock().unwrap().get(&id.uuid()).cloned() else {
+            return Ok(None);
+        };
+        Ok(self.find_principal(id).await?.map(|principal| (principal, user)))
     }
 
     async fn find_principal(&self, id: &PrincipalId) -> Result<Option<Principal>, RepositoryError> {
@@ -1854,8 +1859,9 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
-/// A clock and the time that it takes at the next `lock_email_in`.
+/// A clock and the time that it takes at the next `lock_node_in`.
 type ClockStep = (FixedClock, DateTime<Utc>);
+type LockRenew = (InvitationLink, DateTime<Utc>);
 
 /// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
 /// status. A row lives in one `Vec`, and `calls()` lists the names of the `_in` methods that were
@@ -1864,11 +1870,15 @@ type ClockStep = (FixedClock, DateTime<Utc>);
 pub struct InMemoryInvitations {
     pub store: TenancyStore,
     rows: Arc<Mutex<Vec<Invitation>>>,
-    user_keys: Arc<Mutex<Vec<String>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     lose_next_delete: Arc<AtomicBool>,
-    arrivals: Arc<Mutex<VecDeque<Invitation>>>,
+    lose_next_set_link: Arc<AtomicBool>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
+    lock_renew: Arc<Mutex<Option<LockRenew>>>,
+    forget_members: Arc<AtomicBool>,
+    node_lock_answer: Arc<Mutex<Option<Option<NodeStatus>>>>,
+    member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
+    grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
 }
 
 impl InMemoryInvitations {
@@ -1881,14 +1891,19 @@ impl InMemoryInvitations {
         self.rows.lock().unwrap().push(invitation);
     }
 
+    /// Makes `is_member` and `is_member_in` answer `true` for exactly this node.
+    pub fn seed_member(&self, principal: PrincipalId, node: TenancyNodeRef) {
+        self.member_seeds.lock().unwrap().push((principal, node));
+    }
+
+    /// Makes `has_grant_in` answer `true` for exactly this role at exactly this node.
+    pub fn seed_grant(&self, principal: PrincipalId, role_key: &str, node: TenancyNodeRef) {
+        self.grant_seeds.lock().unwrap().push((principal, role_key.to_string(), node));
+    }
+
     /// Every stored row, in insert order.
     pub fn all(&self) -> Vec<Invitation> {
         self.rows.lock().unwrap().clone()
-    }
-
-    /// Makes `user_has_email_in` and `list` see a user with this email.
-    pub fn seed_user_email(&self, email: &str) {
-        self.user_keys.lock().unwrap().push(email.to_ascii_lowercase());
     }
 
     /// The next `delete_in` removes no row and answers `false`, as when a login or another admin
@@ -1897,13 +1912,31 @@ impl InMemoryInvitations {
         self.lose_next_delete.store(true, Ordering::SeqCst);
     }
 
-    /// Queues a row for one later `lock_email_in`, as when another admin commits an invite while
-    /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
-    pub fn arrive_at_lock(&self, invitation: Invitation) {
-        self.arrivals.lock().unwrap().push_back(invitation);
+    /// The next `set_link_in` removes the row and answers `false`, as when another admin cancelled
+    /// the invite between the service's read and its update.
+    pub fn lose_next_set_link(&self) {
+        self.lose_next_set_link.store(true, Ordering::SeqCst);
     }
 
-    /// The next `lock_email_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    /// The next `lock_in` forgets every seeded membership, as when an admin detached the person
+    /// after the lock-free read (SMA-974).
+    pub fn forget_members_at_next_row_lock(&self) {
+        self.forget_members.store(true, Ordering::SeqCst);
+    }
+
+    /// The next `lock_in` renews the row with `link` and `expires_at` before it answers, as when
+    /// another admin renewed the invite between the service's read and its lock (SMA-974).
+    pub fn renew_at_next_row_lock(&self, link: InvitationLink, expires_at: DateTime<Utc>) {
+        *self.lock_renew.lock().unwrap() = Some((link, expires_at));
+    }
+
+    /// The next `lock_node_in` answers `status`, as when an archive or a delete committed between
+    /// the lock-free read of the service and its lock (SMA-974).
+    pub fn answer_next_node_lock(&self, status: Option<NodeStatus>) {
+        *self.node_lock_answer.lock().unwrap() = Some(status);
+    }
+
+    /// The next `lock_in` or `lock_node_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
     pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
         *self.lock_clock.lock().unwrap() = Some((clock, later));
     }
@@ -1917,10 +1950,6 @@ impl InMemoryInvitations {
     pub fn record(&self, name: &'static str) {
         self.calls.lock().unwrap().push(name);
     }
-
-    fn user_exists(&self, key: &str) -> bool {
-        self.user_keys.lock().unwrap().iter().any(|k| k == key)
-    }
 }
 
 #[async_trait]
@@ -1929,7 +1958,7 @@ impl InvitationStore for InMemoryInvitations {
         Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
     }
 
-    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError> {
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<Invitation>, RepositoryError> {
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         let mut rows: Vec<Invitation> = self.rows.lock().unwrap().iter().filter(|i| i.node == *node && i.expires_at >= cutoff).cloned().collect();
         rows.sort_by_key(|i| (i.created_at, i.id));
@@ -1937,48 +1966,17 @@ impl InvitationStore for InMemoryInvitations {
             .into_iter()
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .map(|invitation| {
-                let user_exists = self.user_exists(&invitation.email.match_key());
-                InvitationView { invitation, user_exists }
-            })
             .collect())
-    }
-
-    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        let mut rows: Vec<Invitation> = self
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|i| i.email.match_key() == email_key && i.failure.is_none() && i.expires_at > now)
-            .cloned()
-            .collect();
-        rows.sort_by_key(|i| i.id);
-        Ok(rows)
-    }
-
-    async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
-        self.record("lock_email_in");
-        let arrived = self.arrivals.lock().unwrap().pop_front();
-        self.rows.lock().unwrap().extend(arrived);
-        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
-            clock.set(later);
-        }
-        Ok(())
-    }
-
-    async fn live_in(&self, _tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        self.record("live_in");
-        self.live(email_key, now).await
-    }
-
-    async fn user_has_email_in(&self, _tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
-        self.record("user_has_email_in");
-        Ok(self.user_exists(email_key))
     }
 
     async fn lock_node_in(&self, _tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError> {
         self.record("lock_node_in");
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        if let Some(answer) = self.node_lock_answer.lock().unwrap().take() {
+            return Ok(answer);
+        }
         Ok(match node {
             TenancyNodeRef::Organization(id) => InMemoryOrgs(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
             TenancyNodeRef::Team(id) => InMemoryTeams(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
@@ -1998,10 +1996,7 @@ impl InvitationStore for InMemoryInvitations {
 
     async fn delete_dead_in(&self, _tx: &dyn Transaction, email_key: &str, node: &TenancyNodeRef, now: DateTime<Utc>) -> Result<(), RepositoryError> {
         self.record("delete_dead_in");
-        self.rows
-            .lock()
-            .unwrap()
-            .retain(|i| !(i.node == *node && i.email.match_key() == email_key && (i.failure.is_some() || i.expires_at <= now)));
+        self.rows.lock().unwrap().retain(|i| !(i.node == *node && i.email.match_key() == email_key && i.expires_at <= now));
         Ok(())
     }
 
@@ -2009,14 +2004,6 @@ impl InvitationStore for InMemoryInvitations {
         self.record("purge_in");
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         self.rows.lock().unwrap().retain(|i| i.expires_at >= cutoff);
-        Ok(())
-    }
-
-    async fn set_failure_in(&self, _tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError> {
-        self.record("set_failure_in");
-        for row in self.rows.lock().unwrap().iter_mut().filter(|i| i.id == id) {
-            row.failure = Some(failure);
-        }
         Ok(())
     }
 
@@ -2030,6 +2017,55 @@ impl InvitationStore for InMemoryInvitations {
         let before = rows.len();
         rows.retain(|i| i.id != id);
         Ok(rows.len() < before)
+    }
+
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError> {
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.link.as_ref().is_some_and(|l| l.hash == *hash)).cloned())
+    }
+
+    async fn lock_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
+        self.record("lock_in");
+        if self.forget_members.swap(false, Ordering::SeqCst) {
+            self.member_seeds.lock().unwrap().clear();
+        }
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        if let Some((link, expires_at)) = self.lock_renew.lock().unwrap().take()
+            && let Some(row) = self.rows.lock().unwrap().iter_mut().find(|i| i.id == id)
+        {
+            row.link = Some(link);
+            row.expires_at = expires_at;
+        }
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
+    }
+
+    async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError> {
+        self.record("set_link_in");
+        let mut rows = self.rows.lock().unwrap();
+        if self.lose_next_set_link.swap(false, Ordering::SeqCst) {
+            rows.retain(|i| i.id != id);
+            return Ok(false);
+        }
+        let Some(row) = rows.iter_mut().find(|i| i.id == id) else { return Ok(false) };
+        row.link = Some(link.clone());
+        row.expires_at = expires_at;
+        row.invited_by = invited_by.clone();
+        Ok(true)
+    }
+
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        Ok(self.member_seeds.lock().unwrap().iter().any(|(p, n)| p == principal && n == node))
+    }
+
+    async fn is_member_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("is_member_in");
+        self.is_member(principal, node).await
+    }
+
+    async fn has_grant_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("has_grant_in");
+        Ok(self.grant_seeds.lock().unwrap().iter().any(|(p, r, n)| p == principal && r == role_key && n == node))
     }
 }
 

@@ -320,6 +320,27 @@ enum ErrorReason {
   // "invitations-unavailable" — no configured issuer can accept invites. The condition is global,
   // not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_INVITATIONS_UNAVAILABLE = 78;
+  // "invitation-invalid" — the link token does not name a live invite. One answer for an unknown,
+  // a wrong and a cancelled token. gRPC NOT_FOUND, HTTP 404 (SMA-974).
+  ERROR_REASON_INVITATION_INVALID = 79;
+  // "invitation-expired" — the invite exists and its time to live has passed. gRPC
+  // FAILED_PRECONDITION, HTTP 410 (SMA-974).
+  ERROR_REASON_INVITATION_EXPIRED = 80;
+  // "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
+  // gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_EMAIL_MISMATCH = 81;
+  // "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+  // not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED = 82;
+  // "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
+  // FAILED_PRECONDITION, HTTP 409 (SMA-974).
+  ERROR_REASON_INVITATION_NODE_ARCHIVED = 83;
+  // "invitation-inviter-not-permitted" — the inviter no longer has the permissions to invite. gRPC
+  // PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED = 84;
+  // "invitation-org-membership-required" — a team or project invite needs an organization
+  // membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED = 85;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

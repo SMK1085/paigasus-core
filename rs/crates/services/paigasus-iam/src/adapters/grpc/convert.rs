@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::policy_kind_str;
 use paigasus_iam_core::{
-    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, InvitationFailure, InvitationState, InvitationView, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization,
-    OrganizationId, PolicyDocument, PrincipalContext, PrincipalId, Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
+    ApiKey, ApiKeyStatus, AuthnError, Credential, ExternalIdentity, Invitation, InvitationState, MembershipRecord, NewApiKey, NodeStatus, NodeView, Organization, OrganizationId, PolicyDocument,
+    PrincipalContext, PrincipalId, Project, RetireOutcome, RoleGrant, RoleGrantRef, ServiceAccountRecord, Team, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use paigasus_observability::{Retryable, current_ids};
@@ -147,6 +147,8 @@ pub fn status_to_grpc(e: TenancyError) -> Status {
         ErrorClass::Aborted => Code::Aborted,
         ErrorClass::Unavailable => Code::Unavailable,
         ErrorClass::Exhausted => Code::ResourceExhausted,
+        // SMA-974: gRPC has no `Gone`. `ErrorInfo.reason` tells an expired invite apart.
+        ErrorClass::Gone => Code::FailedPrecondition,
         ErrorClass::Internal => {
             tracing::error!(error = %e, code = e.code(), "internal error handling gRPC request");
             Code::Internal
@@ -407,26 +409,13 @@ pub fn to_proto_membership(r: &MembershipRecord) -> Membership {
     }
 }
 
-/// The wire failure of a core failure (SMA-930).
-fn to_proto_invitation_failure(failure: InvitationFailure) -> ProtoInvitationFailure {
-    match failure {
-        InvitationFailure::EmailNotVerified => ProtoInvitationFailure::EmailNotVerified,
-        InvitationFailure::EmailVerificationUnknown => ProtoInvitationFailure::EmailVerificationUnknown,
-        InvitationFailure::NodeArchived => ProtoInvitationFailure::NodeArchived,
-        InvitationFailure::InviterNotPermitted => ProtoInvitationFailure::InviterNotPermitted,
-        InvitationFailure::Internal => ProtoInvitationFailure::Internal,
-        InvitationFailure::UserExists => ProtoInvitationFailure::UserExists,
-    }
-}
-
-/// Projects an invitation into its wire message (SMA-930). The caller passes one `now` for the
-/// whole response, so the states of a list agree. `failure` is set only for the state `FAILED`.
-pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoInvitation {
-    let inv = &view.invitation;
-    let (state, failure) = match inv.state(view.user_exists, now) {
-        InvitationState::Pending => (ProtoInvitationState::Pending, ProtoInvitationFailure::Unspecified),
-        InvitationState::Expired => (ProtoInvitationState::Expired, ProtoInvitationFailure::Unspecified),
-        InvitationState::Failed(f) => (ProtoInvitationState::Failed, to_proto_invitation_failure(f)),
+/// Projects an invitation into its wire message (SMA-930, SMA-974). The caller passes one `now`
+/// for the whole response, so the states of a list agree. `failure` is always `UNSPECIFIED`: the
+/// field stays on the wire for old readers, and no invitation fails any more.
+pub fn to_proto_invitation(inv: &Invitation, now: DateTime<Utc>) -> ProtoInvitation {
+    let state = match inv.state(now) {
+        InvitationState::Pending => ProtoInvitationState::Pending,
+        InvitationState::Expired => ProtoInvitationState::Expired,
     };
     ProtoInvitation {
         id: inv.id.to_string(),
@@ -437,7 +426,9 @@ pub fn to_proto_invitation(view: &InvitationView, now: DateTime<Utc>) -> ProtoIn
         created_at: Some(ts(inv.created_at)),
         expires_at: Some(ts(inv.expires_at)),
         state: state as i32,
-        failure: failure as i32,
+        failure: ProtoInvitationFailure::Unspecified as i32,
+        has_link: inv.link.is_some(),
+        link_created_at: inv.link.as_ref().map(|l| ts(l.created_at)),
     }
 }
 
@@ -495,6 +486,7 @@ pub fn to_introspect_response(ctx: &PrincipalContext) -> IntrospectResponse {
             subject,
             expires_at,
             authorized_party,
+            ..
         } => (issuer.as_str().to_string(), subject.clone(), *expires_at, authorized_party.clone().unwrap_or_default()),
         Credential::ApiKey { .. } => {
             debug_assert!(false, "token introspection resolved an ApiKey credential; only Oidc is reachable here");
@@ -749,6 +741,13 @@ pub fn to_proto_retire_response(outcome: RetireOutcome) -> RetireSystemPolicyRes
 mod tests {
     use super::*;
     use paigasus_iam_core::{ProjectId, Slug, TeamId};
+
+    /// SMA-974: gRPC has no `Gone`. An expired invite is `FailedPrecondition`, and the reason says why.
+    #[test]
+    fn gone_is_failed_precondition() {
+        let status = status_to_grpc(TenancyError::InvitationExpired);
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    }
 
     /// Membership test for `repo:error-code-single-site` (SMA-774). The guard for
     /// `paigasus-iam-core`'s `tool_policy/check.rs` lives here, not in that crate: this crate
@@ -1775,6 +1774,7 @@ mod tests {
                     subject: "subject-51".to_string(),
                     expires_at,
                     authorized_party: None,
+                    email: paigasus_iam_core::TokenEmail::absent(),
                 },
             },
             memberships: Vec::new(),
