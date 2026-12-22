@@ -195,7 +195,7 @@ by its PRN. This is an accepted limit (proposed).
 - Route: `/agents/orgs/[org]/agents/new`. The static segment comes before `[agent]`, and `new` is not
   a UUID, so no agent page changes.
 - Entry: a **Create agent** link in the Agents section of the organization page. It shows when the
-  host reports `agents.authoring` and `mayI('ManageAgents', org)` is true. `ManageAgents` joins
+  host reports `agents.registry` and `agents.authoring`, and `mayI('ManageAgents', org)` is true. `ManageAgents` joins
   `IAM_ACTIONS`. `mayI` fails open, and the host still decides.
 - The page calls `GetAgentOptions`. `forbidden` gives the 403 page. A host without the capability
   gives the present "not available" text. So does an `Unimplemented` answer, for example after a
