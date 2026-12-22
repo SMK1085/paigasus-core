@@ -148,6 +148,13 @@ impl ModelRegistry {
         self.snapshot().entry(id).map(|e| e.model.clone())
     }
 
+    /// The model and its token limits, from one state of the registry. A refresh between two
+    /// separate reads could pair a model with the limits of another entry, or with none.
+    #[must_use]
+    pub fn model_with_limits(&self, id: &str) -> Option<(SharedModel, Option<ModelLimits>)> {
+        self.snapshot().entry(id).map(|e| (e.model.clone(), e.limits))
+    }
+
     /// The ids of the registered models, sorted.
     #[must_use]
     pub fn ids(&self) -> Vec<String> {
@@ -227,6 +234,29 @@ mod tests {
         registry.register("m", SharedModel::new(Counting(Arc::new(AtomicUsize::new(0)))));
         assert_eq!(registry.limits("m"), None);
         assert!(registry.model("m").is_some());
+    }
+
+    /// The model and its limits come from one state: after a `replace`, the pair is the new entry.
+    #[test]
+    fn model_with_limits_reads_one_state() {
+        let model = || SharedModel::new(Counting(Arc::new(AtomicUsize::new(0))));
+        let small = ModelLimits {
+            max_output_tokens: 512,
+            context_window_tokens: 8192,
+        };
+        let large = ModelLimits {
+            max_output_tokens: 4096,
+            context_window_tokens: 200_000,
+        };
+        let mut registry = ModelRegistry::default();
+        registry.register("scripted", model());
+        registry.replace(HashMap::from([("fast".to_owned(), (model(), small))]));
+        assert_eq!(registry.model_with_limits("fast").map(|(_, l)| l), Some(Some(small)));
+        registry.replace(HashMap::from([("fast".to_owned(), (model(), large))]));
+        assert_eq!(registry.model_with_limits("fast").map(|(_, l)| l), Some(Some(large)));
+        assert_eq!(registry.model_with_limits("scripted").map(|(_, l)| l), Some(None), "a fixed model has no limits");
+        registry.replace(HashMap::new());
+        assert!(registry.model_with_limits("fast").is_none());
     }
 
     /// SMA-986: `replace` swaps the catalog models and keeps a fixed model.

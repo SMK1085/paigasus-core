@@ -8,6 +8,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::compaction::FLUSH_REQUEST;
+use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::permission::ScreenMessages;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow, replace_nul};
@@ -72,11 +73,11 @@ impl HelikonAgentRunner {
         self
     }
 
-    /// The model of `agent`, or the error of its run or flush. With the catalog (SMA-986 C13),
-    /// an agent outside the host org gets no model and a warning, as for an unknown model: the
-    /// run must not spend the host org's key. A take filters such agents out first; this is the
-    /// second line.
-    fn model_of(&self, agent: &AgentDefinition) -> Result<SharedModel, String> {
+    /// The model of `agent` and its limits, from one state of the registry, or the error of its
+    /// run or flush. With the catalog (SMA-986 C13), an agent outside the host org gets no model
+    /// and a warning, as for an unknown model: the run must not spend the host org's key. A take
+    /// filters such agents out first; this is the second line.
+    fn model_of(&self, agent: &AgentDefinition) -> Result<(SharedModel, Option<ModelLimits>), String> {
         if let Some(catalog) = &self.catalog
             && catalog.is_ready()
             && catalog.host_org() != Some(agent.id.org())
@@ -84,7 +85,7 @@ impl HelikonAgentRunner {
             tracing::warn!(agent = %agent.id.as_prn().canonical(), model = %agent.model_id, "the agent is not in the org of the host; no run");
             return Err(MODEL_NOT_REGISTERED.to_owned());
         }
-        self.models.model(&agent.model_id).ok_or_else(|| match &self.catalog {
+        self.models.model_with_limits(&agent.model_id).ok_or_else(|| match &self.catalog {
             Some(catalog) if !catalog.is_ready() => MODEL_REGISTRY_UNAVAILABLE.clone(),
             _ => MODEL_NOT_REGISTERED.to_owned(),
         })
@@ -162,8 +163,8 @@ impl AgentRunner for HelikonAgentRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         let span = tracing::Span::current();
         let tracer = langfuse_tracer();
-        let model = match self.model_of(&spec.agent) {
-            Ok(model) => model,
+        let (model, limits) = match self.model_of(&spec.agent) {
+            Ok(found) => found,
             Err(error) => return RunOutput::of_end(RunEnd::Transient { error, retry_after: None }),
         };
         // The session reads the committed events here, before the run, so that the cache hint
@@ -182,7 +183,6 @@ impl AgentRunner for HelikonAgentRunner {
                 });
             }
         };
-        let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this run only: its record cannot reach another run (M8).
         let recorder = CallRecorder::new(model);
         let (mut agent, tools) = match build_agent(
@@ -256,8 +256,8 @@ impl AgentRunner for HelikonAgentRunner {
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
         let tracer = langfuse_tracer();
-        let model = match self.model_of(&spec.agent) {
-            Ok(model) => model,
+        let (model, limits) = match self.model_of(&spec.agent) {
+            Ok(found) => found,
             Err(error) => return FlushEnd::Failed { error },
         };
         // The flush reads the whole stored history, also on the first run of a thread (the thread
@@ -274,7 +274,6 @@ impl AgentRunner for HelikonAgentRunner {
                 };
             }
         };
-        let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this flush only (M8).
         let recorder = CallRecorder::new(model);
         let (agent, tools) = match build_flush_agent(&spec.agent, SharedModel::new(recorder.clone()), limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {
