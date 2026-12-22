@@ -1097,7 +1097,7 @@ async fn model_catalog(config: &Config, iam: Option<&Arc<dyn Iam>>, models: &Arc
     };
     let catalog = Arc::new(ModelCatalog::new(Arc::clone(iam), Arc::clone(models), gateway)?);
     if let Err(error) = catalog.refresh_once().await {
-        tracing::warn!(%error, "the model catalog could not read the model list at boot; the host starts with an empty list and retries");
+        catalog.log_refresh_failure(&error, true);
     }
     Ok(Some(catalog))
 }

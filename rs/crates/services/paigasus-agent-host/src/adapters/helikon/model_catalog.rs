@@ -6,6 +6,7 @@
 //! the models with the provider `anthropic` in the model registry, and the whole list for the
 //! check of an agent write. A failed refresh keeps the old list. No log line holds the key.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -46,6 +47,8 @@ pub struct ModelCatalog {
     listed: RwLock<Option<Arc<[AvailableModel]>>>,
     /// The names of the served models of the last list (provider `anthropic`), sorted.
     served: RwLock<Arc<[String]>>,
+    /// `true` once the "key is not org-scoped" error was logged, so a poll does not repeat it.
+    scope_reported: AtomicBool,
 }
 
 impl ModelCatalog {
@@ -68,6 +71,7 @@ impl ModelCatalog {
             client,
             listed: RwLock::new(None),
             served: RwLock::new(Arc::from(Vec::new())),
+            scope_reported: AtomicBool::new(false),
         })
     }
 
@@ -110,10 +114,29 @@ impl ModelCatalog {
         Ok(())
     }
 
+    /// Log a failed refresh. A key that is not org-scoped is a set-up error that a retry cannot
+    /// fix, so it logs one clear error line that names the cause, and the later polls log at
+    /// debug level. Every other failure logs a warning. `boot` tells the text which refresh failed.
+    pub fn log_refresh_failure(&self, error: &CatalogError, boot: bool) {
+        if matches!(error, CatalogError::NotOrgScoped) {
+            if !self.scope_reported.swap(true, Ordering::Relaxed) {
+                tracing::error!(
+                    "the gateway API key of the agent host is not scoped to one organization (SMA-851): the host cannot serve models, and every agent write gets 503 model-registry-unavailable; issue an organization-scoped key"
+                );
+            } else {
+                tracing::debug!(%error, "the model catalog refresh failed again; the host keeps the old model list");
+            }
+        } else if boot {
+            tracing::warn!(%error, "the model catalog could not read the model list at boot; the host starts with an empty list and retries");
+        } else {
+            tracing::warn!(%error, "the model catalog refresh failed; the host keeps the old model list");
+        }
+    }
+
     /// Refresh every `every` until the shutdown watch changes. The boot made the first refresh,
     /// so the first tick is one interval after the start. The interval is absolute
     /// (`MissedTickBehavior::Delay`), so the shutdown arm does not restart it. A failed refresh
-    /// logs a warning and keeps the old list.
+    /// logs (see [`ModelCatalog::log_refresh_failure`]) and keeps the old list.
     ///
     /// # Errors
     ///
@@ -132,7 +155,7 @@ impl ModelCatalog {
                 _ = shutdown.changed() => return Ok(()),
             };
             if let Err(error) = result {
-                tracing::warn!(%error, "the model catalog refresh failed; the host keeps the old model list");
+                self.log_refresh_failure(&error, false);
             }
         }
     }
@@ -227,6 +250,8 @@ mod tests {
     struct FakeIam {
         models: Mutex<Option<Vec<AvailableModel>>>,
         introspections: Mutex<usize>,
+        /// The scope of the key. The org when `None`.
+        scope: Mutex<Option<String>>,
     }
 
     impl FakeIam {
@@ -234,6 +259,7 @@ mod tests {
             Arc::new(Self {
                 models: Mutex::new(models),
                 introspections: Mutex::new(0),
+                scope: Mutex::new(None),
             })
         }
 
@@ -252,7 +278,7 @@ mod tests {
             }
             Ok(IntrospectApiKeyResponse {
                 status: "active".to_owned(),
-                scope_prn: format!("prn:pgs:iam:::organization/{ORG}"),
+                scope_prn: self.scope.lock().unwrap().clone().unwrap_or_else(|| format!("prn:pgs:iam:::organization/{ORG}")),
                 ..Default::default()
             })
         }
@@ -425,5 +451,26 @@ mod tests {
         assert_eq!(catalog.host_org(), Some(ORG));
         tx.send(()).unwrap();
         poll.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_org_scoped_logs_one_error_and_no_warning_on_each_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let iam = FakeIam::new(Some(vec![model("fast", AvailableProvider::Anthropic)]));
+        *iam.scope.lock().unwrap() = Some(format!("prn:pgs:iam:{ORG}:team/{}", Uuid::from_u128(5)));
+        let (catalog, _registry) = catalog(Arc::clone(&iam), "http://127.0.0.1:1", &dir);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+        let error = catalog.refresh_once().await.expect_err("a team key is refused");
+        catalog.log_refresh_failure(&error, true);
+        let (tx, rx) = watch::channel(());
+        let poll = tokio::spawn(Arc::clone(&catalog).run_poll(Duration::from_millis(10), rx));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        tx.send(()).unwrap();
+        poll.await.unwrap().unwrap();
+        assert!(*iam.introspections.lock().unwrap() >= 3, "the poll retried");
+        let text = logs.text();
+        assert_eq!(text.matches("not scoped to one organization").count(), 1, "one error line: {text}");
+        assert!(text.contains("ERROR"), "the line is at error level: {text}");
+        assert!(!text.contains("WARN"), "no warning on a poll: {text}");
     }
 }

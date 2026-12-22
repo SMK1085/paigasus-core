@@ -262,6 +262,42 @@ mod tests {
         client_at(&format!("http://{addr}"), Duration::from_secs(300))
     }
 
+    /// An upstream that answers every path with `200 {}` and records the paths it saw.
+    async fn recording_upstream() -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::Router;
+        use axum::extract::Request;
+        use axum::routing::any;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = Router::new().fallback(any(move |req: Request| {
+            let log = std::sync::Arc::clone(&log);
+            async move {
+                log.lock().unwrap().push(req.uri().path().to_owned());
+                ([("content-type", "application/json")], "{}")
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (addr, seen)
+    }
+
+    /// The base URL of a credential is an origin and an optional path prefix, with no `/v1`: the
+    /// request path is the prefix plus `/v1/messages` (review I1).
+    #[tokio::test]
+    async fn the_upstream_path_is_the_prefix_plus_v1_messages() {
+        let (addr, seen) = recording_upstream().await;
+        for (suffix, want) in [("", "/v1/messages"), ("/", "/v1/messages"), ("/gw", "/gw/v1/messages"), ("/gw/", "/gw/v1/messages")] {
+            let client = client_at(&format!("http://{addr}{suffix}"), Duration::from_secs(300));
+            let fwd = client.forward(&HeaderMap::new(), None);
+            client
+                .send(AnthropicRoute::Messages, &key(), Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: usize::MAX }, &fwd)
+                .await
+                .expect("the upstream answers");
+            assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some(want), "base URL suffix {suffix:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_content_length_over_the_cap_is_refused_before_any_body() {
         let client = local_client(declared_over_cap_upstream().await);

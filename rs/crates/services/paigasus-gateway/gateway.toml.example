@@ -271,6 +271,7 @@
 # ca_file    = "/etc/nats/ca.pem"     # needs a tls:// url
 #
 # SMA-986: the private address ranges that one org may reach with a model base_url. TOML only.
+# A model base_url from IAM is the origin and an optional path prefix, with no /v1: the gateway adds /v1/....
 # [[models.private_target]]
 # org   = "0190a100-0000-7000-8000-0000000000a1"
 # cidrs = ["10.20.0.0/16"]
@@ -332,7 +333,7 @@
 #   must not exceed tool_interception.decide_timeout_secs * 1000. An org opts in with judge = true (file source) or in IAM.
 # No default model ships (SMA-857 D20): the operator sets model and base_url. See docs/evals/2026-11-29-sma-857-judge-bench.md.
 # [tool_policy.detectors.judge]
-# base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; https, or http for a loopback host
+# base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; the judge adds only /chat/completions, so keep /v1 here. https, or http for a loopback host
 # model                = "<the model that you choose>"                # the model id, for example "name:provider"
 # api_key_env          = "JUDGE_API_KEY"                              # the variable that holds the key; not GATEWAY_*
 # timeout_ms           = 1250                                         # the budget of the whole judge stage of one decision

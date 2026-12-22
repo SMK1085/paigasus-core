@@ -257,7 +257,7 @@ mod tests {
             id,
             owner: OwnerScope::Team(TEAM),
             provider: ModelProvider::OpenAiCompatible,
-            base_url: Some("https://llm.example.com/v1".into()),
+            base_url: Some("https://llm.example.com".into()),
             state: RecordState::Active,
             generation,
         }
@@ -488,7 +488,7 @@ mod tests {
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let tampered = [
             RouteCredential {
-                base_url: Some("https://evil.example.com/v1".into()),
+                base_url: Some("https://evil.example.com".into()),
                 ..cred.clone()
             },
             RouteCredential {
@@ -535,7 +535,7 @@ mod tests {
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let tampered = RouteCredential {
-            base_url: Some("https://evil.example.com/v1".into()),
+            base_url: Some("https://evil.example.com".into()),
             ..cred.clone()
         };
         resolver.resolve(ORG, &route(tampered), Some(&sealed)).await.unwrap_err();

@@ -12,8 +12,8 @@
 //! (spec section 5.3). `ReplaceModelCredentialSecret` takes the new secret and, optionally, a new
 //! provider and base URL, and raises the generation.
 //!
-//! **The base URL.** IAM checks the syntax only, with the MCP server rule (`validate_url`). The
-//! gateway enforces the network rules (C20, SSRF). The audit entry shows `scheme://host[:port]`.
+//! **The base URL.** IAM checks the syntax only, with the MCP server rule (`validate_url`). The path
+//! must not end in `/v1`: the gateway adds `/v1/...` itself. The gateway enforces the network rules (C20, SSRF). The audit entry shows `scheme://host[:port]`.
 
 use paigasus_iam_core::model_registry::{CredentialRow, ModelProvider, OwnerScope, RecordState, SourceKind, validate_credential_name};
 use paigasus_iam_core::{Action, Clock, IdGenerator};
@@ -36,7 +36,7 @@ const MIN_HINT_SECRET_CHARS: usize = 8;
 const HINT_CHARS: usize = 4;
 
 const REASON_CHANGE_NEEDS_REPLACE: &str = "change provider or base_url with ReplaceModelCredentialSecret";
-const REASON_SECRET_NEEDS_REPLACE: &str = "replace a secret with ReplaceModelCredentialSecret";
+const REASON_BASE_URL_HAS_V1: &str = "remove /v1 from the base_url: the gateway adds it";
 const REASON_BASE_URL_REQUIRED: &str = "openai_compatible needs a base_url";
 
 /// The last four characters of the secret, or `None` when the secret has fewer than 8
@@ -51,12 +51,17 @@ fn validate_name(name: &str) -> Result<String, TenancyError> {
     validate_credential_name(name).map_err(|_| TenancyError::ModelNameInvalid)
 }
 
-/// The MCP URL rule, with the model error. Returns the stored form.
+/// The MCP URL rule, with the model error, plus one rule: the path must not end in the `/v1`
+/// version segment, because the gateway appends `/v1/...` itself. Returns the stored form.
 fn validate_base_url(raw: &str) -> Result<url::Url, TenancyError> {
-    validate_url(raw).map_err(|e| match e {
+    let url = validate_url(raw).map_err(|e| match e {
         TenancyError::McpServerUrlInvalid { reason } => TenancyError::ModelBaseUrlInvalid { reason },
         other => other,
-    })
+    })?;
+    if url.path().trim_end_matches('/').ends_with("/v1") {
+        return Err(TenancyError::ModelBaseUrlInvalid { reason: REASON_BASE_URL_HAS_V1 });
+    }
+    Ok(url)
 }
 
 /// `openai_compatible` needs a base URL. The others take one as an option.
@@ -77,7 +82,10 @@ fn validate_secret<'a>(secret: &'a SecretInput, allowed: &[String]) -> Result<&'
     if value.len() > MAX_SECRET_BYTES {
         return Err(TenancyError::ModelSecretTooLarge);
     }
-    if value.is_empty() || value.chars().any(char::is_control) {
+    // A pasted key with a space or a line break at an end is a mistake, and every vendor call
+    // would then fail with 401.
+    let edge_space = value.chars().next().is_some_and(char::is_whitespace) || value.chars().next_back().is_some_and(char::is_whitespace);
+    if value.is_empty() || edge_space || value.chars().any(char::is_control) {
         return Err(TenancyError::ModelFieldInvalid { field: "secret" });
     }
     Ok(value)
@@ -185,7 +193,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             Some(c) => {
                 check_owner(c, &owner)?;
                 if clear.is_some() {
-                    return Err(TenancyError::ModelBaseUrlInvalid { reason: REASON_SECRET_NEEDS_REPLACE });
+                    return Err(TenancyError::ModelFieldInvalid { field: "secret" });
                 }
                 if c.provider != provider || c.base_url != stored_url {
                     return Err(TenancyError::ModelBaseUrlInvalid { reason: REASON_CHANGE_NEEDS_REPLACE });
@@ -598,13 +606,13 @@ mod tests {
                 "ANTHROPIC",
                 SecretInput::Value(Zeroizing::new(new_secret.to_owned())),
                 Some(ModelProvider::OpenAiCompatible),
-                BaseUrlChange::Set("https://llm.example.com:8443/v1".to_owned()),
+                BaseUrlChange::Set("https://llm.example.com:8443/llm".to_owned()),
             )
             .await
             .unwrap();
         assert_eq!(moved.generation, 3);
         assert_eq!(moved.provider, ModelProvider::OpenAiCompatible);
-        assert_eq!(moved.base_url.as_deref(), Some("https://llm.example.com:8443/v1"));
+        assert_eq!(moved.base_url.as_deref(), Some("https://llm.example.com:8443/llm"));
         assert_eq!(open(&ring(SK1), &row_aad(&moved), moved.sealed.as_deref().unwrap()).unwrap().as_str(), new_secret);
         let audit = h.audit.0.lock().unwrap().clone();
         assert_eq!(
@@ -642,21 +650,19 @@ mod tests {
     #[tokio::test]
     async fn a_base_url_change_without_a_new_secret_is_refused() {
         let h = harness();
-        put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://a.example.com/v1"), value(SECRET)).await.unwrap();
+        put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://a.example.com/llm"), value(SECRET)).await.unwrap();
         let reason = "change provider or base_url with ReplaceModelCredentialSecret";
         assert_eq!(
-            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://b.example.com/v1"), None).await,
+            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://b.example.com/llm"), None).await,
             Err(TenancyError::ModelBaseUrlInvalid { reason })
         );
         assert_eq!(
-            put(&h, "local", ModelProvider::OpenAi, Some("https://a.example.com/v1"), None).await,
+            put(&h, "local", ModelProvider::OpenAi, Some("https://a.example.com/llm"), None).await,
             Err(TenancyError::ModelBaseUrlInvalid { reason })
         );
         assert_eq!(
-            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://a.example.com/v1"), value(SECRET)).await,
-            Err(TenancyError::ModelBaseUrlInvalid {
-                reason: "replace a secret with ReplaceModelCredentialSecret"
-            })
+            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://a.example.com/llm"), value(SECRET)).await,
+            Err(TenancyError::ModelFieldInvalid { field: "secret" })
         );
         // The same provider and base URL with no secret: a state change.
         let updated = h
@@ -667,7 +673,7 @@ mod tests {
                 None,
                 "local",
                 ModelProvider::OpenAiCompatible,
-                Some("https://a.example.com/v1"),
+                Some("https://a.example.com/llm"),
                 RecordState::Disabled,
                 None,
             )
@@ -696,12 +702,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_base_url_that_ends_in_v1_is_refused_with_a_reason_that_says_remove_it() {
+        let h = harness();
+        for bad in ["https://x.example/v1", "https://x.example/v1/", "https://x.example/gw/v1", "https://x.example/gw/v1/"] {
+            assert_eq!(
+                put(&h, "local", ModelProvider::OpenAiCompatible, Some(bad), value(SECRET)).await,
+                Err(TenancyError::ModelBaseUrlInvalid { reason: REASON_BASE_URL_HAS_V1 }),
+                "{bad}"
+            );
+        }
+        // A prefix without the version segment, and a path that only holds "v1" inside a word, pass.
+        for (i, ok) in ["https://x.example", "https://x.example/gw", "https://x.example/gw/", "https://x.example/v10", "https://x.example/v1/gw"]
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("c{i}");
+            put(&h, &name, ModelProvider::OpenAiCompatible, Some(ok), value(SECRET)).await.unwrap_or_else(|e| panic!("{ok}: {e:?}"));
+        }
+    }
+
+    #[tokio::test]
     async fn a_secret_of_8193_bytes_is_refused_with_model_secret_too_large() {
         let h = harness();
         assert_eq!(put(&h, "big", ModelProvider::Anthropic, None, value(&"a".repeat(8193))).await, Err(TenancyError::ModelSecretTooLarge));
         let at_limit = put(&h, "big", ModelProvider::Anthropic, None, value(&"a".repeat(8192))).await.unwrap().record;
         assert_eq!(open(&ring(SK1), &row_aad(&at_limit), at_limit.sealed.as_deref().unwrap()).unwrap().len(), 8192);
-        for bad in ["", "sk-ant\n-x", "sk\u{7}xxxxxx"] {
+        for bad in ["", "sk-ant\n-x", "sk\u{7}xxxxxx", " sk-ant-xxxxxxxx", "sk-ant-xxxxxxxx ", "sk-ant-xxxxxxxx\u{a0}", "\tsk-ant-xxxxxxxx"] {
             assert_eq!(
                 put(&h, "other", ModelProvider::Anthropic, None, value(bad)).await,
                 Err(TenancyError::ModelFieldInvalid { field: "secret" }),
@@ -853,10 +879,10 @@ mod tests {
     async fn the_audit_detail_has_no_secret_hint_or_blob_and_a_reduced_url() {
         let h = harness();
         assert!(matches!(
-            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://u:p@x.example:8443/v1"), value(SECRET)).await,
+            put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://u:p@x.example:8443/llm"), value(SECRET)).await,
             Err(TenancyError::ModelBaseUrlInvalid { .. })
         ));
-        let row = put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://x.example:8443/v1"), value(SECRET))
+        let row = put(&h, "local", ModelProvider::OpenAiCompatible, Some("https://x.example:8443/llm"), value(SECRET))
             .await
             .unwrap()
             .record;
@@ -870,7 +896,7 @@ mod tests {
         let events = format!("{:?}", h.outbox.0.lock().unwrap());
         let hint = row.secret_hint.clone().unwrap();
         let blob_hex: String = row.sealed.as_deref().unwrap().iter().map(|b| format!("{b:02x}")).collect();
-        for leak in [SECRET, hint.as_str(), &blob_hex[..16], "/v1"] {
+        for leak in [SECRET, hint.as_str(), &blob_hex[..16], "/llm"] {
             assert!(!text.contains(leak), "audit holds {leak:?}: {text}");
             assert!(!events.contains(leak), "event holds {leak:?}: {events}");
         }

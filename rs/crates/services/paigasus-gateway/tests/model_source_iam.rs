@@ -33,7 +33,7 @@ fn route_credential(n: u128, scope_prn: String, state: pb::ModelState, blob: Opt
         id: id(n).to_string(),
         scope_prn,
         provider: pb::ModelProvider::OpenaiCompatible as i32,
-        base_url: Some("https://llm.example.test/v1".to_owned()),
+        base_url: Some("https://llm.example.test".to_owned()),
         state: state as i32,
         generation: 3,
         source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.to_vec().into() })),
@@ -96,7 +96,7 @@ async fn routes_maps_models_credentials_grants_and_project_parents() {
     assert_eq!(set.org, org());
     assert_eq!(set.credentials.len(), 2);
     assert_eq!(set.credentials[0].provider, ModelProvider::OpenAiCompatible);
-    assert_eq!(set.credentials[0].base_url.as_deref(), Some("https://llm.example.test/v1"));
+    assert_eq!(set.credentials[0].base_url.as_deref(), Some("https://llm.example.test"));
     assert_eq!(set.credentials[0].generation, 3);
     assert_eq!(set.credentials[1].owner, OwnerScope::Team(id(50)));
     assert_eq!(set.credentials[1].state, RecordState::Disabled);
