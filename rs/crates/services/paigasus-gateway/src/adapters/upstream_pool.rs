@@ -89,6 +89,10 @@ pub enum ClientRefused {
     /// An IP-literal host that the policy of the org does not permit.
     #[error("the model base URL has an address that the gateway refuses for this organization")]
     Address,
+    /// The gateway built no client for this provider family: the Anthropic clients exist only
+    /// with `[messages] enabled = true`.
+    #[error("the gateway has no client for the provider of this model")]
+    ProviderOff,
 }
 
 impl ClientRefused {
@@ -98,6 +102,7 @@ impl ClientRefused {
         match self {
             ClientRefused::Scheme => "scheme",
             ClientRefused::Address => "address",
+            ClientRefused::ProviderOff => "provider_off",
         }
     }
 }
@@ -131,12 +136,19 @@ struct AnthropicSettings {
 
 type PoolKey = (String, ModelProvider, AddressClass, Scheme);
 
+/// The Anthropic clients: the operator client and the guarded clients.
+struct AnthropicClients {
+    default: Arc<ProviderClient>,
+    guarded: GuardedClients,
+}
+
 /// The upstream model clients (SMA-986). Build once at boot.
 pub struct ModelClients {
     openai_default: Arc<ProviderClient>,
-    anthropic_default: Arc<ProviderClient>,
     openai: GuardedClients,
-    anthropic: GuardedClients,
+    /// `None` when the gateway builds no Anthropic client ([`ModelClients::build`] with
+    /// `[messages] enabled = false`).
+    anthropic: Option<AnthropicClients>,
     anthropic_settings: AnthropicSettings,
     timeouts: UpstreamTimeouts,
     private_orgs: HashSet<Uuid>,
@@ -155,15 +167,24 @@ impl std::fmt::Debug for ModelClients {
 
 impl ModelClients {
     /// Build the clients from the config. `deps` are the addresses of the gateway's own
-    /// dependencies; every guarded client refuses them. The Anthropic operator client uses
-    /// `[upstream.anthropic]` only with `[messages] enabled = true`, as before SMA-986.
+    /// dependencies; every guarded client refuses them. The Anthropic clients exist only with
+    /// `[messages] enabled = true`, as before SMA-986: with the route off, the gateway builds no
+    /// Anthropic client, so a missing trust store for that family does not stop the boot.
     ///
     /// # Errors
     /// [`UpstreamError`] when an extra CA bundle is unreadable or empty, a client does not build,
     /// or `upstream.anthropic.default_version` is not a header value.
     pub fn build(cfg: &GatewayConfig, deps: Vec<IpAddr>, lookup: Arc<dyn Lookup>) -> Result<Self, UpstreamError> {
         let anthropic = cfg.upstream.anthropic.as_ref().filter(|_| cfg.messages.enabled);
-        Self::from_parts(&cfg.upstream.openai, anthropic, UpstreamTimeouts::of(cfg), &cfg.models.private_target, deps, lookup)
+        Self::assemble(
+            &cfg.upstream.openai,
+            anthropic,
+            cfg.messages.enabled,
+            UpstreamTimeouts::of(cfg),
+            &cfg.models.private_target,
+            deps,
+            lookup,
+        )
     }
 
     /// The clients of the `[upstream]` tables only: no private target, no denied dependency, and
@@ -183,6 +204,19 @@ impl ModelClients {
     pub fn from_parts(
         openai: &OpenAiConfig,
         anthropic: Option<&AnthropicConfig>,
+        timeouts: UpstreamTimeouts,
+        private_targets: &[PrivateTarget],
+        deps: Vec<IpAddr>,
+        lookup: Arc<dyn Lookup>,
+    ) -> Result<Self, UpstreamError> {
+        Self::assemble(openai, anthropic, true, timeouts, private_targets, deps, lookup)
+    }
+
+    /// [`ModelClients::from_parts`], with the Anthropic clients only when `anthropic_on`.
+    fn assemble(
+        openai: &OpenAiConfig,
+        anthropic: Option<&AnthropicConfig>,
+        anthropic_on: bool,
         timeouts: UpstreamTimeouts,
         private_targets: &[PrivateTarget],
         deps: Vec<IpAddr>,
@@ -208,15 +242,6 @@ impl ModelClients {
         // The operator clients, as before SMA-986 (ruling F4: no address rule).
         let openai_http = build_client(Provider::OpenAi, openai_ca, timeouts.connect, openai_read)?;
         let openai_default = Arc::new(ProviderClient::OpenAi(OpenAiClient::new(&openai.base_url, openai_http, timeouts.first_byte)));
-        let anthropic_http = build_client(Provider::Anthropic, anthropic_ca, timeouts.connect, anthropic_read)?;
-        let anthropic_base = anthropic.map_or(ANTHROPIC_BASE_URL, |a| a.base_url.as_str());
-        let anthropic_default = Arc::new(ProviderClient::Anthropic(AnthropicClient::new(
-            anthropic_base,
-            anthropic_http,
-            anthropic_settings.default_version.clone(),
-            anthropic_settings.non_stream_timeout,
-            timeouts.stream_idle,
-        )));
 
         // The guarded clients (shared with the MCP clients): the read timeout of the family, its CA
         // bundle, then the guard options.
@@ -224,15 +249,28 @@ impl ModelClients {
         let openai_set = guard.build(private_targets, |options| {
             build_configured_client(Provider::OpenAi, openai_ca, timeouts.connect, |b| options(b.read_timeout(openai_read)))
         })?;
-        let anthropic_set = guard.build(private_targets, |options| {
-            build_configured_client(Provider::Anthropic, anthropic_ca, timeouts.connect, |b| options(b.read_timeout(anthropic_read)))
-        })?;
+        let anthropic_clients = if anthropic_on {
+            let anthropic_http = build_client(Provider::Anthropic, anthropic_ca, timeouts.connect, anthropic_read)?;
+            let anthropic_base = anthropic.map_or(ANTHROPIC_BASE_URL, |a| a.base_url.as_str());
+            let default = Arc::new(ProviderClient::Anthropic(AnthropicClient::new(
+                anthropic_base,
+                anthropic_http,
+                anthropic_settings.default_version.clone(),
+                anthropic_settings.non_stream_timeout,
+                timeouts.stream_idle,
+            )));
+            let guarded = guard.build(private_targets, |options| {
+                build_configured_client(Provider::Anthropic, anthropic_ca, timeouts.connect, |b| options(b.read_timeout(anthropic_read)))
+            })?;
+            Some(AnthropicClients { default, guarded })
+        } else {
+            None
+        };
 
         Ok(ModelClients {
             openai_default,
-            anthropic_default,
             openai: openai_set,
-            anthropic: anthropic_set,
+            anthropic: anthropic_clients,
             anthropic_settings,
             timeouts,
             private_orgs: private_targets.iter().map(|t| t.org).collect(),
@@ -246,23 +284,24 @@ impl ModelClients {
     /// # Errors
     /// [`ClientRefused::Scheme`] for a scheme that the org may not use (C20), or a base URL that
     /// does not parse; [`ClientRefused::Address`] for an IP-literal host that the org's policy
-    /// does not permit. A refusal adds nothing to the pool.
+    /// does not permit; [`ClientRefused::ProviderOff`] for `anthropic` when the gateway built no
+    /// Anthropic client. A refusal adds nothing to the pool.
     pub fn client_for(&self, org: Uuid, provider: ModelProvider, base_url: Option<&str>) -> Result<Arc<ProviderClient>, ClientRefused> {
+        let (default, set) = match provider {
+            ModelProvider::Anthropic => {
+                let a = self.anthropic.as_ref().ok_or(ClientRefused::ProviderOff)?;
+                (&a.default, &a.guarded)
+            }
+            ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => (&self.openai_default, &self.openai),
+        };
         let Some(raw) = base_url else {
-            return Ok(Arc::clone(match provider {
-                ModelProvider::Anthropic => &self.anthropic_default,
-                ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => &self.openai_default,
-            }));
+            return Ok(Arc::clone(default));
         };
         let url = Url::parse(raw).map_err(|_| ClientRefused::Scheme)?;
         let scheme = match url.scheme() {
             "https" => Scheme::Https,
             "http" => Scheme::Http,
             _ => return Err(ClientRefused::Scheme),
-        };
-        let set = match provider {
-            ModelProvider::Anthropic => &self.anthropic,
-            ModelProvider::OpenAi | ModelProvider::OpenAiCompatible => &self.openai,
         };
         let (guarded, private) = set.pick(org, url.scheme()).map_err(|SchemeRefused| ClientRefused::Scheme)?;
         let class = if private { AddressClass::PrivateTarget(org) } else { AddressClass::Global };
@@ -457,6 +496,34 @@ mod tests {
     }
 
     #[test]
+    fn with_the_anthropic_family_off_no_anthropic_client_is_built() {
+        // An unreadable CA bundle fails the build of a client that reads it. With the family off,
+        // the gateway builds no Anthropic client, so the bundle is never read.
+        let openai = OpenAiConfig {
+            base_url: "https://api.openai.com".to_owned(),
+            extra_ca_bundle_path: None,
+        };
+        let anthropic = AnthropicConfig {
+            base_url: ANTHROPIC_BASE_URL.to_owned(),
+            extra_ca_bundle_path: Some("/nonexistent/sma-986/anthropic-ca.pem".to_owned()),
+            default_version: ANTHROPIC_VERSION.to_owned(),
+            non_stream_timeout_secs: 60,
+        };
+        let timeouts = UpstreamTimeouts {
+            connect: Duration::from_secs(1),
+            first_byte: Duration::from_secs(1),
+            stream_idle: Duration::from_secs(1),
+        };
+        let off = ModelClients::assemble(&openai, Some(&anthropic), false, timeouts, &[], Vec::new(), Arc::new(NoLookup)).expect("clients build");
+        assert!(off.client_for(ORG_A, ModelProvider::OpenAi, None).is_ok());
+        assert_eq!(off.client_for(ORG_A, ModelProvider::Anthropic, None).unwrap_err(), ClientRefused::ProviderOff);
+        assert_eq!(off.client_for(ORG_A, ModelProvider::Anthropic, Some("https://llm.test")).unwrap_err(), ClientRefused::ProviderOff);
+        assert_eq!(off.pooled(), 0, "a refusal adds nothing to the pool");
+        // The control: with the family on, the same config reads the bundle and fails.
+        assert!(ModelClients::assemble(&openai, Some(&anthropic), true, timeouts, &[], Vec::new(), Arc::new(NoLookup)).is_err());
+    }
+
+    #[test]
     fn the_pool_is_bounded() {
         let c = clients();
         for i in 0..(MAX_POOLED_CLIENTS + 10) {
@@ -621,8 +688,9 @@ mod tests {
         // guarded client must not, or a proxy would bypass the address check.
         let c = loopback_clients();
         let a = &c.openai.orgs[&ORG_A];
-        let b = &c.anthropic.orgs[&ORG_A];
-        for client in [&c.openai.global.client, &a.https.client, &a.http.client, &c.anthropic.global.client, &b.https.client, &b.http.client] {
+        let anthropic = &c.anthropic.as_ref().expect("the anthropic clients").guarded;
+        let b = &anthropic.orgs[&ORG_A];
+        for client in [&c.openai.global.client, &a.https.client, &a.http.client, &anthropic.global.client, &b.https.client, &b.http.client] {
             let rendered = format!("{client:?}");
             assert!(!rendered.contains("proxies"), "{rendered}");
         }

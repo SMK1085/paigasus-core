@@ -158,20 +158,19 @@ async fn serve() -> anyhow::Result<()> {
     let tool_policy = tool_policy_runtime.policy.clone();
 
     // SMA-750 D3, D4: the `/v1/messages` group (its client is in `clients`), only with
-    // `[messages] enabled = true`. `validate` refuses that without `[upstream.anthropic]`.
-    let messages = match (config.messages.enabled, config.upstream.anthropic.as_ref()) {
-        (true, Some(_)) => {
-            tracing::info!("the anthropic messages route is on (SMA-750)");
-            let settings = MessagesSettings {
-                max_request_bytes: config.messages.max_request_bytes,
-                max_record_bytes: config.messages.max_record_bytes,
-                max_held_bytes: config.messages.max_held_bytes,
-                max_hold: Duration::from_secs(config.messages.max_hold_secs),
-            };
-            Some(Arc::new(settings))
-        }
-        (true, None) => anyhow::bail!("[messages] enabled = true needs [upstream.anthropic]"),
-        (false, _) => None,
+    // `[messages] enabled = true`. SMA-986: `[upstream.anthropic]` holds no key, so the route
+    // needs no table; without one, the client uses the defaults of the table.
+    let messages = if config.messages.enabled {
+        tracing::info!("the anthropic messages route is on (SMA-750)");
+        let settings = MessagesSettings {
+            max_request_bytes: config.messages.max_request_bytes,
+            max_record_bytes: config.messages.max_record_bytes,
+            max_held_bytes: config.messages.max_held_bytes,
+            max_hold: Duration::from_secs(config.messages.max_hold_secs),
+        };
+        Some(Arc::new(settings))
+    } else {
+        None
     };
 
     // SMA-802: the tenant export route, only with `[decision_log.export]`. The client retries its first
