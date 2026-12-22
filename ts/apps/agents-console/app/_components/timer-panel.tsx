@@ -126,10 +126,10 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     }, browserEnv);
   }, [busy, seq]);
 
-  const enabled = hydrated && busy === null;
-  const read = async (cause: 'not-active' | 'not-found' | 'asked'): Promise<void> => {
+  const enabled = hydrated && busy === null && !asking;
+  const read = async (cause: 'not-active' | 'not-found' | 'asked', readSeq: number): Promise<void> => {
     const result = await listCall({ inboxPrn, filter, pageToken });
-    dispatch({ type: 'listed', cause, result });
+    dispatch({ type: 'listed', seq: readSeq, cause, result });
   };
   const send = (view: TimerView, change: TimerChange): void => {
     if (!enabled || clickedRef.current) return;
@@ -138,13 +138,13 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     dispatch({ type: 'sent', timerId: view.timerId });
     void changeCall({ inboxPrn, timerId: view.timerId, change }).then(async (result) => {
       dispatch({ type: 'answered', seq: sentSeq, result });
-      if (needsReload(result) && (result.kind === 'not-active' || result.kind === 'not-found')) await read(result.kind);
+      if (needsReload(result)) await read(result.kind, sentSeq);
     });
   };
   const ask = (): void => {
     if (asking) return;
     setAsking(true);
-    void read('asked').finally(() => {
+    void read('asked', state.seq).finally(() => {
       setAsking(false);
     });
   };

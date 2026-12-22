@@ -57,10 +57,10 @@ export type PanelEvent =
   | { readonly type: 'sent'; readonly timerId: string }
   | { readonly type: 'answered'; readonly seq: number; readonly result: TimerChangeResult }
   | { readonly type: 'elapsed'; readonly seq: number }
-  | { readonly type: 'listed'; readonly cause: 'not-active' | 'not-found' | 'asked'; readonly result: TimerListResult };
+  | { readonly type: 'listed'; readonly seq: number; readonly cause: 'not-active' | 'not-found' | 'asked'; readonly result: TimerListResult };
 
 /** `not-active` and `not-found` ask for a list read; `unknown-result` offers it. */
-export function needsReload(result: TimerChangeResult): boolean {
+export function needsReload(result: TimerChangeResult): result is { readonly kind: 'not-active' } | { readonly kind: 'not-found' } {
   return result.kind === 'not-active' || result.kind === 'not-found';
 }
 
@@ -86,6 +86,8 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       return { ...state, busy: null, notice: result };
     }
     case 'listed': {
+      // A read that began before the latest send is old: it must not clear `busy` or replace newer rows.
+      if (event.seq !== state.seq) return state;
       const { result, cause } = event;
       if (result.kind === 'ok') {
         return { ...state, timers: result.list.timers, busy: null, notice: cause === 'asked' ? null : { kind: 'reloaded', cause } };

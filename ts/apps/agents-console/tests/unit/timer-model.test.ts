@@ -4,7 +4,7 @@ import type { TimerView } from '../../lib/operator-view';
 import { accessOf } from '../../lib/operator-view';
 import { InboxAccess } from '@paigasus/sdk/agents';
 import { needsReload, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
-import type { TimerChangeResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/timer-state';
+import type { TimerChangeResult, TimerListResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const at = (text: string): TimerView['nextFireAt'] => ({ iso: '2026-12-22T08:00:00Z', text, zone: 'own' });
 
@@ -134,6 +134,7 @@ describe('panelReducer', () => {
     const fresh = view({ timerId: 'a', status: 'done' });
     const listed = panelReducer(answered, {
       type: 'listed',
+      seq: 1,
       cause: 'not-active',
       result: { kind: 'ok', list: { timers: [fresh], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' },
     });
@@ -160,20 +161,40 @@ describe('panelReducer', () => {
   });
 
   it('a failed reload keeps the rows and gives reload-failed', () => {
-    const next = panelReducer(start, { type: 'listed', cause: 'not-found', result: { kind: 'unavailable', correlationId: null } });
+    const next = panelReducer(start, { type: 'listed', seq: 0, cause: 'not-found', result: { kind: 'unavailable', correlationId: null } });
     expect(next.timers).toEqual([A, B]);
     expect(next.notice).toEqual({ kind: 'reload-failed' });
-    expect(panelReducer(start, { type: 'listed', cause: 'asked', result: { kind: 'bad-token' } }).notice).toEqual({ kind: 'bad-token' });
+    expect(panelReducer(start, { type: 'listed', seq: 0, cause: 'asked', result: { kind: 'bad-token' } }).notice).toEqual({ kind: 'bad-token' });
   });
 
   it('a list that the user asked for clears the notice', () => {
     const noisy = { ...start, notice: { kind: 'unknown-result', correlationId: null } } as const;
-    const next = panelReducer(noisy, { type: 'listed', cause: 'asked', result: { kind: 'ok', list: { timers: [B], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' } });
+    const next = panelReducer(noisy, { type: 'listed', seq: 0, cause: 'asked', result: { kind: 'ok', list: { timers: [B], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' } });
     expect(next.timers).toEqual([B]);
     expect(next.notice).toBeNull();
   });
 
   it('a new render replaces the rows', () => {
     expect(panelReducer(start, { type: 'rendered', timers: [B] }).timers).toEqual([B]);
+  });
+
+  const okList = (timers: TimerView[]): TimerListResult => ({ kind: 'ok', list: { timers, access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' });
+
+  it('a stale not-active reload keeps busy and the newer row', () => {
+    const first = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const elapsed = panelReducer(first, { type: 'elapsed', seq: 1 });
+    const second = panelReducer(elapsed, { type: 'sent', timerId: 'b' });
+    const stale = panelReducer(second, { type: 'listed', seq: 1, cause: 'not-active', result: okList([A, B]) });
+    expect(stale).toBe(second);
+    expect(stale.busy).toBe('b');
+  });
+
+  it('a Load the list read during an in-flight change does not re-enable the buttons', () => {
+    const noisy = { ...start, notice: { kind: 'unknown-result', correlationId: null } } as const;
+    const sent = panelReducer(noisy, { type: 'sent', timerId: 'a' });
+    const next = panelReducer(sent, { type: 'listed', seq: 0, cause: 'asked', result: okList([A, B]) });
+    expect(next.busy).toBe('a');
+    expect(next.timers).toEqual([A, B]);
+    expect(next).toBe(sent);
   });
 });
