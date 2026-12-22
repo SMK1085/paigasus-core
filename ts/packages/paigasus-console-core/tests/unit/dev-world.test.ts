@@ -139,12 +139,30 @@ describe('devWorld', () => {
     }
   });
 
+  it('makes a link with each invite, and the first accept wins (SMA-974)', () => {
+    const handlers = devWorld();
+    const nodePrn = 'prn:pgs:iam:::organization/0190a1d4-0000-7000-8000-00000000d001';
+    const created = handlers['invitations.createInvitation']?.({ nodePrn, email: 'link@example.com', roleKey: 'org_member' } as never, {} as never) as {
+      invitation: { id: string; hasLink: boolean };
+      linkToken: string;
+    };
+    expect(created.linkToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(created.invitation.hasLink).toBe(true);
+    const preview = handlers['invitations.previewInvitation']?.({ linkToken: created.linkToken } as never, {} as never) as { email: string; emailMatches: boolean };
+    expect(preview).toMatchObject({ email: 'link@example.com', emailMatches: true });
+    const renewed = handlers['invitations.renewInvitationLink']?.({ id: created.invitation.id } as never, {} as never) as { linkToken: string };
+    expect(renewed.linkToken).not.toBe(created.linkToken);
+    expect(() => handlers['invitations.previewInvitation']?.({ linkToken: created.linkToken } as never, {} as never)).toThrow();
+    expect(handlers['invitations.acceptInvitation']?.({ linkToken: renewed.linkToken } as never, {} as never)).toEqual({ nodePrn });
+    expect(() => handlers['invitations.acceptInvitation']?.({ linkToken: renewed.linkToken } as never, {} as never)).toThrow();
+  });
+
   it('pins the two descriptors the consoles switch on', () => {
     // myScopes() lists role grants only when discovery reports iam.authz.cedar
     // (src/scopes.ts:116-118), the audit page needs iam.audit, and the dead-letters page needs
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
-    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations']);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links']);
     expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
   });
 

@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [Unreleased]
+
+### Added
+
+- The Members page has an `Invite` button (SMA-974). The dialog asks for an email and a role. IAM makes a
+  link, and the dialog shows the link with a `Copy` button. The link works one time. The console shows the
+  link only once, and only `Done` closes the link view. Paigasus sends no email, so the admin sends the link.
+- The `Invited` list shows the state of the link of each invite, for example `Made today`. An admin makes a
+  new link with `Make new link`. The new link ends the old link.
+- A new accept page at `/iam/invite/<token>`. The invited person logs in, reads who invited them, and selects
+  `Accept`. The page shows a clear text for a link that is wrong, used, cancelled or expired. It also shows a
+  text when the invite is for another email, with a `Log out` button. The page sends no referrer and is not
+  cached.
+- The `Your organizations` page shows a hint when the list is empty: "If you got an invite link, open it
+  again."
+
+### Changed
+
+- The invite moved from `Add a member` to the `Invite` button. `Add a member` adds an existing user only.
+- The invite controls and the accept page need an IAM with the capability `iam.invitation.links` (IAM 0.8.0).
+  Upgrade IAM before the console. An older IAM shows no `Invite` button, and the accept page says that invites
+  are not available. This is console version 0.10.0.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added
