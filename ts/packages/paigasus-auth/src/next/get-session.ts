@@ -103,6 +103,14 @@ export interface RequireSessionOptions {
    * same-origin rule — an invalid value falls back to the zone root, never to an open redirect.
    */
   returnTo?: string;
+  /**
+   * Set this for a page whose path holds a bearer token. The redirect then names the bare login path,
+   * and the target comes from the return-target cookie that the zone's proxy wrote (list the page in
+   * `createAuthMiddleware`'s `returnToCookiePaths`). `returnTo` is still validated, and it is the
+   * fallback only in the sense that the zone root is used when the cookie is absent. A server component
+   * cannot write the cookie itself.
+   */
+  returnToInCookie?: boolean;
 }
 
 /**
@@ -134,5 +142,6 @@ export async function requireSession(runtime: AuthRuntime, options: RequireSessi
   if (session !== null) return session;
 
   const returnTo = validateReturnTo(options.returnTo, `${runtime.basePath}/`);
+  if (options.returnToInCookie === true) redirect('/auth/login');
   redirect(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
 }

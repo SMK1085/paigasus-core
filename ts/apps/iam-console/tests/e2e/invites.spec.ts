@@ -74,8 +74,19 @@ test('R23: an admin makes an invite link, the invited person opens it in a new c
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const guest = await context.newPage();
+    // The token is a bearer secret. Record every request URL of the login flow: no URL but the invite page itself may hold it
+    // (SMA-974 sweep: the login URL, the IdP URLs and the callback URL carry no token).
+    const requestedUrls: string[] = [];
+    guest.on('request', (request) => requestedUrls.push(request.url()));
     const issued = harness.idp.issued.length;
     await guest.goto(link);
+    const loginUrls = requestedUrls.filter((url) => new URL(url).pathname === '/iam/auth/login');
+    expect(loginUrls, 'the guest went through the login route').not.toHaveLength(0);
+    expect(
+      loginUrls.every((url) => new URL(url).search === ''),
+      'the login URL has no query',
+    ).toBe(true);
+    expect(requestedUrls.filter((url) => url.includes(token ?? 'no-token') && new URL(url).pathname !== `/iam/invite/${token ?? ''}`)).toEqual([]);
     expect(harness.idp.issued.length - issued, 'the guest logged in once').toBe(1);
     expect(new URL(guest.url()).pathname).toBe(`/iam/invite/${token ?? ''}`);
     await expect(guest.getByRole('heading', { name: `Join ${ORG_NAME}` })).toBeVisible();
@@ -137,7 +148,10 @@ test('R23d: the accept page answers Referrer-Policy no-referrer and Cache-Contro
     if (redirect === undefined) throw new Error('no browser');
     const anonymous = await redirect.request.get(harness.url(path), { maxRedirects: 0 });
     expect([302, 303, 307]).toContain(anonymous.status());
-    expect(new URL(anonymous.headers()['location'] ?? '', harness.origin).pathname).toBe('/iam/auth/login');
+    const login = new URL(anonymous.headers()['location'] ?? '', harness.origin);
+    expect(login.pathname).toBe('/iam/auth/login');
+    expect(login.search).toBe('');
+    expect(login.href).not.toContain(token);
     expect(anonymous.headers()['referrer-policy']).toBe('no-referrer');
     expect(anonymous.headers()['cache-control']).toBe('no-store');
   } finally {

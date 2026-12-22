@@ -350,6 +350,18 @@ login attempt. `__Host-` forces `Secure`, `Path=/`, and no `Domain` attribute â€
 configuration knob for the cookie names, and none is planned: all zones share one cookie on one
 origin, and a knob would invite exactly one drift.
 
+`__Host-pgs_rt` carries the return target from the proxy to `/auth/login` (SMA-974 sweep). The proxy
+writes it when it sends a visitor to the login route. It lives 120 seconds. `/auth/login` reads it,
+applies the `returnTo` rules, stores the target in the login transaction and clears the cookie. So a
+path that holds a bearer token (an invite link, an approval link) stays out of the login URL. A
+`returnTo` query still works and wins over the cookie. A target longer than 1024 encoded characters
+stays in the query.
+For a page that holds a token in its path, list its prefix in `createAuthMiddleware`'s
+`returnToCookiePaths` and call `requireSession(runtime, { returnTo, returnToInCookie: true })`. A
+stale session cookie passes the proxy, and a server component cannot write a cookie. So the proxy
+writes the cookie on a `GET` to a listed path. It never writes it on a `POST`: a cookie on a Server
+Action response makes Next re-render the page, and the action loses its result.
+
 ## Logout revokes, not just clears (AC 3)
 
 `/auth/logout` deletes the session record from the store **before** redirecting to the IdP â€”

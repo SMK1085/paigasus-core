@@ -238,6 +238,13 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   layers share one instance. No unit test can catch this: each layer's code is correct in
   isolation, and only a real Next build with both layers wired together — the iam-console e2e tier
   — reproduces the split.
+- **A page with a bearer token in its path keeps the return target in the `__Host-pgs_rt` cookie.**
+  List its prefix in `returnToCookiePaths` of the zone's proxy and pass `returnToInCookie: true` to
+  `requireSession`. The proxy writes the cookie on a `GET` only. MEASURED (SMA-974 sweep, iam-console
+  e2e R23): a cookie on a Server Action response makes Next re-render the page, and the invite
+  accept action then lost its result, because the re-render showed the used link. Two image-smoke
+  rows (`ci/images/run.sh` `console_kernel_route_row`) tell the proxy redirect from the
+  `requireSession` redirect by their `Location` values: the proxy gives the bare login path.
 - **`@paigasus/auth`'s `returnTo` loop guard is BYTE-EXACT.** It collapses dot segments and
   repeated slashes before comparing a path to the auth route prefix, but it does not decode
   percent-escapes or fold case: `/iam/%61uth/login` and `/iam/AUTH/login` are not refused. No loop

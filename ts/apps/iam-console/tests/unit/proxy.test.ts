@@ -54,11 +54,12 @@ describe('proxy', () => {
     expect(res.headers.get('location')).toBeNull();
   });
 
-  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in returnTo', () => {
+  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo cookie', () => {
     const res = proxy(request('/iam/orgs?offset=50'));
     const location = new URL(res.headers.get('location') ?? '', ORIGIN);
     expect(location.pathname).toBe('/iam/auth/login');
-    expect(location.searchParams.get('returnTo')).toBe('/iam/orgs?offset=50');
+    expect(location.search).toBe('');
+    expect(res.cookies.get('__Host-pgs_rt')?.value).toBe('/iam/orgs?offset=50');
   });
 
   it('lets a request with the session cookie through, and checks presence only', () => {
@@ -174,6 +175,19 @@ describe('the invite path (SMA-974)', () => {
     const res = proxy(request(INVITE, { cookie: true }));
     expect(forwarded(res, 'x-paigasus-request-path')).toBe('/iam/invite');
     expect(JSON.stringify([...res.headers])).not.toContain(`x-paigasus-request-path","/iam/invite/`);
+  });
+
+  // SMA-974 sweep: the token stays out of the login URL. A visitor with no cookie gets the return-target cookie on the
+  // login redirect. A visitor with a stale cookie passes the proxy, and the page redirects from a server component,
+  // which cannot write a cookie, so the proxy writes it on the pass-through response.
+  it('keeps_the_invite_token_out_of_the_login_url_and_in_the_returnto_cookie', () => {
+    const redirect = proxy(request(INVITE));
+    expect(redirect.headers.get('location')).toBe(`${ORIGIN}/iam/auth/login`);
+    expect(redirect.headers.get('location')).not.toContain(TOKEN);
+    expect(redirect.cookies.get('__Host-pgs_rt')?.value).toBe(INVITE);
+
+    expect(proxy(request(INVITE, { cookie: true })).cookies.get('__Host-pgs_rt')?.value).toBe(INVITE);
+    expect(proxy(request('/iam/orgs', { cookie: true })).cookies.get('__Host-pgs_rt')).toBeUndefined();
   });
 
   it('sets_the_invite_token_header_from_the_path_and_drops_a_forged_one', () => {

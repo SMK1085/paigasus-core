@@ -1847,19 +1847,19 @@ console_seed_session() {
 # label is NOT a marker: the root layout puts it in the <title> of every page (F12).
 # Deliberately no -L: the redirect is part of the verdict.
 # The two 3xx causes have different Location values (F14). proxy.ts writes
-# returnTo=<basePath><probePath>; requireSession writes returnTo=<basePath>/. The second one is a
-# PREFIX of the first, so the proxy value is tested first, and the requireSession value only as
-# the END of the Location. Only the requireSession 3xx is retried (<tries> requests, 1 s apart):
+# the bare login path, with the target in the __Host-pgs_rt cookie (SMA-974 sweep: no query, so a
+# path with a token stays out of the login URL); requireSession writes returnTo=<basePath>/. The
+# two Location values are tested as the END of the Location, so neither one matches the other.
+# Only the requireSession 3xx is retried (<tries> requests, 1 s apart):
 # a slow first Redis connect makes the store read fail (F15), and curl --retry does not retry a
 # 3xx.
 console_kernel_route_row() {
   local origin="$1" base_path="$2" probe_path="$3" sid="$4" name="$5" tries="$6"
-  local url label nonce body w status loc curl_rc=0 g_rc retry rc=1 i=0 p proxy_rt session_rt
+  local url label nonce body w status loc curl_rc=0 g_rc retry rc=1 i=0 p proxy_login session_rt
   label="${base_path}${probe_path}"
   url="${origin}${label}"
   nonce="smoke-${sid:0:12}@example.com"
-  p="${base_path}${probe_path}"
-  proxy_rt="returnTo=${p//\//%2F}"
+  proxy_login="${base_path}/auth/login"
   p="${base_path}/"
   session_rt="returnTo=${p//\//%2F}"
   case "$tries" in
@@ -1886,7 +1886,7 @@ console_kernel_route_row() {
       case "$status" in
         3??)
           case "$loc" in
-            *"$proxy_rt"*) ;;
+            *"$proxy_login") ;;
             *"$session_rt") retry=1 ;;
           esac
           ;;
@@ -1913,7 +1913,7 @@ console_kernel_route_row() {
         ;;
       3??)
         case "$loc" in
-          *"$proxy_rt"*)
+          *"$proxy_login")
             echo "::error::kernel row ${label}: redirected (${status}) to '${loc}' — the proxy did not see the session cookie. Check the Cookie header of this request; the session store is not the cause." >&2
             ;;
           *"$session_rt")

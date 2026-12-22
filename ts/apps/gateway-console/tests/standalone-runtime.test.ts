@@ -52,6 +52,15 @@ async function freePort(): Promise<number> {
   });
 }
 
+/** The raw value of one Set-Cookie header, by cookie name, or null. */
+function setCookieValue(headers: Headers, name: string): string | null {
+  for (const line of headers.getSetCookie()) {
+    const pair = line.split(';')[0] ?? '';
+    if (pair.startsWith(`${name}=`)) return pair.slice(name.length + 1);
+  }
+  return null;
+}
+
 type Answer = { status: number; body: string; headers: Headers; output: string };
 
 type BootOptions = {
@@ -158,12 +167,16 @@ describe('GET /gateway/readyz on the built server (SMA-705 T15)', () => {
 // that the token appears in no log line, and that sign-in returns to the approval path.
 describe('GET /gateway/approvals/<token> on the built server (SMA-795)', () => {
   const T = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
-  const RETURN_TO = `returnTo=%2Fgateway%2Fapprovals%2F${T}`;
+  const RETURN_TO_COOKIE = '__Host-pgs_rt';
+  const APPROVAL_PATH = `/gateway/approvals/${T}`;
 
   it('a request with no cookie redirects to sign-in with the approval path', async () => {
     const result = await getWith(`/gateway/approvals/${T}`, { gateway: '/gateway' });
     expect(result.status).toBe(307);
-    expect(result.headers.get('location') ?? '').toContain(RETURN_TO);
+    const location = new URL(result.headers.get('location') ?? '', 'https://console.example.test');
+    expect(location.pathname).toBe('/gateway/auth/login');
+    expect(location.search).toBe('');
+    expect(setCookieValue(result.headers, RETURN_TO_COOKIE)).toBe(encodeURIComponent(APPROVAL_PATH));
     expect(result.headers.get('referrer-policy')).toBe('no-referrer');
     expect(result.headers.get('cache-control')).toContain('no-store');
     expect(result.output).not.toContain(T);
@@ -178,7 +191,8 @@ describe('GET /gateway/approvals/<token> on the built server (SMA-795)', () => {
     expect(result.status).toBe(307);
     const location = new URL(result.headers.get('location') ?? '', 'https://console.example.test');
     expect(location.pathname).toBe('/gateway/auth/login');
-    expect(location.search).toBe(`?${RETURN_TO}`);
+    expect(location.search).toBe('');
+    expect(setCookieValue(result.headers, RETURN_TO_COOKIE)).toBe(encodeURIComponent(APPROVAL_PATH));
     expect(result.headers.get('referrer-policy')).toBe('no-referrer');
     expect(result.headers.get('cache-control')).toContain('no-store');
     expect(result.output).not.toContain(T);

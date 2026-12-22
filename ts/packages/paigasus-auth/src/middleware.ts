@@ -20,7 +20,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { isAgentEgress } from './core/agent-egress';
-import { SESSION_COOKIE } from './http/cookies';
+import { RETURN_TO_COOKIE, RETURN_TO_COOKIE_MAX_LENGTH, RETURN_TO_TTL_SECONDS, SESSION_COOKIE } from './http/cookies';
 import { AUTH_ROUTE_SUFFIXES } from './http/route-table';
 
 export interface AuthMiddlewareOptions {
@@ -47,6 +47,15 @@ export interface AuthMiddlewareOptions {
    * keeps the zone's basePath, so the browser lands on `/iam/auth/login`.
    */
   loginPath: string;
+  /**
+   * basePath-RELATIVE path prefixes, for example `/invite/`. A GET request under one of them gets the
+   * return-target cookie, also when a session cookie is present. Use it for a page that holds a bearer
+   * token in its path and calls `requireSession(runtime, { returnToInCookie: true })`: a stale session
+   * cookie passes this proxy, `requireSession` redirects from a server component, and a server
+   * component cannot write a cookie. So the proxy writes it first. A visitor with NO session cookie
+   * gets the return-target cookie on the login redirect, whatever this list holds.
+   */
+  returnToCookiePaths?: readonly string[];
 }
 
 /**
@@ -103,9 +112,20 @@ function assertBasePathRelative(basePath: string, option: string, paths: readonl
   }
 }
 
+/**
+ * Writes the return-target cookie. `ResponseCookies` URL-encodes the value, and `/auth/login` decodes it
+ * once. A value too long for a cookie is not written; the caller then has no cookie, and `/auth/login`
+ * uses the zone root.
+ */
+function setReturnToCookie(res: NextResponse, returnTo: string): void {
+  if (encodeURIComponent(returnTo).length > RETURN_TO_COOKIE_MAX_LENGTH) return;
+  res.cookies.set({ name: RETURN_TO_COOKIE, value: returnTo, httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: RETURN_TO_TTL_SECONDS });
+}
+
 /** Build this zone's middleware (Next 16: the zone's `proxy.ts`). */
 export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: NextRequest) => NextResponse {
   const publicPaths = new Set(options.publicPaths);
+  const returnToCookiePaths = options.returnToCookiePaths ?? [];
 
   return function authMiddleware(req: NextRequest): NextResponse {
     // basePath-RELATIVE: Next removes the zone's basePath from `nextUrl.pathname` (see publicPaths).
@@ -116,6 +136,7 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
 
     assertBasePathRelative(basePath, 'loginPath', [options.loginPath]);
     assertBasePathRelative(basePath, 'publicPaths', options.publicPaths);
+    assertBasePathRelative(basePath, 'returnToCookiePaths', returnToCookiePaths);
 
     if (publicPaths.has(pathname)) {
       return NextResponse.next();
@@ -124,7 +145,10 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
     // PRESENCE ONLY (AC 4) — see the file header. Never call anything that would tell this cookie
     // apart from a forged one.
     if (req.cookies.has(SESSION_COOKIE)) {
-      return NextResponse.next();
+      const next = NextResponse.next();
+      // GET only. A cookie on a Server Action response makes Next re-render the page, and the action then loses its result.
+      if (req.method === 'GET' && returnToCookiePaths.some((prefix) => pathname.startsWith(prefix))) setReturnToCookie(next, `${basePath}${pathname}${search}`);
+      return next;
     }
 
     // A clone of nextUrl keeps Next's basePath configuration, so a basePath-relative loginPath
@@ -135,7 +159,15 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
     loginUrl.pathname = options.loginPath;
     loginUrl.search = '';
     loginUrl.hash = '';
-    loginUrl.searchParams.set('returnTo', `${basePath}${pathname}${search}`);
-    return NextResponse.redirect(loginUrl);
+    const returnTo = `${basePath}${pathname}${search}`;
+    // The target goes in a short cookie, not in the query (SMA-974 sweep): the path can hold a bearer
+    // token. A target too long for a cookie stays in the query, as before.
+    if (encodeURIComponent(returnTo).length > RETURN_TO_COOKIE_MAX_LENGTH) {
+      loginUrl.searchParams.set('returnTo', returnTo);
+      return NextResponse.redirect(loginUrl);
+    }
+    const redirect = NextResponse.redirect(loginUrl);
+    setReturnToCookie(redirect, returnTo);
+    return redirect;
   };
 }

@@ -27,7 +27,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   await connection();
   const { token } = await params;
   if (!isInviteTokenShape(token)) return inviteView({ kind: 'failure', reason: 'invitation-invalid' }, acceptInviteAction);
-  const session = (await optionalSession()) ?? (await requireSession(await authRuntime(), { returnTo: `${IAM_BASE_PATH}${INVITE_PATH}/${token}` }));
+  const session = (await optionalSession()) ?? (await requireSession(await authRuntime(), { returnTo: `${IAM_BASE_PATH}${INVITE_PATH}/${token}`, returnToInCookie: true }));
   const [iam, clients] = await Promise.all([discovery().getServiceState('iam', session.accessToken), iamClients()]);
   const state = await loadInvitePage({ invitations: clients.invitations, iam, signedInAs: toSessionView(session).email }, token);
   return inviteView(state, acceptInviteAction);

@@ -1016,7 +1016,7 @@ K_SID="$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 K_NONCE="smoke-0123456789ab@example.com"
 K_BODY_OK="<html><title>Paigasus IAM</title><script>self.__next_f.push([1,\"{\\\"email\\\":\\\"${K_NONCE}\\\"}\"])</script></html>"
 K_BODY_BRAND="<html><title>Paigasus IAM</title></html>"
-K_PROXY="302 http://127.0.0.1:32768/iam/auth/login?returnTo=%2Fiam%2Forgs"
+K_PROXY="302 http://127.0.0.1:32768/iam/auth/login"
 K_SESSION="307 http://127.0.0.1:32768/iam/auth/login?returnTo=%2Fiam%2F"
 # k_row <row> <want_rc> <present> <absent> [<tries>] — the route row against the stub curl.
 k_row() {
@@ -1028,7 +1028,7 @@ k_row K0 0 "" "::error::"
 curl_count_is K0 1
 expect_in K0-cookie "$STUB_CURL_DIR/argv" "Cookie: __Host-pgs_sid=${K_SID}"
 expect_not_in K0-nofollow "$STUB_CURL_DIR/argv" "-L"
-# Review Focus 1: the proxy value is tested first and is never retried.
+# Review Focus 1: the proxy value is the bare login path (SMA-974 sweep), and it is never retried.
 stub_reset; curl_reset K1; curl_resp 1 "$K_PROXY" "" 0
 k_row K1 1 "the proxy did not see the session cookie" "requireSession"
 curl_count_is K1 1
