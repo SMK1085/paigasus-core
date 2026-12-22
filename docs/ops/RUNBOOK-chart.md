@@ -15,7 +15,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.<id>.console.replicas` | — | Console replicas (default 2) |
 | `zones.iam.backend.image.{repository,tag}` | — | The IAM image. `tag` is pinned to the published IAM version, like the console tags |
 | `zones.iam.backend.apiKeysPepperSecret` | yes | A Secret with key `pepper`: base64 of at least 32 bytes |
-| `zones.iam.backend.apiKeysSecretVersion` | no | Change it after you rotate the pepper Secret, so the IAM pod restarts |
+| `zones.iam.backend.apiKeysSecretVersion` | no | Change it after you rotate the pepper Secret, so the IAM pod restarts. A rotation also ends every open invite link |
 | `zones.iam.backend.bootstrapAdmins` | no | A list of `{issuer, subject}`. IAM grants `platform_admin` at Root to each identity after its first login. Default `[]`: no user can do anything (§ 9) |
 | `zones.iam.backend.extraEnv` | no | More env entries (Kubernetes `EnvVar`) for the IAM container, for example `RUST_LOG`. Default `[]` (§ 9) |
 | `zones.iam.backend.dpop.enabled` | no | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6) |
@@ -281,44 +281,52 @@ such claims.
   chart refuses it.
 
 **An admin invites a person with an invite link (SMA-974).** An admin can invite a person by
-email, at an organization, a team or a project. A team admin or a project admin can also invite,
-at the node of that admin. IAM makes a link token and shows it one time, in the answer of
-`CreateInvitation` and `RenewInvitationLink`. The token has 43 characters. IAM stores only an HMAC
-hash of it, made with the pepper of the API keys and the prefix `invitation-link:`. The console
-builds the link `<console origin>/invite/<token>`. The admin sends the link on a channel of their
-choice. IAM sends no email, and IAM makes no account at the IdP.
+email at an organization, a team or a project. A team admin or a project admin can invite at the
+node of that admin. IAM makes a link token and shows it one time, in the answer of
+`CreateInvitation` and `RenewInvitationLink`. The token has 43 characters.
+
+IAM stores only an HMAC hash of the token. The hash uses the pepper of the API keys and the
+prefix `invitation-link:`. The console builds the link `<console origin>/invite/<token>`. The
+admin sends the link on a channel of their choice. IAM sends no email. IAM makes no account at
+the IdP.
+
+**A rotation of the API-key pepper ends every open invite link.** After a rotation, each open
+link returns `invitation-invalid`. The admins must use "Make new link" for each open invite.
 
 - **A renew.** `RenewInvitationLink` sets a new expiry, 14 days from the renew. It makes a new
-  token. The old link stops working.
-- **Who can accept.** Only an authenticated human user of an OIDC issuer can use `PreviewInvitation`
+  token, and the old link stops working.
+- **Who can accept.** Only a signed-in human user of an OIDC issuer can use `PreviewInvitation`
   and `AcceptInvitation`. A service account or an API key gets `forbidden`. IAM refuses a disabled
   user during authentication (`principal-inactive`).
 - **The email rule.** IAM compares the stored invite email with the `email` claim of the access
   token, in ASCII lower case. If the token has no `email` claim, IAM uses the stored email of the
-  user. A different email gives `invitation-email-mismatch`.
+  user. A different email returns `invitation-email-mismatch`.
 - **The `email_verified` claim.** A claim with the value `false`, or any value that is not `true`,
-  gives `invitation-email-not-verified`. An absent claim is accepted.
+  returns `invitation-email-not-verified`. An absent claim is accepted.
 - **The organization.** A person who is not a member of the organization needs an inviter with
-  `AttachMembership` on that organization. If the inviter lacks it, accept gives
-  `invitation-org-membership-required`. The invite stays, and the person asks an org admin.
+  `AttachMembership` on that organization. If the inviter does not have it, accept returns
+  `invitation-org-membership-required`. The invite stays. The person asks an org admin.
 
-**The residual risk of the email rule.** With an IdP that allows self-registration without email
-verification and sends no `email_verified` claim, a person who has the link can register the
-invited email and accept. With no `email` claim, the stored email of the user decides. To close
-the risk, make the IdP send `email_verified`, and make the IdP verify an email at registration.
-The Zitadel steps are in § 6, "Zitadel". The link is a secret until a person uses it. Send it
-only to the invited person.
+**The residual risk of the email rule.** Some IdPs allow self-registration without email
+verification and send no `email_verified` claim. With such an IdP, a person who has the link can
+register the invited email and accept. With no `email` claim, the stored email of the user
+decides.
+
+To close the risk, make the IdP send `email_verified`. Make the IdP verify an email at
+registration. The Zitadel steps are in § 6, "Zitadel". The link is a secret until a person uses
+it. Send it only to the invited person.
 
 **The first login never applies an invite.** The IAM settings `accept_invitations` and
-`assume_email_verified` still parse, and they have no effect. IAM writes one `warn` line at boot
-for each one that is set. The chart value `oidc.assumeEmailVerified` is the same: the chart still
-renders it, and IAM ignores it. A later release removes all three. Remove the chart value from
-your values file when you can. An invite from IAM `0.7.0` has no link. The admin renews it to get
-a link, or makes a new one.
+`assume_email_verified` still parse, but they have no effect. IAM writes one `warn` line at boot
+for each one that is set. The chart value `oidc.assumeEmailVerified` also has no effect. The chart
+still renders it, and IAM ignores it. A later release removes all three.
 
-**An issuer with JIT off.** A person with no user row cannot log in, as before. So that person
-cannot open the accept page. The accept call does not make a user. The chart configures one
-issuer, and JIT is on for it.
+Remove the chart value from your values file when you can. An invite from IAM `0.7.0` has no
+link. The admin renews it to get a link, or makes a new one.
+
+**An issuer with JIT off.** A person with no user row cannot log in. So that person cannot
+open the accept page. The accept call does not make a user. The chart configures one issuer, and
+JIT is on for it.
 
 **The ingress access log holds the token.** A request to `/iam/invite/<token>` and a request to
 `/iam/auth/login?returnTo=…` put the token in the path or in the query. Restrict who can read the
@@ -333,7 +341,7 @@ paths under `/invite/`.
    them.
 3. Send no link before every IAM replica runs `0.8.0`.
 
-IAM reports `iam.invitations` and `iam.invitation.links` always. The first one no longer depends
+IAM always reports `iam.invitations` and `iam.invitation.links`. The first one does not depend
 on an issuer.
 
 **IAM refuses a sender-constrained token (SMA-690).** IAM refuses an access token that has one

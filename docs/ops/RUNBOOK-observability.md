@@ -1751,9 +1751,9 @@ next request of the person sees the new role.
    `email_verified` claim. With an IdP that allows unverified self-registration and sends no
    claim, a person who has the link can register the invited email and accept. See
    `docs/ops/RUNBOOK-chart.md` § 6 for the Zitadel steps that close this.
-2. **An inviter who loses a right.** An inviter who loses the right between the check and the
-   commit still gives the access. A later accept then gives `invitation-inviter-not-permitted`,
-   and the admin makes a new invite.
+2. **An inviter who loses a right.** IAM checks the rights of the inviter outside the
+   transaction. A right that the admin revokes in that window does not stop the commit. A later
+   accept then gives `invitation-inviter-not-permitted`, and the admin makes a new invite.
 3. **A person with no user row.** An issuer with JIT off refuses the login of such a person, so
    the person cannot open the accept page.
 

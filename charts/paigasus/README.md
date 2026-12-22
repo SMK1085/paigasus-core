@@ -326,7 +326,7 @@ It has no effect since IAM `0.8.0`, and a later release removes it (SMA-930, SMA
 - **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` still gets `,assume_email_verified=true`.
   IAM `0.8.0` ignores the key and writes one `warn` line at boot. One more YAML comment line
   renders above `IAM_AUTHN__ISSUERS`:
-  `# oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.`
+  `# oidc.assumeEmailVerified is set: IAM 0.8.0 and later ignore it and write one warn line at boot.`
 - **The render fails** for a value that is not a boolean, such as the string `"true"`. The message
   names `oidc.assumeEmailVerified` (`paigasus.validateIamAssumeEmailVerified`).
 - A change of the value restarts the IAM pod and no console pod.
