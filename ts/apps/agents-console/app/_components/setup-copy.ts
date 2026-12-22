@@ -40,6 +40,8 @@ export const BIND_FAILURE_COPY = {
 export const BIND_WARNING = 'You cannot remove or move this inbox later. Only archiving the agent stops it.';
 export const BIND_LIST_FORBIDDEN_TEXT = 'To bind a service account, you also need the role Org admin.';
 export const BIND_LIST_CUT_TEXT = 'The list does not show all service accounts. For another one, enter its PRN.';
+/** The console read only a part of the list, and that part has no active account. */
+export const BIND_LIST_CUT_EMPTY_TEXT = 'The console did not read all service accounts, and it found no active one. Enter the PRN of the account.';
 export const BIND_PRN_MISSING_TEXT = 'Enter the PRN of a service account.';
 export const BOUND_TEXT = 'The inbox is bound.';
 export const BOUND_LINK = 'Open the inbox';

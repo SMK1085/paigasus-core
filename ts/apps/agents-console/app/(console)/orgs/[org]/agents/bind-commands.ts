@@ -22,7 +22,10 @@ const bindInput = z.object({
 
 /** IAM's page maximum (application/pagination.rs). */
 const PAGE_LIMIT = 200;
-/** IAM has no status filter, so the console reads page by page, and stops here. */
+/**
+ * IAM has no status filter, so the console reads page by page, and stops here. A full last page does not say
+ * that the list ends, so exactly 1000 rows gives `truncated: true`, also when the list is complete.
+ */
 const MAX_ROWS = 1000;
 /** The dialog shows this many accounts at most. */
 const MAX_SHOWN = 200;

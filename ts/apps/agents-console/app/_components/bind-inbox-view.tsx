@@ -9,7 +9,7 @@ import type { BindInboxResult, BindTarget, ServiceAccountChoices } from '../(con
 import type { BindChoice } from './bind-inbox-submit';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
-import { BIND_FAILURE_COPY, BIND_LIST_CUT_TEXT, BIND_LIST_FORBIDDEN_TEXT, BIND_PRN_MISSING_TEXT, BIND_WARNING, BOUND_LINK, BOUND_TEXT } from './setup-copy';
+import { BIND_FAILURE_COPY, BIND_LIST_CUT_EMPTY_TEXT, BIND_LIST_CUT_TEXT, BIND_LIST_FORBIDDEN_TEXT, BIND_PRN_MISSING_TEXT, BIND_WARNING, BOUND_LINK, BOUND_TEXT } from './setup-copy';
 
 const CONTROL_CLASS = 'border-input bg-background text-foreground focus-visible:ring-ring rounded-pgs h-9 w-full border px-3 py-1 text-sm focus-visible:ring-1 focus-visible:outline-hidden';
 
@@ -122,7 +122,7 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
       </fieldset>
       <div role="status" className="text-sm">
         {choices === null ? <p>Loading the service accounts…</p> : null}
-        {choices?.kind === 'ok' && choices.truncated ? <p>{BIND_LIST_CUT_TEXT}</p> : null}
+        {choices?.kind === 'ok' && choices.truncated ? <p>{accounts.length === 0 ? BIND_LIST_CUT_EMPTY_TEXT : BIND_LIST_CUT_TEXT}</p> : null}
         {choices?.kind === 'forbidden' ? <p>{BIND_LIST_FORBIDDEN_TEXT}</p> : null}
         {choices?.kind === 'unavailable' ? <p>The list of service accounts is not available.</p> : null}
         {choices?.kind === 'relogin' ? (

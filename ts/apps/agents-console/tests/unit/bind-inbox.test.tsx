@@ -91,6 +91,14 @@ describe('BindChooseStep', () => {
     expect(choose()).not.toContain('does not show all');
   });
 
+  it('says that it found no account, and shows no list, for a cut list with no active account', () => {
+    const html = choose({ choices: { kind: 'ok', accounts: [], truncated: true } });
+    expect(html).toContain('The console did not read all service accounts, and it found no active one. Enter the PRN of the account.');
+    expect(html).not.toContain('The list does not show all');
+    expect(html).not.toContain('<select');
+    expect(html).toContain('Another service account (PRN)');
+  });
+
   it('keeps the choice and the typed PRN', () => {
     const html = choose({ choice: { kind: 'other', listed: '', other: 'typed-prn' } });
     expect(html).toContain('value="typed-prn"');
@@ -191,6 +199,7 @@ describe('submitBind', () => {
     submitBind(lock, INPUT, d.deps);
     await Promise.all(d.work);
     expect(action).toHaveBeenCalledTimes(1);
+    expect(action).toHaveBeenCalledWith(INPUT);
     expect(d.events).toEqual(['show:none', `succeed:${INBOX}`]);
     // The dialog closes after a success, so the lock stays until it opens again.
     expect(lock.current).toBe(true);
