@@ -161,6 +161,11 @@ describe('createAgentAction', () => {
     ['invalid-agent-field', Code.InvalidArgument, { field: 'instructions' }, { kind: 'invalid', field: 'instructions' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'tools' }, { kind: 'invalid', field: 'tools' }],
     ['invalid-agent-field', Code.InvalidArgument, { field: 'egress_domains' }, { kind: 'invalid', field: 'egressDomains' }],
+    ['invalid-agent-field', Code.InvalidArgument, { field: 'model' }, { kind: 'invalid', field: 'model' }],
+    // The host answers these when the operator lowered the limits of a model after the page opened.
+    ['invalid-agent-field', Code.InvalidArgument, { field: 'compact_at_tokens' }, { kind: 'failure', failure: 'options-changed' }],
+    ['invalid-agent-field', Code.InvalidArgument, { field: 'summary_max_tokens' }, { kind: 'failure', failure: 'options-changed' }],
+    ['invalid-agent-field', Code.InvalidArgument, { field: 'overhead_budget_tokens' }, { kind: 'failure', failure: 'options-changed' }],
     ['invalid-token', Code.Unauthenticated, undefined, { kind: 'relogin' }],
   ] as const)('maps %s (%i, %j)', async (reason, code, metadata, expected) => {
     refuse(code, reason, metadata);

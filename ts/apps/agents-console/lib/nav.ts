@@ -20,7 +20,6 @@ export const orgPath = (orgId: string): string => `${AGENTS_BASE_PATH}/orgs/${or
 export const inboxPath = (orgId: string, inboxId: string): string => `${orgPath(orgId)}/inboxes/${inboxId}`;
 export const eventPath = (orgId: string, inboxId: string, eventId: string): string => `${inboxPath(orgId, inboxId)}/events/${eventId}`;
 export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
-export const agentPath = (orgId: string, agentId: string): string => `${orgPath(orgId)}/agents/${agentId}`;
 export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents/new`;
 
 const overviewEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });

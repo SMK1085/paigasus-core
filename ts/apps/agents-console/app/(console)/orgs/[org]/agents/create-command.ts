@@ -37,6 +37,12 @@ const FIELDS: ReadonlyMap<string, AgentField> = new Map([
   ['egress_domains', 'egressDomains'],
 ]);
 
+/**
+ * The fields that the form does not have, and that the host checks against the limits of the model. The
+ * operator can lower those limits while the page is open, so the options of the page are then old.
+ */
+const MODEL_LIMIT_FIELDS: ReadonlySet<string> = new Set(['compact_at_tokens', 'summary_max_tokens', 'overhead_budget_tokens']);
+
 const invalid = (field: AgentField | null): CreateAgentResult => ({ kind: 'invalid', field });
 
 /**
@@ -61,7 +67,9 @@ function resultOf(error: PaigasusError): CreateAgentResult {
     case ErrorReason.GATEWAY_ORG_TAKEN:
       return failure('gateway-org-taken');
     case ErrorReason.INVALID_AGENT_FIELD: {
-      const field = FIELDS.get(error.metadata['field'] ?? '');
+      const name = error.metadata['field'] ?? '';
+      if (MODEL_LIMIT_FIELDS.has(name)) return failure('options-changed');
+      const field = FIELDS.get(name);
       return field === undefined ? failure('other') : invalid(field);
     }
     default:
