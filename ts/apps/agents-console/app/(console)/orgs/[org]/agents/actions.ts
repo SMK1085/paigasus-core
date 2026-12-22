@@ -5,8 +5,9 @@
 //
 // The order in each action is that of the inbox actions: agentClientsForAction() (or
 // iamClientsForAction()) first, which never redirects. A missing session is a `relogin` result. Then the
-// command checks the input and calls the service. The service decides on access. There is NO revalidatePath and no navigation: the page shows the
-// result in place, and the client goes to the new agent itself.
+// command checks the input and calls the service. The service decides on access. There is NO
+// revalidatePath and no navigation: the page shows the result in place. The client goes to a new agent,
+// or refreshes the page after a bind, itself.
 import { agentClientsForAction } from '../../../../../lib/agents';
 import { currentPrincipal, iamClientsForAction } from '../../../../../lib/console';
 import { bindInbox, listServiceAccounts } from './bind-commands';

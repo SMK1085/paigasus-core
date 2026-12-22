@@ -192,10 +192,11 @@ export type BindConfirmStepProps = {
 
 export function BindConfirmStep(props: BindConfirmStepProps): ReactElement {
   const backRef = useRef<HTMLButtonElement>(null);
-  // The focus starts on Back: Enter must not bind, because a bind cannot be undone.
+  // The focus starts on Back: Enter must not bind, because a bind cannot be undone. The disabled
+  // buttons of a running bind lose the focus, so it comes back to Back after an error.
   useEffect(() => {
-    backRef.current?.focus();
-  }, []);
+    if (!props.busy) backRef.current?.focus();
+  }, [props.busy]);
   return (
     <div className="flex flex-col gap-4" data-testid="bind-inbox-confirm">
       <DialogHeader>
