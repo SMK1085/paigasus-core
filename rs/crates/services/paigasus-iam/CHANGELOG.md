@@ -19,7 +19,8 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - `[model_credentials] recipient_public_key_file` (the 32-byte public key; IAM reads it again on
   each seal) and `allowed_source_kinds`. The chart value is
   `iam.modelCredentials.recipientPublicKeySecret`. Without the key, IAM does not offer the
-  capability `iam.models`, and each write of a vendor key fails with `internal`.
+  capability `iam.models`, and the gRPC and HTTP model transports answer every call with
+  `capability-disabled`. A seal that fails while the capability is on fails with `internal`.
 - `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
   `max_model_grants` (default 1000).
 - The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
