@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.5.1] - 2026-12-22
+
+### Fixed
+
+- On the approval page, after a decision, the focus moves to the result text (the outcome or the
+  failure), so a screen reader reads it (#675). A user who moved the focus to another control keeps
+  it there.
+
 ## [0.5.0] - 2026-12-19
 
 The published image was built from commit ee080348. It also contains #669 and #670.

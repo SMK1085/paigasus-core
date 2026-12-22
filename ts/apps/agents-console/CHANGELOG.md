@@ -8,10 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-22
 
 ### Added
 
+- The agent setup (SMA-1001, #693). The link **Create agent** is in the Agents section of the
+  organization page. The form offers the models, the tools and the permitted egress domains that
+  the agent host gives with `GetAgentOptions`. The link needs the capability `agents.authoring` of
+  the host and the permission `ManageAgents`. The role Agent admin is required to create an agent.
+  The button **Bind inbox** on the agent page binds an inbox to you or to a service account.
 - The Timers tab of an inbox (SMA-963). The owner of the inbox and an admin list the live timers and
   the failed timers of the agent. They pause, resume and cancel a timer. The tab needs the
   capability `agents.timers` of the agent host. Without it, the tab is absent, and `?tab=timers`
