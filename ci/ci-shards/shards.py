@@ -41,6 +41,8 @@ def build_jobs(eligible: dict[str, dict[str, bool]], targets: list[str], shards=
     for shard, tasks in shards.items():
         if shard != "rest" and not tasks:
             raise PlanError(f"shard {shard!r} has no task in the table")
+        if shard == "rest" and tasks:
+            raise PlanError(f"shard `rest` is computed and takes no table entry: {', '.join(tasks)}")
         for task in tasks:
             if task in owner:
                 raise PlanError(f"{task} is in two shards: {owner[task]!r} and {shard!r}")
@@ -136,6 +138,7 @@ def self_test() -> list[str]:
     rejects("empty rest", "rest", lambda: build_jobs(only_heavy(), ["test", "sandbox-e2e"]))
     rejects("unmatched target", "nope", lambda: build_jobs(fixture(), [*TARGETS, "nope"]))
     rejects("test-e2e outside rest", "x-ts:test-e2e", lambda: build_jobs(fixture(), TARGETS, table(iam=(iam, "x-ts:test-e2e"))))
+    rejects("entry in rest", "rest", lambda: build_jobs(fixture(), TARGETS, table(rest=("repo:deny",))))
 
     # Raw Moon JSON: a task with no `options` is eligible, so it stays in `rest`.
     def raw_rest():
