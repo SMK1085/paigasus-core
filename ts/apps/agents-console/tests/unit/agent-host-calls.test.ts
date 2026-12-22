@@ -38,6 +38,10 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   'getMemoryFile',
   'putMemoryFile',
   'deleteMemoryFile',
+  'listTimers',
+  'pauseTimer',
+  'resumeTimer',
+  'cancelTimer',
 ]);
 
 function sourceFiles(dir: string): string[] {

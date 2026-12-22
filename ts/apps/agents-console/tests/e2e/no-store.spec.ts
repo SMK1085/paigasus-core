@@ -8,7 +8,8 @@ import type { Response } from '@playwright/test';
 import { waitForHydration } from './support/hydration';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { EVENT_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH } from './support/ops-page';
+import { EVENT_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
+import { TIMER_SCHEDULE_ID } from './support/ops-world';
 
 const NO_STORE = 'no-store';
 
@@ -63,6 +64,15 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   await page.getByTestId('memory-open').first().click();
   expectNoStore((await memoryAction).headers()['cache-control'], 'the memory Server Action POST');
   await expect(page.getByTestId('memory-textarea')).toBeVisible();
+
+  // The Timers tab (its document) and one timer action: the pause of the schedule.
+  const timersPage = await page.goto(harness.url(TIMERS_TAB_PATH));
+  expectNoStore(timersPage?.headers()['cache-control'], 'the Timers tab');
+  await waitForHydration(page);
+  const timerAction = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
+  await page.locator(`[data-testid="timer-row"][data-timer-id="${TIMER_SCHEDULE_ID}"]`).getByTestId('timer-pause').click();
+  expectNoStore((await timerAction).headers()['cache-control'], 'the timer Server Action POST');
+  await expect(page.getByTestId('timer-notice')).toContainText('The timer is paused.');
 
   // The create page of an agent (SMA-1001).
   const createPage = await page.goto(harness.url(`${ORG_PATH}/agents/new`));

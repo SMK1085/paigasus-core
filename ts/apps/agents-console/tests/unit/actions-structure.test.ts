@@ -23,11 +23,13 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(console)/orgs/[org]/agents/actions.ts': ['bindInboxAction', 'createAgentAction', 'listBindableServiceAccountsAction'],
   '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [
+    'changeTimerAction',
     'decidePendingApprovalAction',
     'deleteMemoryFileAction',
     'eventProgressAction',
     'getMemoryFileAction',
     'listMemoryFilesAction',
+    'listTimersAction',
     'putMemoryFileAction',
     'replayEventAction',
   ],

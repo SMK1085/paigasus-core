@@ -15,6 +15,8 @@ export const EVENT_PATH = `${INBOX_A_PATH}/events/${EVENT_ID}`;
 export const EVENTS_TAB_PATH = `${INBOX_A_PATH}?tab=events&status=dead`;
 export const APPROVALS_TAB_PATH = `${INBOX_A_PATH}?tab=approvals`;
 export const MEMORY_TAB_PATH = `${INBOX_A_PATH}?tab=memory`;
+export const TIMERS_TAB_PATH = `${INBOX_A_PATH}?tab=timers`;
+export const FAILED_TIMERS_PATH = `${INBOX_A_PATH}?tab=timers&timers=failed`;
 export const ORG_APPROVALS_PATH = `${ORG_PATH}/approvals`;
 
 /** The requests of one method that the fake host got, newest last. */
@@ -72,4 +74,11 @@ export function versionOf(ops: { readonly memory: { files(): readonly { path: st
   const file = ops.memory.files().find((candidate) => candidate.path === path);
   if (file === undefined) throw new Error(`the fake host has no file at ${path}`);
   return file.version;
+}
+
+/** The timer changes that the fake host got: the method, the timer id and the bearer. */
+export function timerChanges(harness: Harness): { method: string; timerId: string; authorization: string | null }[] {
+  return harness.agents.operatorCalls
+    .filter((call) => call.method === 'PauseTimer' || call.method === 'ResumeTimer' || call.method === 'CancelTimer')
+    .map((call) => ({ method: call.method, timerId: (call.request as { timerId: string }).timerId, authorization: call.authorization }));
 }
