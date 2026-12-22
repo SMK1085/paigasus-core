@@ -17,7 +17,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 
-const { TimerPanel } = await import('../../app/_components/timer-panel');
+const { TimerPanel, NoticeBody } = await import('../../app/_components/timer-panel');
 const { TimerCancelDialogText } = await import('../../app/_components/timer-cancel');
 const { TIMER_COPY } = await import('../../app/_components/timer-copy');
 
@@ -98,6 +98,16 @@ describe('the timer panel', () => {
 
   it('mounts the notice region with no text', () => {
     expect(panel(list([view()]))).toMatch(/aria-live="polite"[^>]*data-testid="timer-notice"><\/div>/);
+  });
+});
+
+describe('the timer notices with a correlation id', () => {
+  const notice = (kind: 'unavailable' | 'unknown-result'): string =>
+    renderToStaticMarkup(<NoticeBody notice={{ kind, correlationId: 'corr-123' }} returnTo="/r" firstPage="/f" canLoad onLoad={() => undefined} />);
+
+  it('shows the reference for unavailable and unknown-result', () => {
+    expect(notice('unavailable')).toContain('<code data-testid="correlation-id">corr-123</code>');
+    expect(notice('unknown-result')).toContain('<code data-testid="correlation-id">corr-123</code>');
   });
 });
 

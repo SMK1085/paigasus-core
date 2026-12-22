@@ -10,7 +10,7 @@
 import { useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
 import { EmptyState, Link, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { TimerListView, TimerView } from '../../lib/operator-view';
-import { SignInAgain } from './error-reference';
+import { CorrelationReference, SignInAgain } from './error-reference';
 import type { TimerFilter } from './inbox-tabs';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { timerCalls, type TimerActions } from './timer-calls';
@@ -44,7 +44,7 @@ function changedText(notice: Extract<TimerNotice, { kind: 'changed' }>): string 
   return notice.status === 'failed' ? TIMER_COPY.changedResumeFailed : TIMER_COPY.changedResumed;
 }
 
-function NoticeBody({
+export function NoticeBody({
   notice,
   returnTo,
   firstPage,
@@ -82,7 +82,12 @@ function NoticeBody({
     case 'forbidden':
       return <p>{TIMER_COPY.noticeForbidden}</p>;
     case 'unavailable':
-      return <p>{TIMER_COPY.noticeUnavailable}</p>;
+      return (
+        <>
+          <p>{TIMER_COPY.noticeUnavailable}</p>
+          <CorrelationReference id={notice.correlationId} />
+        </>
+      );
     case 'relogin':
       return (
         <>
@@ -94,6 +99,7 @@ function NoticeBody({
       return (
         <>
           <p>{TIMER_COPY.noticeUnknownResult}</p>
+          <CorrelationReference id={notice.correlationId} />
           <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
             {TIMER_COPY.loadList}
           </button>
