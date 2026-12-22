@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The Edit roles command (SMA-1001 spec Part 2). The fake IAM scripts the grants. `writesSince` gives the
+// grant and revoke calls in order, with the role of each, so a test can prove "grant first, admin last".
+import { Code } from '@connectrpc/connect';
+import { ErrorReason } from '@paigasus/sdk/errors/types';
+import { organizationPrn, teamPrn } from '@paigasus/console-core';
+import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { disposeTransports } from '@paigasus/sdk/iam';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { editRoles, editRolesForm } from '../../app/(console)/orgs/_members/edit-roles';
+import { consoleRuleOf, rolesPartlyChanged } from '../../app/(console)/orgs/_members/roles';
+import { IDS, callsSince, clientsFor } from './support';
+
+let iam: FakeIam;
+
+beforeAll(async () => {
+  iam = await startFakeIam();
+});
+
+afterAll(async () => {
+  disposeTransports();
+  await iam.close();
+});
+
+const ORG = organizationPrn(IDS.orgA);
+const TEAM = teamPrn(IDS.orgA, IDS.teamA1);
+const TARGET = IDS.principalPrn;
+const OTHER = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e1';
+
+type Grant = { readonly id: string; readonly principalPrn: string; readonly scopePrn: string; readonly roleKey: string };
+
+const grant = (roleKey: string, principalPrn: string = TARGET, scopePrn: string = ORG): Grant => ({ id: `g-${principalPrn.slice(-3)}-${roleKey}`, principalPrn, scopePrn, roleKey });
+
+/** A fake IAM that answers ListRoleGrants by its filters (principal, scope, role), as IAM does. */
+function world(grants: readonly Grant[] = [], handlers: FakeIamHandlers = {}): void {
+  iam.setHandlers({
+    'authz.grantRole': (req: { principalPrn: string; roleKey: string; scopePrn: string }) => ({ grant: { id: 'new-grant', ...req } }),
+    'authz.revokeRole': () => ({}),
+    'authz.listRoleGrants': (req: { principalPrn?: string; scopePrn?: string; roleKey?: string }) => ({
+      grants: grants.filter(
+        (g) =>
+          (req.principalPrn === undefined || req.principalPrn === '' || g.principalPrn === req.principalPrn) &&
+          (req.scopePrn === undefined || req.scopePrn === '' || g.scopePrn === req.scopePrn) &&
+          (req.roleKey === undefined || req.roleKey === '' || g.roleKey === req.roleKey),
+      ),
+    }),
+    ...handlers,
+  });
+}
+
+const deps = () => ({ authz: clientsFor(iam).authz });
+
+const input = (base: readonly string[], selected: readonly string[], nodePrn: string = ORG) => ({ principalPrn: TARGET, nodePrn, base, selected });
+
+/** The grant and revoke calls from now on, in order: `grant <role>` or `revoke <grant id>`. */
+function writesSince(): () => string[] {
+  const calls = iam.calls;
+  const start = calls.length;
+  return () =>
+    calls.slice(start).flatMap((call) => {
+      if (call.method === 'authz.grantRole') return [`grant ${(call.request as { roleKey: string }).roleKey}`];
+      if (call.method === 'authz.revokeRole') return [`revoke ${(call.request as { id: string }).id.replace(/^g-.{3}-/, '')}`];
+      return [];
+    });
+}
+
+const lastAdminDenial = () => denial({ code: Code.FailedPrecondition, reason: 'last-admin', correlationId: 'corr-last' });
+
+describe('editRoles', () => {
+  it('adds_and_removes_in_one_save', async () => {
+    world([grant('org_member')]);
+    const writes = writesSince();
+    const calls = callsSince(iam);
+
+    expect(await editRoles(deps(), input(['org_member'], ['agent_admin']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['grant agent_admin', 'revoke org_member']);
+    expect(calls('authz.grantRole').map((c) => c.request)).toEqual([expect.objectContaining({ principalPrn: TARGET, roleKey: 'agent_admin', scopePrn: ORG })]);
+  });
+
+  it('keeps_a_concurrent_change', async () => {
+    world([grant('org_member'), grant('mcp_user')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['org_member'], ['org_member', 'agent_admin']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['grant agent_admin']);
+  });
+
+  it('skips_a_role_that_is_already_held', async () => {
+    world([grant('mcp_user')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input([], ['mcp_user']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual([]);
+  });
+
+  it('writes_each_role_once_for_repeated_entries', async () => {
+    world([grant('org_member')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['org_member', 'org_member'], ['mcp_user', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['grant mcp_user', 'revoke org_member']);
+  });
+
+  it('revokes_the_admin_role_last', async () => {
+    world([grant('org_admin'), grant('mcp_user'), grant('agent_admin'), grant('org_admin', OTHER)]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['org_admin', 'mcp_user', 'agent_admin'], []))).toEqual({ ok: true });
+
+    expect(writes()).toHaveLength(3);
+    expect(writes().at(-1)).toBe('revoke org_admin');
+  });
+
+  it('refuses_the_last_admin', async () => {
+    world([grant('org_admin')]);
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_admin'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(consoleRuleOf(result.error)).toBe('last-admin');
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([
+    ['added', [], ['team_admin']],
+    ['removed', ['team_admin'], []],
+    ['added and unknown', [], ['future_role']],
+  ])('refuses_a_role_of_another_level_(%s)_with_no_IAM_call', async (_label, base, selected) => {
+    world();
+    const before = iam.calls.length;
+
+    const result = await editRoles(deps(), input(base, selected));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(iam.calls.length).toBe(before);
+  });
+
+  it('refuses_a_node_that_is_not_a_tenancy_node_with_no_IAM_call', async () => {
+    world();
+    const before = iam.calls.length;
+
+    const result = await editRoles(deps(), input([], ['mcp_user'], TARGET));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(iam.calls.length).toBe(before);
+  });
+
+  it('does_not_block_on_an_unknown_held_role', async () => {
+    world([grant('future_role')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['future_role'], ['future_role', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['grant mcp_user']);
+  });
+
+  it('keeps_a_held_agent_host', async () => {
+    world([grant('agent_host'), grant('mcp_user')]);
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input(['agent_host', 'mcp_user'], ['agent_host']))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['revoke mcp_user']);
+  });
+
+  it('uses_the_table_of_the_level_of_the_node', async () => {
+    world();
+    const writes = writesSince();
+
+    expect(await editRoles(deps(), input([], ['team_member'], TEAM))).toEqual({ ok: true });
+
+    expect(writes()).toEqual(['grant team_member']);
+  });
+
+  it('reports_a_partial_save_with_the_error_that_stopped_the_run', async () => {
+    world([grant('org_admin'), grant('org_admin', OTHER)], {
+      'authz.revokeRole': () => {
+        throw lastAdminDenial();
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_admin'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(writes()).toEqual(['grant mcp_user', 'revoke org_admin']);
+    expect(result.error.reason).toBe(ErrorReason.LAST_ADMIN);
+    expect(result.error.correlationId).toBe('corr-last');
+    expect(rolesPartlyChanged(result.error)).toBe(true);
+  });
+
+  it('counts_a_successful_revoke_as_a_change_and_stops_at_the_first_failure', async () => {
+    let revokes = 0;
+    world([grant('mcp_user'), grant('agent_admin'), grant('gateway_user')], {
+      'authz.revokeRole': () => {
+        revokes += 1;
+        if (revokes === 2) throw denial();
+        return {};
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['mcp_user', 'agent_admin', 'gateway_user'], []));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(writes()).toEqual(['revoke mcp_user', 'revoke agent_admin']);
+    expect(rolesPartlyChanged(result.error)).toBe(true);
+  });
+
+  it('does_not_call_a_failed_first_write_partial', async () => {
+    world([grant('org_member')], {
+      'authz.grantRole': () => {
+        throw denial();
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_member'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('forbidden');
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+    expect(writes()).toEqual(['grant mcp_user']);
+  });
+
+  it('counts_not_found_on_a_revoke_as_a_success', async () => {
+    world([grant('mcp_user')], {
+      'authz.revokeRole': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    });
+
+    expect(await editRoles(deps(), input(['mcp_user'], []))).toEqual({ ok: true });
+  });
+
+  it('refuses_a_truncated_read', async () => {
+    world([], {
+      'authz.listRoleGrants': (req: { limit: number }) => ({ grants: Array.from({ length: req.limit }, (_, i) => ({ ...grant('org_member'), id: `g-${String(i)}` })) }),
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_member'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(consoleRuleOf(result.error)).toBe('too-many-grants');
+    expect(writes()).toEqual([]);
+  });
+});
+
+describe('editRolesForm', () => {
+  const fields = { principalPrn: TARGET, nodePrn: ORG, base: [], selected: [] };
+
+  it('accepts_empty_lists', () => {
+    expect(editRolesForm.safeParse(fields).success).toBe(true);
+  });
+
+  it.each(['base', 'selected'])('bounds_%s_to_64_entries_of_64_characters', (name) => {
+    expect(editRolesForm.safeParse({ ...fields, [name]: Array.from({ length: 64 }, () => 'a'.repeat(64)) }).success).toBe(true);
+    expect(editRolesForm.safeParse({ ...fields, [name]: Array.from({ length: 65 }, () => 'a') }).success).toBe(false);
+    expect(editRolesForm.safeParse({ ...fields, [name]: ['a'.repeat(65)] }).success).toBe(false);
+  });
+});

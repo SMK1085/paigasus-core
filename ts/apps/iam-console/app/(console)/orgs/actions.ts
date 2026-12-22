@@ -11,6 +11,7 @@ import { formFields, invalidFormInput, type ActionState, type IamResult } from '
 import { currentPrincipal, iamClientsForAction } from '../../../lib/console';
 import { TENANCY_PATH } from '../../../lib/tenancy-path';
 import { addMember, addMemberForm, cancelInvite, cancelInviteForm, changeRole, changeRoleForm, inviteMember, inviteMemberForm, removeMember, removeMemberForm } from './_members/commands';
+import { editRoles, editRolesForm } from './_members/edit-roles';
 import { createOrganization, createOrganizationForm, lookupUserForNode, lookupUserInput, searchUsersForNode, searchUsersInput, type PickerUser } from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
@@ -41,6 +42,17 @@ export async function changeRoleAction(_previous: ActionState, form: FormData): 
   const parsed = changeRoleForm.safeParse(formFields(form, ['principalPrn', 'nodePrn', 'role']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await changeRole({ authz: clients.value.authz }, parsed.data);
+  revalidatePath(TENANCY_PATH, 'layout');
+  return result;
+}
+
+// SMA-1001: save the difference of the roles. Revalidates after EVERY run, like the other member actions.
+export async function editRolesAction(_previous: ActionState, form: FormData): Promise<ActionState> {
+  const clients = await iamClientsForAction();
+  if (!clients.ok) return clients;
+  const parsed = editRolesForm.safeParse({ ...formFields(form, ['principalPrn', 'nodePrn']), base: form.getAll('base'), selected: form.getAll('selected') });
+  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  const result = await editRoles({ authz: clients.value.authz }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   return result;
 }

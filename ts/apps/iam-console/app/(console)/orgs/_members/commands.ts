@@ -57,7 +57,7 @@ export const removeMemberForm = z.object({
 });
 export type RemoveMemberInput = z.infer<typeof removeMemberForm>;
 
-type Target = { readonly level: NodeLevel; readonly nodePrn: string; readonly principalPrn: string };
+export type Target = { readonly level: NodeLevel; readonly nodePrn: string; readonly principalPrn: string };
 
 /** The canonical PRN and the level of the node, or null when the PRN does not name an organization, team or project. */
 function resolveNode(rawNode: string): { readonly level: NodeLevel; readonly nodePrn: string } | null {
@@ -70,7 +70,7 @@ function resolveNode(rawNode: string): { readonly level: NodeLevel; readonly nod
 }
 
 /** The canonical PRNs and the level of the node, or null when either PRN does not name what it must. */
-function resolveTarget(rawNode: string, rawPrincipal: string): Target | null {
+export function resolveTarget(rawNode: string, rawPrincipal: string): Target | null {
   const node = resolveNode(rawNode);
   const principal = parsePrincipalPrn(rawPrincipal);
   if (node === null || principal === null) return null;
@@ -102,7 +102,7 @@ function grantsTooMany(): PaigasusError {
 type GrantRow = { readonly id: string; readonly roleKey: string; readonly scopePrn: string; readonly principalPrn: string };
 
 /** Every grant of the principal at the node. The rows are checked too, because an old IAM ignores filters. */
-async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target): Promise<IamResult<readonly GrantRow[]>> {
+export async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target): Promise<IamResult<readonly GrantRow[]>> {
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ principalPrn: target.principalPrn, scopePrn: target.nodePrn, limit, offset })).grants));
   if (!read.ok) return read;
   // A cut-off read cannot prove it holds every grant, so no write may rest on it.
@@ -111,7 +111,7 @@ async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target):
 }
 
 /** Spec 7.6a: refuse when the target is the only holder of the admin key at the node (any principal kind). */
-async function checkLastAdmin(authz: Pick<Authz, 'listRoleGrants'>, target: Target, adminKey: string): Promise<PaigasusError | null> {
+export async function checkLastAdmin(authz: Pick<Authz, 'listRoleGrants'>, target: Target, adminKey: string): Promise<PaigasusError | null> {
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ scopePrn: target.nodePrn, roleKey: adminKey, limit, offset })).grants));
   if (!read.ok) return read.error;
   const holders = new Set(read.value.rows.filter((grant) => grant.roleKey === adminKey && grant.scopePrn === target.nodePrn).map((grant) => grant.principalPrn));

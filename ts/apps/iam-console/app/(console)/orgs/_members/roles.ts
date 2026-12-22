@@ -66,6 +66,13 @@ export function consoleRuleMessage(error: PaigasusError): string | undefined {
   return undefined;
 }
 
+/** The metadata key that marks an error that stopped a save after some roles changed (SMA-1001). */
+export const CONSOLE_PARTIAL_KEY = 'consolePartial';
+
+export function rolesPartlyChanged(error: PaigasusError): boolean {
+  return error.metadata[CONSOLE_PARTIAL_KEY] === 'yes';
+}
+
 /** The name of a row: the user's display name, else the principal PRN. */
 export function displayName(row: MemberRow): string {
   return row.user !== null && row.user.kind === 'found' ? row.user.user.displayName : row.principalPrn;

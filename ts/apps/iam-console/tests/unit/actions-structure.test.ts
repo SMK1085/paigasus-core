@@ -29,6 +29,7 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     'cancelInviteAction',
     'changeRoleAction',
     'createOrganizationAction',
+    'editRolesAction',
     'inviteMemberAction',
     'lookupUserAction',
     'removeMemberAction',
