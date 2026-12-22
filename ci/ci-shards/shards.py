@@ -217,7 +217,7 @@ WORKFLOW_MUTATIONS = (
     ("codegen step if absent", "step.if", (*CODEGEN_STEP, "if"), DELETE),
     ("owners step if", "step.if", (*OWNERS_STEP, "if"), False),
     ("codegen step absent", "must exist once", (*CODEGEN_STEP, "name"), "other"),
-    ("owners step twice", "must exist once", (*GUARD_STEP, "name"), "CODEOWNERS up-to-date (drift gate)"),
+    ("owners step twice", "step 'CODEOWNERS up-to-date (drift gate)' must exist once in jobs.shard, found 2", (*GUARD_STEP, "name"), "CODEOWNERS up-to-date (drift gate)"),
     ("codegen continue-on-error", "step.continue-on-error", (*CODEGEN_STEP, "continue-on-error"), True),
     ("unknown shard ==", "'rset' is not a shard", (*OTHER_STEP, "if"), "matrix.shard == 'rset'"),
     ("unknown shard !=", "'iam2' is not a shard", (*OTHER_STEP, "if"), "'iam2' != matrix.shard && always()"),
@@ -393,6 +393,12 @@ def self_test() -> list[str]:
         reports(f"selection {name}", f"shard {name}:", lambda name=name: check_selection(jobs(), deny, off_by_one(name)))
     reports("selection jobTotal", "jobTotal", lambda: check_selection(jobs(), deny, wrong(lambda p, s: p["pipeline"].update(jobTotal=4))))
     reports("selection targets", "targets.jobs", lambda: check_selection(jobs(), deny, wrong(lambda p, s: p["targets"]["jobs"].pop())))
+    # A render that changes the list object of its caller, not a copy.
+    def grow(planned, shard):
+        planned[-1].append("x-rs:lint")
+        return render_plan(planned, shard)
+
+    reports("selection shared list", "targets.jobs", lambda: check_selection(jobs(), deny, grow))
     reports("selection list", "shard iam: selects", lambda: check_selection([["x"], *jobs()[1:]], deny))
     reports("selection floor", "floor task repo:nope", lambda: check_selection(jobs(), ["repo:nope"]))
 
@@ -439,13 +445,15 @@ def check_plan(jobs: list[list[str]], eligible: dict[str, dict[str, bool]], targ
 def check_selection(jobs: list[list[str]], floor: list[str], render=None, shards=SHARDS) -> list[str]:
     """Render the plan of each shard and compare the job that it selects with a literal."""
     rows = []
+    # A copy: the plan holds the list object `jobs`, so a render that changes it would compare equal.
+    wanted = copy.deepcopy(jobs)
     for position, (name, entry) in enumerate(shards.items()):
         plan = (render or render_plan)(jobs, name)
         total, index = plan["pipeline"]["jobTotal"], plan["pipeline"]["job"]
         planned = plan["targets"]["jobs"]
         if total != len(shards):
             rows.append(f"shard {name}: jobTotal is {total}, not {len(shards)}")
-        if planned != jobs:
+        if planned != wanted:
             rows.append(f"shard {name}: targets.jobs of the plan is not the job list")
         if index != position:
             rows.append(f"shard {name}: job is {index}, not {position}")

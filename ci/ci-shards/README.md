@@ -41,7 +41,8 @@ python3 ci/ci-shards/shards.py --write-plan <file> --shard <name> :build :test .
 ## Limits
 
 - The check reads the Moon step text for two lines only. It does not parse the shell.
-- It finds a shard literal in a step `if:` only next to `==` or `!=`, not in `contains()`.
+- It finds a shard literal in a step `if:` only next to `==` or `!=`.
+  It does not parse `matrix['shard']`, `contains()` or `startsWith()`.
 - A step before the shard check can change the files that the check reads.
 - The second task reader uses `parse_t` and `_eligibility` of `ci_targets.py`, as the plan does.
   The floor (`REQUIRED_REPO_TASKS` and `repo:actionlint` in `rest`) covers only those tasks.

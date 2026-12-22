@@ -429,8 +429,8 @@ jobs:
       # Bare `if: failure()` is wrong here: it is true after ANY earlier failed step in the job,
       # not just this one — and "Cache Moon task cache" above RESTORES .moon/cache from a
       # previous run several steps before "moon ci (affected graph)" runs. If `moon setup`, the
-      # component/dependency install, commitlint, the config-only TS guard, or the cargo lockfile
-      # integrity gate failed first, `failure()` would still be true and this step would upload
+      # component/dependency install, commitlint, the config-only TS guard, the cargo lockfile
+      # integrity gate, or the shard check failed first, `failure()` would still be true and this step would upload
       # the RESTORED cache from a previous run on a DIFFERENT commit, presented as this run's
       # diagnostics — exactly the report/log skew hazard this file exists to prevent. Scope to
       # the named step's own outcome instead.
@@ -441,6 +441,10 @@ jobs:
       # `if: steps.moon_ci.outcome == 'failure'` would never actually run, the exact case this
       # step exists for. `failure()` overrides that implicit default; the outcome check then
       # narrows it to moon_ci specifically.
+      #
+      # SMA-1018: the plan writer runs in the same step and can fail before Moon starts. The step
+      # deletes the restored report first. So if the artifact has no Moon report, its logs are not
+      # from this run.
       - name: Upload moon diagnostics
         if: failure() && steps.moon_ci.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -560,7 +564,8 @@ jobs:
       # extracts ~/.cargo/registry/src again from the .crate files in ~/.cargo/registry/cache
       # when a build needs it. rs/target/sandbox-e2e is the own target dir of
       # paigasus-agent-host-rs:sandbox-e2e (SMA-925): a second full debug tree that would double
-      # the cache. Its JUnit report is already uploaded above, so the prune drops the whole dir.
+      # the cache. That task never runs in `rest` (SMA-1018), so the directory can only come from an
+      # older restored entry. Its removal is a safeguard.
       #
       # SMA-1016: the prune also drops the artifacts of the workspace crates. `actions/checkout`
       # gives each source file a new mtime, so cargo compiles these crates again in every run, also
