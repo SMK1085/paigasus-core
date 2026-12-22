@@ -631,7 +631,8 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
   `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
   least 4096. The Compaction section holds the room rule. A model with no known limits is an option.
 - `tools`: the tools that `CreateAgent` accepts. `Bash` is absent when the host has no
-  `[sandbox]`. The sandbox probe at boot has no effect on this list.
+  `[sandbox]`. The sandbox probe at boot has no effect on this list. `schedule_follow_up` and
+  `create_schedule` also need `list_timers` and `cancel_timer`.
 - `egress_allow_domains`: the `[egress].allow_domains` patterns, without a port and without
   repeats. Empty when the host has no `[egress]`. The list is for the whole host, and every
   `agent_admin` can read it.

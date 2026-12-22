@@ -91,7 +91,7 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
 
 ### Capability
 
-A new capability `agents.authoring` = 14 in `service_info.proto`. The host reports it when the gRPC
+A new capability `agents.authoring` = 15 in `service_info.proto`. The host reports it when the gRPC
 listener is on. It means that `GetAgentOptions` is served. The generated code (Rust, Python,
 TypeScript) and each capability vocabulary change with it. So do the fixed capability lists in the
 host tests (`boot_pg.rs`, `ingress_http.rs`), in the agents e2e world, in `dev-world.ts`, and in
@@ -217,7 +217,8 @@ Egress domains (optional), one per line
 - **Model:** a native select with the models of the host. With no model, the page says that an
   operator must configure one, and it shows no form. With `gateway_org_taken`, the page shows the text
   of `gateway-org-taken` and no form.
-- **Tools:** checkboxes with the tools of the host. None is selected at the start (my call).
+- **Tools:** checkboxes with the tools of the host. None is selected at the start (my call). The Create
+  agent page hides the four timer tools until the Timers tab of SMA-963 exists.
 - **Egress domains:** shown only when the host has a limit. One domain on each line. The console splits
   on LF or CRLF, trims lines, and drops empty lines and repeats. The host checks the patterns.
 - The action takes one plain argument from controlled inputs, as `putMemoryFileAction` does. A form
