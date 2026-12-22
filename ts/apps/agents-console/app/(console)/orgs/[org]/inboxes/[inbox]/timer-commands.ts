@@ -80,7 +80,8 @@ export async function changeTimer(deps: Deps, input: unknown): Promise<TimerChan
         : await callAgents('CancelTimer', () => deps.operator.cancelTimer(request));
   if (!result.ok) return failureOf(result.error, true);
   const answer = result.value;
-  // An answer with no timer, or with the timer of another id, is not the answer to this request.
-  if (answer.timer === undefined || answer.timer.timerId !== timerId) return { kind: 'unavailable', correlationId: null };
+  // The call succeeded, so the host may have stored the change. An answer with no timer, or with
+  // the timer of another id, is not usable: the result is unknown, not "did not change".
+  if (answer.timer === undefined || answer.timer.timerId !== timerId) return { kind: 'unknown-result', correlationId: null };
   return { kind: 'changed', change: change satisfies TimerChange, timer: toTimerView(answer.timer, answer.access) };
 }

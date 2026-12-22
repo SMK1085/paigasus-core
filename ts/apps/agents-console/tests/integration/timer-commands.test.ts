@@ -146,14 +146,14 @@ describe('changeTimerAction', () => {
     expect(await changeTimerAction(change(ID_ACTIVE, 'pause'))).toMatchObject({ kind: 'changed', timer: { note: 'NOTE-SECRET-4711' } });
   });
 
-  it('gives unavailable for an answer with another timer id', async () => {
+  it('gives unknown-result for an answer with another timer id', async () => {
     serve(undefined, { pauseTimer: () => ({ timer: { timerId: ID_OTHER, status: TimerStatus.PAUSED }, access: InboxAccess.OWNER }) });
-    expect(await changeTimerAction(change(ID_ACTIVE, 'pause'))).toEqual({ kind: 'unavailable', correlationId: null });
+    expect(await changeTimerAction(change(ID_ACTIVE, 'pause'))).toEqual({ kind: 'unknown-result', correlationId: null });
   });
 
-  it('gives unavailable for an answer with no timer', async () => {
+  it('gives unknown-result for an answer with no timer', async () => {
     serve(undefined, { pauseTimer: () => ({ access: InboxAccess.OWNER }) });
-    expect(await changeTimerAction(change(ID_ACTIVE, 'pause'))).toEqual({ kind: 'unavailable', correlationId: null });
+    expect(await changeTimerAction(change(ID_ACTIVE, 'pause'))).toEqual({ kind: 'unknown-result', correlationId: null });
   });
 
   it.each([
