@@ -9,6 +9,7 @@
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from './components/table';
 export { Dialog, DialogTrigger, DialogClose, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from './components/dialog';
 export { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuLabel } from './components/dropdown-menu';
+export { Popover, PopoverTrigger, PopoverContent } from './components/popover';
 export { Combobox, type ComboboxItem, type ComboboxProps } from './components/combobox';
 export { ChecklistPicker, namespaceOf, type ChecklistItem, type ChecklistPickerProps } from './components/checklist-picker';
 export { Label, Input, Field, type FieldProps } from './components/form';
