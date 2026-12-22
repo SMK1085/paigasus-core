@@ -15,7 +15,7 @@ import { useRouter } from 'next/navigation';
 import { Dialog, DialogContent, DialogTrigger, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { bindInboxAction, checkPrincipalPrnAction, listBindableServiceAccountsAction } from '../(console)/orgs/[org]/agents/actions';
 import type { BindInboxResult, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
-import { closeFocus, continueBind, loadChoices, principalLabel, submitBind, targetOf, type BindChoice } from './bind-inbox-submit';
+import { closeFocus, loadChoices, principalLabel, submitBind, targetOf, type BindChoice } from './bind-inbox-submit';
 import { BindChooseStep, BindConfirmStep, BoundMessage } from './bind-inbox-view';
 
 export type BindInboxProps = {
@@ -43,8 +43,6 @@ export function BindInbox(props: BindInboxProps): ReactElement {
   const [choice, setChoice] = useState<BindChoice>(NO_CHOICE);
   const [missing, setMissing] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  // Its own transition: `pending` blocks the close of the dialog, and a check must not.
-  const [checking, startCheck] = useTransition();
   // A change or a close makes the answer of a running check old.
   const editRef = useRef(0);
   const [choices, setChoices] = useState<ServiceAccountChoices | null>(null);
@@ -117,7 +115,6 @@ export function BindInbox(props: BindInboxProps): ReactElement {
               choice={choice}
               missing={missing}
               invalid={invalid}
-              checking={checking}
               returnTo={props.returnTo}
               onChange={(next) => {
                 editRef.current += 1;
@@ -126,22 +123,20 @@ export function BindInbox(props: BindInboxProps): ReactElement {
                 setChoice((previous) => ({ ...previous, ...next }));
               }}
               onContinue={() => {
-                const edit = editRef.current;
-                setInvalid(false);
-                continueBind(choice, {
-                  check: props.checkAction,
-                  run: startCheck,
-                  current: () => editRef.current === edit,
-                  missing: () => {
-                    setMissing(true);
-                  },
-                  invalid: () => {
-                    setInvalid(true);
-                  },
-                  proceed: () => {
-                    setStep('confirm');
-                  },
-                });
+                if (target === null) setMissing(true);
+                else if (choice.kind !== 'other' || target.kind !== 'service-account') setStep('confirm');
+                else {
+                  // The server reads a typed PRN, because the grammar is there. A lost answer goes on: the bind checks again.
+                  const edit = editRef.current;
+                  void props
+                    .checkAction(target.prn)
+                    .catch(() => true)
+                    .then((valid) => {
+                      if (editRef.current !== edit) return;
+                      if (valid) setStep('confirm');
+                      else setInvalid(true);
+                    });
+                }
               }}
               onCancel={() => {
                 change(false);

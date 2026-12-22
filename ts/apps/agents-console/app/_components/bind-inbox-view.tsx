@@ -23,8 +23,6 @@ export type BindChooseStepProps = {
   readonly missing: boolean;
   /** The typed PRN is not the PRN of a principal. */
   readonly invalid: boolean;
-  /** The check of the typed PRN runs. */
-  readonly checking: boolean;
   readonly returnTo: string;
   readonly onChange: (change: Partial<BindChoice>) => void;
   readonly onContinue: () => void;
@@ -162,7 +160,7 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
         <button type="button" className={SECONDARY_BUTTON_CLASS} onClick={props.onCancel}>
           Cancel
         </button>
-        <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={props.checking}>
+        <button type="submit" className={PRIMARY_BUTTON_CLASS}>
           Continue
         </button>
       </DialogFooter>

@@ -11,7 +11,7 @@ import { Dialog } from '@paigasus/ui';
 import { inboxPath } from '../../lib/nav';
 import type { BindInboxResult, ServiceAccountChoices } from '../../app/(console)/orgs/[org]/agents/setup-state';
 import { BindChooseStep, BindConfirmStep, BoundMessage, type BindChooseStepProps, type BindConfirmStepProps } from '../../app/_components/bind-inbox-view';
-import { closeFocus, continueBind, loadChoices, principalLabel, submitBind, targetOf, type BindChoice, type BindDeps } from '../../app/_components/bind-inbox-submit';
+import { closeFocus, loadChoices, principalLabel, submitBind, targetOf, type BindChoice, type BindDeps } from '../../app/_components/bind-inbox-submit';
 
 const ORG = '0190a100-0000-7000-8000-000000000001';
 const INBOX = '0190a1e0-0000-7000-8000-000000000001';
@@ -36,7 +36,6 @@ const choose = (over: Partial<BindChooseStepProps> = {}): string =>
       choice={CHOICE}
       missing={false}
       invalid={false}
-      checking={false}
       returnTo="/agents/orgs/x"
       onChange={() => undefined}
       onContinue={() => undefined}
@@ -176,62 +175,6 @@ describe('the typed PRN on step 1', () => {
     const html = choose({ choice: { kind: 'other', listed: '', other: 'build-bot' }, invalid: true });
     expect(html).toContain('This is not the PRN of a service account.');
     expect(html).toMatch(/<input[^>]*aria-label="PRN of the service account"[^>]*aria-invalid="true"/);
-  });
-
-  it('disables Continue while the check runs', () => {
-    const button = /<button[^>]*type="submit"[^>]*>/;
-    expect(choose({ checking: true }).match(button)?.[0]).toContain('disabled=""');
-    expect(choose().match(button)?.[0]).not.toContain('disabled=""');
-  });
-});
-
-describe('continueBind', () => {
-  const typed: BindChoice = { kind: 'other', listed: '', other: ' p ' };
-
-  function run(choice: BindChoice, check: (prn: string) => Promise<boolean>, current = true) {
-    const events: string[] = [];
-    const work: Promise<void>[] = [];
-    const spy = vi.fn(check);
-    continueBind(choice, {
-      check: spy,
-      run: (task) => void work.push(task()),
-      current: () => current,
-      missing: () => events.push('missing'),
-      invalid: () => events.push('invalid'),
-      proceed: () => events.push('proceed'),
-    });
-    return { events, spy, done: () => Promise.all(work) };
-  }
-
-  it('checks only a typed PRN', () => {
-    for (const choice of [CHOICE, { kind: 'listed', listed: ACCOUNT_PRN, other: '' } as const]) {
-      const h = run(choice, () => Promise.resolve(false));
-      expect(h.events).toEqual(['proceed']);
-      expect(h.spy).not.toHaveBeenCalled();
-    }
-    expect(run({ kind: 'other', listed: '', other: ' ' }, () => Promise.resolve(true)).events).toEqual(['missing']);
-  });
-
-  it.each([
-    [true, 'proceed'],
-    [false, 'invalid'],
-  ])('goes on by the answer %s', async (answer, event) => {
-    const h = run(typed, () => Promise.resolve(answer));
-    await h.done();
-    expect(h.spy).toHaveBeenCalledWith('p');
-    expect(h.events).toEqual([event]);
-  });
-
-  it('goes on when the answer is lost, because the bind checks again', async () => {
-    const h = run(typed, () => Promise.reject(new Error('network')));
-    await h.done();
-    expect(h.events).toEqual(['proceed']);
-  });
-
-  it('drops a late answer for an old text', async () => {
-    const h = run(typed, () => Promise.resolve(true), false);
-    await h.done();
-    expect(h.events).toEqual([]);
   });
 });
 

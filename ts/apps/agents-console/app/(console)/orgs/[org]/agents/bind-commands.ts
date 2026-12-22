@@ -82,11 +82,6 @@ async function callerPrn(read: BindDeps['currentPrincipal']): Promise<{ readonly
   return { prn: answer.value.prn };
 }
 
-/** The text of the PRN field: the PRN of a principal, or not. IAM decides what the principal is. */
-export function isPrincipalPrn(prn: unknown): boolean {
-  return typeof prn === 'string' && parsePrincipalPrn(prn.trim()) !== null;
-}
-
 export async function bindInbox(deps: BindDeps, input: unknown): Promise<BindInboxResult> {
   const parsed = bindInput.safeParse(input);
   if (!parsed.success) return { kind: 'invalid' };
