@@ -7,6 +7,8 @@
 // argument, and a submit before hydration can put nothing into the URL. The disabled button blocks that
 // submit, also for the Enter key.
 //
+// `aria-required` marks the required fields. `required` would start the validation of the browser.
+//
 // A field error is the description of its control, and the live region says it too: the focus can
 // already be on that control, and then a screen reader would not read the description again.
 import type { ReactElement } from 'react';
@@ -98,6 +100,7 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <Input
           value={values.name}
           autoComplete="off"
+          aria-required="true"
           onChange={(event) => {
             props.onChange({ name: event.currentTarget.value });
           }}
@@ -107,6 +110,7 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <select
           className={`${CONTROL_CLASS} h-9`}
           value={values.model}
+          aria-required="true"
           onChange={(event) => {
             props.onChange({ model: event.currentTarget.value });
           }}
@@ -122,6 +126,7 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <textarea
           className={`${CONTROL_CLASS} min-h-32`}
           value={values.instructions}
+          aria-required="true"
           onChange={(event) => {
             props.onChange({ instructions: event.currentTarget.value });
           }}

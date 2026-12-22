@@ -275,6 +275,14 @@ describe('the create page', () => {
     expect(env.agents.registryCalls).toEqual([]);
   });
 
+  it('says that agents are not available, with no call, on a host without agents.registry', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.authoring'] });
+    const html = await renderPage();
+    expect(html).toContain('Agents are not available');
+    expect(html).not.toContain('<form');
+    expect(env.agents.registryCalls).toEqual([]);
+  });
+
   it('says that agents are not available for an Unimplemented answer', async () => {
     env.agents.setHandlers({
       getAgentOptions: () => {

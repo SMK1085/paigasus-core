@@ -54,6 +54,16 @@ describe('CreateAgentView', () => {
     expect(html).toContain(`href="/agents/orgs/${ORG}"`);
   });
 
+  it('marks the required controls for a screen reader, with no browser validation', () => {
+    const html = view();
+    const control = (id: string): string => html.match(new RegExp(`<(input|select|textarea)[^>]*id="${id}"[^>]*>`))?.[0] ?? '';
+    for (const id of [FIELD_IDS.name, FIELD_IDS.model, FIELD_IDS.instructions]) expect(control(id)).toContain('aria-required="true"');
+    expect(control(FIELD_IDS.egressDomains)).not.toBe('');
+    expect(control(FIELD_IDS.egressDomains)).not.toContain('aria-required');
+    expect(html).not.toMatch(/\srequired(=|\s|\/|>)/);
+    expect(html.match(/aria-required/g)).toHaveLength(3);
+  });
+
   it('disables the button before hydration and while a create runs', () => {
     const button = /<button[^>]*type="submit"[^>]*>/;
     expect(view().match(button)?.[0]).not.toContain('disabled=""');

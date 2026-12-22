@@ -618,4 +618,10 @@ describe('the Create agent link (SMA-1001)', () => {
     expect(await renderPage()).not.toContain('Create agent');
     expect(asked).toEqual([]);
   });
+
+  it('is hidden without agents.registry, with no question to IAM', async () => {
+    const { asked } = arrange(['agents.authoring'], true);
+    expect(await renderPage()).not.toContain('Create agent');
+    expect(asked).toEqual([]);
+  });
 });
