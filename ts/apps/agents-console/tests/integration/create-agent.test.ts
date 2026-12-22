@@ -217,6 +217,23 @@ async function renderPage(org: string = ORG): Promise<string> {
   return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'agents', zones: { agents: '/agents' }, children: element }));
 }
 
+describe('the set of the timer tools', () => {
+  it.each(['schedule_follow_up', 'create_schedule'])('refuses %s with no list_timers and cancel_timer, with no call', async (maker) => {
+    for (const tools of [[maker], [maker, 'list_timers'], [maker, 'cancel_timer']]) {
+      expect(await create({ tools })).toEqual({ kind: 'invalid', field: 'tools' });
+    }
+    expect(creates()).toBe(0);
+  });
+
+  it.each([[['schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer']], [['schedule_follow_up', 'list_timers', 'cancel_timer']], [['list_timers']]])(
+    'sends %j to the host',
+    async (tools) => {
+      expect((await create({ tools })).kind).toBe('created');
+      expect(sent().tools).toEqual(tools);
+    },
+  );
+});
+
 describe('the create page', () => {
   it('shows the models in a select and the tools as checkboxes, with none checked', async () => {
     const html = await renderPage();
@@ -230,13 +247,24 @@ describe('the create page', () => {
     expect(env.agents.registryCalls.map((call) => [call.method, (call.request as { orgPrn: string }).orgPrn])).toEqual([['GetAgentOptions', organizationPrn(ORG)]]);
   });
 
-  it('does not offer the four timer tools, and offers each other tool of the host', async () => {
-    // The seven tools of the real host, and one tool that this console does not know.
-    const tools = ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer', 'future_tool'];
-    env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, tools }) });
+  // The seven tools of the real host, and one tool that this console does not know.
+  const HOST_TOOLS = ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer', 'future_tool'];
+  const TIMER_TOOLS = ['schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'];
+  const RULE = 'To use schedule_follow_up or create_schedule, also select list_timers and cancel_timer.';
+
+  it('does not offer the four timer tools on a host without agents.timers', async () => {
+    env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, tools: HOST_TOOLS }) });
     const html = await renderPage();
     for (const tool of ['memory', 'send_message', 'Bash', 'future_tool']) expect(html).toContain(`>${tool}</label>`);
-    for (const tool of ['schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer']) expect(html).not.toContain(tool);
+    for (const tool of TIMER_TOOLS) expect(html).not.toContain(tool);
+  });
+
+  it('offers each tool of a host with agents.timers, with the rule of the timer tools', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.registry', 'agents.authoring', 'agents.timers'] });
+    env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, tools: HOST_TOOLS }) });
+    const html = await renderPage();
+    for (const tool of HOST_TOOLS) expect(html).toContain(`>${tool}</label>`);
+    expect(html).toContain(RULE);
   });
 
   it('lists the egress patterns when the host has a limit', async () => {

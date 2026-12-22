@@ -89,6 +89,9 @@ export async function createAgent(deps: { readonly agent: Pick<AgentServiceClien
   if (nameLength < 1 || nameLength > NAME_MAX_CODE_POINTS || /\p{Cc}/u.test(name)) return invalid('name');
   const bytes = new TextEncoder().encode(instructions).length;
   if (bytes < 1 || bytes > INSTRUCTIONS_MAX_BYTES) return invalid('instructions');
+  // As the host: a tool that makes a timer needs the tools that list and cancel timers.
+  const makesTimers = tools.includes('schedule_follow_up') || tools.includes('create_schedule');
+  if (makesTimers && !(tools.includes('list_timers') && tools.includes('cancel_timer'))) return invalid('tools');
   const domains = domainsOf(egressText);
   if (domains.length > EGRESS_DOMAINS_MAX) return invalid('egressDomains');
 

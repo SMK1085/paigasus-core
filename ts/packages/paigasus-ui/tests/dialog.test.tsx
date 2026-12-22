@@ -26,6 +26,17 @@ describe('Dialog', () => {
     expect(screen.getByRole('dialog', { name: 'Revoke key' })).toBeInTheDocument();
   });
 
+  // jsdom has no layout, so the test reads the classes. The margin is 1rem on each side.
+  it('keeps a margin to the edges of a narrow screen, and the same largest width', async () => {
+    const user = userEvent.setup();
+    render(<Fixture />);
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    const classes = screen.getByRole('dialog').className.split(' ');
+    expect(classes).toContain('w-[calc(100%-2rem)]');
+    expect(classes).toContain('max-w-lg');
+    expect(classes).not.toContain('w-full');
+  });
+
   it('has no axe violations while open', async () => {
     const user = userEvent.setup();
     render(<Fixture />);
