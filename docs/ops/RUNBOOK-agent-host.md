@@ -1224,6 +1224,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.operations` | 11 | `grpc_addr` is set. It shows that the host serves `OperatorService`. |
 | `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
 | `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
+| `agents.authoring` | 14 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. Without
@@ -1239,7 +1240,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
 The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
-`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory"]`. Read
+`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.authoring"]`. Read
 another answer as follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
@@ -1248,6 +1249,7 @@ another answer as follows:
 - No `agents.memory`: `memory.backend` is `s3`, or the host is too old. The inbox page has no
   Memory tab. The memory RPCs still answer on an `s3` host, but a run reads only the Postgres
   store, so the console does not offer the editor.
+- No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 

@@ -136,7 +136,9 @@ impl AgentAdmin {
             tools.retain(|tool| tool != BASH_TOOL_NAME);
         }
         // `host()` keeps the `*.` of a wildcard and has no port, which `parse_domain_pattern` needs.
-        let egress_allow_domains = self.egress.iter().flatten().map(|pattern| pattern.host().to_owned()).collect();
+        // The config accepts a repeat and `create` refuses one. The first occurrence stays.
+        let mut seen = HashSet::new();
+        let egress_allow_domains = self.egress.iter().flatten().map(HostPattern::host).filter(|host| seen.insert(*host)).map(str::to_owned).collect();
         let gateway_org_taken = !self.gateway.names().is_empty() && self.registry.gateway_org_taken(org, &self.gateway).await?;
         Ok(AgentOptions {
             models,

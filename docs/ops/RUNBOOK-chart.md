@@ -990,7 +990,7 @@ renders and what it refuses.
 
 | Image | Needed version | With an older version |
 | -- | -- | -- |
-| `paigasus-agent-host` | `0.6.0` or later for the agent pages. Later than `0.6.0`, with the capability `agents.operations`, for the inbox pages. Later than `0.6.0`, with the capability `agents.memory`, for the Memory tab | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. With `0.6.0` the inbox pages are not available. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab |
+| `paigasus-agent-host` | `0.6.0` or later for the agent pages. Later than `0.6.0`, with the capability `agents.operations`, for the inbox pages. Later than `0.6.0`, with the capability `agents.memory`, for the Memory tab. Later than `0.6.0`, with the capability `agents.authoring`, for the options of a new agent | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. With `0.6.0` the inbox pages are not available. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab |
 | `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
 | `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
 

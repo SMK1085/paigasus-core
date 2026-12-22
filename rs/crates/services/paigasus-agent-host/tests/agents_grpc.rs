@@ -16,7 +16,8 @@ use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::{
-    ArchiveAgentRequest, Compaction, ContextPolicy, CreateAgentRequest, CreateInboxRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest, PromptCache, UpdateAgentRequest,
+    ArchiveAgentRequest, Compaction, ContextPolicy, CreateAgentRequest, CreateInboxRequest, GetAgentOptionsRequest, GetAgentRequest, GetInboxRequest, ListAgentsRequest, ListInboxesRequest,
+    PromptCache, UpdateAgentRequest,
 };
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use support::memory_registry::{CountingIds, FixedCapabilities, MemoryRegistry, UnreachableRegistry};
@@ -68,13 +69,19 @@ fn seeded(org: Uuid) -> Arc<MemoryRegistry> {
 
 /// A tonic server on a loopback port and a client of it. `install` false leaves the slot empty.
 async fn serve(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, install: bool) -> AgentServiceClient<Channel> {
+    serve_admin(install.then(|| admin(registry, iam, GatewayModels::default()))).await
+}
+
+/// The admin of the tests, with no sandbox and an egress limit of two patterns.
+fn admin(registry: Arc<dyn AgentRegistry>, iam: &Arc<StubIam>, gateway: GatewayModels) -> AgentAdmin {
+    let limit = ["*.example.com", "api.other.com"].map(|d| paigasus_egress_core::parse_domain_pattern(d).unwrap()).to_vec();
+    AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default()), gateway).with_egress_limit(limit)
+}
+
+async fn serve_admin(admin: Option<AgentAdmin>) -> AgentServiceClient<Channel> {
     let slot = AgentGrpcSlot::default();
-    if install {
-        let limit = ["*.example.com", "api.other.com"].map(|d| paigasus_egress_core::parse_domain_pattern(d).unwrap()).to_vec();
-        slot.install(Arc::new(
-            AgentAdmin::new(registry, Arc::new(FixedCapabilities), iam.clone(), Arc::new(CountingIds::default()), GatewayModels::default()).with_egress_limit(limit),
-        ))
-        .unwrap();
+    if let Some(admin) = admin {
+        slot.install(Arc::new(admin)).unwrap();
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -111,11 +118,11 @@ fn inbox_prn(org: Uuid) -> String {
 struct Rpc {
     name: &'static str,
     action: &'static str,
-    /// `true` when the RPC names a row by PRN. Create and list name the org.
+    /// `true` when the RPC names a row by PRN. Create, list and the options name the org.
     by_id: bool,
 }
 
-const RPCS: [Rpc; 8] = [
+const RPCS: [Rpc; 9] = [
     Rpc {
         name: "CreateAgent",
         action: "ManageAgents",
@@ -156,9 +163,14 @@ const RPCS: [Rpc; 8] = [
         action: "ReadAgents",
         by_id: true,
     },
+    Rpc {
+        name: "GetAgentOptions",
+        action: "ManageAgents",
+        by_id: false,
+    },
 ];
 
-/// Call `rpc`. The PRNs of the by-id calls carry `prn_org`; the org of create and list is
+/// Call `rpc`. The PRNs of the by-id calls carry `prn_org`; the org of the other calls is
 /// `org()`.
 async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid, token: Option<&str>) -> Result<(), Status> {
     let fields = |version: i64| UpdateAgentRequest {
@@ -221,6 +233,7 @@ async fn call(client: &mut AgentServiceClient<Channel>, rpc: Rpc, prn_org: Uuid,
             ))
             .await
             .map(drop),
+        "GetAgentOptions" => client.get_agent_options(req(GetAgentOptionsRequest { org_prn: org_prn(org()) }, token)).await.map(drop),
         other => panic!("unknown rpc {other}"),
     }
 }
@@ -587,6 +600,47 @@ async fn a_bad_prn_field_is_invalid_argument_with_the_field_name() {
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("agent_prn"));
     let status = client.get_inbox(req(GetInboxRequest { inbox_prn: "nope".to_owned() }, Some(TOKEN))).await.unwrap_err();
     assert_eq!(info(&status).2.get("field").map(String::as_str), Some("inbox_prn"));
+}
+
+#[tokio::test]
+async fn get_agent_options_maps_every_field() {
+    // `m1` is a gateway model and an agent of another org uses it.
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let with_sandbox = admin(seeded(other_org()), &iam, GatewayModels::new(["m1"])).with_sandbox(true);
+    let mut client = serve_admin(Some(with_sandbox)).await;
+    let request = GetAgentOptionsRequest { org_prn: org_prn(org()) };
+    let options = client.get_agent_options(req(request.clone(), Some(TOKEN))).await.unwrap().into_inner();
+    assert_eq!(options.models, ["m1"]);
+    assert_eq!(options.tools, ["memory", "Bash"]);
+    assert_eq!(options.egress_allow_domains, ["*.example.com", "api.other.com"]);
+    assert!(options.gateway_org_taken);
+
+    // With no sandbox and no gateway, `Bash` is absent and the gateway is free.
+    let mut client = serve(seeded(other_org()), &iam, true).await;
+    let options = client.get_agent_options(req(request, Some(TOKEN))).await.unwrap().into_inner();
+    assert_eq!(options.tools, ["memory"]);
+    assert!(!options.gateway_org_taken);
+}
+
+#[tokio::test]
+async fn get_agent_options_is_forbidden_without_manage_agents() {
+    let iam = Arc::new(key_iam().granting(org(), READ_ONLY));
+    let mut client = serve(Arc::new(UnreachableRegistry), &iam, true).await;
+    let request = GetAgentOptionsRequest { org_prn: org_prn(org()) };
+    let status = client.get_agent_options(req(request, Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::PermissionDenied);
+    assert_eq!(info(&status).0, reason(ErrorReason::Forbidden));
+}
+
+#[tokio::test]
+async fn get_agent_options_refuses_a_bad_org_prn() {
+    let iam = Arc::new(key_iam().granting(org(), BOTH));
+    let mut client = serve(Arc::new(UnreachableRegistry), &iam, true).await;
+    let request = GetAgentOptionsRequest { org_prn: "nope".to_owned() };
+    let status = client.get_agent_options(req(request, Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(info(&status).0, reason(ErrorReason::InvalidAgentField));
+    assert_eq!(info(&status).2.get("field").map(String::as_str), Some("org_prn"));
 }
 
 fn create_with(context: Option<ContextPolicy>) -> CreateAgentRequest {

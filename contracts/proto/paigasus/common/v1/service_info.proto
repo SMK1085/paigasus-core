@@ -182,6 +182,11 @@ enum Capability {
   // OperatorService (SMA-799). Present only when the gRPC listener is served and the memory backend
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
+
+  // "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+  // models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+  // served.
+  CAPABILITY_AGENTS_AUTHORING = 14;
 }
 
 message GetServiceInfoRequest {}

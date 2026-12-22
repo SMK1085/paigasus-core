@@ -138,6 +138,9 @@ service AgentService {
   rpc CreateInbox(CreateInboxRequest) returns (CreateInboxResponse);
   rpc GetInbox(GetInboxRequest) returns (GetInboxResponse);
   rpc ListInboxes(ListInboxesRequest) returns (ListInboxesResponse);
+  // The models, tools and egress domains that a new agent can use. The caller needs
+  // `ManageAgents` on the organization, as for CreateAgent (SMA-1001).
+  rpc GetAgentOptions(GetAgentOptionsRequest) returns (GetAgentOptionsResponse);
 }
 
 // A list of egress domains. A message (not a repeated field) lets a request tell an absent value
@@ -295,6 +298,26 @@ message ListInboxesRequest {
 message ListInboxesResponse {
   repeated Inbox inboxes = 1;
   string next_page_token = 2;
+}
+
+message GetAgentOptionsRequest {
+  // Canonical PRN of the organization of the new agent.
+  string org_prn = 1;
+}
+
+message GetAgentOptionsResponse {
+  // The models that a new agent can use, sorted. A model that has no room for the default
+  // context policy is not in the list, because CreateAgent refuses it.
+  repeated string models = 1;
+  // The tool names that CreateAgent accepts on this host. `Bash` is absent when the host has no
+  // sandbox config. The sandbox probe at boot has no effect on this list.
+  repeated string tools = 2;
+  // The egress domain patterns that the host permits, without a port and without repeats. This
+  // limit is for the whole host. Empty when the host has no egress config.
+  repeated string egress_allow_domains = 3;
+  // True when an active agent of another organization uses a gateway model. The write rule stays,
+  // because the state can change after this call.
+  bool gateway_org_taken = 4;
 }
 
 // The delivery settings of a principal in an org: the channels that carry the outbox messages

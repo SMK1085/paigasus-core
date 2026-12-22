@@ -1513,6 +1513,14 @@ async fn options_give_the_egress_limit_as_patterns() {
 }
 
 #[tokio::test]
+async fn options_give_each_egress_domain_once_in_config_order() {
+    let entries = ["b.example.org", "*.example.com", "b.example.org", "a.example.org", "*.example.com"];
+    let limit = entries.iter().map(|e| parse_domain_pattern(e).expect("pattern")).collect();
+    let options = listed_admin(vec![]).with_egress_limit(limit).options(&user(), org()).await.expect("options");
+    assert_eq!(options.egress_allow_domains, ["b.example.org", "*.example.com", "a.example.org"]);
+}
+
+#[tokio::test]
 async fn options_report_a_taken_gateway() {
     let taken = |h: Harness| async move { h.admin.options(&user(), org()).await.expect("options").gateway_org_taken };
     let with_agent = |agent_org: Uuid, h: Harness| {

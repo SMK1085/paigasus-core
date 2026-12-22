@@ -139,6 +139,13 @@ class Capability(betterproto2.Enum):
     is Postgres.
     """
 
+    AGENTS_AUTHORING = 14
+    """
+    "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+    models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+    served.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -156,6 +163,7 @@ class Capability(betterproto2.Enum):
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
+            14: "CAPABILITY_AGENTS_AUTHORING",
         }
 
     @classmethod
@@ -175,6 +183,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
+            "CAPABILITY_AGENTS_AUTHORING": 14,
         }
 
 

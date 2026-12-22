@@ -580,8 +580,9 @@ the envelope and replaces any value from the caller.
 capabilities `agents.registry` and `agents.operations` when `grpc_addr` is set, because the host
 then serves `AgentService` and `OperatorService` over gRPC. It also reports `agents.approvals`
 when `[iam]` and `[approvals]` are set, because the approval desk then exists. It reports
-`agents.memory` when `memory.backend` is `postgres`. Without `grpc_addr` the capability list is
-empty.
+`agents.memory` when `memory.backend` is `postgres`. It reports `agents.authoring` when
+`grpc_addr` is set, because the host then serves `GetAgentOptions`. Without `grpc_addr` the
+capability list is empty.
 
 ### Authentication and authorisation
 
@@ -619,6 +620,20 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 | `POST /v1/agents/{agent}/inboxes` | `CreateInbox` | Bind the agent to a principal. Answer 201. |
 | `GET /v1/agents/{agent}/inboxes` | `ListInboxes` | List the inboxes of an agent. |
 | `GET /v1/inboxes/{inbox}` | `GetInbox` | Read one inbox. |
+
+`GetAgentOptions` is a gRPC call with no REST route (SMA-1001). It takes `org_prn` and needs
+`ManageAgents` on that organization. The answer says what a new agent can use:
+
+- `models`: the models of this host, sorted. A model that is too small for the default context
+  policy is not an option, because `CreateAgent` refuses it. The default overhead budget of 16000
+  must be less than `context_window_tokens` minus `max_output_tokens`.
+- `tools`: the tools that `CreateAgent` accepts. `Bash` is absent when the host has no
+  `[sandbox]`. The sandbox probe at boot has no effect on this list.
+- `egress_allow_domains`: the `[egress].allow_domains` patterns, without a port and without
+  repeats. Empty when the host has no `[egress]`. The list is for the whole host, and every
+  `agent_admin` can read it.
+- `gateway_org_taken`: true when an active agent of another organization uses a gateway model.
+  `CreateAgent` still checks this rule, because the state can change after the call.
 
 `{agent}` and `{inbox}` are UUIDs. An answer gives the PRN of an agent in `agent` and the PRN of
 an inbox in `inbox`. A path takes only the last segment of the PRN, which is the UUID. A page token
@@ -1294,8 +1309,9 @@ after the commit can have no `info` line and no count. The write itself is corre
 
 **Capabilities.** `GET /v1/service-info` reports `agents.operations` (number 11) when `grpc_addr` is
 set, and `agents.approvals` (number 12) when the approval desk exists. It reports `agents.memory`
-(number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory
-does not report it, because the config refuses `s3` with a worker pool, so no run reads that
+(number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. It reports
+`agents.authoring` (number 14) when `grpc_addr` is set. A host with `s3` memory
+does not report `agents.memory`, because the config refuses `s3` with a worker pool, so no run reads that
 store. The memory RPCs still work on `s3`. `CAPABILITY_IAM_INVITATIONS` keeps number 10. The
 console hides each section whose key is absent, so a host with `s3` memory has no Memory tab.
 
