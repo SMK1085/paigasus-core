@@ -206,6 +206,7 @@ mod tests {
                 subject: "test-subject".to_string(),
                 expires_at: Utc::now(),
                 authorized_party: None,
+                email: paigasus_iam_core::TokenEmail::absent(),
             },
         }
     }

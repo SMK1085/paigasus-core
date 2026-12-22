@@ -83,17 +83,44 @@ impl fmt::Debug for Jkt {
     }
 }
 
-/// Whether the IdP vouches for the email of a token (SMA-930 § 8.1). Only `Verified` lets a first
-/// login accept an invite.
+/// Whether the IdP vouches for the email of a token (SMA-930 § 8.1). No issuer setting changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmailVerification {
-    /// The token says `email_verified` is true, or the claim is absent and the issuer setting
-    /// `assume_email_verified` is on.
+    /// The token says `email_verified` is true.
     Verified,
     /// The claim is present with any other value, `null` included.
     NotVerified,
-    /// The claim is absent and the issuer setting is off.
+    /// The claim is absent.
     Unknown,
+}
+
+/// The email claim of the access token that authenticated a request, and whether the IdP vouches
+/// for it (SMA-974). Accept of an invite link reads it from the credential. `Debug` does not
+/// print the email, so a log line that prints a credential cannot carry it.
+#[derive(Clone, PartialEq)]
+pub struct TokenEmail {
+    pub email: Option<String>,
+    pub verification: EmailVerification,
+}
+
+impl TokenEmail {
+    /// No email claim and no statement about it.
+    #[must_use]
+    pub fn absent() -> Self {
+        TokenEmail {
+            email: None,
+            verification: EmailVerification::Unknown,
+        }
+    }
+}
+
+impl fmt::Debug for TokenEmail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenEmail")
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("verification", &self.verification)
+            .finish()
+    }
 }
 
 /// The claims extracted from a verified access token, after signature/expiry/audience checks
@@ -133,6 +160,8 @@ pub enum Credential {
         expires_at: DateTime<Utc>,
         /// The OAuth client of the token (SMA-954). `None` when the token does not prove one.
         authorized_party: Option<String>,
+        /// The email claim of the token and its verification (SMA-974).
+        email: TokenEmail,
     },
     ApiKey {
         key_id: ApiKeyId,
@@ -382,6 +411,7 @@ mod tests {
                 subject: "sub-1".to_string(),
                 expires_at,
                 authorized_party: None,
+                email: TokenEmail::absent(),
             },
         };
         assert_eq!(p.issuer(), Some(&issuer));
