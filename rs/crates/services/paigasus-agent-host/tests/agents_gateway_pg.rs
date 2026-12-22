@@ -24,8 +24,9 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
-use paigasus_agent_host_core::ports::RunCapabilities;
-use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
+use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
+use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError, ServedModels};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
@@ -342,4 +343,93 @@ async fn create_agent_on_a_served_model_without_limits_is_refused_with_model_reg
     assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
     registry.replace(std::collections::HashMap::from([("fast".to_owned(), (model, limits))]));
     assert_eq!(create(&app, org_a(), "window", "fast").await.0, StatusCode::CREATED);
+}
+
+/// A Postgres registry whose `update` empties the model registry before it writes. This is a
+/// catalog refresh that runs while the update waits for the row lock, after admission.
+struct RefreshDuringUpdate {
+    inner: PgAgentRegistry,
+    models: Arc<ModelRegistry>,
+}
+
+#[async_trait::async_trait]
+impl AgentRegistry for RefreshDuringUpdate {
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+        self.inner.create(id, fields, gateway).await
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Option<AgentRecord>, RegistryError> {
+        self.inner.get(id).await
+    }
+
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<AgentRecord>, RegistryError> {
+        self.inner.list(org, include_archived, page).await
+    }
+
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
+        self.models.replace(std::collections::HashMap::new());
+        self.inner.update(id, version, write, gateway, check).await
+    }
+
+    async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {
+        self.inner.archive(id).await
+    }
+
+    async fn create_inbox(&self, id: &InboxId, agent: &AgentId, principal: &PrincipalId) -> Result<InboxRecord, RegistryError> {
+        self.inner.create_inbox(id, agent, principal).await
+    }
+
+    async fn get_inbox(&self, id: Uuid) -> Result<Option<InboxRecord>, RegistryError> {
+        self.inner.get_inbox(id).await
+    }
+
+    async fn list_inboxes(&self, agent: &AgentId, page: PageRequest) -> Result<Page<InboxRecord>, RegistryError> {
+        self.inner.list_inboxes(agent, page).await
+    }
+}
+
+/// CodeRabbit round 3: the policy rule of an update uses the limits that admission read. A
+/// catalog refresh after admission can leave the model with no limits in the registry. A second
+/// read would then skip the bound of the summary tokens, and the update would store a
+/// `summary_max_tokens` above the output limit of the model (16000 for `fast`).
+#[tokio::test]
+async fn an_update_keeps_the_summary_bound_when_a_refresh_drops_the_limits_after_admission() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic)]));
+    let models = Arc::new(ModelRegistry::default());
+    let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&models), &catalog_gateway(dir.path())).expect("build the catalog"));
+    catalog.refresh_once().await.expect("the first list");
+    let admin = AgentAdmin::new(
+        Arc::new(RefreshDuringUpdate {
+            inner: PgAgentRegistry::new(db.clone()),
+            models: Arc::clone(&models),
+        }),
+        Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        iam,
+        Arc::new(MintIds),
+        GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
+    )
+    .with_catalog(Arc::clone(&catalog));
+    let app = router_of(&db, admin);
+    let (status, body, id) = create(&app, org_a(), "bound", "fast").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = id.expect("id");
+    let too_large = json!({
+        "name": "bound", "model": "fast", "instructions": "Be brief.", "tools": ["memory"], "version": 1,
+        "context": { "compaction": "summarize", "summary_max_tokens": 20_000 },
+    });
+    let (status, body) = send(&app, Method::PATCH, &format!("/v1/agents/{id}"), Some(&too_large)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["metadata"]["field"], "summary_max_tokens", "{body}");
+    let stored = support::scalar_i64(&db, &format!("SELECT summary_max_tokens::bigint AS n FROM agent WHERE id = '{id}'")).await;
+    assert!(stored <= 16_000, "the refused update stored {stored}");
+    // Positive control: a bound under the limit of admission is accepted in the same window.
+    catalog.refresh_once().await.expect("the limits come back");
+    let within = json!({
+        "name": "bound", "model": "fast", "instructions": "Be brief.", "tools": ["memory"], "version": 1,
+        "context": { "compaction": "summarize", "summary_max_tokens": 8_000 },
+    });
+    let (status, body) = send(&app, Method::PATCH, &format!("/v1/agents/{id}"), Some(&within)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

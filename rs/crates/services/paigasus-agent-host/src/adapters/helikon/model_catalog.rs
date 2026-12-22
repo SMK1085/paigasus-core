@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -183,7 +184,14 @@ impl ModelCatalog {
     /// agent API must not admit the model in that time: its policy check needs the limits.
     #[must_use]
     pub fn has_limits(&self, name: &str) -> bool {
-        self.registry.limits(name).is_some()
+        self.limits(name).is_some()
+    }
+
+    /// The token limits of the catalog model `name` in the registry, or `None` (see
+    /// [`Self::has_limits`]). The agent API reads them once and checks the policy with that value.
+    #[must_use]
+    pub fn limits(&self, name: &str) -> Option<ModelLimits> {
+        self.registry.limits(name)
     }
 
     /// The models that the take and the inbox sampler serve: every registered name, for the

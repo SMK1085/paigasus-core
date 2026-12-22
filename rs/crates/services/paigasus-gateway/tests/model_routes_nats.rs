@@ -8,6 +8,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_nats::jetstream;
@@ -78,23 +79,41 @@ async fn lookups_reach(cache: &ModelRouteCache, iam: &FakeModelIam, want: usize,
     }
 }
 
-async fn events(url: &str, cache: &Arc<ModelRouteCache>, shutdown: watch::Receiver<()>) -> async_nats::Client {
-    let target: Arc<dyn Invalidate> = Arc::new(FanOut(vec![Arc::clone(cache) as Arc<dyn Invalidate>]));
+/// Counts the `invalidate_all` calls of the subscriber. It is the last target of the fan-out, so a
+/// count includes the flush of the cache.
+#[derive(Default)]
+struct Invalidations(AtomicUsize);
+
+impl Invalidate for Invalidations {
+    fn invalidate_all(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+async fn events(url: &str, cache: &Arc<ModelRouteCache>, shutdown: watch::Receiver<()>) -> (async_nats::Client, Arc<Invalidations>) {
+    let count = Arc::new(Invalidations::default());
+    let target: Arc<dyn Invalidate> = Arc::new(FanOut(vec![Arc::clone(cache) as Arc<dyn Invalidate>, Arc::clone(&count) as Arc<dyn Invalidate>]));
     let subscriber = build_policy_events(&config(url), target).await.expect("builds").expect("the nats table is set");
     let client = subscriber.client().clone();
     tokio::spawn(subscriber.run(shutdown));
-    client
+    (client, count)
 }
 
-/// The first connect flushes: wait until the cache reloads on a lookup, then continue from there.
-async fn settle(cache: &ModelRouteCache, iam: &FakeModelIam, client: &async_nats::Client) -> usize {
-    cache.org(ORG).await.expect("first");
-    client.flush().await.expect("flush");
-    // The connect flush may land before or after the first load. Two lookups bring the cache to a
-    // fresh entry in either order.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    cache.org(ORG).await.expect("second");
-    iam.call_count()
+/// The first connect flushes the cache from the event callback of the client, in its own task.
+/// Wait until that flush is done, then load the cache once: the baseline comes after the connect
+/// flush, so a later flush can only come from the step that the test makes.
+async fn settle(cache: &ModelRouteCache, iam: &FakeModelIam, count: &Invalidations) -> usize {
+    let deadline = tokio::time::Instant::now() + BUDGET;
+    while count.0.load(Ordering::SeqCst) < 1 {
+        assert!(tokio::time::Instant::now() < deadline, "the connect did not flush the cache");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    cache.org(ORG).await.expect("the load after the connect flush");
+    let base = iam.call_count();
+    cache.org(ORG).await.expect("a fresh entry");
+    assert_eq!(iam.call_count(), base, "a lookup of a fresh entry makes no call");
+    assert_eq!(count.0.load(Ordering::SeqCst), 1, "only the connect flushed the cache");
+    base
 }
 
 #[tokio::test]
@@ -104,10 +123,8 @@ async fn a_message_on_iam_policy_models_changed_flushes_the_cache() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = cache(&iam, &dir);
     let (_tx, rx) = watch::channel(());
-    let client = events(&url, &cache, rx).await;
-    let base = settle(&cache, &iam, &client).await;
-    cache.org(ORG).await.expect("a fresh entry");
-    assert_eq!(iam.call_count(), base, "a lookup of a fresh entry makes no call");
+    let (_client, count) = events(&url, &cache, rx).await;
+    let base = settle(&cache, &iam, &count).await;
 
     let js = jetstream::new(async_nats::connect(&url).await.expect("the publisher connects"));
     js.publish("iam.policy.models.changed", "{}".into()).await.expect("publish").await.expect("ack");
@@ -122,8 +139,8 @@ async fn a_reconnect_flushes_the_cache() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = cache(&iam, &dir);
     let (_tx, rx) = watch::channel(());
-    let client = events(&url, &cache, rx).await;
-    let base = settle(&cache, &iam, &client).await;
+    let (client, count) = events(&url, &cache, rx).await;
+    let base = settle(&cache, &iam, &count).await;
 
     client.force_reconnect().await.expect("the reconnect is accepted");
 
@@ -138,8 +155,8 @@ async fn the_subscriber_starts_with_tool_policy_disabled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = cache(&iam, &dir);
     let (_tx, rx) = watch::channel(());
-    let client = events(&url, &cache, rx).await;
-    let base = settle(&cache, &iam, &client).await;
+    let (_client, count) = events(&url, &cache, rx).await;
+    let base = settle(&cache, &iam, &count).await;
 
     let js = jetstream::new(async_nats::connect(&url).await.expect("the publisher connects"));
     js.publish("iam.policy.put", "{}".into()).await.expect("publish").await.expect("ack");

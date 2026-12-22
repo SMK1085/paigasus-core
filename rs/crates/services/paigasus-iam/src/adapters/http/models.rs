@@ -13,7 +13,10 @@
 //! `capability-disabled` (HTTP 501, `capability` in the error object) when `iam.models` is off.
 //!
 //! **A1: no secret in a response, an error or a log.** The clear key arrives in the `secret` field
-//! of a request body and goes into a `Zeroizing` buffer at once. The body types print `<redacted>`
+//! of a request body. Each handler moves it into a `Zeroizing` buffer as its first step, before any
+//! step that can fail or wait, so an early error or a cancelled request drops a buffer that
+//! zeroizes. The JSON extractor runs before the handler: the bytes of the request body, and a
+//! partly read `String` of a body that does not parse, are not zeroized. The body types print `<redacted>`
 //! in `Debug`. No handler logs a request body. Credentials are served through
 //! `credential_to_pb`, which has no blob field. Only `GET .../model-routes` carries a sealed blob
 //! (base64), for the gateway and the agent host. A name and a model list in
@@ -298,15 +301,16 @@ async fn put_credential<L: ScopeLevel>(
     State(s): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     path: UuidAndSegmentPath<L, ModelCredentialNameSegment>,
-    EnvelopeJson(b): EnvelopeJson<PutModelCredentialBody>,
+    EnvelopeJson(mut b): EnvelopeJson<PutModelCredentialBody>,
 ) -> Reply {
+    // A1: the clear key moves into a `Zeroizing` buffer without a copy, before any step that can
+    // fail or wait. An early error or a cancelled request then drops a buffer that zeroizes.
+    let secret = b.secret.take().map(|v| SecretInput::Value(Zeroizing::new(v)));
     let svc = svc(&s)?;
     let scope = L::scope_prn(&s, path.id).await?;
     let id = b.id.as_deref().map(|id| uuid_from_text(id, "id")).transpose()?;
     let provider = provider_from_text(&b.provider)?;
     let state = state_from_text(&b.state)?;
-    // The clear key moves into a `Zeroizing` buffer without a copy.
-    let secret = b.secret.map(|v| SecretInput::Value(Zeroizing::new(v)));
     let out = svc.put_credential(&actor_prn(&ctx), &scope, id, &path.segment, provider, b.base_url.as_deref(), state, secret).await?;
     Ok(Json(json!({"credential": credential_json(&credential_to_pb(&out.record)), "created": out.created})))
 }
@@ -315,12 +319,13 @@ async fn replace_secret<L: ScopeLevel>(
     State(s): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
     path: UuidAndSegmentPath<L, ModelCredentialNameSegment>,
-    EnvelopeJson(b): EnvelopeJson<ReplaceModelCredentialSecretBody>,
+    EnvelopeJson(mut b): EnvelopeJson<ReplaceModelCredentialSecretBody>,
 ) -> Reply {
+    // A1: as in `put_credential`, the clear key is in a `Zeroizing` buffer before any fallible step.
+    let secret = SecretInput::Value(Zeroizing::new(std::mem::take(&mut b.secret)));
     let svc = svc(&s)?;
     let scope = L::scope_prn(&s, path.id).await?;
     let provider = b.provider.as_deref().map(provider_from_text).transpose()?;
-    let secret = SecretInput::Value(Zeroizing::new(b.secret));
     let base_url = match (b.clear_base_url, b.base_url) {
         (true, Some(_)) => return Err(TenancyError::MutuallyExclusiveFields("base_url").into()),
         (true, None) => BaseUrlChange::Clear,
