@@ -90,7 +90,7 @@ describe('timeLines', () => {
 
 const A = view({ timerId: 'a', status: 'active' });
 const B = view({ timerId: 'b', status: 'active' });
-const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null };
+const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: accessOf(InboxAccess.OWNER) };
 const changed = (timer: TimerView, change: 'pause' | 'resume' | 'cancel'): TimerChangeResult => ({ kind: 'changed', change, timer });
 
 describe('panelReducer', () => {
@@ -163,7 +163,7 @@ describe('panelReducer', () => {
   it('a failed reload keeps the rows and gives reload-failed', () => {
     const next = panelReducer(start, { type: 'listed', seq: 0, cause: 'not-found', result: { kind: 'unavailable', correlationId: null } });
     expect(next.timers).toEqual([A, B]);
-    expect(next.notice).toEqual({ kind: 'reload-failed' });
+    expect(next.notice).toEqual({ kind: 'reload-failed', correlationId: null });
     expect(panelReducer(start, { type: 'listed', seq: 0, cause: 'asked', result: { kind: 'bad-token' } }).notice).toEqual({ kind: 'bad-token' });
   });
 
@@ -196,5 +196,54 @@ describe('panelReducer', () => {
     expect(next.busy).toBe('a');
     expect(next.timers).toEqual([A, B]);
     expect(next).toBe(sent);
+  });
+
+  it('a list read that began before a late answer does not put the old row back', () => {
+    const active = view({ timerId: 'a', status: 'active' });
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const sent = panelReducer({ ...start, timers: [active, B] }, { type: 'sent', timerId: 'a' });
+    const elapsed = panelReducer(sent, { type: 'elapsed', seq: 1 });
+    // The read starts at clock 1. It read the row as active.
+    const answered = panelReducer(elapsed, { type: 'answered', seq: 1, at: 2, result: changed(paused, 'pause') });
+    expect(answered.timers[0]?.status).toBe('paused');
+    const listed = panelReducer(answered, { type: 'listed', seq: 1, startedAt: 1, cause: 'asked', result: okList([active, B]) });
+    expect(listed.timers[0]?.status).toBe('paused');
+    expect(listed.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
+  });
+
+  it('a list read that began after the answer still replaces the rows', () => {
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 1, result: changed(paused, 'pause') });
+    const listed = panelReducer(answered, { type: 'listed', seq: 1, startedAt: 2, cause: 'asked', result: okList([B]) });
+    expect(listed.timers).toEqual([B]);
+  });
+
+  it('elapsed does not apply while the list reloads after a not-active answer', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, result: { kind: 'not-active' } });
+    expect(answered.reloading).toBe(true);
+    const elapsed = panelReducer(answered, { type: 'elapsed', seq: 1 });
+    expect(elapsed.notice).toBeNull();
+    expect(elapsed.busy).toBe('a');
+    const listed = panelReducer(elapsed, { type: 'listed', seq: 1, startedAt: 1, cause: 'not-active', result: okList([B]) });
+    expect(listed.reloading).toBe(false);
+    expect(listed.notice).toEqual({ kind: 'reloaded', cause: 'not-active' });
+  });
+
+  it('a failed reload keeps the correlation id of the list failure', () => {
+    const next = panelReducer(start, { type: 'listed', seq: 0, cause: 'not-found', result: { kind: 'unavailable', correlationId: 'corr-9' } });
+    expect(next.notice).toEqual({ kind: 'reload-failed', correlationId: 'corr-9' });
+  });
+
+  it('the access of the latest list answer replaces the access of the render', () => {
+    const next = panelReducer(start, {
+      type: 'listed',
+      seq: 0,
+      cause: 'asked',
+      result: { kind: 'ok', list: { timers: [A], access: accessOf(InboxAccess.UNSPECIFIED) }, nextPageToken: '' },
+    });
+    expect(next.access.privateState).toBe('unknown');
+    expect(rowActions(A, { archived: false, access: next.access })).toEqual([]);
   });
 });

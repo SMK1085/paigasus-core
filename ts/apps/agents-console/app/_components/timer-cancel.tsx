@@ -3,21 +3,31 @@
 
 // The Cancel button of a timer row and its dialog. A cancel is final, so only the confirm button sends.
 // A dialog that closes gives the focus back to the row button.
-import { useRef, type ReactElement } from 'react';
+import { useRef, type ComponentPropsWithoutRef, type ReactElement } from 'react';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { TIMER_COPY } from './timer-copy';
 
-/** The text of the dialog. Apart from the dialog, so a static render shows it. */
-export function TimerCancelDialogText(): ReactElement {
+/** The text of the dialog. Apart from the dialog, so a static render shows it. In the dialog it is the description. */
+export function TimerCancelDialogText(props: ComponentPropsWithoutRef<'p'>): ReactElement {
   return (
-    <p className="text-sm" data-testid="timer-cancel-text">
+    <p {...props} className="text-foreground text-sm" data-testid="timer-cancel-text">
       {TIMER_COPY.cancelBody}
     </p>
   );
 }
 
-export function TimerCancel({ enabled, onConfirm }: { readonly enabled: boolean; readonly onConfirm: () => void }): ReactElement {
+export function TimerCancel({
+  enabled,
+  onConfirm,
+  focusAfterConfirm,
+}: {
+  readonly enabled: boolean;
+  readonly onConfirm: () => void;
+  /** After a confirm the row button is disabled or gone, so the panel takes the focus. */
+  readonly focusAfterConfirm: () => void;
+}): ReactElement {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const confirmedRef = useRef(false);
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -28,14 +38,18 @@ export function TimerCancel({ enabled, onConfirm }: { readonly enabled: boolean;
       <DialogContent
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          triggerRef.current?.focus();
+          if (confirmedRef.current) {
+            confirmedRef.current = false;
+            focusAfterConfirm();
+          } else triggerRef.current?.focus();
         }}
       >
         <DialogHeader>
           <DialogTitle>{TIMER_COPY.cancelTitle}</DialogTitle>
-          <DialogDescription className="sr-only">{TIMER_COPY.cancelBody}</DialogDescription>
+          <DialogDescription asChild>
+            <TimerCancelDialogText />
+          </DialogDescription>
         </DialogHeader>
-        <TimerCancelDialogText />
         <DialogFooter>
           <DialogClose asChild>
             <button type="button" className={SECONDARY_BUTTON_CLASS} data-testid="timer-cancel-keep">
@@ -43,7 +57,15 @@ export function TimerCancel({ enabled, onConfirm }: { readonly enabled: boolean;
             </button>
           </DialogClose>
           <DialogClose asChild>
-            <button type="button" className={PRIMARY_BUTTON_CLASS} data-testid="timer-cancel-confirm" onClick={onConfirm}>
+            <button
+              type="button"
+              className={PRIMARY_BUTTON_CLASS}
+              data-testid="timer-cancel-confirm"
+              onClick={() => {
+                confirmedRef.current = true;
+                onConfirm();
+              }}
+            >
               {TIMER_COPY.cancelConfirm}
             </button>
           </DialogClose>

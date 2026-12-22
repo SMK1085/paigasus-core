@@ -63,7 +63,12 @@ export function NoticeBody({
     case 'reloaded':
       return <p>{notice.cause === 'not-active' ? TIMER_COPY.reloadedNotActive : TIMER_COPY.reloadedNotFound}</p>;
     case 'reload-failed':
-      return <p>{TIMER_COPY.reloadFailed}</p>;
+      return (
+        <>
+          <p>{TIMER_COPY.reloadFailed}</p>
+          <CorrelationReference id={notice.correlationId} />
+        </>
+      );
     case 'bad-token':
       return (
         <p>
@@ -112,14 +117,17 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
   const hydrated = useHydrated();
   // The calls of the first render: a new render sends the actions as new objects.
   const [{ listCall, changeCall }] = useState(() => timerCalls(actions));
-  const [state, dispatch] = useReducer(panelReducer, { timers: initial.timers, busy: null, seq: 0, notice: null });
+  const [state, dispatch] = useReducer(panelReducer, { timers: initial.timers, busy: null, seq: 0, notice: null, reloading: false, changedAt: 0, access: initial.access });
   const [seen, setSeen] = useState(initial);
   if (seen !== initial) {
     setSeen(initial);
-    dispatch({ type: 'rendered', timers: initial.timers });
+    dispatch({ type: 'rendered', timers: initial.timers, access: initial.access });
   }
   const [asking, setAsking] = useState(false);
   const clickedRef = useRef(false);
+  // A tick for every row change and every list read, so a read that began before a change answer is old.
+  const clockRef = useRef(0);
+  const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     clickedRef.current = false;
   });
@@ -134,8 +142,10 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
 
   const enabled = hydrated && busy === null && !asking;
   const read = async (cause: 'not-active' | 'not-found' | 'asked', readSeq: number): Promise<void> => {
+    clockRef.current += 1;
+    const startedAt = clockRef.current;
     const result = await listCall({ inboxPrn, filter, pageToken });
-    dispatch({ type: 'listed', seq: readSeq, cause, result });
+    dispatch({ type: 'listed', seq: readSeq, startedAt, cause, result });
   };
   const send = (view: TimerView, change: TimerChange): void => {
     if (!enabled || clickedRef.current) return;
@@ -143,7 +153,8 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     const sentSeq = state.seq + 1;
     dispatch({ type: 'sent', timerId: view.timerId });
     void changeCall({ inboxPrn, timerId: view.timerId, change }).then(async (result) => {
-      dispatch({ type: 'answered', seq: sentSeq, result });
+      clockRef.current += 1;
+      dispatch({ type: 'answered', seq: sentSeq, at: clockRef.current, result });
       if (needsReload(result)) await read(result.kind, sentSeq);
     });
   };
@@ -155,10 +166,10 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
     });
   };
 
-  const ctx = { archived, access: initial.access };
+  const ctx = { archived, access: state.access };
   return (
     <div className="flex flex-col gap-4" data-testid="timer-panel">
-      <div role="status" aria-live="polite" data-testid="timer-notice">
+      <div ref={noticeRef} tabIndex={-1} role="status" aria-live="polite" data-testid="timer-notice" className="outline-none">
         {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking} onLoad={ask} />}
       </div>
       {state.timers.length === 0 ? (
@@ -200,6 +211,9 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, arch
                 {offered.includes('cancel') ? (
                   <TimerCancel
                     enabled={enabled}
+                    focusAfterConfirm={() => {
+                      noticeRef.current?.focus();
+                    }}
                     onConfirm={() => {
                       send(view, 'cancel');
                     }}

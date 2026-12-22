@@ -95,8 +95,13 @@ test('cancel asks first: Keep the timer sends nothing, Cancel the timer sends on
   await expect(row.getByTestId('timer-status')).toHaveText('Active');
 
   await row.getByTestId('timer-cancel').click();
+  // The visible paragraph is the description of the dialog: the text is in the page once.
+  await expect(page.getByRole('dialog')).toHaveAccessibleDescription('A cancel is final. The timer does not fire again. You cannot undo it.');
+  await expect(page.getByText('A cancel is final.')).toHaveCount(1);
   await page.getByTestId('timer-cancel-confirm').click();
   await expect(row.getByTestId('timer-status')).toHaveText('Cancelled');
+  // The row button is gone, so the focus goes to the notice and not to the page body.
+  await expect(notice(page)).toBeFocused();
   await expect(row.getByTestId('timer-actions')).toHaveCount(0);
   await expect(notice(page)).toContainText('The timer is cancelled.');
   expect(timerChanges(harness)).toEqual([{ method: 'CancelTimer', timerId: TIMER_SCHEDULE_ID, authorization: `Bearer ${accessToken}` }]);

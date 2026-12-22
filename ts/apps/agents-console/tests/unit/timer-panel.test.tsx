@@ -97,7 +97,7 @@ describe('the timer panel', () => {
   });
 
   it('mounts the notice region with no text', () => {
-    expect(panel(list([view()]))).toMatch(/aria-live="polite"[^>]*data-testid="timer-notice"><\/div>/);
+    expect(panel(list([view()]))).toMatch(/aria-live="polite"[^>]*data-testid="timer-notice"[^>]*><\/div>/);
   });
 });
 
@@ -108,6 +108,11 @@ describe('the timer notices with a correlation id', () => {
   it('shows the reference for unavailable and unknown-result', () => {
     expect(notice('unavailable')).toContain('<code data-testid="correlation-id">corr-123</code>');
     expect(notice('unknown-result')).toContain('<code data-testid="correlation-id">corr-123</code>');
+  });
+
+  it('shows the reference for a failed reload', () => {
+    const html = renderToStaticMarkup(<NoticeBody notice={{ kind: 'reload-failed', correlationId: 'corr-123' }} returnTo="/r" firstPage="/f" canLoad onLoad={() => undefined} />);
+    expect(html).toContain('<code data-testid="correlation-id">corr-123</code>');
   });
 });
 
