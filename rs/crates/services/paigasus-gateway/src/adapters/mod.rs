@@ -15,6 +15,7 @@ pub mod history;
 pub mod http;
 pub mod iam;
 pub mod judge;
+pub mod key_scrub;
 pub mod limits;
 pub mod mcp;
 pub mod model_source;

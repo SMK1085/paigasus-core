@@ -22,7 +22,6 @@ pub mod dto;
 pub(crate) mod duplicates;
 pub mod error;
 pub mod interception;
-pub mod key_scrub;
 pub mod mcp;
 pub mod messages;
 pub mod model_rewrite;

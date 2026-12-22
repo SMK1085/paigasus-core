@@ -30,10 +30,10 @@ use bytes::Bytes;
 use super::AppState;
 use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
-use super::key_scrub::{scrub_body, scrub_stream};
 use super::model_rewrite::rewrite_model;
 use super::pipeline::{self, record_upstream_call};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute};
+use crate::adapters::key_scrub::{scrub_body, scrub_stream};
 use crate::adapters::upstream::{Read, UpstreamError, UpstreamResponse};
 use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::model_routes::{EndpointFamily, UpstreamKey};
@@ -73,12 +73,12 @@ pub(crate) async fn count_tokens(State(state): State<AppState>, caller: Option<E
 
 /// The client, the key and the body of a pass-through call, and the credential id and generation
 /// for the log line.
-async fn route_call(state: &AppState, caller: &CallerContext, body: Bytes) -> Result<(AnthropicClient, UpstreamKey, Bytes, (uuid::Uuid, i64)), GatewayError> {
+async fn route_call(state: &AppState, caller: &CallerContext, body: &[u8]) -> Result<(AnthropicClient, UpstreamKey, Option<Bytes>, (uuid::Uuid, i64)), GatewayError> {
     #[derive(serde::Deserialize)]
     struct ModelOnly {
         model: String,
     }
-    let ModelOnly { model } = serde_json::from_slice(&body).map_err(|e| match e.classify() {
+    let ModelOnly { model } = serde_json::from_slice(body).map_err(|e| match e.classify() {
         serde_json::error::Category::Data => GatewayError::InvalidRequestSchema,
         serde_json::error::Category::Syntax | serde_json::error::Category::Eof | serde_json::error::Category::Io => GatewayError::BadRequestBody,
     })?;
@@ -89,12 +89,12 @@ async fn route_call(state: &AppState, caller: &CallerContext, body: Bytes) -> Re
         ProviderClient::OpenAi(_) => return Err(GatewayError::Internal),
     };
     let key = pipeline::route_key(state, &selected).await?;
-    let body = if selected.route.model.vendor_model == model {
-        body
+    let rewritten = if selected.route.model.vendor_model == model {
+        None
     } else {
-        rewrite_model(&body, &selected.route.model.vendor_model)?
+        Some(rewrite_model(body, &selected.route.model.vendor_model)?)
     };
-    Ok((client, key, body, (selected.route.credential.id, selected.route.credential.generation)))
+    Ok((client, key, rewritten, (selected.route.credential.id, selected.route.credential.generation)))
 }
 
 async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>, headers: &HeaderMap, query: Option<&str>, call: Call) -> Response {
@@ -109,10 +109,11 @@ async fn pass_through(state: AppState, caller: Option<Extension<CallerContext>>,
         return GatewayError::Internal.into_response();
     };
     // SMA-986: the route, the key and the client of the call, refused before the limits.
-    let (client, key, body, credential) = match route_call(&state, &caller, body).await {
+    let (client, key, rewritten, credential) = match route_call(&state, &caller, &body).await {
         Ok(routed) => routed,
         Err(e) => return e.into_response(),
     };
+    let body = rewritten.unwrap_or(body);
     let fwd = state.clients.anthropic_forward(headers, query);
 
     // D11: one unit of the request rate; no token is charged (the guard drops with no charge).
