@@ -215,14 +215,16 @@ async fn seed(db: &DatabaseConnection, s: &Seed, principal: Uuid) {
 /// `agent`, and one `system` row in `I1`. Each row holds the secret note, the failed row also the
 /// secret failure text. The rows are one second apart, so that the order is fixed.
 async fn seed_timers(db: &DatabaseConnection) {
+    // One base time for every row, so that the ages cannot tie or swap across a second boundary.
+    let base = text(db, "SELECT date_trunc('second', now())::text AS v").await;
     for (seed, offset) in [(&I1, 0), (&I2, 10)] {
         for (id, status, age) in [(seed.active_timer, "active", 1), (seed.paused_timer, "paused", 2), (seed.failed_timer, "failed", 3)] {
             let failure = (status == "failed").then(|| secret("timer-failure", seed));
             exec(
                 db,
                 "INSERT INTO timer (id, inbox_id, kind, origin, status, note, failure, scheduled_at, next_fire_at, created_at) \
-                 VALUES ($1, $2, 'follow_up', 'agent', $3, $4, $5, date_trunc('second', now()), date_trunc('second', now() + interval '1 day'), \
-                         date_trunc('second', now()) - make_interval(secs => $6))",
+                 VALUES ($1, $2, 'follow_up', 'agent', $3, $4, $5, $7::timestamptz, $7::timestamptz + interval '1 day', \
+                         $7::timestamptz - make_interval(secs => $6))",
                 [
                     id.into(),
                     seed.inbox.into(),
@@ -230,6 +232,7 @@ async fn seed_timers(db: &DatabaseConnection) {
                     secret("timer-note", seed).into(),
                     failure.into(),
                     f64::from(age + offset).into(),
+                    base.clone().into(),
                 ],
             )
             .await;
@@ -238,8 +241,8 @@ async fn seed_timers(db: &DatabaseConnection) {
     exec(
         db,
         "INSERT INTO timer (id, inbox_id, kind, origin, status, note, scheduled_at, next_fire_at) \
-         VALUES ($1, $2, 'follow_up', 'system', 'active', 'system note', date_trunc('second', now()), date_trunc('second', now() + interval '1 day'))",
-        [SYSTEM_TIMER.into(), I1.inbox.into()],
+         VALUES ($1, $2, 'follow_up', 'system', 'active', 'system note', $3::timestamptz, $3::timestamptz + interval '1 day')",
+        [SYSTEM_TIMER.into(), I1.inbox.into(), base.into()],
     )
     .await;
 }

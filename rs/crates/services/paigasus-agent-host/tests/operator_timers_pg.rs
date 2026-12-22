@@ -18,7 +18,7 @@ use paigasus_agent_host::application::operator::{ChangeOutcome, Cursor, Operator
 use paigasus_agent_host_core::ids::{InboxId, TimerId};
 use paigasus_agent_host_core::ports::Scheduler;
 use paigasus_agent_host_core::timer::{BundledTzResolver, TimerStatus, WALK_BOUND};
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
@@ -477,10 +477,10 @@ async fn a_slot_that_passes_during_the_lock_wait_of_a_resume_is_missed() {
     let ib = new_inbox(&env).await;
     let now = db_now(&env).await;
     let hour = far_hour(now);
-    // The stored slot is 4 seconds ahead of the database time. It is not a slot of the cron: the
-    // resume keeps a future stored slot as it is, and walks from it to the next cron slot.
-    let at = Timestamp::from_second(now.as_second() + 4).expect("ts");
-    let id = schedule(&env, &ib, "paused", &format!("0 {hour} * * *"), "UTC", at.to_zoned_datetime(TimeZone::UTC).datetime(), at).await;
+    // The stored slot starts a day ahead. The holder moves it to 2 seconds ahead of the database
+    // time after the resume waits for the lock, so the resume starts before the slot for sure.
+    let far = Timestamp::from_second(now.as_second() + 86_400).expect("ts");
+    let id = schedule(&env, &ib, "paused", &format!("0 {hour} * * *"), "UTC", far.to_zoned_datetime(TimeZone::UTC).datetime(), far).await;
     let store = Arc::new(store(&env));
 
     let holder = env.db.begin().await.expect("begin");
@@ -490,6 +490,25 @@ async fn a_slot_that_passes_during_the_lock_wait_of_a_resume_is_missed() {
         tokio::spawn(async move { store.change_timer(&inbox, TimerId::from_uuid(id), TimerChange::Resume).await })
     };
     wait_for_a_lock_wait(&env).await;
+    // The slot is not a slot of the cron: the resume keeps a future stored slot as it is, and
+    // walks from it to the next cron slot. Set every column of the slot, as `schedule` does.
+    let secs = holder
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT (EXTRACT(EPOCH FROM date_trunc('second', clock_timestamp())))::bigint + 2 AS n".to_owned(),
+        ))
+        .await
+        .expect("holder time")
+        .expect("a row")
+        .try_get::<i64>("", "n")
+        .expect("n");
+    let at = Timestamp::from_second(secs).expect("ts");
+    holder
+        .execute_unprepared(&format!(
+            "UPDATE timer SET next_fire_at = to_timestamp({secs}), scheduled_at = to_timestamp({secs}), next_slot = to_timestamp({secs}) AT TIME ZONE 'UTC' WHERE id = '{id}'"
+        ))
+        .await
+        .expect("move the slot");
     // Wait until the database time is past the stored slot.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while db_now(&env).await <= at {
