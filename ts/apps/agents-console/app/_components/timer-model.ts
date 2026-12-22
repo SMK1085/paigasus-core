@@ -151,6 +151,8 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
     case 'listed': {
       // A read that began before the latest send is old: it must not clear `busy` or replace newer rows.
       if (event.seq !== state.seq) return state;
+      // A "Load the list" read never ends an open change: it must not clear `busy` or its guard.
+      if (event.cause === 'asked' && state.busy !== null) return state;
       // A change answer that replaced a row after this read began is newer than the read: drop the read.
       if ((event.startedAt ?? 0) < state.changedAt) return state;
       const { result, cause } = event;

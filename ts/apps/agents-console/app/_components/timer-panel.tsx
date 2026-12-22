@@ -185,7 +185,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     });
   };
   const ask = (): void => {
-    if (asking) return;
+    if (asking || busy !== null || reloading) return;
     setAsking(true);
     const askedSeq = state.seq;
     // The read has its own deadline. When it ends first, the controls come back and the notice says so.
@@ -204,7 +204,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
   return (
     <div className="flex flex-col gap-4" data-testid="timer-panel">
       <div ref={noticeRef} tabIndex={-1} role="status" aria-live="polite" data-testid="timer-notice" className="outline-none">
-        {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking} onLoad={ask} />}
+        {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking && busy === null && !reloading} onLoad={ask} />}
       </div>
       {state.timers.length === 0 ? (
         <EmptyState title={filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} />

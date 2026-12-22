@@ -136,14 +136,15 @@ describe('panelReducer', () => {
     const paused = view({ timerId: 'a', status: 'paused' });
     const first = panelReducer(start, { type: 'sent', timerId: 'a' });
     const second = panelReducer(first, { type: 'sent', timerId: 'b' });
-    const listed = panelReducer(second, {
+    const answered = panelReducer(second, { type: 'answered', seq: 2, at: 1, result: changed(view({ timerId: 'b', status: 'paused' }), 'pause') });
+    const listed = panelReducer(answered, {
       type: 'listed',
       seq: 2,
-      startedAt: 1,
+      startedAt: 2,
       cause: 'asked',
       result: { kind: 'ok', list: { timers: [A, B], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' },
     });
-    const next = panelReducer(listed, { type: 'answered', seq: 1, at: 2, result: changed(paused, 'pause') });
+    const next = panelReducer(listed, { type: 'answered', seq: 1, at: 3, result: changed(paused, 'pause') });
     expect(next).toBe(listed);
   });
 
@@ -329,5 +330,21 @@ describe('panelReducer', () => {
   it('builds the next link from the token', () => {
     expect(nextHrefOf('/p', '', { tab: 'timers' })).toBeNull();
     expect(nextHrefOf('/p', 'tok', { tab: 'timers', timers: 'live' })).toBe('/p?tab=timers&timers=live&pageToken=tok');
+  });
+
+  it('an asked list read that answers during an open change keeps busy and the guard', () => {
+    const first = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const elapsed = panelReducer(first, { type: 'elapsed', seq: 1 });
+    const second = panelReducer(elapsed, { type: 'sent', timerId: 'b' });
+    const listed = panelReducer(second, { type: 'listed', seq: 2, startedAt: 1, cause: 'asked', result: okList([A, B]) });
+    expect(listed.busy).toBe('b');
+    expect(listed).toBe(second);
+  });
+
+  it('a late answer of an old seq for a row that is no longer on the page is dropped', () => {
+    const first = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const second = panelReducer(first, { type: 'sent', timerId: 'b' });
+    const gone = view({ timerId: 'gone', status: 'paused' });
+    expect(panelReducer(second, { type: 'answered', seq: 1, at: 1, result: changed(gone, 'pause') })).toBe(second);
   });
 });
