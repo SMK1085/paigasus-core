@@ -165,9 +165,9 @@ async fn down_drops_every_table_of_m0003_in_dependency_order() {
     // m0004 (the timer table, SMA-788), m0005 (the session table, SMA-790), m0006 (the agent
     // table, SMA-852) and m0007 (the context policy, SMA-883) are newer than m0003, so five steps
     // down reach m0003.
-    Migrator::down(&db, Some(12))
+    Migrator::down(&db, Some(13))
         .await
-        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
+        .expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005, m0004 and m0003");
     for table in ["thread", "inbox_lease", "run", "run_event", "inbox_event"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -181,7 +181,7 @@ async fn m0004_creates_the_timer_table() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    for object in ["timer", "timer_due", "timer_inbox_active", "timer_inbox_agent_created"] {
+    for object in ["timer", "timer_due", "timer_inbox_live", "timer_inbox_agent_created"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{object}') IS NOT NULL AS v")).await, "{object} must exist");
     }
 }
@@ -268,7 +268,7 @@ async fn timer_checks_hold() {
         insert_timer(&db, 5015, &FOLLOW_UP, &[("failure", &format!("'{}'", "x".repeat(501)))]).await,
         "failure of 501 characters",
     );
-    assert_check_violation(insert_timer(&db, 5016, &FOLLOW_UP, &[("status", "'paused'")]).await, "status paused");
+    assert_check_violation(insert_timer(&db, 5016, &FOLLOW_UP, &[("status", "'paused_x'")]).await, "status paused_x");
     for (n, col, lit) in [
         (5017, "next_fire_at", "'-infinity'"),
         (5018, "next_fire_at", "'infinity'"),
@@ -320,9 +320,9 @@ async fn m0004_down_drops_only_the_timer_table() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(11))
+    Migrator::down(&db, Some(12))
         .await
-        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005 and m0004");
+        .expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006, m0005 and m0004");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('timer') IS NULL AS v").await, "timer must be gone");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('inbox_event') IS NOT NULL AS v").await, "m0003 must stay");
 }
@@ -358,9 +358,9 @@ async fn down_of_m0005_drops_session_event_and_the_run_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(10))
+    Migrator::down(&db, Some(11))
         .await
-        .expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006 and m0005");
+        .expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007, m0006 and m0005");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('session_event') IS NULL AS v").await);
     assert!(
         support::scalar_bool(
@@ -440,7 +440,9 @@ async fn m0006_down_drops_the_agent_table_and_the_constraint() {
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NOT NULL AS v").await, "agent must exist before down");
     let err = db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect_err("must fail");
     assert!(matches!(err.sql_err(), Some(SqlErr::ForeignKeyConstraintViolation(_))), "expected 23503, got {err:?}");
-    Migrator::down(&db, Some(9)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007 and m0006");
+    Migrator::down(&db, Some(10))
+        .await
+        .expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009, m0008, m0007 and m0006");
     db.execute_unprepared(&raw_inbox_sql(id(100), id(1), id(10))).await.expect("an inbox without an agent");
     assert!(support::scalar_bool(&db, "SELECT to_regclass('agent') IS NULL AS v").await, "agent must be gone");
 }
@@ -519,7 +521,7 @@ async fn m0007_down_drops_the_three_columns() {
     insert_inbox(&db, id(100), id(1), id(10), id(20)).await;
     insert_thread(&db, id(500), id(1)).await;
     insert_run(&db, id(600), id(1), id(500)).await.expect("insert run");
-    Migrator::down(&db, Some(8)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009, m0008 and m0007");
+    Migrator::down(&db, Some(9)).await.expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009, m0008 and m0007");
     for (table, col) in [("agent", "prompt_cache"), ("agent", "overhead_budget_tokens"), ("run", "cache_creation_input_tokens")] {
         let sql = format!("SELECT count(*) = 0 AS v FROM information_schema.columns WHERE table_name = '{table}' AND column_name = '{col}'");
         assert!(support::scalar_bool(&db, &sql).await, "{table}.{col} must be gone");
@@ -602,7 +604,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
     );
     let partial = "SELECT indpred IS NOT NULL AS v FROM pg_index WHERE indexrelid = 'session_event_compacted_idx'::regclass";
     assert!(support::scalar_bool(&db, partial).await, "the index must be partial");
-    Migrator::down(&db, Some(7)).await.expect("down of m0014, m0013, m0012, m0011, m0010, m0009 and m0008");
+    Migrator::down(&db, Some(8)).await.expect("down of m0015, m0014, m0013, m0012, m0011, m0010, m0009 and m0008");
     for (table, col) in [
         ("agent", "compaction"),
         ("agent", "compact_at_tokens"),
@@ -624,7 +626,7 @@ async fn m0008_down_drops_the_columns_and_the_index() {
 }
 
 /// The README section about the rollback of m0007. A binary refuses a database that holds a
-/// migration it does not know: the row `m0015_unknown` stands for a migration after m0014 that this binary does not know.
+/// migration it does not know: the row `m0016_unknown` stands for a migration after m0015 that this binary does not know.
 /// After the manual statements of the README, m0007 is as if it was never applied: `up` applies it
 /// again.
 #[tokio::test]
@@ -633,12 +635,12 @@ async fn an_unknown_migration_refuses_the_boot_and_the_manual_rollback_of_m0007_
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0015_unknown', 0)")
+    db.execute_unprepared("INSERT INTO agent_host_migrations (version, applied_at) VALUES ('m0016_unknown', 0)")
         .await
         .expect("insert the unknown migration");
     let err = Migrator::up(&db, None).await.expect_err("an unknown applied migration must be refused");
-    assert!(err.to_string().contains("Migration file of version 'm0015_unknown' is missing"), "{err}");
-    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0015_unknown'")
+    assert!(err.to_string().contains("Migration file of version 'm0016_unknown' is missing"), "{err}");
+    db.execute_unprepared("DELETE FROM agent_host_migrations WHERE version = 'm0016_unknown'")
         .await
         .expect("delete the unknown migration");
 
@@ -766,7 +768,7 @@ async fn m0011_down_drops_only_the_two_columns() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
-    Migrator::down(&db, Some(4)).await.expect("down of m0014, m0013, m0012 and m0011");
+    Migrator::down(&db, Some(5)).await.expect("down of m0015, m0014, m0013, m0012 and m0011");
     let flags = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('released', 'taken_over')";
     assert_eq!(support::scalar_i64(&db, flags).await, 0, "both columns must be gone");
     let rest = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'inbox_lease' AND column_name IN ('inbox_id', 'holder', 'token', 'expires_at')";
@@ -784,7 +786,7 @@ async fn m0012_down_drops_the_tables_and_the_column() {
     support::inbox::insert_agent(&db, id(1), id(10), "scripted", "test", &[]).await;
     let column = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'agent' AND column_name = 'egress_domains'";
     assert_eq!(support::scalar_i64(&db, column).await, 1, "m0012 adds the column");
-    Migrator::down(&db, Some(3)).await.expect("down of m0014, m0013 and m0012");
+    Migrator::down(&db, Some(4)).await.expect("down of m0015, m0014, m0013 and m0012");
     for table in ["credential", "credential_token"] {
         assert!(support::scalar_bool(&db, &format!("SELECT to_regclass('{table}') IS NULL AS v")).await, "{table} must be gone");
     }
@@ -1278,6 +1280,8 @@ async fn the_manual_rollback_of_m0014_in_the_readme_works() {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
+    // m0015 is applied on top of m0014. The README block of m0014 needs it rolled back first.
+    Migrator::down(&db, Some(1)).await.expect("down of m0015");
     two_inboxes(&db).await;
     db.execute_unprepared(&event_sql(id(1001), id(1), "s", "c1", None, None, "dead")).await.expect("dead event");
     db.execute_unprepared(&format!(
@@ -1309,4 +1313,142 @@ async fn the_manual_rollback_of_m0014_in_the_readme_works() {
     assert_eq!(support::scalar_i64(&db, row).await, 1);
     // The old dead row has no reason after the second `up`: the backfill gives NULL for no error.
     assert!(support::scalar_bool(&db, &format!("SELECT dead_reason IS NULL AND replay_count = 0 AS v FROM inbox_event WHERE id = '{}'", id(1001))).await);
+}
+
+async fn timer_check_names(db: &DatabaseConnection) -> Vec<String> {
+    use sea_orm::{DbBackend, Statement};
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'timer'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%status%'",
+        ))
+        .await
+        .expect("query the CHECK names");
+    rows.iter().map(|r| r.try_get::<String>("", "conname").expect("conname")).collect()
+}
+
+async fn has_index(db: &DatabaseConnection, name: &str) -> bool {
+    support::scalar_bool(db, &format!("SELECT count(*) = 1 AS v FROM pg_indexes WHERE indexname = '{name}'")).await
+}
+
+/// m0004 names its status CHECK `timer_status_check`. The `down` of m0015 restores that name.
+#[tokio::test]
+async fn m0004_names_its_status_check_timer_status_check() {
+    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    Migrator::down(&db, Some(11)).await.expect("down to m0004");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_check".to_string()]);
+}
+
+/// After the full `up`, a `paused` row is allowed, the CHECK and the indexes have the m0015 names.
+#[tokio::test]
+async fn m0015_allows_paused_and_names_its_check() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    insert_timer(&db, 6000, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("a paused agent row");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_words".to_string()]);
+    for name in ["timer_inbox_live", "timer_inbox_agent_listed", "timer_due"] {
+        assert!(has_index(&db, name).await, "{name} must exist");
+    }
+    assert!(!has_index(&db, "timer_inbox_active").await, "timer_inbox_active must be gone");
+    let def = support::scalar_bool(
+        &db,
+        "SELECT pg_get_indexdef('timer_inbox_agent_listed'::regclass) LIKE '%created_at DESC, id DESC%' AND pg_get_indexdef('timer_inbox_agent_listed'::regclass) LIKE '%origin = ''agent''%' AS v",
+    )
+    .await;
+    assert!(def, "the listed index must order by created_at DESC, id DESC and hold origin = 'agent'");
+}
+
+/// The `down` of m0015 moves `paused` rows to `cancelled` and restores the old CHECK and index.
+#[tokio::test]
+async fn m0015_down_moves_paused_to_cancelled() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    insert_timer(&db, 6001, &FOLLOW_UP, &[("status", "'paused'"), ("updated_at", "now() - interval '1 day'")])
+        .await
+        .expect("paused row");
+    insert_timer(&db, 6002, &FOLLOW_UP, &[]).await.expect("active row");
+    Migrator::down(&db, Some(1)).await.expect("down of m0015");
+    let paused = format!("SELECT status = 'cancelled' AND updated_at > now() - interval '1 hour' AS v FROM timer WHERE id = '{}'", id(6001));
+    assert!(support::scalar_bool(&db, &paused).await, "the paused row must be cancelled with a new updated_at");
+    let active = format!("SELECT status = 'active' AS v FROM timer WHERE id = '{}'", id(6002));
+    assert!(support::scalar_bool(&db, &active).await);
+    assert_check_violation(insert_timer(&db, 6003, &FOLLOW_UP, &[("status", "'paused'")]).await, "paused after the down");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_check".to_string()]);
+    assert!(has_index(&db, "timer_inbox_active").await);
+    assert!(!has_index(&db, "timer_inbox_live").await);
+    assert!(!has_index(&db, "timer_inbox_agent_listed").await);
+}
+
+/// `down` then `up` again gives the same schema as the first `up`.
+#[tokio::test]
+async fn m0015_down_then_up_again_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    Migrator::down(&db, Some(1)).await.expect("down of m0015");
+    Migrator::up(&db, None).await.expect("up of m0015 again");
+    insert_timer(&db, 6010, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("a paused agent row");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_words".to_string()]);
+    for name in ["timer_inbox_live", "timer_inbox_agent_listed", "timer_due"] {
+        assert!(has_index(&db, name).await, "{name} must exist");
+    }
+    assert!(!has_index(&db, "timer_inbox_active").await);
+}
+
+/// The README section about the rollback of m0015. The test runs the first SQL block on a database
+/// with a `paused` and an `active` agent timer. After it, m0015 is as if it was never applied: the
+/// paused row is `cancelled`, the old CHECK and the old index are back, and the migration row is
+/// gone. Then it runs the optional statement, which cancels the active row. `up` applies m0015 again.
+#[tokio::test]
+async fn the_manual_rollback_of_m0015_in_the_readme_works() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    two_inboxes(&db).await;
+    insert_timer(&db, 7001, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("a paused agent row");
+    insert_timer(&db, 7002, &FOLLOW_UP, &[]).await.expect("an active agent row");
+
+    let readme = include_str!("../README.md");
+    let section = readme.split("#### m0015: the paused timer status").nth(1).expect("the m0015 section");
+    let section = section.split("\n#### ").next().expect("the end of the section");
+    let mut blocks = section.split("```sql\n").skip(1).map(|b| b.split("```").next().expect("the end of the block"));
+    let rollback = blocks.next().expect("the first SQL block");
+    let optional = blocks.next().expect("the second SQL block");
+    assert!(blocks.next().is_none(), "the section holds two SQL blocks");
+
+    let statements: Vec<&str> = rollback.split(";\n").map(str::trim).filter(|s| !s.is_empty()).collect();
+    assert_eq!(statements.first().copied(), Some("BEGIN"));
+    assert_eq!(statements.get(1).copied(), Some("LOCK TABLE timer IN ACCESS EXCLUSIVE MODE"));
+    assert!(statements.last().copied().is_some_and(|s| s.trim_end_matches(';') == "COMMIT"));
+    db.execute_unprepared(rollback).await.unwrap_or_else(|e| panic!("the README block does not run as written: {e}"));
+
+    let status = |n: u128| format!("SELECT status = 'cancelled' AS v FROM timer WHERE id = '{}'", id(n));
+    assert!(support::scalar_bool(&db, &status(7001)).await, "the paused row must be cancelled");
+    assert!(!support::scalar_bool(&db, &status(7002)).await, "the active row stays active after the first block");
+    assert_check_violation(insert_timer(&db, 7003, &FOLLOW_UP, &[("status", "'paused'")]).await, "paused after the rollback");
+    assert_eq!(timer_check_names(&db).await, vec!["timer_status_check".to_string()]);
+    assert!(has_index(&db, "timer_inbox_active").await, "timer_inbox_active must exist");
+    assert!(!has_index(&db, "timer_inbox_live").await);
+    assert!(!has_index(&db, "timer_inbox_agent_listed").await);
+    let row = "SELECT count(*) AS n FROM agent_host_migrations WHERE version = 'm0015_add_timer_paused'";
+    assert_eq!(support::scalar_i64(&db, row).await, 0, "the m0015 row must be gone");
+
+    db.execute_unprepared(optional).await.unwrap_or_else(|e| panic!("the optional statement does not run as written: {e}"));
+    assert!(support::scalar_bool(&db, &status(7002)).await, "the active row must be cancelled by the optional statement");
+
+    Migrator::up(&db, None).await.expect("up applies m0015 again");
+    assert_eq!(support::scalar_i64(&db, row).await, 1);
+    insert_timer(&db, 7004, &FOLLOW_UP, &[("status", "'paused'")]).await.expect("paused is accepted again");
 }

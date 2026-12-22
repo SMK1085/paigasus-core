@@ -212,7 +212,7 @@ pub const AGENT_HOST_TIMER_FIRED_TOTAL: &str = "agent_host_timer_fired_total";
 pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_errors_total";
 /// Timer rows that a pass set to `failed`. Labels: `kind`, `origin`.
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
-/// Buffered timer cancels that found the timer not active.
+/// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
@@ -281,6 +281,11 @@ pub const AGENT_HOST_EVENT_REPLAYS_TOTAL: &str = "agent_host_event_replays_total
 /// each write. Labels: `action` (see [`MemoryEditAction`]) and `result` (see [`MemoryEditResult`]).
 /// No label holds a path. Primed at 0 for each pair.
 pub const AGENT_HOST_MEMORY_EDITS_TOTAL: &str = "agent_host_memory_edits_total";
+/// Operator changes of agent timers (pause, resume, cancel). One count for each call, a refused
+/// caller included (`forbidden`). Labels: `action` (see [`TimerOperatorAction`]) and `result` (see
+/// [`TimerOperatorResult`]). No label holds a note, a cron text or a zone text. Primed at 0 for
+/// each pair.
+pub const AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL: &str = "agent_host_timer_operator_changes_total";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
 /// Objects under a memory scope that a read skipped or refused. Label: `reason` (`key`, `size`,
 /// `header` or `unparsable`). It counts events at each read, not distinct objects.
@@ -871,6 +876,82 @@ impl MemoryEditResult {
     }
 }
 
+/// The `action` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerOperatorAction {
+    /// A pause of an active timer.
+    Pause,
+    /// A resume of a paused timer.
+    Resume,
+    /// A cancel of a live timer.
+    Cancel,
+}
+
+impl TimerOperatorAction {
+    /// Every value of the label.
+    pub const ALL: [Self; 3] = [Self::Pause, Self::Resume, Self::Cancel];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
+/// The `result` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`. Each call counts exactly one
+/// result, so `ALL` lists every value and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerOperatorResult {
+    /// The store changed the timer.
+    Changed,
+    /// The timer is not in a status that allows the change.
+    NotActive,
+    /// The timer does not exist.
+    NotFound,
+    /// The agent is archived.
+    Archived,
+    /// The access rule refused the caller (an API key, a caller with no right, or an unknown
+    /// inbox).
+    Forbidden,
+    /// The store failed.
+    Error,
+}
+
+impl TimerOperatorResult {
+    /// Every value of the label.
+    pub const ALL: [Self; 6] = [Self::Changed, Self::NotActive, Self::NotFound, Self::Archived, Self::Forbidden, Self::Error];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::NotActive => "not_active",
+            Self::NotFound => "not_found",
+            Self::Archived => "archived",
+            Self::Forbidden => "forbidden",
+            Self::Error => "error",
+        }
+    }
+
+    /// Counts one change with this result.
+    pub fn count(self, action: TimerOperatorAction) {
+        metrics::counter!(AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "action" => action.as_str(), "result" => self.as_str()).increment(1);
+    }
+
+    /// Sets the series of every action and result to 0 (18 series), so that the first change of
+    /// each kind is visible to `increase()`.
+    pub fn prime_all() {
+        for action in TimerOperatorAction::ALL {
+            for result in Self::ALL {
+                metrics::counter!(AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "action" => action.as_str(), "result" => result.as_str()).increment(0);
+            }
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -917,6 +998,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_EVENT_REPLAYS_TOTAL,
     AGENT_HOST_MEMORY_EDITS_TOTAL,
+    AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
     AGENT_HOST_MEMORY_REFUSALS_TOTAL,
@@ -1429,6 +1511,44 @@ mod tests {
         assert_eq!(get("delete", "conflict"), Some(1));
         assert_eq!(get("put", "conflict"), Some(0));
         assert_eq!(get("delete", "done"), Some(0));
+    }
+
+    #[test]
+    fn timer_operator_prime_sets_eighteen_series_to_zero() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(TimerOperatorResult::prime_all);
+        let series: Vec<_> = snap.iter().filter(|(n, _, _)| n == AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL).collect();
+        assert_eq!(series.len(), 18);
+        for action in ["pause", "resume", "cancel"] {
+            for result in ["changed", "not_active", "not_found", "archived", "forbidden", "error"] {
+                let want = [("action".to_owned(), action.to_owned()), ("result".to_owned(), result.to_owned())];
+                let hit = series.iter().find(|(_, l, _)| l.iter().all(|x| want.contains(x)) && l.len() == 2);
+                assert!(matches!(hit, Some((_, _, DebugValue::Counter(0)))), "{action} {result}: {series:?}");
+            }
+        }
+        assert!(ALL.contains(&AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL));
+    }
+
+    #[test]
+    fn a_timer_operator_count_adds_one_to_its_series() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(|| {
+            TimerOperatorResult::prime_all();
+            TimerOperatorResult::NotActive.count(TimerOperatorAction::Pause);
+        });
+        let get = |action: &str, result: &str| {
+            snap.iter().find_map(|(n, l, v)| match v {
+                DebugValue::Counter(c)
+                    if n == AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL && l.contains(&("action".to_owned(), action.to_owned())) && l.contains(&("result".to_owned(), result.to_owned())) =>
+                {
+                    Some(*c)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(get("pause", "not_active"), Some(1));
+        assert_eq!(get("resume", "not_active"), Some(0));
+        assert_eq!(get("pause", "changed"), Some(0));
     }
 
     #[test]

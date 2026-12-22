@@ -139,7 +139,13 @@ class Capability(betterproto2.Enum):
     is Postgres.
     """
 
-    IAM_MODELS = 14
+    AGENTS_TIMERS = 14
+    """
+    "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+    through OperatorService.
+    """
+
+    IAM_MODELS = 15
     """
     "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
     grant models to teams and projects (SMA-986).
@@ -162,7 +168,8 @@ class Capability(betterproto2.Enum):
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
-            14: "CAPABILITY_IAM_MODELS",
+            14: "CAPABILITY_AGENTS_TIMERS",
+            15: "CAPABILITY_IAM_MODELS",
         }
 
     @classmethod
@@ -182,7 +189,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
-            "CAPABILITY_IAM_MODELS": 14,
+            "CAPABILITY_AGENTS_TIMERS": 14,
+            "CAPABILITY_IAM_MODELS": 15,
         }
 
 
@@ -1284,12 +1292,19 @@ class ErrorReason(betterproto2.Enum):
     Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
     """
 
-    MODEL_REGISTRY_UNAVAILABLE = 936
+    TIMER_NOT_ACTIVE = 936
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
+    FAILED_PRECONDITION. No metadata. Not retryable.
+    """
+
+    MODEL_REGISTRY_UNAVAILABLE = 937
     """
     "model-registry-unavailable" — the model registry cannot answer. Emitted by the gateway and the agent host. HTTP 503, gRPC UNAVAILABLE.
     """
 
-    MODEL_PROVIDER_UNSUPPORTED = 937
+    MODEL_PROVIDER_UNSUPPORTED = 938
     """
     "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
     """
@@ -1460,8 +1475,9 @@ class ErrorReason(betterproto2.Enum):
             933: "ERROR_REASON_MEMORY_CONFLICT",
             934: "ERROR_REASON_INVALID_MEMORY_FILE",
             935: "ERROR_REASON_MEMORY_LIMIT_REACHED",
-            936: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
-            937: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
+            936: "ERROR_REASON_TIMER_NOT_ACTIVE",
+            937: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
+            938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
         }
 
     @classmethod
@@ -1630,8 +1646,9 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MEMORY_CONFLICT": 933,
             "ERROR_REASON_INVALID_MEMORY_FILE": 934,
             "ERROR_REASON_MEMORY_LIMIT_REACHED": 935,
-            "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 936,
-            "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 937,
+            "ERROR_REASON_TIMER_NOT_ACTIVE": 936,
+            "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 937,
+            "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
         }
 
 

@@ -183,9 +183,13 @@ enum Capability {
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
 
+  // "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+  // through OperatorService.
+  CAPABILITY_AGENTS_TIMERS = 14;
+
   // "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
   // grant models to teams and projects (SMA-986).
-  CAPABILITY_IAM_MODELS = 14;
+  CAPABILITY_IAM_MODELS = 15;
 }
 
 message GetServiceInfoRequest {}

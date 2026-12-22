@@ -366,7 +366,8 @@ impl AgentRegistry for MemRegistry {
     }
 }
 
-/// The capabilities of the tests: the models `m1`, `g1` and `g2`, and the tool `memory`.
+/// The capabilities of the tests: the models `m1`, `g1` and `g2`, and the tools `memory`,
+/// `Bash` and the four timer tools.
 /// [`gateway_harness`] makes `g1` and `g2` the gateway models.
 struct FakeCapabilities;
 
@@ -391,7 +392,7 @@ impl RunCapabilities for FakeCapabilities {
     }
 
     fn has_tool(&self, tool: &str) -> bool {
-        matches!(tool, "memory" | "Bash")
+        matches!(tool, "memory" | "Bash" | "schedule_follow_up" | "create_schedule" | "list_timers" | "cancel_timer")
     }
 
     fn model_ids(&self) -> Vec<String> {
@@ -788,6 +789,61 @@ async fn a_duplicate_tool_is_invalid_field_tools() {
     // No tool at all is allowed.
     let f = AgentWrite { tool_names: vec![], ..fields() };
     assert!(h.admin.create(&user(), org(), f).await.is_ok());
+}
+
+fn timer_fields(tools: &[&str]) -> AgentWrite {
+    AgentWrite {
+        tool_names: tools.iter().map(|t| (*t).to_owned()).collect(),
+        ..fields()
+    }
+}
+
+#[tokio::test]
+async fn the_four_timer_tools_pass_the_registry() {
+    let h = harness(Answer::Grants(BOTH));
+    let f = timer_fields(&["memory", "schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"]);
+    assert!(h.admin.create(&user(), org(), f).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_create_tool_without_list_timers_is_invalid_field_tools() {
+    for create in ["schedule_follow_up", "create_schedule"] {
+        let h = harness(Answer::Grants(BOTH));
+        let f = timer_fields(&[create, "cancel_timer"]);
+        assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::InvalidField("tools")), "{create}");
+        assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+    }
+}
+
+#[tokio::test]
+async fn a_create_tool_without_cancel_timer_is_invalid_field_tools() {
+    for create in ["schedule_follow_up", "create_schedule"] {
+        let h = harness(Answer::Grants(BOTH));
+        let f = timer_fields(&[create, "list_timers"]);
+        assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::InvalidField("tools")), "{create}");
+        let f = timer_fields(&[create]);
+        assert_eq!(h.admin.create(&user(), org(), f).await, Err(AdminError::InvalidField("tools")), "{create} alone");
+        assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+    }
+}
+
+#[tokio::test]
+async fn list_timers_alone_and_list_with_cancel_are_valid() {
+    for tools in [&["list_timers"][..], &["list_timers", "cancel_timer"][..]] {
+        let h = harness(Answer::Grants(BOTH));
+        assert!(h.admin.create(&user(), org(), timer_fields(tools)).await.is_ok(), "{tools:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_timer_tool_set_rule_holds_on_an_update() {
+    let h = harness(Answer::Grants(BOTH));
+    let agent = h.registry.seed_agent(org(), u(0x2000), "a0");
+    let f = timer_fields(&["memory", "create_schedule", "list_timers"]);
+    assert_eq!(h.admin.update(&user(), key(agent.uuid()), 1, f).await, Err(AdminError::InvalidField("tools")));
+    assert!(h.registry.writes().is_empty(), "{:?}", h.registry.calls());
+    let f = timer_fields(&["memory", "create_schedule", "list_timers", "cancel_timer"]);
+    assert!(h.admin.update(&user(), key(agent.uuid()), 1, f).await.is_ok());
 }
 
 #[tokio::test]

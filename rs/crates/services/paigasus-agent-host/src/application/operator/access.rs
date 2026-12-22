@@ -25,7 +25,7 @@ use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::approvals::ApprovalDesk;
 use crate::application::auth::{AuthError, Caller, CallerKind, MANAGE_AGENTS_ACTION, authorize_org, deny_unknown, may_act_in_org};
-use crate::application::operator::{OperatorAdmin, OperatorMemory, OperatorStore};
+use crate::application::operator::{OperatorAdmin, OperatorMemory, OperatorStore, OperatorTimerStore};
 
 /// The most kind entries that the cache holds. At the limit, the cache clears.
 pub(crate) const KIND_CACHE_LIMIT: usize = 10_000;
@@ -99,7 +99,8 @@ pub struct AccessRule {
 
 /// Make the one [`AccessRule`] of the host and give it to both services: the approval desk and
 /// the operator API. The desk is optional, because it needs `[approvals]`. One rule means one
-/// cache of the principal kinds and one limit of lookups per host.
+/// cache of the principal kinds and one limit of lookups per host. `timers` is the store of the
+/// agent timers of the operator API.
 #[must_use]
 pub fn wire_access_rule(
     iam: &Arc<dyn Iam>,
@@ -107,6 +108,7 @@ pub fn wire_access_rule(
     desk: Option<ApprovalDesk>,
     store: Arc<dyn OperatorStore>,
     memory: OperatorMemory,
+    timers: Option<Arc<dyn OperatorTimerStore>>,
 ) -> (Option<Arc<ApprovalDesk>>, Arc<OperatorAdmin>) {
     let rule = Arc::new(AccessRule::new(Arc::clone(iam), principals));
     // The console asks the operator API whether the caller can decide an approval. The answer uses
@@ -114,6 +116,11 @@ pub fn wire_access_rule(
     let approvers = desk.as_ref().map(|desk| desk.approver_clients().clone());
     let desk = desk.map(|desk| Arc::new(desk.with_access_rule(Arc::clone(&rule))));
     let admin = OperatorAdmin::new(store, rule, memory);
+    // No timer store: the timer methods answer `Internal` after the access check.
+    let admin = match timers {
+        Some(timers) => admin.with_timers(timers),
+        None => admin,
+    };
     let admin = Arc::new(match approvers {
         Some(approvers) => admin.with_approver_clients(approvers),
         None => admin,

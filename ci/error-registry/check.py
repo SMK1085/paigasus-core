@@ -181,6 +181,13 @@ MANIFEST = (
     ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
      "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
      "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-observability/src/names.rs", "excluded", None,
+     "TimerOperatorResult::as_str() and its test list give the `result` METRIC LABEL of "
+     "agent_host_timer_operator_changes_total; its \"forbidden\" collides with a registry reason by "
+     "spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/persistence/lease_store/mod.rs", "excluded", None,
+     "a test lists the `result` METRIC LABELS of the memory-edit and timer-operator counters; its "
+     "\"conflict\" collides with a registry reason by spelling only. Single-word codes are ordinary English."),
     ("rs/crates/libs/paigasus-model-seal/src/blob.rs", "excluded", None,
      "OpenError::as_reason() maps a model credential open failure to a METRIC LABEL "
      "(gateway_model_credential_open_failures_total{reason}, SMA-986). Its \"internal\" collides "

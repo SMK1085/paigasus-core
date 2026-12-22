@@ -143,17 +143,28 @@ async fn the_fake_repository_scopes_by_inbox() {
     repo.seed(view(follow_up(11, &x, TimerOrigin::Agent, ts("2026-03-29T12:00:00Z")), ts("2026-03-29T11:00:00Z")));
     repo.seed(view(follow_up(12, &x, TimerOrigin::System, ts("2026-03-29T12:00:00Z")), ts("2026-03-29T11:00:00Z")));
     repo.seed(view(follow_up(13, &y, TimerOrigin::Agent, ts("2026-03-29T12:00:00Z")), ts("2026-03-29T11:00:00Z")));
-    let listed = repo.list_active(&x, TimerOrigin::Agent).await.unwrap();
+    let listed = repo.list_live(&x, TimerOrigin::Agent).await.unwrap();
     let ids: Vec<_> = listed.iter().map(|v| v.timer.id()).collect();
     assert_eq!(ids, [TimerId::from_uuid(u(11)), TimerId::from_uuid(u(10))]);
     assert_eq!(repo.get(&y, TimerId::from_uuid(u(10))).await.unwrap(), None);
     assert!(repo.get(&x, TimerId::from_uuid(u(10))).await.unwrap().is_some());
     assert_eq!(repo.count_agent_created_since(&x, t0).await.unwrap(), 2);
     assert_eq!(repo.count_agent_created_since(&x, ts("2026-03-29T10:00:00Z")).await.unwrap(), 1);
-    assert_eq!(repo.active_agent_ids(&x).await.unwrap().len(), 2);
+    assert_eq!(repo.live_agent_ids(&x).await.unwrap().len(), 2);
     repo.set_status(TimerId::from_uuid(u(10)), TimerStatus::Cancelled);
-    assert_eq!(repo.active_agent_ids(&x).await.unwrap(), [TimerId::from_uuid(u(11))]);
+    assert_eq!(repo.live_agent_ids(&x).await.unwrap(), [TimerId::from_uuid(u(11))]);
     assert_eq!(repo.get(&x, TimerId::from_uuid(u(10))).await.unwrap().unwrap().timer.status(), TimerStatus::Cancelled);
+}
+
+#[test]
+fn paused_round_trips() {
+    assert_eq!(TimerStatus::parse("paused"), Some(TimerStatus::Paused));
+    assert_eq!(TimerStatus::Paused.as_str(), "paused");
+    assert!(TimerStatus::Paused.is_live());
+    assert!(TimerStatus::Active.is_live());
+    assert!(!TimerStatus::Done.is_live());
+    assert!(!TimerStatus::Cancelled.is_live());
+    assert!(!TimerStatus::Failed.is_live());
 }
 
 #[test]

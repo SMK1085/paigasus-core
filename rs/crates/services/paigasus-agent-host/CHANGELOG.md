@@ -10,8 +10,31 @@ manifest sets `publish = false`.
 
 ## [Unreleased]
 
+### Added
+
+- Agent timers in a run. A run gets the timer tools `schedule_follow_up`, `create_schedule`,
+  `list_timers` and `cancel_timer` when the agent definition lists them. The tools come as a set:
+  a definition that lists `schedule_follow_up` or `create_schedule` must also list `list_timers`
+  and `cancel_timer`. Else the registry refuses the definition with `invalid-agent-field`. The run
+  commit writes the timer changes in the new step 5c, for the outcomes `completed`, `deferred`
+  and `stopped`. A `failed` run writes none.
+- The timer status `paused`, and the migration `m0015_add_timer_paused`. The egress sidecar waits
+  for it. A manual rollback block is in the README, section "Rollback".
+- The operator RPCs `ListTimers`, `PauseTimer`, `ResumeTimer` and `CancelTimer` of
+  `OperatorService`. The owner and an admin can call them. An admin of a person's inbox does not
+  see the fields `note` and `failure`.
+- The error reason `timer-not-active` (936, 409, `FAILED_PRECONDITION`). It covers a pause, a
+  resume and a cancel on a timer in a wrong status.
+- The capability `agents.timers` (14). The host reports it when `grpc_addr` is set.
+- The counter `agent_host_timer_operator_changes_total{action,result}`.
+
 ### Changed
 
+- A `paused` timer counts against `timers.max_active_per_inbox`, with an `active` timer. The text
+  of the refusal says so. `list_timers` shows a paused timer, and its empty answer is now "There
+  are no timers."
+- The archive of an agent cancels its paused timers.
+- The description of the counter `agent_host_timer_cancel_not_active_total` says "not live".
 - **BREAKING (SMA-986):** `[[models]]` is removed. A configuration that still has `[[models]]`
   stops the boot with `[[models]] is no longer read: make the models in IAM (ModelService) and
   remove [[models]] from agent-host.toml`. The host reads the models of its gateway key from IAM
@@ -21,6 +44,13 @@ manifest sets `publish = false`.
   refuse another provider with `model-provider-unsupported`.
 - The host sends the org model name as `model`. The gateway maps the name to the vendor model.
 - Deploy IAM and the new gateway before this agent host (`docs/ops/RUNBOOK-model-credentials.md`).
+
+### Upgrade notes
+
+- Do not list a timer tool in an agent definition before the console with the Timers tab is
+  deployed. Until then, the four operator RPCs are the only control of an agent timer.
+- Run m0015 before a definition lists a timer tool. Replace all replicas before an operator pauses
+  a timer. An old replica ignores a `paused` row, and its archive does not cancel it.
 
 ## [0.7.0] - 2026-12-21
 

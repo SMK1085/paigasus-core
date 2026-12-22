@@ -123,6 +123,7 @@ impl AgentApiError {
                 "a memory limit refuses the change",
                 vec![("limit", limit.as_str().to_owned())],
             ),
+            AdminError::TimerNotActive => (StatusCode::CONFLICT, "timer-not-active", "the timer is not in a status that allows this change", Vec::new()),
         }
     }
 }
@@ -193,6 +194,7 @@ mod tests {
             (AdminError::MemoryConflict, ErrorReason::MemoryConflict),
             (AdminError::InvalidMemoryFile(FileRule::PathInvalid), ErrorReason::InvalidMemoryFile),
             (AdminError::MemoryLimit(MemoryLimit::FileBytes), ErrorReason::MemoryLimitReached),
+            (AdminError::TimerNotActive, ErrorReason::TimerNotActive),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
@@ -223,6 +225,13 @@ mod tests {
         assert_eq!(metadata, vec![("provider", "acme".to_owned())]);
         let (status, code, _, metadata) = AgentApiError(AdminError::ModelRegistryUnavailable).parts();
         assert_eq!((status, code), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"));
+        assert!(metadata.is_empty());
+    }
+
+    #[test]
+    fn the_timer_not_active_answer_is_409_with_no_metadata() {
+        let (status, code, _, metadata) = AgentApiError(AdminError::TimerNotActive).parts();
+        assert_eq!((status, code), (StatusCode::CONFLICT, "timer-not-active"));
         assert!(metadata.is_empty());
     }
 

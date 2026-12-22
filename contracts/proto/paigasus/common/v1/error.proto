@@ -597,8 +597,12 @@ enum ErrorReason {
   // "memory-limit-reached" — a memory limit would be passed. HTTP 409, gRPC FAILED_PRECONDITION.
   // Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
   ERROR_REASON_MEMORY_LIMIT_REACHED = 935;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
+  // FAILED_PRECONDITION. No metadata. Not retryable.
+  ERROR_REASON_TIMER_NOT_ACTIVE = 936;
   // "model-registry-unavailable" — the model registry cannot answer. Emitted by the gateway and the agent host. HTTP 503, gRPC UNAVAILABLE.
-  ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE = 936;
+  ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE = 937;
   // "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
-  ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED = 937;
+  ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED = 938;
 }

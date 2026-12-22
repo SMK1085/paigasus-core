@@ -338,6 +338,7 @@ mod tests {
         "memory-conflict",
         "invalid-memory-file",
         "memory-limit-reached",
+        "timer-not-active",
         "model-registry-unavailable",
         "model-provider-unsupported",
     ];
@@ -351,7 +352,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 164, "the registry should hold 164 reasons");
+        assert_eq!(actual.len(), 165, "the registry should hold 165 reasons");
     }
 
     #[test]

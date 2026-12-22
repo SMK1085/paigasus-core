@@ -111,13 +111,20 @@ async fn last_sequence(rig: &Rig) -> i64 {
     row.try_get::<i64>("", "s").expect("a sequence")
 }
 
+/// The tools of the definition in the wire test: `memory` and the four timer tools.
+const TIMER_RUN_TOOLS: [&str; 5] = ["memory", "schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
+
 fn definition(policy: PromptCache) -> AgentDefinition {
+    definition_with(policy, &["memory"])
+}
+
+fn definition_with(policy: PromptCache, tool_names: &[&str]) -> AgentDefinition {
     AgentDefinition {
         id: AgentId::new(Uuid::new_v4(), Uuid::new_v4()),
         name: "worker".to_owned(),
         model_id: "claude".to_owned(),
         instructions: INSTRUCTIONS.to_owned(),
-        tool_names: vec!["memory".to_owned()],
+        tool_names: tool_names.iter().map(|t| (*t).to_owned()).collect(),
         context: ContextPolicy {
             prompt_cache: policy,
             ..ContextPolicy::default()
@@ -126,8 +133,12 @@ fn definition(policy: PromptCache) -> AgentDefinition {
 }
 
 fn summary_spec(rig: &Rig, policy: PromptCache, covers_through: i64, max_tokens: u32) -> SummarySpec {
+    summary_spec_of(rig, definition(policy), covers_through, max_tokens)
+}
+
+fn summary_spec_of(rig: &Rig, agent: AgentDefinition, covers_through: i64, max_tokens: u32) -> SummarySpec {
     SummarySpec {
-        agent: definition(policy),
+        agent,
         thread: ThreadId::from_uuid(rig.fx.thread),
         covers_through,
         max_tokens,
@@ -148,7 +159,7 @@ async fn summarize_once(rig: &Rig, spec: SummarySpec) -> (SummaryEnd, Vec<Record
 }
 
 /// Run one turn of the agent over the stored history and return its (only new) request.
-async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
+async fn run_once(rig: &Rig, agent: AgentDefinition) -> Recorded {
     let before = rig.fake.requests().len();
     let workspace = Arc::new(Mutex::new(MemoryWorkspace::new(Arc::new(PgMemoryStore::new(rig.db.clone())), fresh_scope(), MemoryCaps::default())));
     let spec = RunSpec {
@@ -156,7 +167,8 @@ async fn run_once(rig: &Rig, policy: PromptCache) -> Recorded {
         resume: None,
         sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
-        agent: definition(policy),
+        timers: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
+        agent,
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
         calls: CallCounter::default(),
@@ -232,10 +244,11 @@ async fn the_summary_request_reads_the_cache_entry_of_the_cut() {
     store(&rig, &run_of("b-user", "b-tail")).await;
     let cut = last_sequence(&rig).await;
     // Run C: its request holds A and B, then the user turn of C.
-    let run = run_once(&rig, PromptCache::FiveMinutes).await;
+    let run = run_once(&rig, definition_with(PromptCache::FiveMinutes, &TIMER_RUN_TOOLS)).await;
     store(&rig, &run_of("c-user", "c-tail")).await;
 
-    let (end, requests) = summarize_once(&rig, summary_spec(&rig, PromptCache::FiveMinutes, cut, RUN_MAX_TOKENS)).await;
+    let spec = summary_spec_of(&rig, definition_with(PromptCache::FiveMinutes, &TIMER_RUN_TOOLS), cut, RUN_MAX_TOKENS);
+    let (end, requests) = summarize_once(&rig, spec).await;
     assert_eq!(end, SummaryEnd::Done { text: "the summary".to_owned() });
     let summary = &requests[0];
 
@@ -260,7 +273,8 @@ async fn the_summary_request_reads_the_cache_entry_of_the_cut() {
         other_members(&summary.raw, &["messages"]),
         "the model, system and tools bytes differ"
     );
-    assert!(!run.body["tools"].as_array().expect("tools").is_empty(), "positive control: the run has a tool");
+    let names: Vec<&str> = run.body["tools"].as_array().expect("tools").iter().map(|t| t["name"].as_str().expect("a tool name")).collect();
+    assert_eq!(names, TIMER_RUN_TOOLS, "positive control: the run has the memory tool and the four timer tools");
     assert_eq!(run.body["tools"], summary.body["tools"]);
 }
 
@@ -380,7 +394,7 @@ async fn no_request_carries_thinking() {
     let rig = rig_or_skip!(vec![Reply::Sse(TEXT_STREAM.to_owned()), Reply::Sse(text_sse("the summary"))]);
     store(&rig, &run_of("a-user", "a-tail")).await;
     let cut = last_sequence(&rig).await;
-    let run = run_once(&rig, PromptCache::FiveMinutes).await;
+    let run = run_once(&rig, definition(PromptCache::FiveMinutes)).await;
     let (end, requests) = summarize_once(&rig, summary_spec(&rig, PromptCache::FiveMinutes, cut, 500)).await;
     assert!(matches!(end, SummaryEnd::Done { .. }), "{end:?}");
     for request in [&run, &requests[0]] {

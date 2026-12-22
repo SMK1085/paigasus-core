@@ -18,6 +18,7 @@ use super::OperatorStore;
 use super::access::{Access, AccessRule, InboxFacts, refuse_api_key};
 use super::cursor::{self, Cursor};
 use super::memory::OperatorMemory;
+use super::timers::OperatorTimerStore;
 use crate::adapters::iam::Iam;
 use crate::adapters::persistence::time::to_micros;
 use crate::application::agents::{AdminError, page_size_of};
@@ -231,6 +232,8 @@ pub struct OperatorAdmin {
     pub(super) memory: OperatorMemory,
     /// The approver clients of the approval desk. `None`: the host decides no approval.
     approvers: Option<ApproverClients>,
+    /// The store of the agent timers. `None`: the timer methods give [`AdminError::Internal`].
+    pub(super) timers: Option<Arc<dyn OperatorTimerStore>>,
 }
 
 impl OperatorAdmin {
@@ -241,7 +244,16 @@ impl OperatorAdmin {
             rule: rule.into(),
             memory,
             approvers: None,
+            timers: None,
         }
+    }
+
+    /// Use this store for the agent timers of an inbox. Without it, the timer methods give
+    /// [`AdminError::Internal`] after the access check.
+    #[must_use]
+    pub fn with_timers(mut self, timers: Arc<dyn OperatorTimerStore>) -> Self {
+        self.timers = Some(timers);
+        self
     }
 
     /// Use the approver clients of the approval desk for [`Self::caller_can_approve`]. Without
@@ -460,7 +472,7 @@ impl OperatorAdmin {
 
 /// Cut a page that was read with one row more. The token continues after the last row that stays,
 /// and only when a row was cut. `key` gives the time and the id of a row.
-fn trim_page<T>(rows: &mut Vec<T>, size: u32, scope: &str, key: impl Fn(&T) -> (Timestamp, Uuid)) -> Option<String> {
+pub(super) fn trim_page<T>(rows: &mut Vec<T>, size: u32, scope: &str, key: impl Fn(&T) -> (Timestamp, Uuid)) -> Option<String> {
     let more = rows.len() > size as usize;
     rows.truncate(size as usize);
     match (more, rows.last()) {

@@ -194,6 +194,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MEMORY_CONFLICT]: 'from-transport',
   [ErrorReason.INVALID_MEMORY_FILE]: 'from-transport',
   [ErrorReason.MEMORY_LIMIT_REACHED]: 'from-transport',
+  // A 409 as a failed precondition: the transport table's answer applies.
+  [ErrorReason.TIMER_NOT_ACTIVE]: 'from-transport',
   // SMA-986. The shared model reasons of the gateway and the agent host (503, 400).
   [ErrorReason.MODEL_REGISTRY_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MODEL_PROVIDER_UNSUPPORTED]: 'from-transport',

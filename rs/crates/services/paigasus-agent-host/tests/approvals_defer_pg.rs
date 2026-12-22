@@ -145,6 +145,7 @@ impl Rig {
         .expect("the IAM config");
         let iam: Arc<dyn Iam> = Arc::new(IamClient::connect(&iam_config).expect("the IAM client"));
         let ports = WorkerPorts {
+            timers: None,
             approvals: max_open.map(|max_open_per_inbox| RunApprovals {
                 max_open_per_inbox,
                 facts: Arc::new(PgApprovalFacts::new(self.db.clone())),
@@ -168,6 +169,7 @@ impl Rig {
             principals: Arc::new(IamPrincipalCheck::new(iam, CallerCredential::ApiKey(support::fake_iam::HOST_KEY.to_owned()))),
         };
         let settings = WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,

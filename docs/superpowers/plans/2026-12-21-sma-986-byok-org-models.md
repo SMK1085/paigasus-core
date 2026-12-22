@@ -61,7 +61,7 @@
 | File | Responsibility |
 |---|---|
 | `contracts/proto/paigasus/iam/v1/models.proto` (new) | `ModelService`, its messages, `ModelCredentialSecret`, `SealedSource` |
-| `contracts/proto/paigasus/common/v1/{error,service_info}.proto` | 20 error reasons, `CAPABILITY_IAM_MODELS = 14` |
+| `contracts/proto/paigasus/common/v1/{error,service_info}.proto` | 20 error reasons, `CAPABILITY_IAM_MODELS = 15` (14 before the merge of main took 14 for `agents.timers`) |
 | `rs/crates/libs/paigasus-iam-core/src/authz/{action,schema,roles}.rs` | 4 actions, role grants, revision 15 |
 | `rs/crates/libs/paigasus-iam-core/src/domain_event.rs` | `EventType::ModelsChanged` |
 | `rs/crates/libs/paigasus-iam-core/src/model_registry/{mod,validate,resolve,ports}.rs` (new) | Domain types, validation, the resolved set, the repository port |
@@ -178,8 +178,8 @@ message GetModelRoutesResponse { repeated RouteCredential credentials = 1; repea
 | `model-protocol-mismatch` | 332 | gateway | 400 |
 | `model-credential-disabled` | 333 | gateway | 403 |
 | `model-credential-unavailable` | 334 | gateway | 503 |
-| `model-registry-unavailable` | 936 | shared (gateway, agent host) | 503 |
-| `model-provider-unsupported` | 937 | shared (agent host) | 400 |
+| `model-registry-unavailable` | 937 (936 before the merge of main took 936 for `timer-not-active`) | shared (gateway, agent host) | 503 |
+| `model-provider-unsupported` | 938 (937 before the merge of main) | shared (agent host) | 400 |
 
 - [ ] **Step 1: Write the failing registry tests.** Add the 20 kebab strings to `EXPECTED_REASONS` in `paigasus-proto/src/error.rs`, and change the pin to `assert_eq!(actual.len(), 164, …)`. In `capability.rs`, add `Capability::IamModels` to `ALL`, add `assert_eq!(Capability::IamModels.as_wire_key().unwrap(), "iam.models");`, and change the guard to `Capability::try_from(15).is_err()`. Add `'iam.models'` to the TS vocabulary tests.
 - [ ] **Step 2: Run** `cd rs && cargo nextest run --locked -p paigasus-proto`. Expected: FAIL to compile (`IamModels` is missing).

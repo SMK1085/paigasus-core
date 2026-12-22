@@ -332,6 +332,7 @@ fn run_spec(db: &DatabaseConnection, thread: Uuid, fresh_thread: bool, memory: O
         resume: None,
         sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+        timers: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
         agent: scripted_agent(),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),
