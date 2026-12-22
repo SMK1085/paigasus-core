@@ -209,3 +209,34 @@ test('R23b: the org picker of the Invite dialog shows only the not-found text af
   await expect(form.getByRole('button', { name: 'Add member', exact: true })).toBeDisabled();
   expect(harness.iam.callsTo('invitations.createInvitation')).toHaveLength(before);
 });
+
+// The Accept button stays disabled until React hydrates: a click before that would be a plain document POST, not a Server
+// Action call (SMA-974 sweep). The test blocks the client chunks, so the page cannot hydrate, and then lets them load.
+test('R23g: the Accept button is disabled while the client JavaScript is blocked, and enabled after the page hydrates (SMA-974)', async ({ page, browser, harness }) => {
+  harness.useWorld({ descriptor: INVITATIONS_DESCRIPTOR });
+  const { link } = await makeInvite(page, harness, EMAIL);
+  const before = harness.iam.callsTo('invitations.acceptInvitation').length;
+
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const guest = await context.newPage();
+    const chunks = '**/_next/static/**/*.js';
+    await guest.route(chunks, (route) => route.abort());
+    await guest.goto(link);
+    await expect(guest.getByRole('heading', { name: `Join ${ORG_NAME}` })).toBeVisible();
+    const accept = guest.getByRole('button', { name: 'Accept' });
+    await expect(accept).toBeVisible();
+    // Server-rendered markup: disabled. The load event has fired, so a hydrated page would show the marker by now.
+    await guest.waitForLoadState('load');
+    await expect(accept).toBeDisabled();
+    await expect(guest.locator('html[data-hydrated="true"]')).toHaveCount(0);
+    expect(harness.iam.callsTo('invitations.acceptInvitation')).toHaveLength(before);
+
+    await guest.unroute(chunks);
+    await guest.reload();
+    await waitForHydration(guest);
+    await expect(guest.getByRole('button', { name: 'Accept' })).toBeEnabled();
+  } finally {
+    await context.close();
+  }
+});
