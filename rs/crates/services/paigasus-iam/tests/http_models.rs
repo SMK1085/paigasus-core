@@ -206,6 +206,32 @@ async fn the_list_response_has_no_secret_field() {
     }
 }
 
+/// A disabled model stays in the route set, where it shadows the lower levels. The route JSON
+/// carries its state, as the gRPC `RouteModel` does.
+#[tokio::test]
+async fn the_routes_carry_the_state_of_each_model() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, model) = env.call("PUT", &format!("{base}/models/on"), Some(model_body(&cred_id))).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let mut off = model_body(&cred_id);
+    off["state"] = json!("disabled");
+    let (status, model) = env.call("PUT", &format!("{base}/models/off"), Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let (status, routes) = env.call("GET", &format!("{base}/model-routes"), None).await;
+    assert_eq!(status, StatusCode::OK, "{routes}");
+    let mut states: Vec<(&str, &str)> = routes["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap()))
+        .collect();
+    states.sort_unstable();
+    assert_eq!(states, [("off", "disabled"), ("on", "active")], "{routes}");
+}
+
 #[tokio::test]
 async fn an_error_has_the_registry_code() {
     let Some(env) = setup(true).await else { return };

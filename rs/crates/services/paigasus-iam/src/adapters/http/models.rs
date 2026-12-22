@@ -278,6 +278,7 @@ fn routes_json(r: &pb::GetModelRoutesResponse) -> Value {
             "created_at": time(&m.created_at),
             "max_output_tokens": m.max_output_tokens,
             "context_window_tokens": m.context_window_tokens,
+            "state": state_name(m.state),
         })).collect::<Vec<_>>(),
         "grants": r.grants.iter().map(|g| json!({"model_id": g.model_id, "grantee_prn": g.grantee_prn})).collect::<Vec<_>>(),
         "project_parents": r.project_parents.iter().map(|p| json!({"project_id": p.project_id, "team_id": p.team_id})).collect::<Vec<_>>(),
