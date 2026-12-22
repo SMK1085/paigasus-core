@@ -4356,7 +4356,8 @@ export const ApprovalService: GenService<{
 /**
  * The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
  * API key and a request with the header `paigasus-agent-egress` are refused before any store read.
- * An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
+ * An inbox owner and an admin of the organization may read. They can also pause, resume and cancel
+ * the agent timers of the inbox. An unknown inbox and a refused inbox
  * give the same answer. The private fields of the messages above are absent for an admin.
  * GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
  * only remove fields.
