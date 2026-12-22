@@ -5,7 +5,8 @@
 //! The request is the request of a run without the user turn of the run: the instructions as the
 //! system item, the stored history up to the cut, and one user item with the host text
 //! `SUMMARY_REQUEST`. The tools and the model settings (with the cache hint of the cut) are those
-//! of the run, so the cache entry that the last run wrote at the cut is read again (spec D10).
+//! of the run, so the cache entry that the last run wrote at the cut is read again (spec D10). The
+//! timer tools of the definition are built over a closed timer workspace that refuses every call.
 //! Helikon core 0.9.0 has no public request builder, so the request is built here, and a wire test
 //! pins its bytes against the run request. The call runs no tool: a tool call in the output is
 //! ignored. The output is plain text, and the host does not render it here.
@@ -20,6 +21,7 @@ use paigasus_agent_host_core::ids::PrincipalId;
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryScope, MemoryWorkspace};
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
 use paigasus_agent_host_core::run::replace_nul;
+use paigasus_agent_host_core::timer::TimerWorkspace;
 use paigasus_helikon::core::{ContentPart, FinishReason, Item, Model, ModelError, ModelEvent, ModelRequest, Session, TokenUsage, ToolDef};
 use sea_orm::DatabaseConnection;
 use tokio::sync::Mutex;
@@ -78,6 +80,7 @@ impl HelikonSummarizer {
             history_len,
             sealed,
             Arc::new(Mutex::new(OutboxWorkspace::closed())),
+            Arc::new(Mutex::new(TimerWorkspace::closed())),
             None,
         ) {
             Ok((agent, _tiers)) => agent,

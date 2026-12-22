@@ -52,7 +52,7 @@
 
 ## Decisions of this plan (§ 13 left them open, or the code forced them)
 
-- **D1. Capability key `iam.invitation.links`, value `CAPABILITY_IAM_INVITATION_LINKS = 14`.** `service_info.proto:45-52` and `Capability::as_wire_key` (`rs/crates/libs/paigasus-proto/src/capability.rs:21-27`) turn every `_` into `.`. The key `iam.invitation_links` of § 8.6 is not reachable and the file forbids it.
+- **D1. Capability key `iam.invitation.links`, value `CAPABILITY_IAM_INVITATION_LINKS = 15`.** `service_info.proto:45-52` and `Capability::as_wire_key` (`rs/crates/libs/paigasus-proto/src/capability.rs:21-27`) turn every `_` into `.`. The key `iam.invitation_links` of § 8.6 is not reachable and the file forbids it.
 - **D2. The email of the token travels on the credential.** `Credential::Oidc` gets `email: TokenEmail` (`{ email: Option<String>, verification: EmailVerification }`, `Debug` redacts the email). `AuthenticateToken` fills it from `ValidatedClaims`. Accept reads it from `AuthContext.credential`. No other source of the claim exists after authentication.
 - **D3. Two services.** `InvitationService` keeps the admin calls (create, renew, list, cancel). `InvitationAcceptService` (new file) holds preview and accept. Both are on `AppState`. One gRPC server and one HTTP router serve all six calls.
 - **D4. `first_login.rs` is deleted.** `AuthenticateToken::jit_provision` calls `ExternalIdentityRepository::provision` again, as before SMA-930. `with_first_login`, `FirstLogin`, `FirstLoginWriter` and `lost_race` go away. `tests/first_login_pg.rs` goes away. Its one surviving fact becomes `an_open_invite_does_nothing_at_the_first_login` (Task 3).
@@ -131,7 +131,7 @@ Mark `INVITATION_STATE_FAILED` and `enum InvitationFailure` in comments as "IAM 
 | `invitation-inviter-not-permitted` | 84 | `InvitationInviterNotPermitted` | `Forbidden` |
 | `invitation-org-membership-required` | 85 | `InvitationOrgMembershipRequired` | `Forbidden` |
 
-`ErrorClass::Gone`: HTTP `StatusCode::GONE` (410) in `adapters/http/error.rs`, gRPC `Code::FailedPrecondition` in `grpc/convert.rs`. TS presentation of all seven: `'from-transport'`. Capability: `CAPABILITY_IAM_INVITATION_LINKS = 14`, comment opens with `"iam.invitation.links"`.
+`ErrorClass::Gone`: HTTP `StatusCode::GONE` (410) in `adapters/http/error.rs`, gRPC `Code::FailedPrecondition` in `grpc/convert.rs`. TS presentation of all seven: `'from-transport'`. Capability: `CAPABILITY_IAM_INVITATION_LINKS = 15`, comment opens with `"iam.invitation.links"`.
 
 - [ ] **Step 1: Write the failing registry tests.** Seven `(ErrorReason::…, "<kebab>")` rows in `paigasus-proto/src/error.rs`; the seven rows `(TenancyError::…, "<kebab>", ErrorClass::…)` in the table test of `application/error.rs`; `assert_eq!(Capability::IamInvitationLinks.as_wire_key().unwrap(), "iam.invitation.links")` and the `ALL` array of `capability.rs` grows to 14; `'iam.invitation.links'` in the two TS vocabulary tests; the three RPCs in the SDK surface tests; an HTTP status test `gone_is_410` and a gRPC test `gone_is_failed_precondition`.
 - [ ] **Step 2: Run** `cd $W/rs && cargo nextest run -p paigasus-proto`. Expected: FAIL to compile.

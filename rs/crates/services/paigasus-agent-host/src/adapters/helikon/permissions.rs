@@ -454,6 +454,7 @@ mod tests {
             0,
             workspace(),
             std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+            std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
             None,
         )
         .expect("the tools have distinct names")
@@ -551,6 +552,7 @@ mod tests {
             0,
             workspace(),
             std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+            std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
             None,
         ) else {
             panic!("a duplicate name is refused");

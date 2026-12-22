@@ -68,11 +68,13 @@ use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host::adapters::persistence::operator_store::PgOperatorStore;
+use paigasus_agent_host::adapters::persistence::operator_timer_store::PgOperatorTimerStore;
 use paigasus_agent_host::adapters::persistence::pending_calls::PgApprovalFacts;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
 use paigasus_agent_host::adapters::persistence::run_commit::prime_lost_metrics;
 use paigasus_agent_host::adapters::persistence::scheduler::PgScheduler;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
+use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host::adapters::sandbox::backend::{NamespaceBackendFactory, SandboxLimits};
 use paigasus_agent_host::adapters::sandbox::description::PgDescriptionSource;
 use paigasus_agent_host::adapters::sandbox::fs::{WorkspaceRootLock, prepare_workspace_root};
@@ -91,7 +93,7 @@ use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
-use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
+use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits, TimerPorts};
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
@@ -99,7 +101,7 @@ use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::outbox::{Channel, WebhookSecrets};
 use paigasus_agent_host_core::ports::{InboxRepository, LeaseRepository, PrincipalCheck, RunCapabilities, Scheduler};
 use paigasus_agent_host_core::registry::GatewayModels;
-use paigasus_agent_host_core::timer::BundledTzResolver;
+use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps};
 use paigasus_net_guard::SystemLookup;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
@@ -588,13 +590,26 @@ fn worker_pool_task(
         max_open_per_inbox: a.max_open_per_inbox,
         facts: Arc::new(PgApprovalFacts::new(db.clone())),
     });
-    // The committer also runs the resolution step of a deferred thread (spec §6.11).
-    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, Arc::clone(&faults), approval_keys));
+    // One read of the timer caps: the committer and the timer tools of a run must use the same
+    // value, else a change that the tool accepted fails the commit at every attempt (spec §4.2).
+    // The timer tools of a run and the committer share one timer store.
+    let timer_caps = config.timers.to_caps();
+    let timer_store = Arc::new(PgTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new())));
+    let committer = Arc::new(run_committer(
+        db,
+        config,
+        memory.clone(),
+        caps,
+        ((*timer_store).clone(), timer_caps),
+        Arc::clone(&faults),
+        approval_keys,
+    ));
     let ports = WorkerPorts {
         approvals,
         leases: leases.clone(),
         claims: Arc::new(PgLeaseStore::new(db.clone(), heartbeat_timeout)),
         committer: committer.clone(),
+        // The committer also runs the resolution step of a deferred thread (spec §6.11).
         resolutions: committer,
         sandbox,
         resolver: Arc::new(resolver),
@@ -609,6 +624,11 @@ fn worker_pool_task(
         compacted_row,
         principals,
         ids: Arc::new(MintIds),
+        timers: Some(TimerPorts {
+            store: timer_store.clone(),
+            tz: Arc::new(BundledTzResolver::new()),
+            clocks: timer_store,
+        }),
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -621,6 +641,7 @@ fn worker_pool_task(
         max_runs_per_lease: config.worker.max_runs_per_lease,
         outbox_max_messages_per_run: config.outbox.max_messages_per_run,
         caps,
+        timer_caps,
         host_fault: config.worker.host_fault_settings(),
     };
     let pool = WorkerPoolTask {
@@ -713,18 +734,20 @@ fn test_leak_env() -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The run committer of the worker. With `[approvals]` it holds the approval issuer, so a deferred
-/// run can commit its approval requests. `keys` is the one boot read of the token keys; boot
-/// sets it exactly when `[approvals]` is set.
+/// The run committer of the worker. It always holds the timer store and the timer caps, so a run
+/// with timer changes can commit them (step 5c). With `[approvals]` it holds the approval issuer,
+/// so a deferred run can commit its approval requests. `keys` is the one boot read of the token
+/// keys; boot sets it exactly when `[approvals]` is set.
 fn run_committer(
     db: &DatabaseConnection,
     config: &Config,
     memory: MemoryCommit,
     caps: paigasus_agent_host_core::memory::MemoryCaps,
+    (timers, timer_caps): (PgTimerStore, TimerCaps),
     faults: Arc<dyn FaultPoint>,
     keys: Option<Arc<TokenKeys>>,
 ) -> PgRunCommitter {
-    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults);
+    let committer = PgRunCommitter::new(db.clone(), memory, caps, faults).with_timers(timers, timer_caps);
     let (Some(approvals), Some(keys)) = (&config.approvals, keys) else {
         return committer;
     };
@@ -944,7 +967,6 @@ async fn boot(
             (None, None, None, None)
         }
     };
-    // Only the resolver and the scheduler: the timer store has no caller in this binary yet.
     let scheduler: Option<Arc<dyn Scheduler>> = if config.timers.enabled {
         let tz = Arc::new(BundledTzResolver::new());
         Some(Arc::new(PgScheduler::new(db.clone(), tz, config.timers.scheduler_settings())))
@@ -996,7 +1018,9 @@ async fn boot(
     };
     let (approvals, operator) = match &iam {
         Some(iam) => {
-            let (desk, admin) = wire_access_rule(iam, principals.clone(), desk, Arc::new(PgOperatorStore::new(db.clone())), operator_memory);
+            // The agent timers of the operator API use Postgres only, with the walk bound of the scheduler.
+            let timers = PgOperatorTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new()), config.timers.scheduler_settings().walk_bound);
+            let (desk, admin) = wire_access_rule(iam, principals.clone(), desk, Arc::new(PgOperatorStore::new(db.clone())), operator_memory, Some(Arc::new(timers)));
             (desk, Some(admin))
         }
         None => (None, None),
@@ -1137,7 +1161,7 @@ fn describe_agent_host_metrics() {
         "Timer rows that a scheduler pass could not fire, labeled by class (permanent or transient)."
     );
     describe_counter!(names::AGENT_HOST_TIMER_FAILED_TOTAL, "Timer rows set to failed, labeled by kind and origin.");
-    describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not active.");
+    describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not live.");
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(
         names::AGENT_HOST_SCHEDULER_LAG_SECONDS,
@@ -1250,6 +1274,7 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_MEMORY_EDITS_TOTAL,
         "Memory file writes of the operator API that passed the access check, labeled by action (put or delete) and result."
     );
+    describe_counter!(names::AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "Operator changes of agent timers, by action and result.");
     describe_counter!(
         names::AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
         "Objects under a memory scope that a read skipped or refused, labeled by reason. It counts events at each read, not distinct objects."

@@ -66,7 +66,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `timers.pass_limit` | `AGENT_HOST_TIMERS__PASS_LIMIT` | `100` | Most rows that one pass processes. Range: 1 to 1000. |
 | `timers.statement_timeout_ms` | `AGENT_HOST_TIMERS__STATEMENT_TIMEOUT_MS` | `5000` | `SET LOCAL statement_timeout` of each fire transaction, in milliseconds. Range: 100 to 60000. |
 | `timers.min_schedule_interval_secs` | `AGENT_HOST_TIMERS__MIN_SCHEDULE_INTERVAL_SECS` | `900` | Smallest civil gap between two slots of a schedule. Range: 60 to 86400. |
-| `timers.max_active_per_inbox` | `AGENT_HOST_TIMERS__MAX_ACTIVE_PER_INBOX` | `50` | Most active `agent` timers of one inbox. Range: 1 to 1000. |
+| `timers.max_active_per_inbox` | `AGENT_HOST_TIMERS__MAX_ACTIVE_PER_INBOX` | `50` | Most live `agent` timers of one inbox. A `paused` timer counts with an `active` timer. Range: 1 to 1000. |
 | `timers.max_horizon_days` | `AGENT_HOST_TIMERS__MAX_HORIZON_DAYS` | `366` | Latest allowed follow-up, and the window for the first slot of a schedule. Range: 1 to 366. |
 | `timers.max_fire_attempts` | `AGENT_HOST_TIMERS__MAX_FIRE_ATTEMPTS` | `10` | Failed fire attempts before a timer goes to `failed`. Range: 1 to 1000. |
 | `timers.min_follow_up_delay_secs` | `AGENT_HOST_TIMERS__MIN_FOLLOW_UP_DELAY_SECS` | `60` | Shortest follow-up, from the time of the tool call. Range: 1 to 86400. |
@@ -742,6 +742,7 @@ works at once, with no restart.
 | 409 | `agent-name-taken` | An active agent of the organization has this name. |
 | 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
 | 409 | `agent-archived` | The agent is archived. |
+| 409 | `timer-not-active` (936) | The timer is not in a status that allows the change: a pause needs `active`, a resume needs `paused`, a cancel needs `active` or `paused`. The gRPC code is `FAILED_PRECONDITION`. There is no metadata. The answer holds no note and no failure text. |
 | 409 | `event-not-dead` | The event is not dead, so a replay is refused. Not retryable. See "Operator API". |
 | 409 | `replay-ends-approval` | The replay ends an approval of the thread, and the owner did not confirm it. Not retryable. |
 | 409 | `inbox-exists` | The agent has an inbox for this principal. The metadata key `inbox` holds its PRN. |
@@ -766,6 +767,54 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0015: the paused timer status
+
+Migration `m0015_add_timer_paused` lets a timer have the status `paused`. It replaces the CHECK
+`timer_status_check` with `timer_status_words`. It replaces the index `timer_inbox_active` with
+`timer_inbox_live`, and it adds the index `timer_inbox_agent_listed`. An old binary does not know
+the status `paused`. It never selects a `paused` row, so it ignores a paused timer, and an archive
+on an old binary does not cancel a paused timer. An old binary that RESTARTS after m0015 does not
+start, because it does not know the migration. The upgrade rule is the same as in the CHANGELOG
+and the runbook: run m0015 before an agent definition lists a timer tool. Replace all replicas
+before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
+order for migration m0015", gives the steps.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the first block below. It takes an `ACCESS EXCLUSIVE` lock on `timer`. It sets each
+   `paused` row to `cancelled`, because the old CHECK does not allow `paused`. A cancelled timer
+   does not come back. It drops the two new indexes and the new CHECK. It restores the old index
+   and the old CHECK `timer_status_check`.
+3. The block deletes the m0015 row of `agent_host_migrations`.
+4. Run the second block if the old binary will fire the active agent timers, and no operator
+   control exists for them. The old binary has no pause. The second block cancels each active
+   `agent` timer. It is optional. It does not touch `system` timers, so approval expiry stays.
+
+The sidecar of the m0014 release waits for `m0014_add_replay`, and it starts after step 3.
+
+```sql
+BEGIN;
+LOCK TABLE timer IN ACCESS EXCLUSIVE MODE;
+UPDATE timer SET status = 'cancelled', updated_at = now() WHERE status = 'paused';
+DROP INDEX timer_inbox_agent_listed;
+DROP INDEX timer_inbox_live;
+CREATE INDEX timer_inbox_active ON timer (inbox_id) WHERE status = 'active';
+ALTER TABLE timer DROP CONSTRAINT timer_status_words;
+ALTER TABLE timer ADD CONSTRAINT timer_status_check CHECK (status IN ('active', 'done', 'cancelled', 'failed'));
+DELETE FROM agent_host_migrations WHERE version = 'm0015_add_timer_paused';
+COMMIT;
+```
+
+The optional statement:
+
+```sql
+UPDATE timer SET status = 'cancelled', updated_at = now() WHERE origin = 'agent' AND status = 'active';
+```
+
+The test `the_manual_rollback_of_m0015_in_the_readme_works` in `tests/schema_pg.rs` runs the two
+SQL blocks above.
+
 #### m0014: the dead reason and the replay facts
 
 Migration `m0014_add_replay` adds four columns to `inbox_event`: `dead_reason`, `replay_count`,
@@ -784,8 +833,9 @@ m0014 does not start, for the same reason as with m0013.
    row. The dead reason and the replay facts are lost.
 3. The block deletes the m0014 row of `agent_host_migrations`.
 
-If you also roll back m0013, run this block first. The m0013 block sets events to `dead`. It
-needs no m0014 column, and it leaves `dead_reason` empty.
+If m0015 is applied, roll it back first with its own block (`#### m0015` above). If you also
+roll back m0013, run this block first. The m0013 block sets events to `dead`. It needs no m0014
+column, and it leaves `dead_reason` empty.
 
 The sidecar of the older release needs the last migration that is still applied:
 
@@ -839,8 +889,9 @@ deferred thread without the resolutions of its open tool calls.
    the two columns with their indexes, and it restores `run_report_check` of m0009.
 7. The block deletes the m0013 row of `agent_host_migrations`.
 
-The old egress-proxy sidecar waits for m0012, so it starts after step 7. If m0014 is applied, roll it back first (`#### m0014` above). The m0013 block also runs after the m0014 rollback. If you also roll back
-m0012 or an older migration, do their steps after these.
+The old egress-proxy sidecar waits for m0012, so it starts after step 7. If m0014 is applied,
+roll it back first (`#### m0014` above). The m0013 block also runs after the m0014 rollback. If
+you also roll back m0012 or an older migration, do their steps after these.
 
 ```sql
 BEGIN;
@@ -1141,6 +1192,7 @@ does not read `agent`, so it serves no agent that was made through the API.
 
 The operator API shows the inboxes of an organization to an owner and to an admin, and it lets them
 replay a dead event, and it lets the owner of an inbox read and change the memory files of the agent.
+It also lists the timers of an agent, and it lets the owner and an admin pause, resume or cancel one.
 The admin of a service-account inbox has the same access (SMA-799). The agents console is its only
 client. The API is on `grpc_addr` only, with no REST mirror. It needs `[iam]`. The service
 `OperatorService` has these RPCs:
@@ -1157,6 +1209,10 @@ client. The API is on `grpc_addr` only, with no REST mirror. It needs `[iam]`. T
 | `GetMemoryFile` | Read one file with its content and version. A missing file gives `NotFound`. |
 | `PutMemoryFile` | Create or update one file. It carries the version that the caller read, or `must_not_exist` for a new file. |
 | `DeleteMemoryFile` | Delete one file. It carries the version that the caller read. |
+| `ListTimers` | List the `agent` timers of an inbox, newest first by `(created_at, id)`. The filter `status` is `live` (`active` and `paused`, the default) or `failed`. The owner and an admin can call it. |
+| `PauseTimer` | Set an `active` timer to `paused`. The owner and an admin can call it. |
+| `ResumeTimer` | Set a `paused` timer to `active` again. The owner and an admin can call it. |
+| `CancelTimer` | Set an `active` or `paused` timer to `cancelled`. The owner and an admin can call it. |
 
 `ApprovalService` has two more RPCs for the queue: `ListPendingApprovals` and
 `DecidePendingApproval`. All lists use `page_size` (default 50, maximum 100) and an opaque
@@ -1298,12 +1354,43 @@ set, and `agents.approvals` (number 12) when the approval desk exists. It report
 does not report it, because the config refuses `s3` with a worker pool, so no run reads that
 store. The memory RPCs still work on `s3`. `CAPABILITY_IAM_INVITATIONS` keeps number 10. The
 console hides each section whose key is absent, so a host with `s3` memory has no Memory tab.
+The host reports `agents.timers` (number 14) when `grpc_addr` is set. The timer RPCs use Postgres
+only, so they also work on a replica that does not run the scheduler.
+
+### Operator control of agent timers
+
+The four timer RPCs work on `agent` timers only. A timer of another inbox, and a `system` timer,
+give `NotFound`. An unknown inbox gives the same answer as a refused one.
+
+- **Access.** The owner of the inbox, and an admin of a service-account inbox, see every field. An
+  admin (`ManageAgents`) of a person's inbox sees every field except `note` and `failure`. The
+  server leaves them out of every answer, the writes included, and it states the access level. An
+  API key is refused. A request with the egress sidecar identity is refused.
+- **Order of a change.** Each change is one transaction. It reads the agent with `FOR SHARE`, then
+  it locks the timer row. An archived agent gives `agent-archived` for each of the three changes.
+  A timer in a wrong status gives `timer-not-active`. The page must read the list again.
+- **Resume.** A follow-up keeps `scheduled_at`, and it fires at the next scheduler tick if that
+  time is past. A schedule keeps its stored next slot if the slot is still in the future. Else it
+  moves to the first slot after the database time. A missed slot does not fire. A resume sets
+  `fire_attempts` to 0. If the schedule cannot be computed (an unknown zone, for example), the
+  resume sets the timer to `failed` and answers with that timer.
+- **Logs and metrics.** Each change writes one `info` line with the action, the caller PRN, the
+  inbox PRN and the timer id. The line holds no note, no failure text, no cron text and no zone
+  text. The counter `agent_host_timer_operator_changes_total{action,result}` counts the changes.
+  See the runbook, section 2.3.
+- **Known effects.** A resumed follow-up that is in the past keeps `scheduled_at`, so
+  `agent_host_timer_fire_lag_seconds` records the length of the pause. A follow-up that failed a
+  fire, and then gets a pause and a resume before the back-off write, can wait one more back-off
+  step.
 
 **Migration m0014** adds the dead reason and the replay facts. A dead row from before m0014 gets
 `screened` when `last_error` starts with `screened: `. A row with the error `rolled back` or with
 no error gets NULL, and a row with another error gets `max_attempts`. The console shows NULL as
 "unknown". An admin sees the reason word and not the error text. See "Rollback" for the manual
 rollback block.
+
+**Migration m0015** adds the status `paused` for a timer. See "Rollback" for the manual rollback
+block.
 
 ## Credentials
 
@@ -1516,8 +1603,9 @@ once) or `schedule` (a cron pattern in an IANA time zone). A timer has an origin
 | Status | Meaning |
 |---|---|
 | `active` | The timer waits for `next_fire_at`. |
+| `paused` | An operator paused the timer. It does not fire. It counts against `timers.max_active_per_inbox`. A resume sets it to `active`. |
 | `done` | A follow-up fired. |
-| `cancelled` | The agent or the host cancelled the timer. |
+| `cancelled` | The agent, an operator or the host cancelled the timer. |
 | `failed` | The timer failed `timers.max_fire_attempts` times with a permanent error. |
 
 ### The scheduler loop
@@ -1545,8 +1633,22 @@ count it: it is not an agent timer. The host cancels it when the row resolves. A
 ### The agent tools
 
 The service has four tools: `schedule_follow_up`, `create_schedule`, `list_timers` and
-`cancel_timer`. The tools exist and have tests. Nothing registers them for a run before SMA-790,
-because no run exists before SMA-790. An agent can not use them yet.
+`cancel_timer`. A run gets a tool only when the `tools` list of the agent definition holds its
+name. No existing definition lists a timer tool, so no agent can wake itself after an upgrade.
+
+The tools come as a set. A definition that lists `schedule_follow_up` or `create_schedule` must
+also list `list_timers` and `cancel_timer`. Else the registry refuses the definition with
+`invalid-agent-field`. The reason: an agent that cannot list its timers cannot see that an
+operator paused one, and it would make the same schedule again. A definition with only
+`list_timers`, or with `list_timers` and `cancel_timer`, is valid. Every run that the worker
+claims gets the tools of its definition. The summary request and the flush request carry the same
+tool array, so they read the cache entry of the run.
+
+Do not list a timer tool in a definition before the console with the Timers tab is deployed. Until
+then, the four operator RPCs are the only control.
+
+A `paused` timer is visible to the agent in `list_timers`. The agent can cancel it. It cannot
+resume it, because no resume tool exists.
 
 The tools refuse a request in these cases. The refusal is text for the model:
 
@@ -1555,7 +1657,7 @@ The tools refuse a request in these cases. The refusal is text for the model:
 - A cron text is invalid, or a schedule has a civil gap below `timers.min_schedule_interval_secs`.
 - A time zone is not a known IANA zone.
 - A schedule has no slot in `timers.max_horizon_days`.
-- A create makes more than `timers.max_active_per_inbox` active `agent` timers.
+- A create makes more than `timers.max_active_per_inbox` live `agent` timers. A `paused` timer counts.
 - A create is over the creation budget.
 - A note is longer than 1000 characters, or holds a NUL.
 
@@ -1563,32 +1665,38 @@ The note is untrusted model text. The service never writes it to a log line or t
 
 ### The creation budget
 
-A fired follow-up leaves the count of active timers. So an agent could set a follow-up in each run
+A fired follow-up leaves the count of live timers. So an agent could set a follow-up in each run
 and wake itself in a loop. The creation budget stops this. One inbox can create at most
 `timers.max_agent_timers_created_per_day` `agent` timers in a rolling 24 hours. A timer counts in
 any status, so cancel and create does not reset the budget. The service never enforces the budget
 when a timer fires, so a schedule that exists always fires.
 
-### The commit contract for SMA-790
+### The commit contract
+
+The run commit calls `apply_in` in step 5c. The step runs after step 5b (the defer step) and
+before the events (step 6).
 
 The tools collect their changes in a run buffer. `TimerWorkspace::seal()` gives the inserts and
-the cancels. `PgTimerStore::apply_in` writes them inside the run transaction. SMA-790 must call
+the cancels. `PgTimerStore::apply_in` writes them inside the run transaction. The commit calls
 it after it takes the `inbox_lease` row lock with `FOR UPDATE`. That lock is the fence for a run
-that lost its lease. SMA-790 must compare the current lease token with the token of the run under
-that row lock, and roll back the run on a mismatch (ADR (b) step 1). `apply_in` checks only that
+that lost its lease. The commit compares the current lease token with the token of the run under
+that row lock, and rolls back the run on a mismatch (ADR (b) step 1). `apply_in` checks only that
 the `inbox_lease` row exists. `apply_in` uses a savepoint, so an error leaves the caller transaction usable.
 
-| Result of `apply_in` | Recommended action for SMA-790 |
+| Result of `apply_in` | Action of the commit |
 |---|---|
-| `Ok(report)` | Commit the run. A cancel of a timer that is not active is reported as `NotActive`. |
+| `Ok(report)` | Commit the run. A cancel of a timer that is not live is reported as `NotActive`. |
 | `CapExceeded` or `BudgetExceeded` | Roll back the whole run as transient. The next attempt runs again. |
-| `InboxMismatch` or `InvalidInsert` | Log at `error` and roll back the whole run. These are bugs. |
+| `InboxMismatch` or `InvalidInsert` | Log one `error` line that names the variant. The commit is `Refused`, so the run transaction rolls back. The worker then writes a deterministic failure commit, and that commit skips step 5c. These are bugs. |
 | A database error | Roll back the whole run and retry it. |
 
 Timer changes do not commit with a `failed` run. A `failed` run keeps its claimed events
 `pending`, so the next attempt runs the same events again. Each attempt makes a new timer id. With
 `claim.max_attempts` of 5, one intent would make five timers. Timer changes commit only with a
-run outcome that finishes its claimed events: `completed`, `deferred` or `stopped`.
+run outcome that finishes its claimed events: `completed`, `deferred` or `stopped`. Step 5c
+skips empty changes. For a commit with a non-empty change, step 1a locks the `agent` row with
+`FOR SHARE`, as it does for a deferred commit. If the agent is archived, step 5c writes no timer
+change. `apply_in` sorts its cancels by timer id, in the order that the archive locks the rows.
 
 ## Outbox
 
@@ -1984,9 +2092,10 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0014.
-   The egress sidecar waits for `m0014_add_replay`. Deploy the host first, and the sidecar after it
-   or together with it (see the runbook, "Upgrade order for migration m0014").
+2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0015.
+   The egress sidecar waits for `m0015_add_timer_paused`. Deploy the host first, and the sidecar
+   after it or together with it (see the runbook, "Upgrade order for migration m0014" and
+   "Upgrade order for migration m0015").
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

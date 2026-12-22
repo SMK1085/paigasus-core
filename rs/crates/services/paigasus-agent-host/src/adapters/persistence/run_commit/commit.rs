@@ -6,11 +6,14 @@
 //! One attempt is one transaction at READ COMMITTED, in this step order:
 //!
 //! 1. lock the lease row, then check its expiry after the lock is held (`lock_lease`);
-//!    Step 1a, deferred commit only: lock the agent row `FOR SHARE`. When the agent is archived,
-//!    the run is `stopped` with `ARCHIVED_STOP`, step 4 closes the thread with the cleanup, and
-//!    step 5b writes nothing: no pending call row, no timer and no approval request. Step 5a
-//!    writes the messages of the agent, as for a completed run of an archived agent. Lock order: lease row, agent row, run row, thread row. The
-//!    archive locks the agent row, then the thread rows, and never a lease or run row;
+//!    Step 1a, a deferred commit, and a full commit with timer changes: lock the agent row
+//!    `FOR SHARE`. When the agent of a deferred commit is archived, the run is `stopped` with
+//!    `ARCHIVED_STOP`, step 4 closes the thread with the cleanup, and step 5b writes nothing: no
+//!    pending call row, no timer and no approval request. Step 5a writes the messages of the
+//!    agent, as for a completed run of an archived agent. When the agent is archived, step 5c
+//!    writes no timer change. Lock order: lease row, agent row, run row, thread row. The archive
+//!    locks the agent row, then the thread rows, then the timer rows in id order, and never a
+//!    lease or run row;
 //! 2. move the run out of `running`, fenced by its token, `RETURNING thread_id`;
 //! 3. full commit only: `write_session`;
 //! 4. full commit only: the thread (`last_run_at`, the successor link), then, for a resuming run,
@@ -26,16 +29,15 @@
 //!    Step 5a, full commit only: `write_outbox` writes the messages and their deliveries;
 //!    Step 5b, deferred commit only: the pending call rows, `thread.open_deferral`, the expiry
 //!    timers and the approval requests (`approvals::defer_step`);
+//!    Step 5c, full commit only: the timer changes of the run (`PgTimerStore::apply_in`), when
+//!    they are not empty and the agent is not archived. `apply_in` runs in its own savepoint and
+//!    takes the lease row lock that step 1 already holds. It cancels in ascending timer id order,
+//!    as the archive does. A refusal rolls back the whole transaction;
 //! 6. full commit: the passed events go to `done`; failure commit: the back-off of each event;
 //! 7. COMMIT through `commit_or_poison`. The metrics are counted after it.
 //!
 //! The thread of every step after step 2 is the `thread_id` that step 2 returns, never a value of
 //! the caller: the schema ties `session_event.run_id` and `thread_id` only to the same inbox.
-//!
-//! A later timer step (not in SMA-790, spec N4) goes after the outbox step (5a) and before step 6:
-//! `TimerStore::apply_in` runs in its own savepoint and takes the lease row lock that step 1
-//! already holds, so the lock order stays the lease row first. A refusal of that step rolls back
-//! the whole transaction, as `MemoryRejected` does.
 
 use paigasus_agent_host_core::fault::FaultStage;
 use paigasus_agent_host_core::ids::{EventId, InboxId, ThreadId};
@@ -43,6 +45,7 @@ use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryCommitSet;
 use paigasus_agent_host_core::ports::MemoryApplyError;
 use paigasus_agent_host_core::run::{CommitError, Committed, RunClass, RunRecord, RunUsage, replace_nul};
+use paigasus_agent_host_core::timer::{ApplyError, TimerChanges};
 use paigasus_observability::names::{self, LeaseLostOperation};
 use paigasus_telemetry::set_error_status;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
@@ -89,8 +92,8 @@ const DONE_SQL: &str = "UPDATE inbox_event SET status = 'done' \
      WHERE id = ANY($2) AND claimed_run_id = $1 AND status = 'pending' RETURNING id, attempts";
 
 /// `$1` = inbox. Locks the agent row of the inbox `FOR SHARE`. That lock conflicts with the
-/// archive `UPDATE` of the agent, so a deferred run cannot commit its rows after an archive that
-/// did not see them (C43). `FOR KEY SHARE` does not conflict with that update.
+/// archive `UPDATE` of the agent, so a deferred run or a run with timer changes cannot commit its
+/// rows after an archive that did not see them (C43, A6). `FOR KEY SHARE` does not conflict with that update.
 const LOCK_AGENT_SQL: &str = "SELECT a.archived_at IS NOT NULL AS archived FROM inbox i JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id \
      WHERE i.id = $1 FOR SHARE OF a";
 
@@ -104,6 +107,11 @@ const EXTERNAL_REFUSED: &str = "the worker cannot commit an external memory stor
 /// The refusal of a deferred run on a host with no `[approvals]`. The permission gate denies a
 /// deferral first, so this is a host defect.
 pub(super) const NO_APPROVALS: &str = "a deferred run needs [approvals]";
+/// The refusal of a run with timer changes on a committer with no timer store. The host wires
+/// the store, so this is a host defect.
+const NO_TIMERS: &str = "a run with timer changes needs a timer store";
+/// The refusal of timer changes that are not valid for the inbox. These are bugs.
+const TIMERS_REFUSED: &str = "the timer changes of the run are not valid";
 
 /// What the steps of one attempt wrote: the events that went to `done` with their attempts, the
 /// counts of the model messages and the counts of the approval requests.
@@ -194,12 +202,16 @@ impl PgRunCommitter {
             return Err(CommitError::LeaseLost);
         }
 
-        // Step 1a, deferred commit only: lock the agent row. An archived agent gets no approval
-        // request. The run stops, and step 4 closes the thread with the cleanup.
-        let archived = match &r.class {
-            RunClass::Deferred { .. } => agent_archived(txn, inbox).await?,
-            _ => false,
+        // Step 1a, a deferred commit, and a full commit with timer changes: lock the agent row.
+        // An archived agent gets no approval request and no timer change. A deferred run stops,
+        // and step 4 closes the thread with the cleanup.
+        let lock_agent = match &r.class {
+            RunClass::Deferred { .. } => true,
+            RunClass::Completed { .. } | RunClass::Stopped { .. } => !r.timers.is_empty(),
+            RunClass::Deterministic { .. } => false,
         };
+        let agent_is_archived = lock_agent && agent_archived(txn, inbox).await?;
+        let archived = matches!(r.class, RunClass::Deferred { .. }) && agent_is_archived;
 
         // Step 2: move the run out of `running`, fenced by its token.
         let run_row = match &r.class {
@@ -291,6 +303,23 @@ impl PgRunCommitter {
             _ => OutboxCounts::default(),
         };
 
+        // Step 5c: the timer changes. A failure commit writes none: a retry makes new timer ids.
+        let full = matches!(r.class, RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. });
+        if full && !r.timers.is_empty() {
+            if agent_is_archived {
+                // The archive cancelled the live timers. The run commit drops the changes and logs
+                // the counts only.
+                tracing::info!(
+                    run_id = %run,
+                    inserts = r.timers.inserts.len(),
+                    cancels = r.timers.cancels.len(),
+                    "the agent is archived, so the run commit drops the timer changes of the run"
+                );
+            } else {
+                self.apply_timers(txn, inbox_id, run, &r.timers).instrument(tracing::info_span!("agent_host.timers.apply")).await?;
+            }
+        }
+
         // Step 6: the events.
         match &r.class {
             RunClass::Completed { .. } | RunClass::Stopped { .. } | RunClass::Deferred { .. } => {
@@ -332,6 +361,31 @@ impl PgRunCommitter {
             MemoryApplyError::Store(_) | MemoryApplyError::Partial { .. } => CommitError::Store(e.to_string()),
         })
     }
+}
+
+impl PgRunCommitter {
+    /// Step 5c: write the timer changes with `PgTimerStore::apply_in` in the run transaction
+    /// (spec §4.3). A limit or a store error is a transient `Store` error. An insert for another
+    /// inbox or an insert that is not valid is `Refused`, with one `error` log line that names
+    /// the variant only.
+    async fn apply_timers(&self, txn: &DatabaseTransaction, inbox: &InboxId, run: Uuid, changes: &TimerChanges) -> Result<(), CommitError> {
+        let Some((store, caps)) = &self.timers else {
+            tracing::error!(run_id = %run, "a run with timer changes has no timer store to commit them");
+            return Err(CommitError::Refused(NO_TIMERS.to_string()));
+        };
+        match store.apply_in(txn, inbox, caps, changes.clone()).await {
+            Ok(_) => Ok(()),
+            Err(e @ (ApplyError::CapExceeded { .. } | ApplyError::BudgetExceeded { .. } | ApplyError::LeaseMissing | ApplyError::Store(_))) => Err(CommitError::Store(e.to_string())),
+            Err(ApplyError::InboxMismatch { .. }) => Err(refuse_timers(run, "inbox_mismatch")),
+            Err(ApplyError::InvalidInsert { .. }) => Err(refuse_timers(run, "invalid_insert")),
+        }
+    }
+}
+
+/// The refusal of the timer changes of `run`. The log line names the variant, never a timer.
+fn refuse_timers(run: Uuid, variant: &'static str) -> CommitError {
+    tracing::error!(run_id = %run, variant, "the run commit refused the timer changes of the run");
+    CommitError::Refused(TIMERS_REFUSED.to_string())
 }
 
 /// Step 1a: lock the agent row of `inbox` and read its archive flag.
@@ -451,6 +505,7 @@ mod tests {
             memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
             outbox: Vec::new(),
             resolved: Vec::new(),
+            timers: paigasus_agent_host_core::timer::TimerChanges::default(),
         }
     }
 

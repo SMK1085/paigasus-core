@@ -179,6 +179,13 @@ MANIFEST = (
     ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
      "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
      "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-observability/src/names.rs", "excluded", None,
+     "TimerOperatorResult::as_str() and its test list give the `result` METRIC LABEL of "
+     "agent_host_timer_operator_changes_total; its \"forbidden\" collides with a registry reason by "
+     "spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/persistence/lease_store/mod.rs", "excluded", None,
+     "a test lists the `result` METRIC LABELS of the memory-edit and timer-operator counters; its "
+     "\"conflict\" collides with a registry reason by spelling only. Single-word codes are ordinary English."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.

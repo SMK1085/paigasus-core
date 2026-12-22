@@ -390,11 +390,11 @@ async fn the_expiry_timer_ignores_the_agent_timer_limits() {
     );
     let store = PgTimerStore::new(s.db.clone(), Arc::new(BundledTzResolver::new()));
     let inbox = InboxId::new(u(ORG), u(INBOX));
-    assert!(store.active_agent_ids(&inbox).await.expect("ids").is_empty(), "the agent cap counts no expiry timer");
+    assert!(store.live_agent_ids(&inbox).await.expect("ids").is_empty(), "the agent cap counts no expiry timer");
     assert_eq!(
         store.count_agent_created_since(&inbox, jiff::Timestamp::UNIX_EPOCH).await.expect("count"),
         0,
         "the agent budget counts no expiry timer"
     );
-    assert_eq!(store.list_active(&inbox, TimerOrigin::System).await.expect("list").len(), 2);
+    assert_eq!(store.list_live(&inbox, TimerOrigin::System).await.expect("list").len(), 2);
 }

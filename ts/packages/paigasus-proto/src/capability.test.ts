@@ -21,6 +21,7 @@ describe('capabilityWireKey', () => {
     expect(capabilityWireKey(Capability.AGENTS_OPERATIONS)).toBe('agents.operations');
     expect(capabilityWireKey(Capability.AGENTS_APPROVALS)).toBe('agents.approvals');
     expect(capabilityWireKey(Capability.AGENTS_MEMORY)).toBe('agents.memory');
+    expect(capabilityWireKey(Capability.AGENTS_TIMERS)).toBe('agents.timers');
     // SMA-974: three segments, not "iam.invitationlinks".
     expect(capabilityWireKey(Capability.IAM_INVITATION_LINKS)).toBe('iam.invitation.links');
   });
@@ -36,10 +37,10 @@ describe('capabilityWireKey', () => {
   });
 
   it('covers exactly the registered capabilities', () => {
-    // Guards against a fifteenth capability being registered without a
-    // corresponding assertion above. Fifteen members: UNSPECIFIED plus fourteen keys.
+    // Guards against a sixteenth capability being registered without a
+    // corresponding assertion above. Sixteen members: UNSPECIFIED plus fifteen keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
-    expect(members).toHaveLength(15);
+    expect(members).toHaveLength(16);
   });
 
   it('produces keys matching the documented grammar for every non-sentinel capability', () => {

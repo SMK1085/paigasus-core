@@ -16,7 +16,7 @@ pub enum TimerToolName {
     ScheduleFollowUp,
     /// Set a schedule.
     CreateSchedule,
-    /// List the active timers.
+    /// List the timers (active or paused).
     ListTimers,
     /// Cancel a timer.
     CancelTimer,
@@ -28,7 +28,7 @@ impl TimerToolName {
 
     /// The name that the model uses.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             TimerToolName::ScheduleFollowUp => "schedule_follow_up",
             TimerToolName::CreateSchedule => "create_schedule",

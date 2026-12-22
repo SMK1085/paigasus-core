@@ -34,7 +34,8 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::SandboxNotConfigured
         | ErrorReason::EventNotDead
         | ErrorReason::ReplayEndsApproval
-        | ErrorReason::MemoryLimitReached => Code::FailedPrecondition,
+        | ErrorReason::MemoryLimitReached
+        | ErrorReason::TimerNotActive => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::UnknownTool
@@ -132,6 +133,7 @@ mod tests {
             AdminError::MemoryConflict,
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
+            AdminError::TimerNotActive,
         ]
     }
 
@@ -184,6 +186,7 @@ mod tests {
             Code::FailedPrecondition,
             Code::Aborted,
             Code::InvalidArgument,
+            Code::FailedPrecondition,
             Code::FailedPrecondition,
         ];
         let errors = all_errors();

@@ -182,9 +182,13 @@ enum Capability {
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
 
+  // "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+  // through OperatorService.
+  CAPABILITY_AGENTS_TIMERS = 14;
+
   // "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
   // (SMA-974). Always present.
-  CAPABILITY_IAM_INVITATION_LINKS = 14;
+  CAPABILITY_IAM_INVITATION_LINKS = 15;
 }
 
 message GetServiceInfoRequest {}

@@ -60,7 +60,8 @@ impl Served {
 /// served, and `agents.operations` means that `OperatorService` is served. Both need the gRPC
 /// listener. `agents.approvals` also needs the approval desk. `agents.memory` also needs the
 /// Postgres memory backend, because the worker pool reads only that store (SMA-799 D2). A host with
-/// no gRPC listener reports nothing, also when it has a desk. `agents.memory` is last.
+/// no gRPC listener reports nothing, also when it has a desk. `agents.timers` needs only gRPC and
+/// is last.
 #[must_use]
 pub fn enabled(served: Served) -> Vec<Capability> {
     if !served.grpc {
@@ -73,6 +74,8 @@ pub fn enabled(served: Served) -> Vec<Capability> {
     if served.memory {
         capabilities.push(Capability::AgentsMemory);
     }
+    // The list and the changes use Postgres only, so this needs nothing but the gRPC listener.
+    capabilities.push(Capability::AgentsTimers);
     capabilities
 }
 
@@ -103,10 +106,22 @@ mod tests {
                         if memory {
                             want.push(Capability::AgentsMemory);
                         }
+                        // `agents.timers` is last, and it needs only gRPC.
+                        want.push(Capability::AgentsTimers);
                     }
                     assert_eq!(enabled(Served { grpc, approvals, memory }), want, "grpc {grpc}, approvals {approvals}, memory {memory}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_timer_capability_is_last_with_grpc_and_absent_without() {
+        for (approvals, memory) in [(false, false), (true, false), (false, true), (true, true)] {
+            let with = enabled(Served { grpc: true, approvals, memory });
+            assert_eq!(with.last(), Some(&Capability::AgentsTimers), "approvals {approvals}, memory {memory}");
+            let without = enabled(Served { grpc: false, approvals, memory });
+            assert!(!without.contains(&Capability::AgentsTimers), "approvals {approvals}, memory {memory}");
         }
     }
 
@@ -147,7 +162,10 @@ mod tests {
     fn the_postgres_memory_backend_is_reported_with_grpc() {
         let served = served_from("[worker]\nenabled = false\n", true);
         assert!(served.grpc && served.memory);
-        assert_eq!(enabled(served), vec![Capability::AgentsRegistry, Capability::AgentsOperations, Capability::AgentsMemory]);
+        assert_eq!(
+            enabled(served),
+            vec![Capability::AgentsRegistry, Capability::AgentsOperations, Capability::AgentsMemory, Capability::AgentsTimers]
+        );
     }
 
     #[test]
@@ -155,7 +173,7 @@ mod tests {
         let toml = "[worker]\nenabled = false\n[memory]\nbackend = \"s3\"\n[memory.s3]\nbucket = \"paigasus-mem\"\nprefix = \"mem\"\n";
         let served = served_from(toml, true);
         assert!(served.grpc && !served.memory);
-        assert_eq!(enabled(served), BASE.to_vec());
+        assert_eq!(enabled(served), [BASE.as_slice(), &[Capability::AgentsTimers]].concat());
     }
 
     #[test]
