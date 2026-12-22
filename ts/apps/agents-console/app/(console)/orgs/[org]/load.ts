@@ -13,6 +13,7 @@ import type { PaigasusError } from '@paigasus/sdk/errors';
 import type { Agent } from '@paigasus/sdk/agents';
 import { agentClient, callAgents, operatorClient } from '../../../../lib/agents';
 import { agentsCapabilities, type AgentsCapabilities } from '../../../../lib/capabilities';
+import { mayI } from '../../../../lib/console';
 import { PAGE_SIZE } from '../../../../lib/page-token';
 import { principalLabels } from '../../../../lib/principals';
 import { toAttentionRow, type AttentionRow } from '../../../../lib/operator-view';
@@ -69,7 +70,23 @@ export async function loadAttention(input: { orgId: string; pageToken: string; f
   return { kind: 'ok', rows, labels, nextPageToken: result.value.nextPageToken };
 }
 
-export type OrgData = { readonly caps: AgentsCapabilities; readonly agents: AgentList; readonly attention: AttentionList; readonly filter: InboxFilter };
+/**
+ * The page offers Create agent. Cosmetic only: mayI() fails open, and the create page and the host
+ * decide. A host with no `agents.authoring` costs no question to IAM.
+ */
+async function loadCanCreate(orgId: string, caps: AgentsCapabilities): Promise<boolean> {
+  if (!caps.authoring) return false;
+  const may = await mayI();
+  return may('ManageAgents', organizationPrn(orgId));
+}
+
+export type OrgData = {
+  readonly caps: AgentsCapabilities;
+  readonly agents: AgentList;
+  readonly attention: AttentionList;
+  readonly filter: InboxFilter;
+  readonly canCreate: boolean;
+};
 
 /**
  * `filter` is the filter that the query names, or `null`. A caller with no ReadAgents (ListAgents answers
@@ -81,11 +98,15 @@ export async function loadOrg(input: { orgId: string; includeArchived: boolean; 
   const caps = await agentsCapabilities();
   if (input.filter !== null) {
     const filter = input.filter;
-    const [agents, attention] = await Promise.all([loadAgents(input, caps), loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps)]);
-    return { caps, agents, attention, filter };
+    const [agents, attention, canCreate] = await Promise.all([
+      loadAgents(input, caps),
+      loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps),
+      loadCanCreate(input.orgId, caps),
+    ]);
+    return { caps, agents, attention, filter, canCreate };
   }
-  const agents = await loadAgents(input, caps);
+  const [agents, canCreate] = await Promise.all([loadAgents(input, caps), loadCanCreate(input.orgId, caps)]);
   const filter: InboxFilter = agents.kind === 'error' && agents.error.presentation === 'forbidden' ? 'all' : 'attention';
   const attention = await loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps);
-  return { caps, agents, attention, filter };
+  return { caps, agents, attention, filter, canCreate };
 }

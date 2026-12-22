@@ -50,6 +50,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/operator-view.ts',
         'lib/page-token.ts',
         'lib/principals.ts',
+        'lib/result-unknown.ts',
         'lib/text.ts',
         'lib/time.ts',
         'proxy.ts',

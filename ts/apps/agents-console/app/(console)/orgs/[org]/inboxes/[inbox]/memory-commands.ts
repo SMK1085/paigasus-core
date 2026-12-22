@@ -17,7 +17,8 @@ import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { OperatorServiceClient } from '@paigasus/sdk/agents';
 import { callAgents } from '../../../../../../lib/agents';
 import { toMemoryFileView, toMemoryListView } from '../../../../../../lib/operator-view';
-import { canonicalInbox, inboxField, resultUnknown } from './commands';
+import { resultUnknown } from '../../../../../../lib/result-unknown';
+import { canonicalInbox, inboxField } from './commands';
 import type { MemoryDeleteResult, MemoryFailure, MemoryFileResult, MemoryLimitName, MemoryListResult, MemoryPutResult, MemoryRule } from './memory-state';
 
 type Deps = { readonly operator: OperatorServiceClient };

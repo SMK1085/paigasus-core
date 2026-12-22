@@ -35,7 +35,7 @@ describe('lib/console.ts composes the runtime exactly once, correctly', () => {
         .split(',')
         .map((name) => name.trim())
         .sort(),
-    ).toEqual(['currentSession', 'discovery', 'iamClientsForToken', 'myScopes', 'optionalSession']);
+    ).toEqual(['currentSession', 'discovery', 'iamClientsForToken', 'mayI', 'myScopes', 'optionalSession']);
   });
 
   it('passes the auth runtime as a fresh arrow, not the imported binding', () => {

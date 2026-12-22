@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The fixed texts of the agent setup (SMA-1001). CLIENT-SAFE. No text repeats a message of the agent
+// host. An error that has no text here uses the copy of the zone (error-copy.ts).
+import type { AgentField } from '../(console)/orgs/[org]/agents/setup-state';
+
+export const NO_MODEL_TEXT = 'No model is configured. An operator must configure one in the agent host.';
+
+/** The refusals of Create agent. */
+export const CREATE_FAILURE_COPY = {
+  'name-taken': 'An active agent of this organization has this name.',
+  'options-changed': 'The options of the host changed. Reload the page.',
+  'gateway-org-taken': 'Another organization already uses the models of this host.',
+  forbidden: 'You need the role Agent admin on this organization.',
+  unknown: 'The agent may exist. Check the list before you try again.',
+} as const;
+
+/** The link to the organization page, after a lost answer. */
+export const CHECK_LIST_LINK = 'Show the agents';
+
+/** The text at a field that the console or the host refuses. */
+export const CREATE_FIELD_COPY: Readonly<Record<AgentField, string>> = {
+  name: 'Enter a name of 1 to 64 characters, with no control characters.',
+  model: 'The host does not accept this model.',
+  instructions: 'Enter instructions of 1 to 32768 bytes.',
+  tools: 'The host does not accept these tools.',
+  egressDomains: 'A domain is not valid, this host does not permit it, or there are more than 64.',
+};
+
+/** The refusals of Bind inbox. */
+export const BIND_FAILURE_COPY = {
+  'inbox-exists': 'This principal already has an inbox at this agent.',
+  'agent-archived': 'This agent is archived.',
+  forbiddenMe: 'You must be an active member of this organization and hold the role Agent admin.',
+  forbiddenServiceAccount: 'The account is not in this organization, or you do not have enough rights to use it.',
+} as const;

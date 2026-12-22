@@ -583,3 +583,39 @@ describe('the link to archived agents', () => {
     expect(await renderPage()).toContain(`href="/agents/orgs/${ORG}?archived=1"`);
   });
 });
+
+describe('the Create agent link (SMA-1001)', () => {
+  const LINK = `<a href="/agents/orgs/${ORG}/agents/new" class="hover:underline">Create agent</a>`;
+
+  function arrange(capabilities: string[], allowed: boolean): { readonly asked: unknown[] } {
+    const asked: unknown[] = [];
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities });
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
+    env.iam.setHandlers({
+      'authz.isAuthorized': (req) => {
+        asked.push([req.action, req.resourcePrn]);
+        return { allowed };
+      },
+    });
+    return { asked };
+  }
+
+  it('shows with agents.authoring and ManageAgents, and asks IAM about the organization', async () => {
+    const { asked } = arrange(['agents.registry', 'agents.authoring'], true);
+    expect(await renderPage()).toContain(LINK);
+    expect(asked).toEqual([['ManageAgents', organizationPrn(ORG)]]);
+    // The organization page never reads the options of the host.
+    expect(env.agents.registryCalls.map((call) => call.method)).toEqual(['ListAgents']);
+  });
+
+  it('is hidden without ManageAgents', async () => {
+    arrange(['agents.registry', 'agents.authoring'], false);
+    expect(await renderPage()).not.toContain('Create agent');
+  });
+
+  it('is hidden without agents.authoring, with no question to IAM', async () => {
+    const { asked } = arrange(['agents.registry'], true);
+    expect(await renderPage()).not.toContain('Create agent');
+    expect(asked).toEqual([]);
+  });
+});
