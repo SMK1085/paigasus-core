@@ -12,10 +12,6 @@ manifest sets `publish = false`.
 
 ### Added
 
-- `GetOperatedInbox` sets the new field `caller_can_approve`. It is true only when the caller owns
-  the inbox and the OIDC token comes from a client in `approvals.approver_clients`. It is false for
-  an admin, also of a service-account inbox, and on a host with no `[approvals]`. The agents console
-  uses it to show the link to the approvals only to a caller who can decide.
 - Agent timers in a run. A run gets the timer tools `schedule_follow_up`, `create_schedule`,
   `list_timers` and `cancel_timer` when the agent definition lists them. The tools come as a set:
   a definition that lists `schedule_follow_up` or `create_schedule` must also list `list_timers`
@@ -39,9 +35,6 @@ manifest sets `publish = false`.
   are no timers."
 - The archive of an agent cancels its paused timers.
 - The description of the counter `agent_host_timer_cancel_not_active_total` says "not live".
-- `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
-  worker reads the events of such an agent, so its dead events and open approvals can not clear.
-  The counts of such an inbox stay, and the list without the filter still shows it.
 
 ### Upgrade notes
 
@@ -49,6 +42,21 @@ manifest sets `publish = false`.
   deployed. Until then, the four operator RPCs are the only control of an agent timer.
 - Run m0015 before a definition lists a timer tool. Replace all replicas before an operator pauses
   a timer. An old replica ignores a `paused` row, and its archive does not cancel it.
+
+## [0.7.0] - 2026-12-21
+
+### Added
+
+- `GetOperatedInbox` sets the new field `caller_can_approve`. It is true only when the caller owns
+  the inbox and the OIDC token comes from a client in `approvals.approver_clients`. It is false for
+  an admin, also of a service-account inbox, and on a host with no `[approvals]`. The agents console
+  uses it to show the link to the approvals only to a caller who can decide.
+
+### Changed
+
+- `ListOperatedInboxes` with `needs_attention` no longer lists an inbox of an archived agent. No
+  worker reads the events of such an agent, so its dead events and open approvals can not clear.
+  The counts of such an inbox stay, and the list without the filter still shows it.
 
 ## [0.6.0] - 2026-12-19
 
