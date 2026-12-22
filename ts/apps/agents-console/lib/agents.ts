@@ -29,7 +29,11 @@ export type AgentsMethod =
   | 'ListMemoryFiles'
   | 'GetMemoryFile'
   | 'PutMemoryFile'
-  | 'DeleteMemoryFile';
+  | 'DeleteMemoryFile'
+  | 'ListTimers'
+  | 'PauseTimer'
+  | 'ResumeTimer'
+  | 'CancelTimer';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
