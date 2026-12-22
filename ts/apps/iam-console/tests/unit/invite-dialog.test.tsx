@@ -211,6 +211,21 @@ describe('InviteDialog', () => {
     expect(error.textContent).not.toContain('IAM text that must never show');
   });
 
+  it('disables_the_two_choices_while_an_invite_runs', async () => {
+    const user = userEvent.setup();
+    let release: (state: InviteLinkState) => void = () => undefined;
+    const invite = vi.fn<Invite>(() => new Promise<InviteLinkState>((resolve) => (release = resolve)));
+    mount({ invite, picker: {} });
+    await open(user);
+    await fill(user);
+    await user.click(makeInvite());
+    await waitFor(() => expect(invite).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('radio', { name: 'Someone in this organization' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('radio', { name: 'Invite by email' })).toHaveProperty('disabled', true);
+    release(MADE);
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeTruthy();
+  });
+
   it('never_sends_a_link_back_as_the_previous_state_of_the_next_invite', async () => {
     const user = userEvent.setup();
     const invite = inviteStub();

@@ -77,11 +77,11 @@ export function InviteDialog({
             {orgPicker === null ? null : (
               <div role="radiogroup" aria-label="Who to invite" className="flex flex-col gap-1 text-sm">
                 <label className="flex items-center gap-2">
-                  <input type="radio" name={`${id}-mode`} checked={mode === 'invite'} onChange={() => setMode('invite')} />
+                  <input type="radio" name={`${id}-mode`} checked={mode === 'invite'} disabled={pending} onChange={() => setMode('invite')} />
                   Invite by email
                 </label>
                 <label className="flex items-center gap-2">
-                  <input type="radio" name={`${id}-mode`} checked={mode === 'org'} onChange={() => setMode('org')} />
+                  <input type="radio" name={`${id}-mode`} checked={mode === 'org'} disabled={pending} onChange={() => setMode('org')} />
                   Someone in this organization
                 </label>
               </div>
