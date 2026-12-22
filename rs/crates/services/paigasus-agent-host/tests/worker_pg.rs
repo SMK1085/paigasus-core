@@ -321,15 +321,21 @@ async fn a_stream_with_no_finish_commits_no_memory() {
 }
 
 /// A run clock source that counts its calls. With a store it gives the clock of the store; with
-/// no store every call fails.
+/// no store every call fails. It keeps the last clock that it gave and the run start time of it.
 struct CountingClocks {
     store: Option<PgTimerStore>,
     calls: AtomicUsize,
+    last: std::sync::Mutex<Option<(jiff::Timestamp, Arc<dyn RunClock>)>>,
 }
 
 impl CountingClocks {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The run start time of the last clock (its first reading), and the clock.
+    fn last(&self) -> Option<(jiff::Timestamp, Arc<dyn RunClock>)> {
+        self.last.lock().expect("the last clock").clone()
     }
 }
 
@@ -338,7 +344,11 @@ impl RunClockSource for CountingClocks {
     async fn start(&self) -> Result<Arc<dyn RunClock>, RepositoryError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match &self.store {
-            Some(store) => store.start().await,
+            Some(store) => {
+                let clock = store.start().await?;
+                *self.last.lock().expect("the last clock") = Some((clock.now(), Arc::clone(&clock)));
+                Ok(clock)
+            }
             None => Err(RepositoryError::Store("the clock read failed".to_owned())),
         }
     }
@@ -362,6 +372,7 @@ fn counting_clocks(db: &DatabaseConnection) -> Arc<CountingClocks> {
     Arc::new(CountingClocks {
         store: Some(timer_store(db)),
         calls: AtomicUsize::new(0),
+        last: std::sync::Mutex::new(None),
     })
 }
 
@@ -413,11 +424,6 @@ impl Model for FollowUpThenCut {
     }
 }
 
-/// The database time in microseconds.
-async fn db_now_micros(db: &DatabaseConnection) -> i64 {
-    support::scalar_i64(db, "SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS n").await
-}
-
 /// The number of timer rows of the inbox of `f`.
 async fn timer_rows(db: &DatabaseConnection, f: &Fixture) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*) AS n FROM timer WHERE inbox_id = '{}'", f.inbox)).await
@@ -432,10 +438,14 @@ async fn a_run_with_timer_tools_commits_a_follow_up() {
     };
     let f = fixture_with_tools(&db, &TIMER_TOOLS).await;
     let clocks = counting_clocks(&db);
-    let start = db_now_micros(&db).await;
 
     let end = serve_once_with_timers(&db, &f, ScriptedModel::new(vec![vec![follow_up_call()]]), Some(timer_ports(&db, clocks.clone()))).await;
     assert_eq!(end, LeaseEnd::Released);
+    // The run clock: its start time, and its time after the run. The tool call read the clock
+    // between the two, so the due time is 600 s after a time in this window, rounded up to a
+    // whole second.
+    let (start, clock) = clocks.last().expect("the run started a clock");
+    let (low, high) = (start.as_second() + 600, clock.now().as_second() + 601);
 
     let completed = support::scalar_bool(&db, &format!("SELECT status = 'completed' AS v FROM run WHERE inbox_id = '{}'", f.inbox)).await;
     assert!(completed, "the run is not completed");
@@ -446,14 +456,14 @@ async fn a_run_with_timer_tools_commits_a_follow_up() {
         &format!(
             "SELECT t.status = 'active' AND t.origin = 'agent' AND t.kind = 'follow_up' \
              AND t.thread_id = e.thread_id \
-             AND abs(EXTRACT(EPOCH FROM t.scheduled_at - to_timestamp({start}::double precision / 1000000)) - 600) <= 5 AS v \
+             AND t.scheduled_at >= to_timestamp({low}) AND t.scheduled_at <= to_timestamp({high}) AS v \
              FROM timer t JOIN inbox_event e ON e.inbox_id = t.inbox_id \
              WHERE t.inbox_id = '{}' AND e.id = '{}'",
             f.inbox, f.event
         ),
     )
     .await;
-    assert!(row, "the timer is not an active agent follow-up of the run thread, due about 600 s after the run start");
+    assert!(row, "the timer is not an active agent follow-up of the run thread, due 600 s after the run clock ({low} to {high})");
 }
 
 /// A failed run commits no timer change (spec §4.3): a transient run commits nothing, and a
@@ -549,6 +559,7 @@ async fn a_clock_read_error_is_transient() {
     let clocks = Arc::new(CountingClocks {
         store: None,
         calls: AtomicUsize::new(0),
+        last: std::sync::Mutex::new(None),
     });
 
     serve_once_with_timers(&db, &f, ScriptedModel::new(vec![vec![follow_up_call()]]), Some(timer_ports(&db, clocks.clone()))).await;

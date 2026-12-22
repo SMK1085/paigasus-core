@@ -57,6 +57,7 @@ use support::approvals::{ORG, OWNER, OWNER_TOKEN, fake_iam};
 use support::commit::committer_with_timers;
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
+use support::timer::far_hour;
 use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::metadata::MetadataValue;
@@ -70,20 +71,14 @@ const MODEL: &str = "scripted";
 const TIMER_TOOLS: [&str; 4] = ["schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
 
 /// The zone and the note of the schedule that the agent makes. The cron is one fixed hour each
-/// day; [`far_hour`] picks the hour at the start of the test.
+/// day; [`far_hour`] picks the hour at the start of the test. Thus the slot of the resume cannot
+/// pass while the test runs, and the fire at step 5 cannot walk to the next day.
 const ZONE: &str = "UTC";
 const NOTE: &str = "send the daily report";
 
 /// The seconds of one hour and of one day.
 const HOUR_SECS: i64 = 3600;
 const DAY_SECS: i64 = 86_400;
-
-/// The UTC hour that is 12 hours after the hour of `now_secs`. The next slot of a daily schedule
-/// at this hour is then between 11 and 12 hours after `now_secs`. Thus the slot of the resume
-/// cannot pass while the test runs, and the fire at step 5 cannot walk to the next day.
-fn far_hour(now_secs: i64) -> i64 {
-    (now_secs.rem_euclid(DAY_SECS) / HOUR_SECS + 12) % 24
-}
 
 /// The longest wait for one serve of the worker.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);

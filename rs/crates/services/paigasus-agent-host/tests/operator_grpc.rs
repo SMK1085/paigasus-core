@@ -1747,14 +1747,27 @@ async fn a_malformed_timer_id_is_refused_by_itself() {
         assert!(!String::from_utf8_lossy(&bytes).contains("not-a-uuid"));
         assert_eq!(f.effects().await, untouched(), "a refused write wrote a row: {rpc:?}");
     }
-    // The same cell with a good id, in upper case, works.
+    // The same cell with a good id, in upper case, works. The id holds the letters a to f, so the
+    // upper case text differs from the stored text.
     f.restore().await;
+    let lettered = Uuid::from_u128(0xabcd_ef00_7abc);
+    exec(
+        &f.db,
+        "INSERT INTO timer (id, inbox_id, kind, origin, status, note, scheduled_at, next_fire_at) \
+         VALUES ($1, $2, 'follow_up', 'agent', 'active', 'lettered note', date_trunc('second', now()), date_trunc('second', now() + interval '1 day'))",
+        [lettered.into(), I1.inbox.into()],
+    )
+    .await;
+    let upper_id = lettered.to_string().to_uppercase();
+    assert_ne!(upper_id, lettered.to_string(), "the upper case id must differ from the stored id");
     let upper = Target {
-        active_timer: I1.active_timer.to_string().to_uppercase(),
+        active_timer: upper_id,
         ..good.clone()
     };
     let (seen, _) = f.call(Rpc::PauseTimer, Who::Owner, &upper).await;
     assert_eq!(seen, Ok(vec!["changed".to_owned()]));
+    let status = text(&f.db, &format!("SELECT status AS v FROM timer WHERE id = '{lettered}'")).await;
+    assert_eq!(status, "paused", "the pause changed the timer of the upper case id");
 }
 
 /// A write on a timer that is not in a status that allows it gives `timer-not-active`, and the

@@ -160,15 +160,21 @@ async fn wait_for_a_lock_wait(env: &Env) {
     }
 }
 
-/// The first 09:00 UTC that is after `t`.
-fn next_nine_utc(t: Timestamp) -> Timestamp {
+/// The first full `hour` UTC that is after `t`.
+fn next_hour_utc(t: Timestamp, hour: i8) -> Timestamp {
     let date = t.to_zoned_datetime(TimeZone::UTC).date();
-    let today = date.at(9, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp();
+    let today = date.at(hour, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp();
     if today > t {
         today
     } else {
-        date.tomorrow().expect("date").at(9, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp()
+        date.tomorrow().expect("date").at(hour, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp()
     }
+}
+
+/// The hour of a daily schedule whose next slot is 11 to 12 hours after `now`, so that no slot
+/// passes while a test runs. See `support::timer::far_hour`.
+fn far_hour(now: Timestamp) -> i8 {
+    i8::try_from(support::timer::far_hour(now.as_second())).expect("an hour is 0 to 23")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -428,18 +434,19 @@ async fn resume_after_missed_slots_takes_the_next_slot() {
     let env = env_or_skip!();
     let ib = new_inbox(&env).await;
     let now = db_now(&env).await;
+    // The hour is 11 to 12 hours away, so the next slot cannot pass before the scheduler pass below.
+    let hour = far_hour(now);
+    let cron = format!("0 {hour} * * *");
     let three_days_ago = now.to_zoned_datetime(TimeZone::UTC).date().checked_sub(jiff::Span::new().days(3)).expect("date");
-    let slot = three_days_ago.at(9, 0, 0, 0);
+    let slot = three_days_ago.at(hour, 0, 0, 0);
     let at = slot.to_zoned_datetime(TimeZone::UTC).expect("zoned").timestamp();
-    let id = schedule(&env, &ib, "paused", "0 9 * * *", "UTC", slot, at).await;
+    let id = schedule(&env, &ib, "paused", &cron, "UTC", slot, at).await;
 
     let row = changed(change(&env, &ib, id, TimerChange::Resume).await);
-    let after = db_now(&env).await;
-    let expected = [next_nine_utc(now), next_nine_utc(after)];
     assert_eq!(row.status, TimerStatus::Active);
-    assert!(expected.contains(&row.next_fire_at), "{} is not the first slot after now ({expected:?})", row.next_fire_at);
+    assert_eq!(row.next_fire_at, next_hour_utc(now, hour), "the first slot after now");
     assert_eq!(row.scheduled_at, row.next_fire_at);
-    assert_eq!(row.cron.as_deref(), Some("0 9 * * *"));
+    assert_eq!(row.cron.as_deref(), Some(cron.as_str()));
     let state = support::timer::timer_state(&env.db, id).await;
     assert_eq!(state.next_slot, Some(civil_text(row.next_fire_at.to_zoned_datetime(TimeZone::UTC).datetime())));
     assert_eq!(state.next_fire_at_us, row.next_fire_at.as_microsecond());
@@ -460,6 +467,48 @@ async fn resume_keeps_a_stored_slot_that_is_in_the_future() {
     let row = changed(change(&env, &ib, id, TimerChange::Resume).await);
     assert_eq!((row.status, row.next_fire_at, row.scheduled_at), (TimerStatus::Active, at, at));
     assert_eq!(support::timer::timer_state(&env.db, id).await.next_slot, Some(civil_text(slot)));
+}
+
+/// A slot that passes while the resume waits for the timer lock is missed: the resume reads the
+/// clock after the locks, so it takes the slot after it, and the missed slot does not fire.
+#[tokio::test]
+async fn a_slot_that_passes_during_the_lock_wait_of_a_resume_is_missed() {
+    let env = env_or_skip!();
+    let ib = new_inbox(&env).await;
+    let now = db_now(&env).await;
+    let hour = far_hour(now);
+    // The stored slot is 4 seconds ahead of the database time. It is not a slot of the cron: the
+    // resume keeps a future stored slot as it is, and walks from it to the next cron slot.
+    let at = Timestamp::from_second(now.as_second() + 4).expect("ts");
+    let id = schedule(&env, &ib, "paused", &format!("0 {hour} * * *"), "UTC", at.to_zoned_datetime(TimeZone::UTC).datetime(), at).await;
+    let store = Arc::new(store(&env));
+
+    let holder = env.db.begin().await.expect("begin");
+    holder.execute_unprepared(&format!("SELECT 1 FROM timer WHERE id = '{id}' FOR UPDATE")).await.expect("lock the timer");
+    let resume = {
+        let (store, inbox) = (store.clone(), ib.id.clone());
+        tokio::spawn(async move { store.change_timer(&inbox, TimerId::from_uuid(id), TimerChange::Resume).await })
+    };
+    wait_for_a_lock_wait(&env).await;
+    // Wait until the database time is past the stored slot.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while db_now(&env).await <= at {
+        assert!(tokio::time::Instant::now() < deadline, "the database time did not pass the slot");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!resume.is_finished(), "the resume waits for the timer lock");
+    holder.commit().await.expect("release the lock");
+
+    let row = changed(resume.await.expect("join").expect("resume"));
+    let expected = next_hour_utc(at, hour);
+    assert_eq!(row.status, TimerStatus::Active);
+    assert_ne!(row.next_fire_at, at, "the slot that passed during the lock wait is kept");
+    assert_eq!((row.next_fire_at, row.scheduled_at), (expected, expected), "the resume takes the slot after the missed slot");
+    assert_eq!(
+        support::timer::timer_state(&env.db, id).await.next_slot,
+        Some(civil_text(expected.to_zoned_datetime(TimeZone::UTC).datetime()))
+    );
+    assert_eq!(scheduler(&env).fire_due(10).await.expect("pass"), 0, "the missed slot does not fire");
 }
 
 #[tokio::test]
@@ -527,7 +576,7 @@ async fn pause_against_a_fire() {
     let now = db_now(&env).await;
     let at = Timestamp::from_second(now.as_second() - 60).expect("ts");
     let sid = schedule(&env, &ib, "active", "0 9 * * *", "UTC", at.to_zoned_datetime(TimeZone::UTC).datetime(), at).await;
-    let next = next_nine_utc(now);
+    let next = next_hour_utc(now, 9);
     let fire = env.db.begin().await.expect("begin");
     fire.execute_unprepared(&format!("SELECT 1 FROM timer WHERE id = '{sid}' FOR UPDATE")).await.expect("lock");
     fire.execute_unprepared(&format!(

@@ -18,7 +18,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTran
 use uuid::Uuid;
 
 use super::operator_store::beyond_cursor;
-use super::scheduler::{db_now_in, failure_text, walk_category};
+use super::scheduler::{db_clock_in, failure_text, walk_category};
 use super::time::{from_micros, to_micros};
 use super::timer_rows::{TIMER_COLUMNS, civil_param, row_to_view};
 use crate::application::operator::{ChangeOutcome, Cursor, OperatorTimerKind, OperatorTimerRow, OperatorTimerStore, TimerChange, TimerFilter};
@@ -213,10 +213,13 @@ impl PgOperatorTimerStore {
         Ok(())
     }
 
-    /// The resume of a locked `paused` row. `now` is the database time of this transaction. A
+    /// The resume of a locked `paused` row. `now` is `clock_timestamp()`, read after the agent
+    /// lock and the timer lock, not the start of the transaction: a slot that passes while the
+    /// resume waits for a lock is then missed and does not fire. Each time that the resume writes
+    /// comes from this one `now` (`updated_at` is the transaction time, as for every change). A
     /// schedule that cannot be computed becomes `failed` with the category of the scheduler.
     async fn resume(&self, txn: &DatabaseTransaction, id: Uuid, org: Uuid, row: &QueryResult) -> Result<(), RepositoryError> {
-        let now = db_now_in(txn).await.map_err(store_err)?;
+        let now = db_clock_in(txn).await.map_err(store_err)?;
         let planned = match row_to_view(row, org, self.tz.as_ref()) {
             Err(e) => Err(e.category),
             Ok(view) => plan_resume(&view.timer, now, self.walk_bound).map_err(|ResumeError::Walk(e)| walk_category(&e)).inspect(|plan| {

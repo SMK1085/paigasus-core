@@ -528,11 +528,22 @@ fn read_ctx(row: &QueryResult) -> Result<(Ctx, Uuid), DbErr> {
     Ok((ctx, row.try_get("", "org_id")?))
 }
 
+/// The database time of the start of `txn` (`now()`). A wait for a lock in `txn` does not move it.
 pub(crate) async fn db_now_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
+    db_time_in(txn, "now()").await
+}
+
+/// The database time at this statement (`clock_timestamp()`). Read it after the locks of `txn`,
+/// so that a wait for a lock does not leave the time in the past (rs/CLAUDE.md, "Postgres fences").
+pub(crate) async fn db_clock_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
+    db_time_in(txn, "clock_timestamp()").await
+}
+
+async fn db_time_in(txn: &DatabaseTransaction, clock: &str) -> Result<Timestamp, DbErr> {
     let row = txn
-        .query_one_raw(stmt("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS n", vec![]))
+        .query_one_raw(stmt(&format!("SELECT (EXTRACT(EPOCH FROM {clock}) * 1000000)::bigint AS n"), vec![]))
         .await?
-        .ok_or_else(|| DbErr::Custom("SELECT now() returned no row".to_string()))?;
+        .ok_or_else(|| DbErr::Custom(format!("SELECT {clock} returned no row")))?;
     let us: i64 = row.try_get("", "n")?;
     from_micros(us).map_err(|e| DbErr::Custom(e.0))
 }
