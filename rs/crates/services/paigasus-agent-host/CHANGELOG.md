@@ -26,6 +26,9 @@ manifest sets `publish = false`.
 - The error reason `timer-not-active` (936, 409, `FAILED_PRECONDITION`). It covers a pause, a
   resume and a cancel on a timer in a wrong status.
 - The capability `agents.timers` (14). The host reports it when `grpc_addr` is set.
+- The gRPC call `AgentService.GetAgentOptions` (SMA-1001). It gives the models, the tools and the
+  permitted egress domains of a new agent in an organization. It needs `ManageAgents`.
+- The capability `agents.authoring` (15). The host reports it when `grpc_addr` is set.
 - The counter `agent_host_timer_operator_changes_total{action,result}`.
 
 ### Changed

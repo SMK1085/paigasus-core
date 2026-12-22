@@ -8,6 +8,12 @@ import type { PaigasusError } from '@paigasus/sdk/errors';
 import { agentClient, callAgents } from '../../../../../../lib/agents';
 import { agentsCapabilities } from '../../../../../../lib/capabilities';
 
+/**
+ * The tools that the page does not offer (docs/ops/RUNBOOK-agent-host.md, m0015 step 4; SMA-963): the
+ * console has no Timers tab yet. The change that adds the Timers tab removes this constant.
+ */
+export const HIDDEN_TOOLS: ReadonlySet<string> = new Set(['schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer']);
+
 export type NewAgentData =
   | { readonly kind: 'ok'; readonly models: string[]; readonly tools: string[]; readonly egressAllowDomains: string[]; readonly gatewayOrgTaken: boolean }
   | { readonly kind: 'unavailable' }
@@ -24,5 +30,5 @@ export async function loadNewAgent(orgId: string): Promise<NewAgentData> {
     return { kind: 'error', error };
   }
   const { models, tools, egressAllowDomains, gatewayOrgTaken } = result.value;
-  return { kind: 'ok', models, tools, egressAllowDomains, gatewayOrgTaken };
+  return { kind: 'ok', models, tools: tools.filter((tool) => !HIDDEN_TOOLS.has(tool)), egressAllowDomains, gatewayOrgTaken };
 }

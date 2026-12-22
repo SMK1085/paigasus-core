@@ -29,6 +29,8 @@ calls `OperatorService` on it.
 
 The link **Create agent** is in the Agents section of the organization page. It needs the capability
 `agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
+It does not offer the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`)
+until the console has the Timers tab (SMA-963).
 
 The button **Bind inbox** is in the Inboxes section of the agent page. It needs `agents.registry`. An archived
 agent has no button. The dialog has two steps: choose the principal, then confirm. The principal is you, an

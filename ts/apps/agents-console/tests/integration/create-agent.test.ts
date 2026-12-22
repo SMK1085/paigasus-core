@@ -226,6 +226,15 @@ describe('the create page', () => {
     expect(env.agents.registryCalls.map((call) => [call.method, (call.request as { orgPrn: string }).orgPrn])).toEqual([['GetAgentOptions', organizationPrn(ORG)]]);
   });
 
+  it('does not offer the four timer tools, and offers each other tool of the host', async () => {
+    // The seven tools of the real host, and one tool that this console does not know.
+    const tools = ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer', 'future_tool'];
+    env.agents.setHandlers({ getAgentOptions: () => ({ ...OPTIONS, tools }) });
+    const html = await renderPage();
+    for (const tool of ['memory', 'send_message', 'Bash', 'future_tool']) expect(html).toContain(`>${tool}</label>`);
+    for (const tool of ['schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer']) expect(html).not.toContain(tool);
+  });
+
   it('lists the egress patterns when the host has a limit', async () => {
     const html = await renderPage();
     expect(html).toContain('Egress domains (optional), one per line');
