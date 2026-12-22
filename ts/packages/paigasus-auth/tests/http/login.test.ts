@@ -227,6 +227,36 @@ describe('GET /auth/login', () => {
       await expect(storedFor(res)).resolves.toBe('/iam/');
     });
 
+    // The cookie is ONE slot per browser, shared by every zone on the origin. A target of another zone must not win.
+    it.each([
+      ['another zone', '/gateway/overview'],
+      ['a path that only starts like this zone', '/iamx/orgs'],
+      ['the origin root', '/'],
+    ])('ignores a cookie for %s: it gives the zone root and the cookie is cleared', async (_label, value) => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt(value) }));
+      expect(res.status).toBe(302);
+      await expect(storedFor(res)).resolves.toBe('/iam/');
+      expect(setCookiesOf(res).find((c) => c.startsWith(`${RETURN_TO_COOKIE}=`))).toMatch(/Max-Age=0/);
+    });
+
+    it.each(['/iam', '/iam?tab=1', '/iam/invite/TOKEN'])('accepts a cookie target %s under this zone', async (value) => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt(value) }));
+      await expect(storedFor(res)).resolves.toBe(value);
+    });
+
+    it('lets two logins of two zones each keep their own target when each has its own cookie value in turn', async () => {
+      // Zone iam reads its own value. A value of the gateway zone in the jar is ignored by iam and cleared.
+      const gatewayValue = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/gateway/approvals/T') }));
+      await expect(storedFor(gatewayValue)).resolves.toBe('/iam/');
+      const own = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/T') }));
+      await expect(storedFor(own)).resolves.toBe('/iam/invite/T');
+    });
+
+    it('clears a duplicated cookie too, although it uses the zone root', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: `${rt('/iam/a')}; ${rt('/iam/b')}` }));
+      expect(setCookiesOf(res).find((c) => c.startsWith(`${RETURN_TO_COOKIE}=`))).toMatch(/Max-Age=0/);
+    });
+
     it('ignores a duplicated cookie (cookie tossing)', async () => {
       const cookie = `${rt('/iam/a')}; ${rt('/iam/b')}`;
       const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie }));

@@ -6,6 +6,7 @@
 // test counts from `before`. Further tests cover the failure text for a wrong link, the two headers of the accept
 // page, the view for another email with its Log out form, and an IAM without `iam.invitation.links`.
 import type { Locator, Page } from '@playwright/test';
+import { HYDRATION_TIMEOUT_MS } from './support/hydration';
 import { signIn, waitForHydration } from './support/login';
 import { INVITATIONS_DESCRIPTOR, INVITER_NAME, ORG_ID, ORG_NAME, TEAM_ID } from './support/world';
 import { expect, test, type Harness } from './support/harness';
@@ -227,7 +228,7 @@ test('R23g: the Accept button is disabled while the client JavaScript is blocked
     const accept = guest.getByRole('button', { name: 'Accept' });
     await expect(accept).toBeVisible();
     // Server-rendered markup: disabled. The load event has fired, so a hydrated page would show the marker by now.
-    await guest.waitForLoadState('load');
+    await guest.waitForLoadState('load', { timeout: HYDRATION_TIMEOUT_MS });
     await expect(accept).toBeDisabled();
     await expect(guest.locator('html[data-hydrated="true"]')).toHaveCount(0);
     expect(harness.iam.callsTo('invitations.acceptInvitation')).toHaveLength(before);

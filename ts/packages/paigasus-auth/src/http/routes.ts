@@ -145,15 +145,22 @@ function discoveryFailedResponse(runtime: AuthRuntime, stage: OidcDiscoveryStage
  * percent-encoded once. A broken escape gives `null`, so the caller uses the zone root. The caller still
  * runs the value through `validateReturnTo` and the auth-route guard.
  */
-function readReturnToCookie(cookieHeader: string | null): string | null {
+function readReturnToCookie(cookieHeader: string | null, basePath: string): string | null {
   const raw = readCookies(cookieHeader).get(RETURN_TO_COOKIE);
   if (raw === undefined) return null;
+  let target: string;
   try {
-    return decodeURIComponent(raw);
+    target = decodeURIComponent(raw);
   } catch {
     return null;
   }
+  // The cookie is ONE slot per browser, shared by every zone on the origin. A target that is not under this zone's
+  // basePath belongs to another zone (or to nothing): ignore it. The caller clears it.
+  const path = target.split(/[?#]/, 1)[0] ?? '';
+  return path === basePath || path.startsWith(`${basePath}/`) ? target : null;
 }
+
+const RETURN_TO_COOKIE_IN_HEADER = new RegExp(`(?:^|;\\s*)${RETURN_TO_COOKIE}=`);
 
 async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promise<Response> {
   // /auth/login unconditionally clears __Host-pgs_sid (design doc § 10.1's stale-cookie recovery
@@ -186,7 +193,7 @@ async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promis
   // proxy sends a visitor here with no query and writes the target to the return-target cookie, so a
   // path that holds a bearer token stays out of the login URL.
   const queryReturnTo = url.searchParams.get('returnTo');
-  const cookieReturnTo = queryReturnTo === null ? readReturnToCookie(req.headers.get('cookie')) : null;
+  const cookieReturnTo = queryReturnTo === null ? readReturnToCookie(req.headers.get('cookie'), runtime.basePath) : null;
   const requested = validateReturnTo(queryReturnTo ?? cookieReturnTo, fallback);
   // SMA-511 spec § 6.4: a returnTo under this zone's own auth routes would send the browser back into
   // /auth/login (or /auth/callback) after a successful login, so a crafted link loops, one click per
@@ -268,7 +275,8 @@ async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promis
   // allowed to write cookies, since a server component cannot (design doc § 10.1).
   headers.append('Set-Cookie', clearCookie(SESSION_COOKIE));
   // The target now sits in the login transaction. A copy in the browser has no more use.
-  if (readCookies(req.headers.get('cookie')).has(RETURN_TO_COOKIE)) headers.append('Set-Cookie', clearCookie(RETURN_TO_COOKIE));
+  // Tested on the raw header: readCookies drops a duplicated name, and a duplicate must be cleared too.
+  if (RETURN_TO_COOKIE_IN_HEADER.test(req.headers.get('cookie') ?? '')) headers.append('Set-Cookie', clearCookie(RETURN_TO_COOKIE));
 
   const outstanding = [...readCookies(req.headers.get('cookie')).keys()].filter((name) => name.startsWith(TXN_COOKIE_PREFIX));
   // Oldest first: user agents list same-path cookies earliest-created first (see cookies.ts).

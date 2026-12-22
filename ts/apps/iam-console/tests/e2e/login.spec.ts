@@ -16,8 +16,8 @@ test('R2: an unauthenticated /iam/orgs logs in through the IdP and lands on "You
   const hops = chain.map(({ url }) => (url.origin === idpOrigin ? 'idp' : url.pathname)).filter((hop, index, all) => hop !== 'idp' || all[index - 1] !== 'idp');
   expect(hops).toEqual(['/iam/orgs', '/iam/auth/login', 'idp', '/iam/auth/callback', '/iam/orgs']);
   expect([302, 303, 307]).toContain(chain[0]?.status);
-  // The return target travels in the short return-target cookie (SMA-974 sweep), so the login URL has no query.
-  expect(chain[1]?.url.search).toBe('');
+  // A page with no token in its path keeps the target in the login query. Only the invite page uses the cookie.
+  expect(chain[1]?.url.searchParams.get('returnTo')).toBe('/iam/orgs');
 
   // Spec § 7.1 part 3: the token request's redirect_uri equals the authorization request's.
   const callback = harness.url('/iam/auth/callback');

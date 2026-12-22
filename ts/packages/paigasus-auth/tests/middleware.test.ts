@@ -44,18 +44,32 @@ describe('createAuthMiddleware', () => {
     }
   });
 
-  // SMA-974 sweep: the returnTo travels in a short cookie, not in the query. A path can hold a bearer
-  // token (the invite page, the approval page), and a query reaches the IdP's logs and the login history.
-  it('redirects a guarded path with no session cookie to the bare login path and keeps the returnTo in a cookie', () => {
+  // SMA-974 sweep: a page that holds a bearer token in its path (listed in returnToCookiePaths) keeps the target in a
+  // short cookie. Every other protected page keeps the `?returnTo=` query, because the cookie is ONE slot per browser,
+  // shared by every tab and every zone.
+  it('redirects a guarded path with no session cookie to the login path, with a returnTo query that keeps the basePath', () => {
     const res = createAuthMiddleware(OPTIONS)(request('/iam/dashboard?tab=1'));
 
     expect(res.status).toBe(307); // NextResponse.redirect's default status
     const location = new URL(res.headers.get('location') ?? '');
     // Exactly one `/iam`: a basePath-relative loginPath on a clone of nextUrl (spec § 13 row 1).
     expect(location.pathname).toBe('/iam/auth/login');
+    expect(location.searchParams.get('returnTo')).toBe('/iam/dashboard?tab=1');
+    expect([...location.searchParams.keys()]).toEqual(['returnTo']);
+    expect(res.cookies.get(RETURN_TO_COOKIE)).toBeUndefined();
+  });
+
+  const TOKEN_OPTIONS = { ...OPTIONS, returnToCookiePaths: ['/invite/'] };
+
+  it('redirects a token page with no session cookie to the bare login path and keeps the returnTo in a cookie', () => {
+    const res = createAuthMiddleware(TOKEN_OPTIONS)(request('/iam/invite/TOK?tab=1'));
+
+    expect(res.status).toBe(307);
+    const location = new URL(res.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/iam/auth/login');
     expect(location.search).toBe('');
     const cookie = res.cookies.get(RETURN_TO_COOKIE);
-    expect(cookie?.value).toBe('/iam/dashboard?tab=1');
+    expect(cookie?.value).toBe('/iam/invite/TOK?tab=1');
     expect(cookie?.maxAge).toBe(RETURN_TO_TTL_SECONDS);
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.secure).toBe(true);
@@ -65,23 +79,30 @@ describe('createAuthMiddleware', () => {
   });
 
   it('writes a returnTo cookie that readCookies and decodeURIComponent give back unchanged', () => {
-    const res = createAuthMiddleware(OPTIONS)(request('/iam/invite/tok%2Ben?a=b&c=%C3%A4'));
+    const res = createAuthMiddleware(TOKEN_OPTIONS)(request('/iam/invite/tok%2Ben?a=b&c=%C3%A4'));
     const header = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
     const stored = readCookies(header).get(RETURN_TO_COOKIE) ?? '';
     expect(decodeURIComponent(stored)).toBe('/iam/invite/tok%2Ben?a=b&c=%C3%A4');
   });
 
-  it('keeps the returnTo in the query when it is too long for a cookie', () => {
-    const res = createAuthMiddleware(OPTIONS)(request(`/iam/dashboard?q=${'x'.repeat(2000)}`));
+  it('keeps the returnTo in the query when a token page target is too long for a cookie', () => {
+    const res = createAuthMiddleware(TOKEN_OPTIONS)(request(`/iam/invite/TOK?q=${'x'.repeat(2000)}`));
     const location = new URL(res.headers.get('location') ?? '');
-    expect(location.searchParams.get('returnTo')).toBe(`/iam/dashboard?q=${'x'.repeat(2000)}`);
+    expect(location.searchParams.get('returnTo')).toBe(`/iam/invite/TOK?q=${'x'.repeat(2000)}`);
     expect(res.cookies.get(RETURN_TO_COOKIE)).toBeUndefined();
   });
 
   it('puts no part of a token path into the login URL', () => {
-    const res = createAuthMiddleware(OPTIONS)(request('/iam/invite/SECRET-TOKEN-123'));
+    const res = createAuthMiddleware(TOKEN_OPTIONS)(request('/iam/invite/SECRET-TOKEN-123'));
     expect(res.headers.get('location')).not.toContain('SECRET-TOKEN-123');
     expect(res.headers.get('location')).not.toContain('invite');
+  });
+
+  it('two guarded visits in two zones do not share a slot: only the token page writes the cookie', () => {
+    const plain = createAuthMiddleware(OPTIONS)(request('/gateway/overview', undefined, '/gateway'));
+    const token = createAuthMiddleware(TOKEN_OPTIONS)(request('/iam/invite/TOK'));
+    expect(plain.cookies.get(RETURN_TO_COOKIE)).toBeUndefined();
+    expect(token.cookies.get(RETURN_TO_COOKIE)?.value).toBe('/iam/invite/TOK');
   });
 
   describe('returnToCookiePaths', () => {
@@ -171,7 +192,7 @@ describe('createAuthMiddleware', () => {
 
     const location = new URL(res.headers.get('location') ?? '');
     expect(location.pathname).toBe('/auth/login');
-    expect(res.cookies.get(RETURN_TO_COOKIE)?.value).toBe('/dashboard');
+    expect(new URL(res.headers.get('location') ?? '').searchParams.get('returnTo')).toBe('/dashboard');
   });
 });
 

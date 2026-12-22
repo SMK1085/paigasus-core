@@ -162,8 +162,7 @@ describe('a protected page on the built server', () => {
   it('sends a request with no cookie to the login route of this zone', async () => {
     const result = await getWith('/agents/overview', { agents: '/agents' });
     expect(result.status).toBe(307);
-    expect(new URL(result.headers.get('location') ?? '', 'https://console.example.test').search).toBe('');
-    expect(result.headers.getSetCookie().some((line) => line.startsWith('__Host-pgs_rt=%2Fagents%2Foverview;'))).toBe(true);
+    expect(result.headers.get('location') ?? '').toContain('/agents/auth/login?returnTo=%2Fagents%2Foverview');
   });
 
   it('sends a request with an unknown session cookie to the login route of this zone', async () => {

@@ -350,17 +350,28 @@ login attempt. `__Host-` forces `Secure`, `Path=/`, and no `Domain` attribute â€
 configuration knob for the cookie names, and none is planned: all zones share one cookie on one
 origin, and a knob would invite exactly one drift.
 
-`__Host-pgs_rt` carries the return target from the proxy to `/auth/login` (SMA-974 sweep). The proxy
-writes it when it sends a visitor to the login route. It lives 120 seconds. `/auth/login` reads it,
-applies the `returnTo` rules, stores the target in the login transaction and clears the cookie. So a
-path that holds a bearer token (an invite link, an approval link) stays out of the login URL. A
-`returnTo` query still works and wins over the cookie. A target longer than 1024 encoded characters
-stays in the query.
+`__Host-pgs_rt` carries the return target from the proxy to `/auth/login` (SMA-974 sweep). It is for
+pages that hold a bearer token in their path (an invite link, an approval link). The proxy writes it
+when it sends a visitor to the login route from a page that is listed in `returnToCookiePaths`. It lives
+30 seconds. `/auth/login` reads it, stores the target in the login transaction and clears it. Every
+other page keeps the `?returnTo=` query, because the cookie is ONE slot per browser, shared by every
+tab and every zone on the origin. `/auth/login` uses a cookie target only when it is under this zone's
+own basePath. It ignores and clears a target of another zone. It applies the same `returnTo` rules as
+for the query (same-origin, the auth-route loop guard). The `returnTo` query still works and wins over
+the cookie. A target longer than 1024 encoded characters stays in the query.
+
 For a page that holds a token in its path, list its prefix in `createAuthMiddleware`'s
-`returnToCookiePaths` and call `requireSession(runtime, { returnTo, returnToInCookie: true })`. A
-stale session cookie passes the proxy, and a server component cannot write a cookie. So the proxy
-writes the cookie on a `GET` to a listed path. It never writes it on a `POST`: a cookie on a Server
-Action response makes Next re-render the page, and the action loses its result.
+`returnToCookiePaths` and call `requireSession(runtime, { returnTo, returnToInCookie: true })`. A stale
+session cookie passes the proxy, and a server component cannot write a cookie. So the proxy writes the
+cookie on a `GET` to a listed path. It never writes it on a `POST`: a cookie on a Server Action response
+makes Next re-render the page, and the action loses its result.
+
+Known limits of the cookie flow: two token pages that start a login in the same 30 seconds share the one
+slot, so one of them lands on the zone root. A "Try again" link on a 503 page of `/auth/login` has no
+target when the target came from the cookie, so a retry after 30 seconds uses the zone root. A signed-in
+`GET` of a token page leaves the cookie for 30 seconds, and a bare sign-in in that time uses it. The
+`/auth/callback` 503 "Try again" links, and the gateway "Sign in again" link, still carry the target in
+a `returnTo` query.
 
 ## Logout revokes, not just clears (AC 3)
 

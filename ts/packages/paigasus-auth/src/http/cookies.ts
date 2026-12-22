@@ -30,7 +30,7 @@ export const SESSION_COOKIE = '__Host-pgs_sid';
 export const RETURN_TO_COOKIE = '__Host-pgs_rt';
 
 /** The lifetime of the return-target cookie. */
-export const RETURN_TO_TTL_SECONDS = 120;
+export const RETURN_TO_TTL_SECONDS = 30;
 
 /** The longest encoded target that the cookie carries. A longer one stays in the login query. */
 export const RETURN_TO_COOKIE_MAX_LENGTH = 1024;

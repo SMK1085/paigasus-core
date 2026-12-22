@@ -106,9 +106,10 @@ export interface RequireSessionOptions {
   /**
    * Set this for a page whose path holds a bearer token. The redirect then names the bare login path,
    * and the target comes from the return-target cookie that the zone's proxy wrote (list the page in
-   * `createAuthMiddleware`'s `returnToCookiePaths`). `returnTo` is still validated, and it is the
-   * fallback only in the sense that the zone root is used when the cookie is absent. A server component
-   * cannot write the cookie itself.
+   * `createAuthMiddleware`'s `returnToCookiePaths`). The `returnTo` option is then NOT used for the redirect:
+   * it is validated, and nothing more. When the proxy wrote no cookie (the page is not listed), or the cookie
+   * expired (30 seconds), `/auth/login` uses the zone root, or a stale cookie of another page of this zone.
+   * A server component cannot write the cookie itself.
    */
   returnToInCookie?: boolean;
 }

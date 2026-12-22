@@ -48,13 +48,12 @@ export interface AuthMiddlewareOptions {
    */
   loginPath: string;
   /**
-   * basePath-RELATIVE path prefixes, for example `/invite/`. A GET request under one of them gets the
-   * return-target cookie, also when a session cookie is present. Use it for a page that holds a bearer
+   * basePath-RELATIVE path prefixes, for example `/invite/`. A request under one of them is the ONLY kind that
+   * gets the return-target cookie and the bare login URL: a visitor with no session cookie, and a GET with a
+   * (maybe stale) session cookie. Every other page keeps the `returnTo` query. Use it for a page that holds a bearer
    * token in its path and calls `requireSession(runtime, { returnToInCookie: true })`: a stale session
    * cookie passes this proxy, `requireSession` redirects from a server component, and a server
-   * component cannot write a cookie. So the proxy writes it first. A visitor with NO session cookie
-   * gets the return-target cookie on the login redirect, whatever this list holds.
-   */
+   * component cannot write a cookie. So the proxy writes it first.    */
   returnToCookiePaths?: readonly string[];
 }
 
@@ -126,6 +125,7 @@ function setReturnToCookie(res: NextResponse, returnTo: string): void {
 export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: NextRequest) => NextResponse {
   const publicPaths = new Set(options.publicPaths);
   const returnToCookiePaths = options.returnToCookiePaths ?? [];
+  const onCookiePath = (pathname: string): boolean => returnToCookiePaths.some((prefix) => pathname.startsWith(prefix));
 
   return function authMiddleware(req: NextRequest): NextResponse {
     // basePath-RELATIVE: Next removes the zone's basePath from `nextUrl.pathname` (see publicPaths).
@@ -147,7 +147,7 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
     if (req.cookies.has(SESSION_COOKIE)) {
       const next = NextResponse.next();
       // GET only. A cookie on a Server Action response makes Next re-render the page, and the action then loses its result.
-      if (req.method === 'GET' && returnToCookiePaths.some((prefix) => pathname.startsWith(prefix))) setReturnToCookie(next, `${basePath}${pathname}${search}`);
+      if (req.method === 'GET' && onCookiePath(pathname)) setReturnToCookie(next, `${basePath}${pathname}${search}`);
       return next;
     }
 
@@ -160,9 +160,11 @@ export function createAuthMiddleware(options: AuthMiddlewareOptions): (req: Next
     loginUrl.search = '';
     loginUrl.hash = '';
     const returnTo = `${basePath}${pathname}${search}`;
-    // The target goes in a short cookie, not in the query (SMA-974 sweep): the path can hold a bearer
-    // token. A target too long for a cookie stays in the query, as before.
-    if (encodeURIComponent(returnTo).length > RETURN_TO_COOKIE_MAX_LENGTH) {
+    // A page that holds a bearer token in its path keeps the target in a short cookie, not in the query
+    // (SMA-974 sweep). EVERY OTHER page keeps the query: the cookie is ONE slot per browser, shared by every
+    // tab and every zone on the origin, so it must serve only the few pages that need it. A target too long
+    // for a cookie stays in the query, as before.
+    if (!onCookiePath(pathname) || encodeURIComponent(returnTo).length > RETURN_TO_COOKIE_MAX_LENGTH) {
       loginUrl.searchParams.set('returnTo', returnTo);
       return NextResponse.redirect(loginUrl);
     }

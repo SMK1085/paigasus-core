@@ -54,12 +54,12 @@ describe('proxy', () => {
     expect(res.headers.get('location')).toBeNull();
   });
 
-  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo cookie', () => {
+  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo query', () => {
     const res = proxy(request('/iam/orgs?offset=50'));
     const location = new URL(res.headers.get('location') ?? '', ORIGIN);
     expect(location.pathname).toBe('/iam/auth/login');
-    expect(location.search).toBe('');
-    expect(res.cookies.get('__Host-pgs_rt')?.value).toBe('/iam/orgs?offset=50');
+    expect(location.searchParams.get('returnTo')).toBe('/iam/orgs?offset=50');
+    expect(res.cookies.get('__Host-pgs_rt')).toBeUndefined();
   });
 
   it('lets a request with the session cookie through, and checks presence only', () => {

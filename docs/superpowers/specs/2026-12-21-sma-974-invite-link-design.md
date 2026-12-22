@@ -318,8 +318,8 @@ bob@example.com   [Org member]  Expires 2 Jan 2027     No link yet       Make li
   in the login transaction of the session store, and the identity provider gets only `state`
   (`paigasus-auth/src/http/routes.ts`). As first built, the query string of `/auth/login` held
   `/invite/<token>`, so the token reached the access log of the login route and the browser history.
-  The sweep after SMA-974 closed this (SMA-974 sweep). The proxy writes the target to the short
-  `__Host-pgs_rt` cookie (120 seconds, `HttpOnly`, `Secure`) and redirects to the bare `/auth/login`.
+  The sweep after SMA-974 closed this (SMA-974 sweep). For the pages that hold a token in their path, the proxy writes the target to the short
+  `__Host-pgs_rt` cookie (30 seconds, `HttpOnly`, `Secure`) and redirects to the bare `/auth/login`. Other pages keep the query, because the cookie is one slot for all tabs and zones.
   `/auth/login` reads the cookie, applies the same `returnTo` rules, stores the target in the login
   transaction and clears the cookie. The query form still works for a login that a link started. A
   target longer than 1024 encoded characters stays in the query. The ingress access log still holds

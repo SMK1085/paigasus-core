@@ -331,7 +331,8 @@ JIT is on for it.
 **The ingress access log holds the token.** A request to `/iam/invite/<token>` puts the token in
 the path. The login redirect does not put the token in the login URL: the proxy keeps the target in
 the short `__Host-pgs_rt` cookie. A login that an older console started can still use
-`/iam/auth/login?returnTo=…`, and that URL holds the token in its query. Restrict who can read the
+`/iam/auth/login?returnTo=…`, and that URL holds the token in its query. So do the "Try again" link of a
+503 page of the callback and the gateway "Sign in again" link. Restrict who can read the
 ingress access log. Check that the console, your proxy and your log pipeline do not log request
 paths under `/invite/`.
 

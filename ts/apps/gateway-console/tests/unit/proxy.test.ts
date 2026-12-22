@@ -71,12 +71,12 @@ describe('proxy', () => {
     expect(new URL(res.headers.get('location') ?? '', ORIGIN).pathname).toBe('/gateway/auth/login');
   });
 
-  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo cookie', () => {
+  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo query', () => {
     const res = proxy(request('/gateway/overview?offset=50'));
     const location = new URL(res.headers.get('location') ?? '', ORIGIN);
     expect(location.pathname).toBe('/gateway/auth/login');
-    expect(location.search).toBe('');
-    expect(res.cookies.get('__Host-pgs_rt')?.value).toBe('/gateway/overview?offset=50');
+    expect(location.searchParams.get('returnTo')).toBe('/gateway/overview?offset=50');
+    expect(res.cookies.get('__Host-pgs_rt')).toBeUndefined();
   });
 
   it('lets a request with the session cookie through, and checks presence only', () => {
