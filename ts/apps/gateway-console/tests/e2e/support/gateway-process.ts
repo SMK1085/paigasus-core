@@ -6,6 +6,12 @@
 // with every inherited GATEWAY_* variable and RUST_LOG removed (gateway-env.ts). It logs JSON lines
 // on stdout (paigasus-logging), which row R22 reads.
 //
+// SMA-986: the gateway has no operator key. It needs `iam.service_credential_file` and a
+// `model_credentials.private_key_files` entry at boot (gateway-secrets.ts writes both into a temporary
+// directory), and it reads the vendor key of each call from the sealed model routes of IAM. The fake
+// IAM answers them (model-routes.ts). The route's credential has no base URL, so the call goes to the
+// operator default `upstream.openai.base_url`: the mock.
+//
 // Read-only on disk: `existsSync` is the only fs call (tests/unit/e2e-read-only.test.ts).
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -16,13 +22,22 @@ import { freePort, stop, waitForHealth } from './harness';
 import { REPO_ROOT } from './paths';
 
 export const GATEWAY_BIN = path.join(REPO_ROOT, 'rs', 'target', 'debug', 'paigasus-gateway');
-/** The key the gateway sends upstream. The mock records it; a user token must never appear there. */
+/**
+ * The vendor key the gateway sends upstream. The fake IAM seals it into the org's model route
+ * (SMA-986). The mock records it; a user token must never appear there.
+ */
 export const GATEWAY_OPENAI_KEY = 'sk-e2e-openai-key';
 const MAX_START_ATTEMPTS = 3;
 
 export type GatewayProcess = { readonly url: string; output(): string; close(): Promise<void> };
 
-export async function startGateway(opts: { readonly iamGrpcUrl: string; readonly openAiUrl: string }): Promise<GatewayProcess> {
+export async function startGateway(opts: {
+  readonly iamGrpcUrl: string;
+  readonly openAiUrl: string;
+  /** SMA-986: the gateway's model key file and its IAM service credential file (gateway-secrets.ts). */
+  readonly modelKeyFile: string;
+  readonly serviceCredentialFile: string;
+}): Promise<GatewayProcess> {
   assertDefaultCargoTargetDir();
   if (!existsSync(GATEWAY_BIN)) throw new Error(`${GATEWAY_BIN} does not exist. Run \`moon run paigasus-gateway-rs:e2e-bin\` (gateway-console-ts:test-e2e depends on it).`);
   const cwd = path.dirname(GATEWAY_BIN);
@@ -52,8 +67,9 @@ export async function startGateway(opts: { readonly iamGrpcUrl: string; readonly
         GATEWAY_LOG_LEVEL: 'info',
         GATEWAY_IAM__GRPC_ADDR: opts.iamGrpcUrl,
         GATEWAY_IAM__TLS__MODE: 'loopback_insecure',
+        GATEWAY_IAM__SERVICE_CREDENTIAL_FILE: opts.serviceCredentialFile,
+        GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES: JSON.stringify([opts.modelKeyFile]),
         GATEWAY_UPSTREAM__OPENAI__BASE_URL: opts.openAiUrl,
-        GATEWAY_UPSTREAM__OPENAI__API_KEY: GATEWAY_OPENAI_KEY,
         GATEWAY_METRICS__ENABLED: 'false',
         GATEWAY_STREAM_ENABLED: 'true',
       }) as unknown as NodeJS.ProcessEnv,

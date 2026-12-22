@@ -2,17 +2,19 @@
 
 //! `HelikonAgentRunner`: the `AgentRunner` port over `TokioRunner` (spec §6.5).
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::agent::AgentDefinition;
 use paigasus_agent_host_core::compaction::FLUSH_REQUEST;
+use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::ids::{PrincipalId, RunId, ThreadId};
 use paigasus_agent_host_core::permission::ScreenMessages;
 use paigasus_agent_host_core::run::{RunUsage, SessionRow, replace_nul};
 use paigasus_helikon::core::{AgentInput, ContentPart, Item, RunConfig, Runner, Session, SessionError, SessionEvent, ToolDef, TracerHandle};
 use paigasus_helikon::runtime_tokio::TokioRunner;
+use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_telemetry::{INPUT_KEY, OUTPUT_KEY, set_content};
 use sea_orm::DatabaseConnection;
 use tokio_util::sync::CancellationToken;
@@ -20,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use super::call_recorder::CallRecorder;
 use super::classify::{classify, flush_end, last_call_usage, run_usage, to_run_usage};
 use super::context_metrics::{OverheadWarnings, UsagePhase, check_overhead, estimate_overhead, record_usage};
+use super::model_catalog::ModelCatalog;
 use super::model_registry::{ModelRegistry, SharedModel};
 use super::permissions::{RunCtx, ToolCallPolicy, ToolTiers, run_context};
 use super::resume::{resume_input, wrap_tools};
@@ -31,6 +34,11 @@ use crate::application::worker::ports::{AgentRunner, CallCounter, FlushEnd, Flus
 /// The error text when the registry does not hold the model of the agent.
 pub const MODEL_NOT_REGISTERED: &str = "the model of the agent is not registered";
 
+/// The error of a run whose model is not registered while the live model catalog has no list
+/// yet (SMA-986 C13): the wire reason `ErrorReason::ModelRegistryUnavailable`. The run is
+/// transient, so it runs again once the catalog has its list.
+pub static MODEL_REGISTRY_UNAVAILABLE: LazyLock<String> = LazyLock::new(|| ErrorReason::ModelRegistryUnavailable.as_wire_reason().expect("a declared reason is never the sentinel"));
+
 /// Runs one agent turn through Helikon, with a `PgRunSession` on the thread of the run. Every tool
 /// call of a run and of a flush turn goes through `policy` (SMA-793).
 pub struct HelikonAgentRunner {
@@ -40,6 +48,8 @@ pub struct HelikonAgentRunner {
     policy: Arc<ToolCallPolicy>,
     /// Set the input and the output of a run on the run span (spec §7.4, R11). Off by default.
     content_capture: bool,
+    /// The live model catalog (SMA-986). `None` for a host with no `[gateway]`: it runs only the test model `scripted`.
+    catalog: Option<Arc<ModelCatalog>>,
 }
 
 impl HelikonAgentRunner {
@@ -51,7 +61,34 @@ impl HelikonAgentRunner {
             overhead: OverheadWarnings::default(),
             policy,
             content_capture: false,
+            catalog: None,
         }
+    }
+
+    /// The live model catalog that fills the registry (SMA-986). A run whose model is not
+    /// registered while the catalog has no list ends with [`MODEL_REGISTRY_UNAVAILABLE`].
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<ModelCatalog>) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    /// The model of `agent` and its limits, from one state of the registry, or the error of its
+    /// run or flush. With the catalog (SMA-986 C13), an agent outside the host org gets no model
+    /// and a warning, as for an unknown model: the run must not spend the host org's key. A take
+    /// filters such agents out first; this is the second line.
+    fn model_of(&self, agent: &AgentDefinition) -> Result<(SharedModel, Option<ModelLimits>), String> {
+        if let Some(catalog) = &self.catalog
+            && catalog.is_ready()
+            && catalog.host_org() != Some(agent.id.org())
+        {
+            tracing::warn!(agent = %agent.id.as_prn().canonical(), model = %agent.model_id, "the agent is not in the org of the host; no run");
+            return Err(MODEL_NOT_REGISTERED.to_owned());
+        }
+        self.models.model_with_limits(&agent.model_id).ok_or_else(|| match &self.catalog {
+            Some(catalog) if !catalog.is_ready() => MODEL_REGISTRY_UNAVAILABLE.clone(),
+            _ => MODEL_NOT_REGISTERED.to_owned(),
+        })
     }
 
     /// Set the input and the output of each run on the current span, for the exporters that opt
@@ -126,11 +163,9 @@ impl AgentRunner for HelikonAgentRunner {
     async fn run(&self, spec: RunSpec) -> RunOutput {
         let span = tracing::Span::current();
         let tracer = langfuse_tracer();
-        let Some(model) = self.models.model(&spec.agent.model_id) else {
-            return RunOutput::of_end(RunEnd::Transient {
-                error: MODEL_NOT_REGISTERED.to_owned(),
-                retry_after: None,
-            });
+        let (model, limits) = match self.model_of(&spec.agent) {
+            Ok(found) => found,
+            Err(error) => return RunOutput::of_end(RunEnd::Transient { error, retry_after: None }),
         };
         // The session reads the committed events here, before the run, so that the cache hint
         // knows where the stored history ends. The run reuses the same read. The read can wait on
@@ -148,7 +183,6 @@ impl AgentRunner for HelikonAgentRunner {
                 });
             }
         };
-        let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this run only: its record cannot reach another run (M8).
         let recorder = CallRecorder::new(model);
         let (mut agent, tools) = match build_agent(
@@ -223,10 +257,9 @@ impl AgentRunner for HelikonAgentRunner {
 
     async fn flush(&self, spec: FlushSpec) -> FlushEnd {
         let tracer = langfuse_tracer();
-        let Some(model) = self.models.model(&spec.agent.model_id) else {
-            return FlushEnd::Failed {
-                error: MODEL_NOT_REGISTERED.to_owned(),
-            };
+        let (model, limits) = match self.model_of(&spec.agent) {
+            Ok(found) => found,
+            Err(error) => return FlushEnd::Failed { error },
         };
         // The flush reads the whole stored history, also on the first run of a thread (the thread
         // can hold rows then). It stores no rows: the buffer of the session is dropped.
@@ -242,7 +275,6 @@ impl AgentRunner for HelikonAgentRunner {
                 };
             }
         };
-        let limits = self.models.limits(&spec.agent.model_id);
         // One recorder for this flush only (M8).
         let recorder = CallRecorder::new(model);
         let (agent, tools) = match build_flush_agent(&spec.agent, SharedModel::new(recorder.clone()), limits.map(|l| l.max_output_tokens), history_len, spec.workspace) {

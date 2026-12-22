@@ -708,10 +708,10 @@ async fn m0023_down_and_up_again() {
     let Some((_node, db, _store, _tree)) = setup().await else { return };
     let has_cols = "SELECT (SELECT count(*) FROM information_schema.columns WHERE table_name = 'invitation' AND column_name IN ('link_hash', 'link_created_at')) = 2 AS v";
     assert!(scalar_bool(&db, has_cols).await);
-    Migrator::down(&db, Some(1)).await.expect("m0023 down");
+    Migrator::down(&db, Some(support::steps_down_to("m0022_invitation"))).await.expect("m0023 down");
     assert!(!scalar_bool(&db, has_cols).await);
     assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NULL AS v").await);
-    Migrator::up(&db, Some(1)).await.expect("m0023 up again");
+    Migrator::up(&db, None).await.expect("m0023 up again");
     assert!(scalar_bool(&db, has_cols).await);
     assert!(scalar_bool(&db, "SELECT to_regclass('uq_invitation_link_hash') IS NOT NULL AS v").await);
 }

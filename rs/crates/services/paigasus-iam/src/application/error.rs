@@ -248,6 +248,51 @@ pub enum TenancyError {
     /// with another spelling of the label.
     #[error("an MCP server with this label exists in the organization")]
     McpServerDuplicateLabel,
+    /// SMA-986. The name of a model or a vendor key breaks its name rule, or is the reserved name
+    /// `scripted`.
+    #[error("the name breaks the name rules or is reserved")]
+    ModelNameInvalid,
+    /// SMA-986. The owner scope already holds `models.max_models` models.
+    #[error("the owner scope already holds the maximum number of models")]
+    ModelLimitExceeded,
+    /// SMA-986. The owner scope already holds `models.max_model_credentials` vendor keys.
+    #[error("the owner scope already holds the maximum number of vendor keys")]
+    ModelCredentialLimitExceeded,
+    /// SMA-986. A name that differs only in letter case from an existing name in the owner scope.
+    #[error("a record with this name exists in the owner scope")]
+    ModelDuplicateName,
+    /// SMA-986. A model still uses the vendor key. `models` holds the names of those models for
+    /// the error metadata. The message never holds them.
+    #[error("a model uses the vendor key; delete or change the models first")]
+    ModelCredentialInUse { models: Vec<String> },
+    /// SMA-986. The vendor key does not exist in the owner scope.
+    #[error("the vendor key does not exist in the owner scope")]
+    ModelCredentialNotFound,
+    /// SMA-986. The base URL of a vendor key breaks the URL rules, or a write tries to change it
+    /// without a new secret. `reason` is a fixed text. The message never holds the URL.
+    #[error("the base URL of the vendor key is not valid: {reason}")]
+    ModelBaseUrlInvalid { reason: &'static str },
+    /// SMA-986. The secret source is not in `model_credentials.allowed_source_kinds`, or IAM has
+    /// no field for it.
+    #[error("the secret source of the vendor key is not supported")]
+    ModelCredentialSourceUnsupported,
+    /// SMA-986. The secret is longer than 8192 bytes.
+    #[error("the secret is longer than 8192 bytes")]
+    ModelSecretTooLarge,
+    /// SMA-986. The grantee of a model grant is not below the owner of the model, or the model is
+    /// a project model.
+    #[error("the grantee is not valid for this model")]
+    ModelGrantInvalid,
+    /// SMA-986. The organization already holds `models.max_model_grants` model grants.
+    #[error("the organization already holds the maximum number of model grants")]
+    ModelGrantLimitExceeded,
+    /// SMA-986 C21. The vendor key of a model is not in the owner scope of the model.
+    #[error("the vendor key is not in the owner scope of the model")]
+    ModelCredentialScopeMismatch,
+    /// SMA-986. A field of a model or a vendor key is not valid. `field` names it, for
+    /// `ErrorInfo.metadata["field"]`. The message never holds the value.
+    #[error("the field {field} is not valid")]
+    ModelFieldInvalid { field: &'static str },
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
@@ -345,6 +390,19 @@ impl TenancyError {
             Self::McpServerUrlInvalid { .. } => "mcp-server-url-invalid",
             Self::McpServerLimitExceeded => "mcp-server-limit-exceeded",
             Self::McpServerDuplicateLabel => "mcp-server-duplicate-label",
+            Self::ModelNameInvalid => "model-name-invalid",
+            Self::ModelLimitExceeded => "model-limit-exceeded",
+            Self::ModelCredentialLimitExceeded => "model-credential-limit-exceeded",
+            Self::ModelDuplicateName => "model-duplicate-name",
+            Self::ModelCredentialInUse { .. } => "model-credential-in-use",
+            Self::ModelCredentialNotFound => "model-credential-not-found",
+            Self::ModelBaseUrlInvalid { .. } => "model-base-url-invalid",
+            Self::ModelCredentialSourceUnsupported => "model-credential-source-unsupported",
+            Self::ModelSecretTooLarge => "model-secret-too-large",
+            Self::ModelGrantInvalid => "model-grant-invalid",
+            Self::ModelGrantLimitExceeded => "model-grant-limit-exceeded",
+            Self::ModelCredentialScopeMismatch => "model-credential-scope-mismatch",
+            Self::ModelFieldInvalid { .. } => "model-field-invalid",
             Self::LastAdmin => "last-admin",
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
@@ -389,8 +447,15 @@ impl TenancyError {
             | Self::InvalidSubject
             | Self::InvalidWebhookOptIn
             | Self::McpServerLabelInvalid
-            | Self::McpServerUrlInvalid { .. } => ErrorClass::Validation,
-            Self::NotFound | Self::ToolPolicyVersionNotFound => ErrorClass::NotFound,
+            | Self::McpServerUrlInvalid { .. }
+            | Self::ModelNameInvalid
+            | Self::ModelBaseUrlInvalid { .. }
+            | Self::ModelCredentialSourceUnsupported
+            | Self::ModelSecretTooLarge
+            | Self::ModelGrantInvalid
+            | Self::ModelCredentialScopeMismatch
+            | Self::ModelFieldInvalid { .. } => ErrorClass::Validation,
+            Self::NotFound | Self::ToolPolicyVersionNotFound | Self::ModelCredentialNotFound => ErrorClass::NotFound,
             Self::SlugConflict
             | Self::DuplicateMembership
             | Self::EmailConflict
@@ -399,6 +464,7 @@ impl TenancyError {
             | Self::ExternalIdentityConflict
             | Self::ToolCatalogConflict
             | Self::McpServerDuplicateLabel
+            | Self::ModelDuplicateName
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists => ErrorClass::Conflict,
             Self::ParentArchived
@@ -413,6 +479,10 @@ impl TenancyError {
             | Self::ToolPolicyModeTransitionInvalid
             | Self::ToolGrantSetTooLarge
             | Self::McpServerLimitExceeded
+            | Self::ModelLimitExceeded
+            | Self::ModelCredentialLimitExceeded
+            | Self::ModelCredentialInUse { .. }
+            | Self::ModelGrantLimitExceeded
             | Self::LastAdmin
             | Self::InvitationsUnavailable
             | Self::InvitationNodeArchived => ErrorClass::Precondition,
@@ -460,6 +530,10 @@ impl TenancyError {
             Self::InvalidWebhookOptIn => Some("webhooks"),
             Self::McpServerLabelInvalid => Some("label"),
             Self::McpServerUrlInvalid { .. } => Some("url"),
+            Self::ModelNameInvalid => Some("name"),
+            Self::ModelBaseUrlInvalid { .. } => Some("base_url"),
+            Self::ModelCredentialSourceUnsupported | Self::ModelSecretTooLarge => Some("secret"),
+            Self::ModelFieldInvalid { field } => Some(field),
             Self::SlugConflict
             | Self::DuplicateMembership
             | Self::EmailConflict
@@ -500,6 +574,14 @@ impl TenancyError {
             | Self::ToolGrantSetTooLarge
             | Self::McpServerLimitExceeded
             | Self::McpServerDuplicateLabel
+            | Self::ModelLimitExceeded
+            | Self::ModelCredentialLimitExceeded
+            | Self::ModelDuplicateName
+            | Self::ModelCredentialInUse { .. }
+            | Self::ModelCredentialNotFound
+            | Self::ModelGrantInvalid
+            | Self::ModelGrantLimitExceeded
+            | Self::ModelCredentialScopeMismatch
             | Self::LastAdmin
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
@@ -673,6 +755,50 @@ mod tests {
             assert_eq!(err.class(), class, "{code}");
             assert_eq!(err.field(), field, "{code}");
         }
+    }
+
+    /// SMA-986: the thirteen model registry errors: their codes, their classes and their fields.
+    /// The in-use error keeps the model names out of its message.
+    #[test]
+    fn the_model_registry_errors_have_their_codes_classes_and_fields() {
+        for (err, code, class, field) in [
+            (TenancyError::ModelNameInvalid, "model-name-invalid", ErrorClass::Validation, Some("name")),
+            (TenancyError::ModelLimitExceeded, "model-limit-exceeded", ErrorClass::Precondition, None),
+            (TenancyError::ModelCredentialLimitExceeded, "model-credential-limit-exceeded", ErrorClass::Precondition, None),
+            (TenancyError::ModelDuplicateName, "model-duplicate-name", ErrorClass::Conflict, None),
+            (
+                TenancyError::ModelCredentialInUse { models: vec!["gpt-4o".to_owned()] },
+                "model-credential-in-use",
+                ErrorClass::Precondition,
+                None,
+            ),
+            (TenancyError::ModelCredentialNotFound, "model-credential-not-found", ErrorClass::NotFound, None),
+            (TenancyError::ModelBaseUrlInvalid { reason: "x" }, "model-base-url-invalid", ErrorClass::Validation, Some("base_url")),
+            (
+                TenancyError::ModelCredentialSourceUnsupported,
+                "model-credential-source-unsupported",
+                ErrorClass::Validation,
+                Some("secret"),
+            ),
+            (TenancyError::ModelSecretTooLarge, "model-secret-too-large", ErrorClass::Validation, Some("secret")),
+            (TenancyError::ModelGrantInvalid, "model-grant-invalid", ErrorClass::Validation, None),
+            (TenancyError::ModelGrantLimitExceeded, "model-grant-limit-exceeded", ErrorClass::Precondition, None),
+            (TenancyError::ModelCredentialScopeMismatch, "model-credential-scope-mismatch", ErrorClass::Validation, None),
+            (
+                TenancyError::ModelFieldInvalid { field: "vendor_model" },
+                "model-field-invalid",
+                ErrorClass::Validation,
+                Some("vendor_model"),
+            ),
+        ] {
+            assert_eq!(err.code(), code);
+            assert_eq!(err.class(), class, "{code}");
+            assert_eq!(err.field(), field, "{code}");
+        }
+        let in_use = TenancyError::ModelCredentialInUse {
+            models: vec!["secret-model-name".to_owned()],
+        };
+        assert!(!in_use.to_string().contains("secret-model-name"), "the names go into the metadata, not into the message");
     }
 
     /// SMA-930: the three invitation errors.

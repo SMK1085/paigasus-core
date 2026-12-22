@@ -144,7 +144,6 @@ mod tests {
                 upstream: UpstreamConfig {
                     openai: OpenAiConfig {
                         base_url: "https://api.openai.com".to_string(),
-                        api_key: secrecy::SecretString::from("sk-test".to_string()),
                         extra_ca_bundle_path: None,
                     },
                     anthropic: None,
@@ -162,6 +161,9 @@ mod tests {
                 tool_history: None,
                 agent_screen: crate::config::AgentScreenConfig::default(),
                 mcp: crate::config::McpConfig::default(),
+                model_credentials: crate::config::ModelCredentialsConfig::default(),
+                models: crate::config::ModelsConfig::default(),
+                iam_events: crate::config::IamEventsConfig::default(),
             }
         }
 

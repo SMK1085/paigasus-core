@@ -28,7 +28,7 @@ manifest sets `publish = false`.
 - The capability `agents.timers` (14). The host reports it when `grpc_addr` is set.
 - The gRPC call `AgentService.GetAgentOptions` (SMA-1001). It gives the models, the tools and the
   permitted egress domains of a new agent in an organization. It needs `ManageAgents`.
-- The capability `agents.authoring` (16). The host reports it when `grpc_addr` is set.
+- The capability `agents.authoring` (17). The host reports it when `grpc_addr` is set.
 - The counter `agent_host_timer_operator_changes_total{action,result}`.
 
 ### Changed
@@ -38,6 +38,15 @@ manifest sets `publish = false`.
   are no timers."
 - The archive of an agent cancels its paused timers.
 - The description of the counter `agent_host_timer_cancel_not_active_total` says "not live".
+- **BREAKING (SMA-986):** `[[models]]` is removed. A configuration that still has `[[models]]`
+  stops the boot with `[[models]] is no longer read: make the models in IAM (ModelService) and
+  remove [[models]] from agent-host.toml`. The host reads the models of its gateway key from IAM
+  (`ListAvailableModels`) at boot and then every 30 s. It needs `[gateway]` and `[iam]`.
+  `max_output_tokens` and `context_window_tokens` come from the IAM model.
+- An agent can use only a model with the provider `anthropic`. `CreateAgent` and `UpdateAgent`
+  refuse another provider with `model-provider-unsupported`.
+- The host sends the org model name as `model`. The gateway maps the name to the vendor model.
+- Deploy IAM and the new gateway before this agent host (`docs/ops/RUNBOOK-model-credentials.md`).
 
 ### Upgrade notes
 

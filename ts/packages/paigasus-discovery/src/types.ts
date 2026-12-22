@@ -81,4 +81,5 @@ export type CapabilityKey =
   | 'agents.memory'
   | 'agents.timers'
   | 'iam.invitation.links'
+  | 'iam.models'
   | 'agents.authoring';

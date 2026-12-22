@@ -32,6 +32,7 @@ use crate::adapters::http::interception::ToolInterception;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
+use crate::adapters::model_source::iam::IamModelRouteSource;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
@@ -55,6 +56,21 @@ use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
+
+/// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
+/// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
+pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crate::domain::model_routes::ModelRouteSource>> {
+    let credential_file = config.iam.service_credential_file.clone().expect("GatewayConfig::validate requires iam.service_credential_file");
+    Ok(Arc::new(IamModelRouteSource::new(build_channel(&config.iam)?, credential_file)))
+}
+
+/// SMA-986: the model route cache over the IAM source, with the default timings (30 s, 300 s, 3600 s). It does not
+/// depend on `[tool_policy] enabled` (spec 5.5). `observer` is the secret resolver: it drops the opened keys of an
+/// entry with the entry (ruling F7).
+pub fn build_model_routes(config: &GatewayConfig, observer: Arc<dyn crate::application::model_routes::ModelRouteObserver>) -> anyhow::Result<Arc<crate::application::model_routes::ModelRouteCache>> {
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
+    Ok(ModelRouteCache::new(build_model_source(config)?, ModelRouteSettings::default(), Arc::new(SystemClock), observer))
+}
 
 /// D16: how long shutdown waits for in-flight limit charges.
 pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
@@ -600,9 +616,9 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
     }
 }
 
-/// SMA-752 § 6.3.5: the NATS invalidation subscription for `cache`, only with `[tool_policy]
-/// enabled = true` AND a `[tool_policy.nats]` table. Otherwise `None`: the refresh alone keeps the
-/// cache current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
+/// SMA-752 § 6.3.5, SMA-986: the NATS invalidation subscription for `target`, only with an
+/// `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`). It does not depend on
+/// `[tool_policy] enabled`. Otherwise `None`: the refresh alone keeps the caches current. The caller spawns [`PolicyEvents::run`] on the server `JoinSet`.
 ///
 /// A broker that is down is not an error: the client connects in the background.
 ///
@@ -610,11 +626,10 @@ fn judge_build_error(e: JudgeBuildError) -> anyhow::Error {
 ///
 /// [`crate::adapters::nats::NatsError`] (a creds file that cannot be read or parsed, or options
 /// that the client refuses).
-pub async fn build_policy_events(config: &GatewayConfig, cache: &Arc<PolicyCache>) -> anyhow::Result<Option<PolicyEvents>> {
-    let Some(nats) = config.tool_policy.nats.as_ref().filter(|_| config.tool_policy.enabled) else {
+pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalidate>) -> anyhow::Result<Option<PolicyEvents>> {
+    let Some(nats) = config.iam_events_nats() else {
         return Ok(None);
     };
-    let target: Arc<dyn Invalidate> = Arc::clone(cache) as Arc<dyn Invalidate>;
     Ok(Some(crate::adapters::nats::connect(nats, target).await?))
 }
 
@@ -696,8 +711,43 @@ impl Default for DependencyResolve {
 /// config key and the position of the entry only, never the entry text or a host taken from it.
 async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
     let hosts = config.dependency_hosts().map_err(anyhow::Error::msg)?;
-    resolve_dependencies(&hosts, lookup, rules).await
+    resolve_dependencies(&hosts, lookup, rules, MCP_DEPENDENCIES).await
 }
+
+/// SMA-986: the upstream model clients and their pool. The guarded clients refuse the addresses of
+/// [`GatewayConfig::model_dependency_hosts`], resolved at boot as for the MCP clients.
+///
+/// # Errors
+///
+/// A dependency host that does not resolve, or a client that does not build (an unreadable extra CA
+/// bundle).
+pub async fn build_model_clients(config: &GatewayConfig) -> anyhow::Result<crate::adapters::upstream_pool::ModelClients> {
+    let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
+    let hosts = config.model_dependency_hosts().map_err(anyhow::Error::msg)?;
+    let deps = resolve_dependencies(&hosts, lookup.as_ref(), DependencyResolve::default(), MODEL_DEPENDENCIES).await?;
+    Ok(crate::adapters::upstream_pool::ModelClients::build(config, deps, lookup)?)
+}
+
+/// Who refuses the dependency addresses: the feature and the clients, for the error text.
+#[derive(Debug, Clone, Copy)]
+struct DependencyUse {
+    when: &'static str,
+    who: &'static str,
+    /// The subject of the warn line of a failed lookup.
+    host: &'static str,
+}
+
+const MCP_DEPENDENCIES: DependencyUse = DependencyUse {
+    when: "[mcp] enabled = true",
+    who: "the MCP clients",
+    host: "an MCP dependency host",
+};
+
+const MODEL_DEPENDENCIES: DependencyUse = DependencyUse {
+    when: "the model routes",
+    who: "the model clients",
+    host: "a model dependency host",
+};
 
 /// The addresses of the dependency hosts. The hosts resolve concurrently; each lookup has its own
 /// time limit, and a failed lookup is tried again after a short wait.
@@ -708,15 +758,17 @@ async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_
 /// clients could not refuse it. The error and the log name the config key and the position of the
 /// entry only. A host can come from a part of a URL that holds a credential, so neither prints the
 /// host or the port.
-async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> anyhow::Result<Vec<std::net::IpAddr>> {
-    let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules))).await;
+async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve, usage: DependencyUse) -> anyhow::Result<Vec<std::net::IpAddr>> {
+    let results = futures::future::join_all(hosts.iter().map(|h| resolve_one(h, lookup, rules, usage))).await;
     let mut out = Vec::new();
     for (host, result) in hosts.iter().zip(results) {
         match result {
             Ok(ips) => out.extend(ips),
             Err(detail) => anyhow::bail!(
-                "[mcp] enabled = true: the dependency address {} does not resolve ({detail}); the MCP clients must refuse its addresses",
-                host.origin
+                "{}: the dependency address {} does not resolve ({detail}); {} must refuse its addresses",
+                usage.when,
+                host.origin,
+                usage.who
             ),
         }
     }
@@ -726,7 +778,7 @@ async fn resolve_dependencies(hosts: &[DependencyHost], lookup: &dyn paigasus_ne
 }
 
 /// One host, with the time limit and the retries of `rules`. `Err` holds the last failure text.
-async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve) -> Result<Vec<std::net::IpAddr>, String> {
+async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Lookup, rules: DependencyResolve, usage: DependencyUse) -> Result<Vec<std::net::IpAddr>, String> {
     let mut wait = rules.backoff;
     let mut last = String::from("no attempt");
     for attempt in 1..=rules.attempts.max(1) {
@@ -740,7 +792,7 @@ async fn resolve_one(dep: &DependencyHost, lookup: &dyn paigasus_net_guard::Look
             Ok(Err(e)) => last = e.to_string(),
             Err(_) => last = "lookup timed out".to_owned(),
         }
-        tracing::warn!(dependency = %dep.origin, attempt, "an MCP dependency host did not resolve: {last}");
+        tracing::warn!(dependency = %dep.origin, attempt, "{} did not resolve: {last}", usage.host);
     }
     Err(last)
 }
@@ -801,7 +853,7 @@ mod mcp_tests {
             failures: HashMap::from([("redis-a", 1)]),
             calls: Mutex::new(HashMap::new()),
         };
-        let ips = resolve_dependencies(&hosts(), &lookup, fast()).await.expect("the boot goes on");
+        let ips = resolve_dependencies(&hosts(), &lookup, fast(), MCP_DEPENDENCIES).await.expect("the boot goes on");
         assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
         assert_eq!(lookup.calls.lock().unwrap()["redis-a"], 2);
     }
@@ -812,7 +864,7 @@ mod mcp_tests {
             failures: HashMap::from([("redis-a", u32::MAX)]),
             calls: Mutex::new(HashMap::new()),
         };
-        let err = resolve_dependencies(&hosts(), &lookup, fast()).await.expect_err("the boot fails");
+        let err = resolve_dependencies(&hosts(), &lookup, fast(), MCP_DEPENDENCIES).await.expect_err("the boot fails");
         let text = err.to_string();
         assert!(text.contains("limits.redis_url (entry 1 of 1)"), "{text}");
         assert!(!text.contains("redis-a"), "the host is not printed: {text}");
@@ -867,7 +919,7 @@ mod mcp_tests {
     #[tokio::test]
     async fn a_lookup_that_hangs_times_out_and_fails_the_boot() {
         let started = tokio::time::Instant::now();
-        let err = resolve_dependencies(&hosts(), &Hangs, fast()).await.expect_err("the boot fails");
+        let err = resolve_dependencies(&hosts(), &Hangs, fast(), MCP_DEPENDENCIES).await.expect_err("the boot fails");
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2), "the hosts resolve concurrently, each with its own limit");
     }
@@ -875,7 +927,9 @@ mod mcp_tests {
     #[tokio::test]
     async fn literals_resolve_through_the_system_lookup() {
         let hosts = vec![dep("127.0.0.1", 6379, "a"), dep("::1", 4222, "b")];
-        let ips = resolve_dependencies(&hosts, &paigasus_net_guard::SystemLookup, fast()).await.expect("literals resolve");
+        let ips = resolve_dependencies(&hosts, &paigasus_net_guard::SystemLookup, fast(), MCP_DEPENDENCIES)
+            .await
+            .expect("literals resolve");
         assert_eq!(ips, vec!["127.0.0.1".parse::<IpAddr>().unwrap(), "::1".parse().unwrap()]);
     }
 }
@@ -890,7 +944,8 @@ mod tool_policy_tests {
 
     const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-000000000004";
     const ORG_A_PRN: &str = "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1";
-    const BASE: &str = "[upstream.openai]\napi_key = \"sk-test-key\"\n";
+    const BASE: &str =
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n";
 
     /// A config read from `toml` alone, as `GatewayConfig::load` reads it. `validate` must pass
     /// when `validated` is true, as in `main`.
@@ -1347,16 +1402,33 @@ mod tool_policy_tests {
         std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port()
     }
 
-    /// SMA-752 § 6.3.5, Task 18: the subscription exists only with the tool policy on AND a
-    /// `[tool_policy.nats]` table. A broker that is down is not a boot error.
+    /// SMA-752 § 6.3.5, Task 18: the subscription exists only with a `[tool_policy.nats]` or
+    /// `[iam_events.nats]` table (SMA-986). A broker that is down is not a boot error.
     #[tokio::test]
-    async fn the_nats_subscription_is_built_only_with_the_policy_on_and_a_nats_table() {
+    async fn the_nats_subscription_is_built_only_with_a_nats_table() {
         let url = format!("nats://127.0.0.1:{}", closed_port());
         let cache = build_tool_policy(&tp_config(true, None), rec(), None).expect("builds").policy.expect("on").0;
 
-        assert!(build_policy_events(&tp_config(true, None), &cache).await.expect("no error").is_none(), "no nats table: refresh only");
-        assert!(build_policy_events(&tp_config(false, Some(&url)), &cache).await.expect("no error").is_none(), "the tool policy is off");
-        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), &cache))
+        assert!(
+            build_policy_events(&tp_config(true, None), Arc::clone(&cache) as Arc<dyn Invalidate>)
+                .await
+                .expect("no error")
+                .is_none(),
+            "no nats table: refresh only"
+        );
+        let events_table = format!("[iam_events.nats]\nurl = \"{url}\"\n");
+        let iam_events_cfg = config(
+            &format!(
+                "{BASE}[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"file\", dir = \"/nonexistent\" }}\n{events_table}"
+            ),
+            true,
+        );
+        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&iam_events_cfg, Arc::clone(&cache) as Arc<dyn Invalidate>))
+            .await
+            .expect("the broker is not waited for")
+            .expect("a down broker is not an error");
+        assert!(events.is_some(), "[iam_events.nats] builds the subscription too");
+        let events = tokio::time::timeout(Duration::from_secs(5), build_policy_events(&tp_config(true, Some(&url)), Arc::clone(&cache) as Arc<dyn Invalidate>))
             .await
             .expect("the broker is not waited for")
             .expect("a down broker is not an error");
@@ -1422,7 +1494,7 @@ mod tool_policy_tests {
         let mut cfg = tp_config(true, Some("nats://user:hunter2@127.0.0.1:1"));
         cfg.tool_policy.nats.as_mut().expect("nats").creds_file = Some("/nonexistent/gw.creds".to_string());
         let cache = build_tool_policy(&cfg, rec(), None).expect("builds").policy.expect("on").0;
-        let err = build_policy_events(&cfg, &cache).await.err().expect("an error");
+        let err = build_policy_events(&cfg, Arc::clone(&cache) as Arc<dyn Invalidate>).await.err().expect("an error");
         let text = format!("{err:#}");
         assert!(text.contains("/nonexistent/gw.creds"), "{text}");
         assert!(!text.contains("hunter2"), "{text}");

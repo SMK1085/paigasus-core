@@ -33,6 +33,12 @@ pub struct IamConfig {
     pub migration: MigrationConfig,
     #[serde(default)]
     pub health: HealthConfig,
+    /// `[model_credentials]` (SMA-986): the key that IAM seals vendor keys to.
+    #[serde(default)]
+    pub model_credentials: ModelCredentialsConfig,
+    /// `[models]` (SMA-986): the limits of the model registry.
+    #[serde(default)]
+    pub models: ModelsConfig,
 }
 
 /// A connection URL that may embed credentials (`postgres://user:pass@host/db`,
@@ -961,6 +967,65 @@ impl HealthConfig {
     }
 }
 
+/// The secret source kinds that IAM knows. Only `sealed` today (spec section 5.2, A5).
+pub const KNOWN_SOURCE_KINDS: [&str; 1] = ["sealed"];
+
+/// `[model_credentials]` (SMA-986, spec sections 5.2 and 5.3). Every field has a default, so a
+/// partial table, or a single `IAM_MODEL_CREDENTIALS__*` env var, is valid. The `HealthConfig`
+/// pattern.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelCredentialsConfig {
+    /// The X25519 public key of the gateways (exactly 32 raw bytes). IAM seals each vendor key to
+    /// it. IAM reads the file again on each seal, so a new key needs no restart. `None` (the
+    /// default): each write of a secret fails with `internal`. An absolute path (env
+    /// `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE`).
+    pub recipient_public_key_file: Option<PathBuf>,
+    /// The secret source kinds that a write can use. Add a kind only when every gateway has its
+    /// resolver (A5). Not empty, and each entry is `sealed` today.
+    pub allowed_source_kinds: Vec<String>,
+}
+
+impl Default for ModelCredentialsConfig {
+    fn default() -> Self {
+        ModelCredentialsConfig {
+            recipient_public_key_file: None,
+            allowed_source_kinds: vec!["sealed".to_owned()],
+        }
+    }
+}
+
+/// The highest `models.max_model_credentials`.
+pub const MAX_MODEL_CREDENTIALS_CEILING: usize = 1000;
+/// The highest `models.max_models`.
+pub const MAX_MODELS_CEILING: usize = 5000;
+/// The highest `models.max_model_grants`.
+pub const MAX_MODEL_GRANTS_CEILING: usize = 100_000;
+
+/// `[models]` (SMA-986, spec section 5.1): the limits of the model registry. Every field has a
+/// default (env `IAM_MODELS__MAX_MODEL_CREDENTIALS`, `IAM_MODELS__MAX_MODELS`,
+/// `IAM_MODELS__MAX_MODEL_GRANTS`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelsConfig {
+    /// The most vendor keys of one owner scope (an org, a team or a project). 1 to 1000.
+    pub max_model_credentials: usize,
+    /// The most models of one owner scope. 1 to 5000.
+    pub max_models: usize,
+    /// The most model grants of one organization. 1 to 100000.
+    pub max_model_grants: usize,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        ModelsConfig {
+            max_model_credentials: 50,
+            max_models: 200,
+            max_model_grants: 1000,
+        }
+    }
+}
+
 impl MigrationConfig {
     /// The configured wait as a `Duration`.
     pub fn lock_wait(&self) -> std::time::Duration {
@@ -984,6 +1049,8 @@ struct Defaults {
     metrics: MetricsConfig,
     migration: MigrationConfig,
     health: HealthConfig,
+    model_credentials: ModelCredentialsConfig,
+    models: ModelsConfig,
 }
 
 // Mirrors `AuthnConfig` minus TWO fields, for different reasons. `issuers` is absent so a missing
@@ -1090,6 +1157,8 @@ impl Default for Defaults {
             metrics: MetricsConfig::default(),
             migration: MigrationConfig::default(),
             health: HealthConfig::default(),
+            model_credentials: ModelCredentialsConfig::default(),
+            models: ModelsConfig::default(),
         }
     }
 }
@@ -1855,6 +1924,34 @@ impl IamConfig {
         }
         if !(1..=100).contains(&health.db_failure_threshold) {
             return Err(format!("health.db_failure_threshold must be between 1 and 100 (got {})", health.db_failure_threshold));
+        }
+
+        // --- SMA-986: `[model_credentials]` and `[models]` ------------------------------------
+        let mc = &self.model_credentials;
+        if let Some(path) = &mc.recipient_public_key_file
+            && !path.is_absolute()
+        {
+            return Err(format!(
+                "model_credentials.recipient_public_key_file must be an absolute path (got {path:?}): a relative path depends on the working directory of IAM"
+            ));
+        }
+        if mc.allowed_source_kinds.is_empty() {
+            return Err("model_credentials.allowed_source_kinds must hold at least one kind (\"sealed\")".to_string());
+        }
+        if let Some(kind) = mc.allowed_source_kinds.iter().find(|k| !KNOWN_SOURCE_KINDS.contains(&k.as_str())) {
+            return Err(format!(
+                "model_credentials.allowed_source_kinds holds {kind:?}: the only supported kind is \"sealed\", because no gateway has a resolver for another kind"
+            ));
+        }
+        let models = &self.models;
+        for (name, value, ceiling) in [
+            ("max_model_credentials", models.max_model_credentials, MAX_MODEL_CREDENTIALS_CEILING),
+            ("max_models", models.max_models, MAX_MODELS_CEILING),
+            ("max_model_grants", models.max_model_grants, MAX_MODEL_GRANTS_CEILING),
+        ] {
+            if !(1..=ceiling).contains(&value) {
+                return Err(format!("models.{name} ({value}) must be from 1 to {ceiling}"));
+            }
         }
 
         // --- SMA-774: `[tool_policies]` ------------------------------------------------------
@@ -3766,6 +3863,74 @@ mod tests {
                 cfg.validate().unwrap_or_else(|e| panic!("{value} must be accepted: {e}"));
                 Ok(())
             });
+        }
+    }
+
+    // ---- SMA-986: `[model_credentials]` and `[models]` -----------------------------------------
+
+    #[test]
+    fn model_limits_default_to_50_200_1000() {
+        let cfg = load_minimal_config();
+        assert_eq!(
+            cfg.models,
+            ModelsConfig {
+                max_model_credentials: 50,
+                max_models: 200,
+                max_model_grants: 1000,
+            }
+        );
+        assert_eq!(cfg.model_credentials.recipient_public_key_file, None);
+        assert_eq!(cfg.model_credentials.allowed_source_kinds, ["sealed"]);
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn the_model_env_vars_reach_their_tables() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_MODELS__MAX_MODELS", "300");
+            jail.set_env("IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE", "/run/secrets/model-key.pub");
+            jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"\n", minimal_issuer_toml(), valid_pepper_b64()))?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(cfg.models.max_models, 300);
+            assert_eq!(cfg.models.max_model_credentials, 50, "the other limits keep their defaults");
+            assert_eq!(cfg.model_credentials.recipient_public_key_file, Some(PathBuf::from("/run/secrets/model-key.pub")));
+            assert_eq!(cfg.model_credentials.allowed_source_kinds, ["sealed"]);
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_relative_key_path_is_refused() {
+        let err = validate_err("[model_credentials]\nrecipient_public_key_file = \"keys/model.pub\"\n");
+        assert!(err.contains("model_credentials.recipient_public_key_file must be an absolute path"), "{err}");
+        assert!(validate_result("[model_credentials]\nrecipient_public_key_file = \"/run/secrets/model.pub\"\n").is_ok());
+    }
+
+    #[test]
+    fn an_empty_source_kind_list_is_refused() {
+        let err = validate_err("[model_credentials]\nallowed_source_kinds = []\n");
+        assert!(err.contains("model_credentials.allowed_source_kinds must hold at least one kind"), "{err}");
+    }
+
+    #[test]
+    fn vault_in_allowed_source_kinds_is_refused() {
+        let err = validate_err("[model_credentials]\nallowed_source_kinds = [\"sealed\", \"vault\"]\n");
+        assert!(err.contains("model_credentials.allowed_source_kinds holds \"vault\""), "{err}");
+    }
+
+    #[test]
+    fn validate_refuses_each_model_limit_out_of_range_and_accepts_the_bounds() {
+        for (key, ceiling) in [("max_model_credentials", 1000), ("max_models", 5000), ("max_model_grants", 100_000)] {
+            for bad in [0, ceiling + 1] {
+                let err = validate_err(&format!("[models]\n{key} = {bad}\n"));
+                assert!(err.contains(&format!("models.{key} ({bad}) must be from 1 to {ceiling}")), "{key} = {bad}: {err}");
+            }
+            for good in [1, ceiling] {
+                let r = validate_result(&format!("[models]\n{key} = {good}\n"));
+                assert!(r.is_ok(), "{key} = {good}: {r:?}");
+            }
         }
     }
 

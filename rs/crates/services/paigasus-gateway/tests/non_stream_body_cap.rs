@@ -12,7 +12,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
@@ -22,9 +21,8 @@ use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnFailure, OnUnavailable, TenantMode};
 use paigasus_logging::test_support::capture_logs_at;
-use secrecy::SecretString;
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, NON_STREAM_BODY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, app_with, limits, openai, rules, sample, send};
+use support::limits::{CALLER_KEY, NON_STREAM_BODY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, app_with, limits, rules, sample, send};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -68,15 +66,13 @@ fn ti_with(on_failure: OnFailure) -> Option<Arc<ToolInterception>> {
     }))
 }
 
-fn anthropic(base_url: &str) -> AnthropicClient {
-    let cfg = AnthropicConfig {
+fn anthropic(base_url: &str) -> AnthropicConfig {
+    AnthropicConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from("operator-anthropic-test-key".to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
-    };
-    AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds")
+    }
 }
 
 /// The router over one mock, with the three caps of this file and every route on.
@@ -90,9 +86,11 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(base_url, Duration::from_secs(30), Duration::from_secs(300), Some(anthropic(base_url))),
         max_request_bytes: MIB,
         max_response_bytes: CHAT_CAP,
         capabilities: Capabilities {
@@ -108,7 +106,6 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
             max_record_bytes: MIB,
             max_held_bytes: RESPONSES_CAP,
         })),
-        anthropic: Some(Arc::new(anthropic(base_url))),
         messages: Some(Arc::new(MessagesSettings {
             max_request_bytes: MIB,
             max_record_bytes: MIB,

@@ -13,18 +13,24 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
+use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
+use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
+use paigasus_agent_host::adapters::iam::AvailableProvider;
 use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
-use paigasus_agent_host_core::registry::GatewayModels;
+use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError, ServedModels};
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
-use support::stub_iam::{StubIam, TOKEN, org_prn};
+use support::stub_iam::{StubIam, TOKEN, available, catalog_gateway, org_prn};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -63,14 +69,49 @@ fn org_b() -> Uuid {
 /// self-query allows, so the caller may write in each org.
 fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)));
-    let admin = Arc::new(AgentAdmin::new(
+    let admin = AgentAdmin::new(
         Arc::new(PgAgentRegistry::new(db.clone())),
         Arc::new(Capabilities),
         iam,
         // Random ids: two routers on one database must not make the same id.
         Arc::new(MintIds),
         gateway,
-    ));
+    );
+    router_of(db, admin)
+}
+
+/// The router of the agent API with the live model catalog of org A (SMA-986). IAM lists `fast`
+/// (Anthropic) and `gpt-4o` (OpenAI). With `refresh`, the catalog has read the list once.
+async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> Router {
+    catalog_router_and_registry(db, dir, refresh).await.0
+}
+
+/// [`catalog_router`], and the model registry that the catalog fills.
+async fn catalog_router_and_registry(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> (Router, Arc<ModelRegistry>) {
+    catalog_router_over(db, dir, refresh, ModelRegistry::default()).await
+}
+
+/// [`catalog_router_and_registry`] over `registry`, which can hold a fixed model.
+async fn catalog_router_over(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool, registry: ModelRegistry) -> (Router, Arc<ModelRegistry>) {
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi)]));
+    let registry = Arc::new(registry);
+    let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir)).expect("build the catalog"));
+    if refresh {
+        catalog.refresh_once().await.expect("the first list");
+    }
+    let admin = AgentAdmin::new(
+        Arc::new(PgAgentRegistry::new(db.clone())),
+        Arc::new(HelikonCapabilities::new(Arc::clone(&registry))),
+        iam,
+        Arc::new(MintIds),
+        GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
+    )
+    .with_catalog(catalog);
+    (router_of(db, admin), registry)
+}
+
+fn router_of(db: &DatabaseConnection, admin: AgentAdmin) -> Router {
+    let admin = Arc::new(admin);
     app_router(
         AppState {
             db: db.clone(),
@@ -246,4 +287,178 @@ async fn gateway_org_taken_reads_only_active_agents_of_other_orgs() {
     let (status, _) = send(&app, Method::DELETE, &format!("/v1/agents/{}", id.expect("id")), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!taken(org_b()).await.expect("read"), "an archived agent");
+}
+
+/// SMA-986 §5.6: IAM lists `gpt-4o` with the provider OpenAI. The agent host serves Anthropic
+/// models only, so the create is refused with `model-provider-unsupported` and names the provider.
+#[tokio::test]
+async fn create_agent_with_an_openai_model_is_refused_with_model_provider_unsupported() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), true).await;
+    let (status, body, _) = create(&app, org_a(), "openai", "gpt-4o").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "model-provider-unsupported"), "{body}");
+    assert_eq!(body["error"]["metadata"]["provider"], "openai", "{body}");
+    // Positive control: the Anthropic model of the same list is accepted.
+    let (status, body, _) = create(&app, org_a(), "fast", "fast").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(agents_of(&db, org_a()).await, 1, "the refused create writes nothing");
+}
+
+/// SMA-986 C13: the gateway key fixes the org of the host. An agent of another org on a catalog
+/// model gets the existing `unknown-model` refusal.
+#[tokio::test]
+async fn create_agent_in_another_org_is_refused_with_unknown_model() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), true).await;
+    let (status, body, _) = create(&app, org_b(), "other", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "unknown-model"), "{body}");
+    assert_eq!(agents_of(&db, org_b()).await, 0);
+    assert_eq!(create(&app, org_a(), "own", "fast").await.0, StatusCode::CREATED, "the host org is accepted");
+}
+
+/// SMA-986 C13: the run refuses every model of an agent outside the host org once the catalog is
+/// ready, a fixed model too. So admission refuses a fixed model (the test model `scripted`) in
+/// another org with `unknown-model`, as for a catalog model. Before the first list, the run does
+/// not check the org, so admission accepts the fixed model in any org.
+#[tokio::test]
+async fn create_agent_on_a_fixed_model_in_another_org_is_refused_with_unknown_model() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let fixed = || {
+        let mut registry = ModelRegistry::default();
+        registry.register("scripted", SharedModel::new(ScriptedModel::new(vec![])));
+        registry
+    };
+    let (app, _) = catalog_router_over(&db, dir.path(), true, fixed()).await;
+    let (status, body, _) = create(&app, org_b(), "other", "scripted").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "unknown-model"), "{body}");
+    assert_eq!(agents_of(&db, org_b()).await, 0, "the refused create writes nothing");
+    assert_eq!(create(&app, org_a(), "own", "scripted").await.0, StatusCode::CREATED, "the host org is accepted");
+
+    let (early, _) = catalog_router_over(&db, dir.path(), false, fixed()).await;
+    assert_eq!(create(&early, org_b(), "early", "scripted").await.0, StatusCode::CREATED, "no list yet: no org check");
+}
+
+/// SMA-986 C13: before the first list, the host cannot say which models it serves, so a create
+/// is refused with `model-registry-unavailable` (503), not with `unknown-model`.
+#[tokio::test]
+async fn create_agent_before_the_first_list_is_refused_with_model_registry_unavailable() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), false).await;
+    let (status, body, _) = create(&app, org_a(), "early", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
+}
+
+/// A refresh publishes the served names before the registry limits. A create in that time is
+/// refused with `model-registry-unavailable`, because the policy check has no limits to bound the
+/// summary tokens. Once the registry holds the limits, the create is accepted.
+#[tokio::test]
+async fn create_agent_on_a_served_model_without_limits_is_refused_with_model_registry_unavailable() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (app, registry) = catalog_router_and_registry(&db, dir.path(), true).await;
+    let limits = registry.limits("fast").expect("the first list sets the limits");
+    let model = registry.model("fast").expect("the first list registers the model");
+    // The state between the two writes of a refresh: the name is served, the registry is empty.
+    registry.replace(std::collections::HashMap::new());
+    let (status, body, _) = create(&app, org_a(), "window", "fast").await;
+    assert_eq!((status, code(&body)), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"), "{body}");
+    registry.replace(std::collections::HashMap::from([("fast".to_owned(), (model, limits))]));
+    assert_eq!(create(&app, org_a(), "window", "fast").await.0, StatusCode::CREATED);
+}
+
+/// A Postgres registry whose `update` empties the model registry before it writes. This is a
+/// catalog refresh that runs while the update waits for the row lock, after admission.
+struct RefreshDuringUpdate {
+    inner: PgAgentRegistry,
+    models: Arc<ModelRegistry>,
+}
+
+#[async_trait::async_trait]
+impl AgentRegistry for RefreshDuringUpdate {
+    async fn create(&self, id: &AgentId, fields: &AgentFields, gateway: Option<&GatewayModels>) -> Result<AgentRecord, RegistryError> {
+        self.inner.create(id, fields, gateway).await
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Option<AgentRecord>, RegistryError> {
+        self.inner.get(id).await
+    }
+
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<AgentRecord>, RegistryError> {
+        self.inner.list(org, include_archived, page).await
+    }
+
+    async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
+        self.models.replace(std::collections::HashMap::new());
+        self.inner.update(id, version, write, gateway, check).await
+    }
+
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError> {
+        self.inner.gateway_org_taken(org, gateway).await
+    }
+
+    async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {
+        self.inner.archive(id).await
+    }
+
+    async fn create_inbox(&self, id: &InboxId, agent: &AgentId, principal: &PrincipalId) -> Result<InboxRecord, RegistryError> {
+        self.inner.create_inbox(id, agent, principal).await
+    }
+
+    async fn get_inbox(&self, id: Uuid) -> Result<Option<InboxRecord>, RegistryError> {
+        self.inner.get_inbox(id).await
+    }
+
+    async fn list_inboxes(&self, agent: &AgentId, page: PageRequest) -> Result<Page<InboxRecord>, RegistryError> {
+        self.inner.list_inboxes(agent, page).await
+    }
+}
+
+/// CodeRabbit round 3: the policy rule of an update uses the limits that admission read. A
+/// catalog refresh after admission can leave the model with no limits in the registry. A second
+/// read would then skip the bound of the summary tokens, and the update would store a
+/// `summary_max_tokens` above the output limit of the model (16000 for `fast`).
+#[tokio::test]
+async fn an_update_keeps_the_summary_bound_when_a_refresh_drops_the_limits_after_admission() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic)]));
+    let models = Arc::new(ModelRegistry::default());
+    let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&models), &catalog_gateway(dir.path())).expect("build the catalog"));
+    catalog.refresh_once().await.expect("the first list");
+    let admin = AgentAdmin::new(
+        Arc::new(RefreshDuringUpdate {
+            inner: PgAgentRegistry::new(db.clone()),
+            models: Arc::clone(&models),
+        }),
+        Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
+        iam,
+        Arc::new(MintIds),
+        GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
+    )
+    .with_catalog(Arc::clone(&catalog));
+    let app = router_of(&db, admin);
+    let (status, body, id) = create(&app, org_a(), "bound", "fast").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = id.expect("id");
+    let too_large = json!({
+        "name": "bound", "model": "fast", "instructions": "Be brief.", "tools": ["memory"], "version": 1,
+        "context": { "compaction": "summarize", "summary_max_tokens": 20_000 },
+    });
+    let (status, body) = send(&app, Method::PATCH, &format!("/v1/agents/{id}"), Some(&too_large)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["metadata"]["field"], "summary_max_tokens", "{body}");
+    let stored = support::scalar_i64(&db, &format!("SELECT summary_max_tokens::bigint AS n FROM agent WHERE id = '{id}'")).await;
+    assert!(stored <= 16_000, "the refused update stored {stored}");
+    // Positive control: a bound under the limit of admission is accepted in the same window.
+    catalog.refresh_once().await.expect("the limits come back");
+    let within = json!({
+        "name": "bound", "model": "fast", "instructions": "Be brief.", "tools": ["memory"], "version": 1,
+        "context": { "compaction": "summarize", "summary_max_tokens": 8_000 },
+    });
+    let (status, body) = send(&app, Method::PATCH, &format!("/v1/agents/{id}"), Some(&within)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

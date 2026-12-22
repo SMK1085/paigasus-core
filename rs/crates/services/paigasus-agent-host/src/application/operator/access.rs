@@ -375,6 +375,10 @@ mod tests {
         async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
             panic!("not used");
         }
+
+        async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+            Ok(Vec::new())
+        }
     }
 
     /// A fake principal check. It answers by `(principal, org)`. A pair with no answer is a

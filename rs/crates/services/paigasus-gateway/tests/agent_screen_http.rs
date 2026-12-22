@@ -32,7 +32,7 @@ use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResp
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::judge_mock::{JudgeMock, JudgeReply};
-use support::limits::{FixedClock, NOON, USAGE_BODY, at, openai, rules};
+use support::limits::{FixedClock, NOON, USAGE_BODY, at, rules};
 use tempfile::TempDir;
 use tonic::Status;
 use tower::ServiceExt;
@@ -205,7 +205,7 @@ impl Gw {
             .unwrap_or_default();
         let org_webhooks = if self.webhook_url.is_some() { "webhooks = [\"acme_dlp\"]\n" } else { "" };
         format!(
-            "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
+            "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
              [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
              [tool_policy.detectors]\nenabled = {}\ntimeout_ms = 500\n{judge}{webhook}\
              [[tool_policy.org]]\nid = \"{ORG_A}\"\nmode = \"{}\"\njudge = {}\n{org_webhooks}\
@@ -261,9 +261,11 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         agent_screen: screen,
         iam,
-        openai: Arc::new(openai(upstream, Duration::from_secs(10))),
+        clients: support::limits::clients(upstream, Duration::from_secs(10)),
         max_request_bytes,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -275,7 +277,6 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     })
 }

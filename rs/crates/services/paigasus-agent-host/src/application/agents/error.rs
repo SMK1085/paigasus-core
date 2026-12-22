@@ -59,6 +59,12 @@ pub enum AdminError {
     UnknownModel(String),
     /// The host does not have the tool. The value is the tool name.
     UnknownTool(String),
+    /// A model uses a provider that the host does not support (SMA-986). The value is the provider
+    /// name only.
+    ModelProviderUnsupported(String),
+    /// The model list of IAM cannot be read, so the host cannot say which models it serves
+    /// (SMA-986). The client can retry.
+    ModelRegistryUnavailable,
     /// Another organization has an active agent on a gateway model, and the gateway serves one
     /// organization (SMA-851 D3).
     GatewayOrgTaken,

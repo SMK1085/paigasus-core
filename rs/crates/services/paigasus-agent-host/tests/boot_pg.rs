@@ -363,7 +363,7 @@ async fn an_active_agent_with_an_unknown_model_logs_a_warning_and_boots() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_agent(&db, org, agent, "gpt-x", "Sort the request.", &[]).await;
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
@@ -430,7 +430,7 @@ async fn with_an_agent_the_pool_serves_a_pending_event() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
@@ -488,7 +488,7 @@ async fn a_denied_inbox_principal_ends_the_run_in_the_real_binary() {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, principal, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, principal, event) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
     support::lease::insert_pending_event(&db, inbox, event, 1).await;
 
@@ -776,7 +776,7 @@ async fn a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules()
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
-    let (org, inbox, agent, principal) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (org, inbox, agent, principal) = (support::fake_iam::HOST_ORG, uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     support::inbox::insert_inbox(&db, org, inbox, agent, principal).await;
     let (thread, run, call) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     for sql in [
@@ -856,5 +856,185 @@ async fn a_boot_with_the_worker_gives_the_principal_check_to_both_access_rules()
         child.tail()
     );
     assert_eq!(page.approvals[0].hidden(), PendingApprovalHidden::NotOwner);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SMA-986 C13: the host boots with an empty model list. When IAM lists the model, the next
+/// refresh adds it, and the next take of the lease store takes the inbox of its agent. The store
+/// reads the registry at each take, so no restart is needed.
+#[tokio::test]
+async fn the_lease_store_takes_an_inbox_after_the_model_appears() {
+    use std::sync::Arc;
+
+    use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+    use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+    use paigasus_agent_host::adapters::iam::AvailableProvider;
+    use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+    use paigasus_agent_host_core::ports::LeaseRepository;
+    use support::stub_iam::{StubIam, available, catalog_gateway};
+
+    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (org, inbox, agent, event) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    support::inbox::insert_agent(&db, org, agent, "fast", "Sort the request.", &[]).await;
+    support::inbox::insert_inbox(&db, org, inbox, agent, uuid::Uuid::new_v4()).await;
+    support::lease::insert_pending_event(&db, inbox, event, 1).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let iam = Arc::new(StubIam::api_key(uuid::Uuid::from_u128(0x10)).with_catalog(org, Vec::new()));
+    let registry = Arc::new(ModelRegistry::default());
+    let catalog = ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir.path())).unwrap();
+    catalog.refresh_once().await.unwrap();
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(registry);
+    let ttl = Duration::from_secs(30);
+    assert!(store.acquire_next("w", ttl).await.unwrap().is_none(), "an empty list takes nothing");
+
+    iam.set_catalog_models(vec![available("fast", AvailableProvider::Anthropic)]);
+    catalog.refresh_once().await.unwrap();
+    let lease = store.acquire_next("w", ttl).await.unwrap().expect("the inbox of the new model is taken");
+    assert_eq!(lease.inbox().uuid(), inbox);
+}
+
+/// The served set of the catalog with `models` listed by IAM for `host_org`. The registry holds
+/// `fixed` as a fixed model before the catalog starts.
+async fn catalog_rig(
+    host_org: uuid::Uuid,
+    models: Vec<paigasus_agent_host::adapters::iam::AvailableModel>,
+    fixed: Option<&str>,
+    dir: &std::path::Path,
+) -> std::sync::Arc<paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog> {
+    use std::sync::Arc;
+
+    use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
+    use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+    use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
+    use support::stub_iam::{StubIam, catalog_gateway};
+
+    let mut registry = ModelRegistry::default();
+    if let Some(name) = fixed {
+        registry.register(name, SharedModel::new(ScriptedModel::new(vec![])));
+    }
+    let iam = Arc::new(StubIam::api_key(uuid::Uuid::from_u128(0x10)).with_catalog(host_org, models));
+    Arc::new(ModelCatalog::new(iam, Arc::new(registry), &catalog_gateway(dir)).unwrap())
+}
+
+/// One agent with one inbox and one due event, in `org` on `model`. It returns the inbox.
+async fn inbox_with_event(db: &sea_orm::DatabaseConnection, org: uuid::Uuid, model: &str) -> uuid::Uuid {
+    let (inbox, agent) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    support::inbox::insert_agent(db, org, agent, model, "Sort the request.", &[]).await;
+    support::inbox::insert_inbox(db, org, inbox, agent, uuid::Uuid::new_v4()).await;
+    support::lease::insert_pending_event(db, inbox, uuid::Uuid::new_v4(), 1).await;
+    inbox
+}
+
+/// SMA-986 C13: the catalog serves the agents of the host org only. An agent of another org on
+/// a served model name waits, because its run would spend the host org's key.
+#[tokio::test]
+async fn an_agent_of_another_org_with_a_served_model_name_is_not_taken() {
+    use paigasus_agent_host::adapters::iam::AvailableProvider;
+    use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+    use paigasus_agent_host_core::ports::LeaseRepository;
+    use support::stub_iam::available;
+
+    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let (host, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    // The other org's event is older, so a take without the org filter takes it first.
+    let foreign = inbox_with_event(&db, other, "fast").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let own = inbox_with_event(&db, host, "fast").await;
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = catalog_rig(host, vec![available("fast", AvailableProvider::Anthropic)], None, dir.path()).await;
+    catalog.refresh_once().await.unwrap();
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(catalog.serving());
+    let ttl = Duration::from_secs(30);
+    let first = store.acquire_next("w", ttl).await.unwrap().expect("the inbox of the host org is taken");
+    assert_eq!(first.inbox().uuid(), own);
+    let second = store.acquire_next("w2", ttl).await.unwrap();
+    assert!(second.is_none(), "the inbox of another org ({foreign}) must not be taken: {second:?}");
+}
+
+/// SMA-986 C13: while the catalog does not know the org of its key, the store takes nothing,
+/// also on a registered model name.
+#[tokio::test]
+async fn nothing_is_taken_while_the_host_org_is_unknown() {
+    use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
+    use paigasus_agent_host_core::ports::LeaseRepository;
+
+    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let host = uuid::Uuid::new_v4();
+    let inbox = inbox_with_event(&db, host, "fixed").await;
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = catalog_rig(host, Vec::new(), Some("fixed"), dir.path()).await;
+    let store = PgLeaseStore::new(db.clone(), Duration::from_millis(500)).serving_models(catalog.serving());
+    let ttl = Duration::from_secs(30);
+    assert!(store.acquire_next("w", ttl).await.unwrap().is_none(), "the org is unknown, so nothing is taken");
+    // Positive control: once the org is known, the same inbox is taken.
+    catalog.refresh_once().await.unwrap();
+    let lease = store.acquire_next("w", ttl).await.unwrap().expect("taken after the org is known");
+    assert_eq!(lease.inbox().uuid(), inbox);
+}
+
+/// SMA-986 C13 at the binary level: `[gateway]` and `[iam]` start the live
+/// model catalog. The boot reads the list of the fake IAM, the poll starts, and the worker takes
+/// the inbox of a host-org agent on the listed model. The agent of another org on the same model
+/// name gets no run.
+#[tokio::test]
+async fn the_catalog_boot_path_serves_a_listed_model_of_the_host_org() {
+    use paigasus_proto::paigasus::iam::v1::ModelProvider;
+    use support::fake_iam::{FakeIam, HOST_ORG, serve_grpc};
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let own = inbox_with_event(&db, HOST_ORG, "fast").await;
+    let foreign = inbox_with_event(&db, uuid::Uuid::new_v4(), "fast").await;
+
+    let Some(stack) = support::permissions::PermissionsStack::start("the_catalog_boot_path_serves_a_listed_model_of_the_host_org", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let iam = FakeIam::new("catalog-boot-token", uuid::Uuid::new_v4());
+    iam.set_available_models(&[("fast", ModelProvider::Anthropic), ("gpt-4o", ModelProvider::Openai)]);
+    let (iam_addr, _iam_server) = serve_grpc(iam).await;
+
+    let (mut child, port) = support::spawn_service_in(
+        &url,
+        Some(&dir),
+        &[
+            worker_on(),
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam_addr}")),
+            ("AGENT_HOST_WORKER__POLL_INTERVAL_MS", "100".to_string()),
+            ("RUST_LOG", "paigasus_agent_host=info,warn".to_string()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+    wait_for_log(&child, "the model catalog poll started").await;
+    let log = child.tail();
+    assert!(log.contains("the model catalog changed") && log.contains("fast"), "the boot read the list; log:\n{log}");
+    assert!(!log.contains("could not read the model list at boot"), "the boot read did not fail; log:\n{log}");
+
+    let taken = format!("SELECT count(*) > 0 AS v FROM run WHERE inbox_id = '{own}'");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !support::scalar_bool(&db, &taken).await {
+        assert!(std::time::Instant::now() < deadline, "the pool did not take the host-org inbox; log:\n{}", child.tail());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        support::scalar_bool(&db, &format!("SELECT count(*) = 0 AS v FROM run WHERE inbox_id = '{foreign}'")).await,
+        "the inbox of another org must get no run; log:\n{}",
+        child.tail()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

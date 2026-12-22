@@ -57,6 +57,13 @@ impl AgentApiError {
                 vec![("version", current.to_string())],
             ),
             AdminError::UnknownModel(model) => (StatusCode::BAD_REQUEST, "unknown-model", "the host does not serve the model", vec![("model", model.clone())]),
+            AdminError::ModelProviderUnsupported(provider) => (
+                StatusCode::BAD_REQUEST,
+                "model-provider-unsupported",
+                "the host does not support the provider of the model",
+                vec![("provider", provider.clone())],
+            ),
+            AdminError::ModelRegistryUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable", "the model list is not available", Vec::new()),
             AdminError::UnknownTool(tool) => (StatusCode::BAD_REQUEST, "unknown-tool", "the host does not have the tool", vec![("tool", tool.clone())]),
             AdminError::InvalidField(field) => (
                 StatusCode::BAD_REQUEST,
@@ -163,6 +170,8 @@ mod tests {
             (AdminError::Archived, ErrorReason::AgentArchived),
             (AdminError::UnknownModel("m".to_owned()), ErrorReason::UnknownModel),
             (AdminError::UnknownTool("t".to_owned()), ErrorReason::UnknownTool),
+            (AdminError::ModelProviderUnsupported("p".to_owned()), ErrorReason::ModelProviderUnsupported),
+            (AdminError::ModelRegistryUnavailable, ErrorReason::ModelRegistryUnavailable),
             (AdminError::InvalidField("name"), ErrorReason::InvalidAgentField),
             (AdminError::GatewayOrgTaken, ErrorReason::GatewayOrgTaken),
             (AdminError::InvalidPagination, ErrorReason::InvalidPagination),
@@ -207,6 +216,16 @@ mod tests {
             assert_eq!((status, code), (StatusCode::CONFLICT, "memory-limit-reached"));
             assert_eq!(metadata, vec![("limit", limit.as_str().to_owned())]);
         }
+    }
+
+    #[test]
+    fn the_model_answers_have_their_status_and_metadata() {
+        let (status, code, _, metadata) = AgentApiError(AdminError::ModelProviderUnsupported("acme".to_owned())).parts();
+        assert_eq!((status, code), (StatusCode::BAD_REQUEST, "model-provider-unsupported"));
+        assert_eq!(metadata, vec![("provider", "acme".to_owned())]);
+        let (status, code, _, metadata) = AgentApiError(AdminError::ModelRegistryUnavailable).parts();
+        assert_eq!((status, code), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"));
+        assert!(metadata.is_empty());
     }
 
     #[test]

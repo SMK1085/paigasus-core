@@ -18,21 +18,20 @@
 //! A log shows a target only through [`redact_url`]. The upstream credential never appears in a
 //! log or in `Debug` output.
 
-use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, TargetRefused, canonical, literal_ip, redact_url};
+use paigasus_net_guard::{AddressPolicy, Lookup, TargetRefused, literal_ip, redact_url};
 use paigasus_observability::names;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
-use reqwest::redirect::Policy;
 use reqwest::{Method, Url};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::adapters::egress_guard::{EgressGuard, Guarded, GuardedClients};
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::config::McpConfig;
 use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
@@ -45,8 +44,6 @@ pub const MCP_SESSION_ID: &str = "mcp-session-id";
 pub const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 /// The one request id header that the gateway sends to the server (§ 5.2.4).
 pub const REQUEST_ID: &str = "paigasus-request-id";
-const LOOPBACK_V4: &str = "127.0.0.0/8";
-const LOOPBACK_V6: &str = "::1/128";
 
 /// One request to an MCP server. Only the § 5.2.4 headers exist here, so no other client header
 /// can reach the server.
@@ -156,70 +153,30 @@ impl UpstreamResponse {
     }
 }
 
-/// A client and the address policy of its resolver.
-struct Guarded {
-    client: reqwest::Client,
-    policy: AddressPolicy,
-}
-
-/// The two clients of an org with a private target.
-struct OrgClients {
-    https: Guarded,
-    http: Guarded,
-}
-
 /// The MCP upstream clients (P-2). Build once at boot.
 pub struct McpClients {
-    global: Guarded,
-    orgs: HashMap<Uuid, OrgClients>,
+    clients: GuardedClients,
     json_timeout: Duration,
 }
 
 impl McpClients {
-    /// Build the clients. `deps` are the addresses of the gateway's own dependencies (P-6); every
-    /// client refuses them. When one of them is a loopback address, every client refuses the whole
-    /// loopback range (`127.0.0.0/8` and `::1/128`): a dependency bound to `0.0.0.0` answers on every
-    /// loopback address, so a private target that covers `127.0.0.0/8` would reach it through
-    /// `127.0.0.2`. A private-target CIDR that does not parse is left out (the config
-    /// validation refuses it at boot), so a bad block only narrows what the org may reach.
+    /// Build the clients with [`EgressGuard`] (shared with the model clients). `deps` are the
+    /// addresses of the gateway's own dependencies (P-6); every client refuses them. When one of them
+    /// is a loopback address, every client refuses the whole loopback range (`127.0.0.0/8` and
+    /// `::1/128`): a dependency bound to `0.0.0.0` answers on every loopback address, so a private
+    /// target that covers `127.0.0.0/8` would reach it through `127.0.0.2`. A private-target CIDR
+    /// that does not parse is left out (the config validation refuses it at boot), so a bad block
+    /// only narrows what the org may reach.
     ///
     /// # Errors
     /// [`ExtraCaError`] when `[mcp] extra_ca_bundle_path` is unreadable or empty, or a build fails.
     pub fn build(cfg: &McpConfig, deps: Vec<IpAddr>, lookup: Arc<dyn Lookup>) -> Result<Self, ExtraCaError> {
         let connect_timeout = Duration::from_millis(cfg.connect_timeout_ms);
-        let make = |policy: AddressPolicy, https_only: bool| -> Result<Guarded, ExtraCaError> {
-            let resolver_policy = policy.clone();
-            let lookup = lookup.clone();
-            let client = build_extra_ca_client(MCP_CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect_timeout, move |b| {
-                b.no_proxy()
-                    .redirect(Policy::none())
-                    .https_only(https_only)
-                    .dns_resolver(Arc::new(FilteringResolver::new(lookup.clone(), resolver_policy.clone())))
-            })?;
-            Ok(Guarded { client, policy })
-        };
-        let denied_nets: Vec<Cidr> = if deps.iter().any(|ip| ip.is_loopback() || canonical(*ip).is_loopback()) {
-            vec![LOOPBACK_V4.parse().expect("a built-in CIDR"), LOOPBACK_V6.parse().expect("a built-in CIDR")]
-        } else {
-            Vec::new()
-        };
-        let policy = |allow_global: bool, allowed: Vec<Cidr>| AddressPolicy {
-            allow_global,
-            allowed,
-            denied: deps.clone(),
-            denied_nets: denied_nets.clone(),
-        };
-        let global = make(policy(true, Vec::new()), true)?;
-        let mut orgs = HashMap::new();
-        for target in &cfg.private_target {
-            let cidrs: Vec<Cidr> = target.cidrs.iter().filter_map(|c| c.parse().ok()).collect();
-            let https = make(policy(true, cidrs.clone()), true)?;
-            let http = make(policy(false, cidrs), false)?;
-            orgs.insert(target.org, OrgClients { https, http });
-        }
+        let clients = EgressGuard::new(deps, lookup).build(&cfg.private_target, |guard| {
+            build_extra_ca_client(MCP_CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect_timeout, guard)
+        })?;
         Ok(McpClients {
-            global,
-            orgs,
+            clients,
             json_timeout: Duration::from_millis(cfg.json_timeout_ms),
         })
     }
@@ -262,11 +219,7 @@ impl McpClients {
 
     /// The client for the scheme and the org. Plain `http` exists only for an org with a private target.
     fn pick_scheme(&self, org: Uuid, scheme: &str) -> Result<&Guarded, Refusal> {
-        match scheme {
-            "https" => Ok(self.orgs.get(&org).map_or(&self.global, |o| &o.https)),
-            "http" => self.orgs.get(&org).map(|o| &o.http).ok_or(Refusal::Address),
-            _ => Err(Refusal::Address),
-        }
+        self.clients.pick(org, scheme).map(|(guarded, _)| guarded).map_err(|_| Refusal::Address)
     }
 
     async fn send_checked(&self, org: Uuid, url: &Url, req: UpstreamRequest) -> Result<UpstreamResponse, Refusal> {

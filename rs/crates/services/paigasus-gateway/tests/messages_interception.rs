@@ -16,7 +16,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
@@ -26,7 +25,6 @@ use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, BlockCode, DecideFuture, DecidedCall, Decision, DecisionContext, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCall, ToolCallDecider, ToolTurn};
 use paigasus_observability::names;
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, ScopedIam, Sent};
@@ -71,15 +69,13 @@ fn settings() -> MessagesSettings {
     }
 }
 
-fn anthropic(base_url: &str) -> AnthropicClient {
-    let cfg = AnthropicConfig {
+fn anthropic(base_url: &str) -> AnthropicConfig {
+    AnthropicConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from("operator-anthropic-test-key".to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
-    };
-    AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds")
+    }
 }
 
 fn ti_with(limits: CoreLimits, decider: Arc<dyn ToolCallDecider>) -> Option<Arc<ToolInterception>> {
@@ -100,9 +96,11 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(support::limits::openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(base_url, Duration::from_secs(30), Duration::from_secs(300), Some(anthropic(base_url))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -114,7 +112,6 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         tool_interception: ti,
         tool_policy: tp,
         responses: None,
-        anthropic: Some(Arc::new(anthropic(base_url))),
         messages: Some(Arc::new(settings())),
     })
 }

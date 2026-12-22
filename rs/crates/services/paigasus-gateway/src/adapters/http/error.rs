@@ -82,6 +82,87 @@ pub enum RangeRefusal {
     DuplicateParameter,
 }
 
+/// The longest model name that a `model-not-configured` message repeats. A valid model name can
+/// have 128 symbols; a longer label would make every `Result<_, GatewayError>` (and the errors that
+/// wrap it) larger than the `Err` size limit. A valid name that is longer gets the general message.
+const MAX_MODEL_LABEL_CHARS: usize = 64;
+/// The symbols of a valid model name. Each one packs into 7 bits.
+const MODEL_LABEL_ALPHABET: &[u8; 68] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/@-";
+/// 64 symbols of 7 bits.
+const MODEL_LABEL_BYTES: usize = MAX_MODEL_LABEL_CHARS * 7 / 8;
+
+/// The model name that a `model-not-configured` message names (SMA-986 spec § 5.5 step 3). It is a
+/// copy in a fixed buffer, so [`GatewayError`] stays `Copy`. The buffer packs each symbol into 7
+/// bits, so the error stays under the size limit of an `Err` value. It holds a name only when the
+/// name is a valid model name of at most 64 symbols (`[A-Za-z0-9._:/@-]`). Another text gives an
+/// empty label: the message then does not repeat the name. No model can have an invalid name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ModelLabel {
+    len: u8,
+    packed: [u8; MODEL_LABEL_BYTES],
+}
+
+impl ModelLabel {
+    /// The label of `name`, or an empty label when `name` is not a valid model name.
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        let mut label = Self::default();
+        if paigasus_iam_core::model_registry::validate_model_name(name).is_err() || name.len() > MAX_MODEL_LABEL_CHARS {
+            return label;
+        }
+        for (i, b) in name.bytes().enumerate() {
+            // A valid name holds only alphabet symbols.
+            let Some(code) = MODEL_LABEL_ALPHABET.iter().position(|a| *a == b) else {
+                return Self::default();
+            };
+            for bit in 0..7 {
+                if code & (1 << bit) != 0 {
+                    let at = i * 7 + bit;
+                    label.packed[at / 8] |= 1 << (at % 8);
+                }
+            }
+        }
+        // At most 64.
+        label.len = u8::try_from(name.len()).unwrap_or(0);
+        label
+    }
+
+    /// The name, or `None` for an empty label.
+    #[must_use]
+    pub fn name(&self) -> Option<String> {
+        if self.len == 0 {
+            return None;
+        }
+        let mut out = String::with_capacity(usize::from(self.len));
+        for i in 0..usize::from(self.len) {
+            let mut code = 0usize;
+            for bit in 0..7 {
+                let at = i * 7 + bit;
+                if self.packed[at / 8] & (1 << (at % 8)) != 0 {
+                    code |= 1 << bit;
+                }
+            }
+            out.push(char::from(*MODEL_LABEL_ALPHABET.get(code)?));
+        }
+        Some(out)
+    }
+}
+
+impl Default for ModelLabel {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            packed: [0; MODEL_LABEL_BYTES],
+        }
+    }
+}
+
+impl std::fmt::Debug for ModelLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ModelLabel").field(&self.name()).finish()
+    }
+}
+
 /// Every way a gateway request can fail with a client-facing error. Auth-path cases only for now;
 /// G6/G7 extend this enum with egress cases (upstream unavailable, bad gateway, …). The HTTP
 /// status each maps to is a binding part of the contract (see [`GatewayError::into_response`]).
@@ -206,6 +287,23 @@ pub enum GatewayError {
     McpUpstreamUnauthorized,
     /// The MCP request uses a protocol version or era the gateway does not support → 400. Not retryable.
     McpProtocolUnsupported,
+    /// SMA-986: the key scope cannot call a model (a root key, or a PRN of another service) → 403.
+    /// Not retryable.
+    ModelScopeInvalid,
+    /// SMA-986: the gateway could not read the model routes of the org, and no entry is young
+    /// enough to serve → 503. Retryable.
+    ModelRegistryUnavailable,
+    /// SMA-986: the caller has no active model with this name → 404. The message names the model,
+    /// never the list. Not retryable.
+    ModelNotConfigured { model: ModelLabel },
+    /// SMA-986: the provider of the model does not fit the endpoint → 400. Not retryable.
+    ModelProtocolMismatch,
+    /// SMA-986: the vendor key of the model is disabled → 403. Not retryable.
+    ModelCredentialDisabled,
+    /// SMA-986: the gateway cannot use the vendor key of the model (no secret, a blob that does not
+    /// open, or a base URL that the address rules refuse) → 503. `Unknown`: the cause can be a key
+    /// rotation in progress or a configuration fault.
+    ModelCredentialUnavailable,
 }
 
 /// Map a request-side tool-policy refusal (SMA-776 § 6.5). An unreadable turn and an unknown
@@ -475,6 +573,48 @@ impl GatewayError {
                 None,
                 "The MCP protocol version is not supported.",
             ),
+            GatewayError::ModelScopeInvalid => (
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                Some("model-scope-invalid"),
+                None,
+                "This key cannot call a model. Use an organization, team or project key.",
+            ),
+            GatewayError::ModelRegistryUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                Some("model-registry-unavailable"),
+                None,
+                "The model registry is temporarily unavailable. Try again later.",
+            ),
+            GatewayError::ModelNotConfigured { .. } => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                Some("model-not-configured"),
+                Some("model"),
+                "The model is not configured for this caller.",
+            ),
+            GatewayError::ModelProtocolMismatch => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                Some("model-protocol-mismatch"),
+                Some("model"),
+                "The model does not support the protocol of this endpoint.",
+            ),
+            GatewayError::ModelCredentialDisabled => (
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                Some("model-credential-disabled"),
+                None,
+                "The vendor key of the model is disabled.",
+            ),
+            GatewayError::ModelCredentialUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                Some("model-credential-unavailable"),
+                None,
+                "The vendor key of the model is temporarily unavailable. Try again later.",
+            ),
         }
     }
 
@@ -502,6 +642,10 @@ impl GatewayError {
             GatewayError::DecisionExportTooLarge { max_events } => {
                 format!("The range holds more than {max_events} decisions. Use a smaller range.")
             }
+            GatewayError::ModelNotConfigured { model } => match model.name() {
+                Some(name) => format!("The model {name} is not configured for this caller."),
+                None => self.parts().4.to_owned(),
+            },
             other => other.parts().4.to_owned(),
         }
     }
@@ -512,8 +656,14 @@ impl GatewayError {
     /// status-class guess this replaces.
     pub fn retryable(self) -> Retryable {
         match self {
-            Self::IamUnavailable | Self::UpstreamUnavailable | Self::UpstreamTimeout | Self::RateLimited { .. } | Self::DecisionExportUnavailable | Self::McpRegistryUnavailable => Retryable::Yes,
-            Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse => Retryable::Unknown,
+            Self::IamUnavailable
+            | Self::UpstreamUnavailable
+            | Self::UpstreamTimeout
+            | Self::RateLimited { .. }
+            | Self::DecisionExportUnavailable
+            | Self::McpRegistryUnavailable
+            | Self::ModelRegistryUnavailable => Retryable::Yes,
+            Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse | Self::ModelCredentialUnavailable => Retryable::Unknown,
             // A timed-out `tools/call` may already have run the tool upstream, so a retry is not
             // known to be safe. The reason has one value for every cause and method, so the
             // client cannot use the gateway to scan ports (spec section 5.2.5).
@@ -540,7 +690,11 @@ impl GatewayError {
             | Self::BudgetExhausted { .. }
             | Self::McpServerNotFound
             | Self::McpUpstreamUnauthorized
-            | Self::McpProtocolUnsupported => Retryable::No,
+            | Self::McpProtocolUnsupported
+            | Self::ModelScopeInvalid
+            | Self::ModelNotConfigured { .. }
+            | Self::ModelProtocolMismatch
+            | Self::ModelCredentialDisabled => Retryable::No,
         }
     }
 
@@ -914,8 +1068,13 @@ mod tests {
                 | GatewayError::UpstreamTimeout
                 | GatewayError::RateLimited { .. }
                 | GatewayError::DecisionExportUnavailable
-                | GatewayError::McpRegistryUnavailable => Retryable::Yes,
-                GatewayError::Internal | GatewayError::MissingScope | GatewayError::ToolInterceptionMalformedResponse | GatewayError::McpUpstreamUnavailable => Retryable::Unknown,
+                | GatewayError::McpRegistryUnavailable
+                | GatewayError::ModelRegistryUnavailable => Retryable::Yes,
+                GatewayError::Internal
+                | GatewayError::MissingScope
+                | GatewayError::ToolInterceptionMalformedResponse
+                | GatewayError::McpUpstreamUnavailable
+                | GatewayError::ModelCredentialUnavailable => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
                 _ => Retryable::No,
             };
@@ -943,6 +1102,54 @@ mod tests {
         assert_eq!(GatewayError::McpRegistryUnavailable.retryable(), paigasus_observability::Retryable::Yes);
         assert_eq!(GatewayError::McpUpstreamUnavailable.retryable(), paigasus_observability::Retryable::Unknown);
         assert_eq!(GatewayError::McpServerNotFound.retryable(), paigasus_observability::Retryable::No);
+    }
+
+    #[tokio::test]
+    async fn model_errors_map_to_their_status_and_reason() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+
+        for (err, status, reason) in [
+            (GatewayError::ModelScopeInvalid, 403, ErrorReason::ModelScopeInvalid),
+            (GatewayError::ModelRegistryUnavailable, 503, ErrorReason::ModelRegistryUnavailable),
+            (GatewayError::ModelNotConfigured { model: ModelLabel::new("fast") }, 404, ErrorReason::ModelNotConfigured),
+            (GatewayError::ModelProtocolMismatch, 400, ErrorReason::ModelProtocolMismatch),
+            (GatewayError::ModelCredentialDisabled, 403, ErrorReason::ModelCredentialDisabled),
+            (GatewayError::ModelCredentialUnavailable, 503, ErrorReason::ModelCredentialUnavailable),
+        ] {
+            let resp = err.into_response();
+            assert_eq!(resp.status().as_u16(), status, "{err:?}");
+            let body = body_json(resp).await;
+            let code = body["error"]["code"].as_str().unwrap();
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{err:?} emits {code:?}");
+        }
+        assert_eq!(GatewayError::ModelRegistryUnavailable.retryable(), paigasus_observability::Retryable::Yes);
+        assert_eq!(GatewayError::ModelCredentialUnavailable.retryable(), paigasus_observability::Retryable::Unknown);
+        assert_eq!(GatewayError::ModelScopeInvalid.retryable(), paigasus_observability::Retryable::No);
+    }
+
+    #[tokio::test]
+    async fn model_not_configured_names_the_model_and_only_a_valid_name() {
+        let named = GatewayError::ModelNotConfigured {
+            model: ModelLabel::new("claude-sonnet-4-5"),
+        };
+        assert_eq!(named.message(), "The model claude-sonnet-4-5 is not configured for this caller.");
+        // A text that no model can have is not repeated.
+        for bad in ["", "has space", "\"quoted\"", &"a".repeat(129)] {
+            let err = GatewayError::ModelNotConfigured { model: ModelLabel::new(bad) };
+            assert_eq!(err.message(), "The model is not configured for this caller.", "{bad:?}");
+        }
+        let longest = "a".repeat(64);
+        assert_eq!(ModelLabel::new(&longest).name(), Some(longest.clone()));
+        // A valid name that is longer than the label gets the general message.
+        assert_eq!(ModelLabel::new(&"a".repeat(65)).name(), None);
+        // Every symbol of the alphabet survives the packing.
+        for all in ["ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "z0123456789._:/@-"] {
+            assert_eq!(ModelLabel::new(all).name().as_deref(), Some(all));
+        }
+        assert_eq!(ModelLabel::new("org/gpt-4o@2024:mini_v1.5").name().as_deref(), Some("org/gpt-4o@2024:mini_v1.5"));
+        assert!(std::mem::size_of::<GatewayError>() <= 64, "{}", std::mem::size_of::<GatewayError>());
+        let body = body_json(named.into_response()).await;
+        assert_eq!(body["error"]["param"], "model");
     }
 
     #[tokio::test]

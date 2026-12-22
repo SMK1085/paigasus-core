@@ -323,6 +323,27 @@
 # or a profiler that attaches to IAM needs CAP_SYS_PTRACE. If the call fails, IAM logs an error
 # and keeps the feature off.
 
+# --- Models and vendor keys (SMA-986: bring your own key) ---
+
+# [model_credentials]
+# recipient_public_key_file = "/run/secrets/model-key.pub"
+#                                # the X25519 public key of the gateways, exactly 32 raw bytes. IAM
+#                                # seals each vendor key to it on receipt, and reads the file again
+#                                # on each seal, so a new key needs no restart. Unset (default): each
+#                                # write of a secret fails with internal. An absolute path.
+#                                # Env: IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE.
+# allowed_source_kinds = ["sealed"]
+#                                # default shown; the secret sources that a write can use. Not empty,
+#                                # and "sealed" is the only valid value today.
+
+# [models]
+# max_model_credentials = 50     # default shown; the most vendor keys of one org, team or project.
+#                                # 1 to 1000 (env IAM_MODELS__MAX_MODEL_CREDENTIALS).
+# max_models = 200               # default shown; the most models of one org, team or project.
+#                                # 1 to 5000 (env IAM_MODELS__MAX_MODELS).
+# max_model_grants = 1000        # default shown; the most model grants of one org.
+#                                # 1 to 100000 (env IAM_MODELS__MAX_MODEL_GRANTS).
+
 # --- Metrics (SMA-446 Unit 3: Prometheus `GET /metrics`) ---
 
 # [metrics]

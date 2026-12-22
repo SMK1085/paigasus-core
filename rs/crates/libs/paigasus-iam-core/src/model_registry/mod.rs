@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The model registry domain: owner scopes, credentials, models, grants and the resolved set
+//! of models that one caller can use (spec section 5.1a). No I/O.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+pub mod ports;
+pub mod resolve;
+pub mod validate;
+
+pub use ports::{CredentialRow, GrantRow, ModelRegistryRepository, ModelRow};
+pub use resolve::{Resolved, resolve};
+pub use validate::{LimitError, NameError, PriceError, parse_price, validate_credential_name, validate_model_name, validate_token_limits, validate_vendor_model};
+
+/// The owner of a credential or a model, within one organization.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OwnerScope {
+    Org,
+    Team(Uuid),
+    Project(Uuid),
+}
+
+/// The vendor API of a credential.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ModelProvider {
+    Anthropic,
+    OpenAi,
+    OpenAiCompatible,
+}
+
+impl ModelProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenAiCompatible => "openai_compatible",
+        }
+    }
+
+    /// The inverse of [`ModelProvider::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "anthropic" => Some(Self::Anthropic),
+            "openai" => Some(Self::OpenAi),
+            "openai_compatible" => Some(Self::OpenAiCompatible),
+            _ => None,
+        }
+    }
+}
+
+/// The state of a credential.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RecordState {
+    Active,
+    Disabled,
+}
+
+impl RecordState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// The inverse of [`RecordState::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
+/// Where the secret of a credential comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SourceKind {
+    Sealed,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sealed => "sealed",
+        }
+    }
+
+    /// The inverse of [`SourceKind::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "sealed" => Some(Self::Sealed),
+            _ => None,
+        }
+    }
+}
+
+/// The holder of a grant on a model.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Grantee {
+    Team(Uuid),
+    Project(Uuid),
+}
+
+/// The scope of the caller that asks for a resolved set.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CallerScope {
+    Org,
+    Team(Uuid),
+    Project(Uuid),
+}
+
+/// A price in USD for each million tokens, as canonical decimal text: no sign, no exponent and
+/// no trailing zero in the fraction. [`parse_price`] checks the text.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Decimal(String);
+
+impl Decimal {
+    pub(crate) fn from_canonical(s: String) -> Self {
+        Self(s)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The four prices of a model. `None` means "not set", which is not the same as zero.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Prices {
+    pub input: Option<Decimal>,
+    pub output: Option<Decimal>,
+    pub cache_read: Option<Decimal>,
+    pub cache_write: Option<Decimal>,
+}
+
+/// A model, as the router sees it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RouteModel {
+    pub id: Uuid,
+    pub owner: OwnerScope,
+    pub name: String,
+    pub vendor_model: String,
+    pub credential_id: Uuid,
+    pub state: RecordState,
+    pub max_output_tokens: u32,
+    pub context_window_tokens: u32,
+    pub prices: Prices,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A credential, as the router sees it. It holds no secret.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RouteCredential {
+    pub id: Uuid,
+    pub owner: OwnerScope,
+    pub provider: ModelProvider,
+    pub base_url: Option<String>,
+    pub state: RecordState,
+    pub generation: i64,
+}
+
+/// A grant of a model to a team or a project.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RouteGrant {
+    pub model_id: Uuid,
+    pub grantee: Grantee,
+}
+
+/// All records of one organization that the resolver needs.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RouteSet {
+    pub org: Uuid,
+    pub credentials: Vec<RouteCredential>,
+    pub models: Vec<RouteModel>,
+    pub grants: Vec<RouteGrant>,
+    /// The team of each project.
+    pub project_teams: HashMap<Uuid, Uuid>,
+}

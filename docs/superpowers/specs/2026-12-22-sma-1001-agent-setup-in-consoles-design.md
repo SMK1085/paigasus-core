@@ -91,7 +91,7 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
 
 ### Capability
 
-A new capability `agents.authoring` = 16 in `service_info.proto`. The host reports it when the gRPC
+A new capability `agents.authoring` = 17 in `service_info.proto`. The host reports it when the gRPC
 listener is on. It means that `GetAgentOptions` is served. The generated code (Rust, Python,
 TypeScript) and each capability vocabulary change with it. So do the fixed capability lists in the
 host tests (`boot_pg.rs`, `ingress_http.rs`), in the agents e2e world, in `dev-world.ts`, and in

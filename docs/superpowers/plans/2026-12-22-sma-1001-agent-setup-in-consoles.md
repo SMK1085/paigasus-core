@@ -118,7 +118,7 @@
     bool gateway_org_taken = 4;
   }
   ```
-  `CAPABILITY_AGENTS_AUTHORING = 16`, wire key `agents.authoring`, TypeScript method `getAgentOptions`.
+  `CAPABILITY_AGENTS_AUTHORING = 17`, wire key `agents.authoring`, TypeScript method `getAgentOptions`.
 
 - [ ] **Step 1: Edit the two proto files.** Each field and the capability get a comment with the meaning from the spec, Part 1. Run `buf format -w` in `contracts/`.
 - [ ] **Step 2: Generate.** `moon run contracts:generate --force`. Check with `git status --short` that no generated file is deleted. If `error_details_pb.ts` is deleted, run the command again.

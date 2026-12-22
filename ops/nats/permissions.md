@@ -92,8 +92,10 @@ everything published to `iam.>`.
 >
 > SMA-775 added three more event types: `iam.policy.tool_set.published`,
 > `iam.policy.tool_floor.published` and `iam.policy.tool_settings.changed`. The MCP server
-> registry added a fourth, `iam.policy.mcp_servers.changed`. They sit under
-> `iam.>` and `iam.policy.>`. `subjects.env` does not change.
+> registry added a fourth, `iam.policy.mcp_servers.changed`. SMA-986 (bring your own key) added a
+> fifth, `iam.policy.models.changed`. IAM publishes it when a model, a vendor key or a model grant
+> changes. The gateway flushes its cached model routes on it. They sit under `iam.>` and
+> `iam.policy.>`. `subjects.env` does not change.
 
 The intuitive way to enforce that would be a `subscribe.allow`
 naming just those event subjects. That does not work, for a structural reason: a JetStream pull
