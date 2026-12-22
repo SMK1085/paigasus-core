@@ -35,7 +35,7 @@ const LINK = 'rounded px-2 py-1 hover:underline aria-[current=page]:font-semibol
 export function InboxTabs({ path, tab, memory, timers }: { readonly path: string; readonly tab: InboxTab; readonly memory: boolean; readonly timers: boolean }): ReactElement {
   return (
     <nav aria-label="Inbox sections" data-testid="inbox-tabs">
-      <ul className="flex gap-2 border-b text-sm">
+      <ul className="flex flex-wrap gap-2 border-b text-sm">
         {INBOX_TABS.filter((entry) => (entry.tab !== 'memory' || memory) && (entry.tab !== 'timers' || timers)).map((entry) => (
           <li key={entry.tab}>
             {/* No prefetch: each tab is a server render that calls the agent host. */}

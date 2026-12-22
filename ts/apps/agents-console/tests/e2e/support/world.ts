@@ -35,7 +35,7 @@ const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
 export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] };
-export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
+export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers'] };
 
 export type WorldOptions = {
   /** The instructions of every agent. */
