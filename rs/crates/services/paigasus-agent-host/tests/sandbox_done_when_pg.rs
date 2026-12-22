@@ -388,8 +388,13 @@ impl Harness {
         proc.wait_ready("the agent host").await;
         // The host takes only the agents of the org of its gateway key (SMA-986 C13), and it logs
         // this error at boot for each other agent. Fail now: else the run waits for RUN_BUDGET.
+        // Look only at the line of the agent of this test. The permissions stack puts the agent of
+        // its channel inbox in a random org, so the database always holds one other agent, and
+        // the host logs this error for that agent on every start.
+        let own = paigasus_agent_host_core::ids::AgentId::new(self.org, self.agent).as_prn().canonical();
+        let text = proc.text();
         assert!(
-            !proc.text().contains("an active agent is in another org than the host key"),
+            !text.lines().any(|l| l.contains("an active agent is in another org than the host key") && l.contains(&own)),
             "the agent of the test is outside the host org, so no run starts; log:\n{}",
             proc.tail()
         );
