@@ -214,6 +214,11 @@ with both keys opens old and new blobs.
 A model credential can have a `base_url`, for example for an `openai_compatible` server. The
 gateway sends the vendor key to this URL, so the URL has strict rules (C20):
 
+- The form of the URL is the origin and an optional path prefix, with **no `/v1` segment**. The
+  gateway adds `/v1/chat/completions`, `/v1/responses` or `/v1/messages` itself. Write
+  `https://llm.example.com` or `https://llm.example.com/gateway`, not `https://llm.example.com/v1`.
+  IAM refuses a path that ends in `/v1` or `/v1/` with `model-base-url-invalid`. This differs from
+  the OpenAI SDK, where the base URL includes `/v1`.
 - The URL must use `https`.
 - Plain `http` is allowed only to an address in a `[[models.private_target]]` of the caller's
   organization.
@@ -232,7 +237,8 @@ cidrs = ["10.20.0.0/16"]
 - Use one entry for each organization. List all its CIDRs in that entry.
 - A CIDR that does not parse stops the boot.
 - The rules apply to a `base_url` from IAM only. The operator base URLs of `[upstream.*]` do not
-  get these rules.
+  get these rules. The judge `base_url` (`[tool_policy.detectors.judge]`) is a different field: the
+  gateway adds only `/chat/completions` there, so it keeps its `/v1`.
 
 A refused URL gives 503 `model-credential-unavailable`. The gateway logs the line `the model
 client was refused` with the org, the credential id, the provider and the reason (`scheme` or
