@@ -3,7 +3,7 @@
 //
 // The members view (SMA-931 spec § 7.2). A server component, rendered here as a plain function with a fixed
 // view. There is no axe case: iam-console has no axe-core and the plan adds no dependency (pre-flight M5).
-import type { ReactNode } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -364,10 +364,7 @@ describe('MembersView, a failed role save', () => {
     expect(alerts()).toEqual([]);
   });
 
-  it.each([
-    ['a_successful_save_of_another_member', 'Bob Ray', { ok: true } as const],
-    ['a_new_save_of_the_same_member', 'Ann Lee', { ok: true } as const],
-  ])('removes_an_old_message_after_%s', async (_label, name, result) => {
+  it('removes_an_old_message_after_a_new_save_of_the_same_member', async () => {
     vi.mocked(editRolesAction).mockClear().mockImplementation(failed);
     const user = userEvent.setup();
     const { rerender } = render(element(WITH_ANN));
@@ -376,9 +373,59 @@ describe('MembersView, a failed role save', () => {
     rerender(element(WITHOUT_ANN));
     await waitFor(expectTheErrorOfAnn);
     rerender(element(WITH_ANN));
-    vi.mocked(editRolesAction).mockImplementation(() => Promise.resolve(result));
-    await saveRolesOf(user, name);
+    vi.mocked(editRolesAction).mockImplementation(() => Promise.resolve({ ok: true }));
+    await saveRolesOf(user, 'Ann Lee');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(alerts()).toEqual([]);
+  });
+
+  // Each member has its own message: the result of one member says nothing about the roles of another.
+  async function failTheSaveOfAnn(user: ReturnType<typeof userEvent.setup>, rerender: (ui: ReactElement) => void): Promise<void> {
+    vi.mocked(editRolesAction).mockClear().mockImplementation(failed);
+    await saveRolesOf(user, 'Ann Lee');
+    await screen.findByTestId('form-error');
+    rerender(element(WITHOUT_ANN));
+    await waitFor(expectTheErrorOfAnn);
+    rerender(element(WITH_ANN));
+  }
+
+  it('keeps_the_message_of_one_member_after_a_successful_save_of_another_member', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    vi.mocked(editRolesAction).mockImplementation(() => Promise.resolve({ ok: true }));
+    await saveRolesOf(user, 'Bob Ray');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expectTheErrorOfAnn();
+  });
+
+  it('shows_one_message_for_each_failed_member_and_a_later_success_clears_only_its_member', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    await saveRolesOf(user, 'Bob Ray');
+    await screen.findByRole('dialog');
+    await waitFor(() => expect(editRolesAction).toHaveBeenCalledTimes(2));
+    // The row of Bob goes away, so the dialog of Bob goes too.
+    rerender(element(page({ rows: [], total: 2 })));
+    await waitFor(() => expect(alerts()).toHaveLength(2));
+    expect(alerts()[0]).toContain('The save of the roles of Ann Lee failed.');
+    expect(alerts()[1]).toContain('The save of the roles of Bob Ray failed.');
+    rerender(element(WITH_ANN));
+    vi.mocked(editRolesAction).mockImplementation(() => Promise.resolve({ ok: true }));
+    await saveRolesOf(user, 'Ann Lee');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).toContain('The save of the roles of Bob Ray failed.');
+  });
+
+  it('keeps_the_message_of_one_member_when_the_user_closes_the_dialog_of_another_member', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    await saveRolesOf(user, 'Bob Ray');
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
+    await user.keyboard('{Escape}');
+    await waitFor(expectTheErrorOfAnn);
   });
 });

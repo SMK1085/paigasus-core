@@ -5,6 +5,8 @@
 // remove the row or its actions: a role filter, a page boundary, or roles that the page cannot read. The
 // dialog then unmounts, and an error that only the dialog holds would go with it. The admin could then
 // believe that the save was complete. invited-section.tsx holds its cancel error the same way.
+//
+// Each member has its own failure: the result of one member says nothing about the roles of another.
 import { createContext, use, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import type { FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -32,6 +34,11 @@ type RoleSaves = {
   readonly dismiss: (dialog: object) => void;
 };
 
+/** The failures that do not match. */
+function without(failures: ReadonlyMap<string, Failure>, matches: (failure: Failure) => boolean): ReadonlyMap<string, Failure> {
+  return new Map([...failures].filter(([, failure]) => !matches(failure)));
+}
+
 const RoleSavesContext = createContext<RoleSaves | null>(null);
 
 export function useRoleSaves(): RoleSaves | null {
@@ -39,29 +46,32 @@ export function useRoleSaves(): RoleSaves | null {
 }
 
 export function RoleSaveFailures({ children }: { readonly children: ReactNode }): ReactElement {
-  const [failure, setFailure] = useState<Failure | null>(null);
+  // Key: `principalPrn`. A Map keeps the order of insertion, so the messages do not change places.
+  const [failures, setFailures] = useState<ReadonlyMap<string, Failure>>(() => new Map());
   const [shown, setShown] = useState<ReadonlySet<object>>(() => new Set());
   const saves = useMemo<RoleSaves>(
     () => ({
+      // No clear before the call: the action runs in a transition, so React shows no update until the result.
       keep: (dialog, member, action) => async (previous, form) => {
-        setFailure((current) => (current?.principalPrn === member.principalPrn ? null : current));
         const result = await action(previous, form);
-        if (result?.ok === true) setFailure(null);
-        else if (result !== null) setFailure({ ...member, dialog, error: result.error });
+        if (result?.ok === true) setFailures((current) => without(current, (failure) => failure.principalPrn === member.principalPrn));
+        else if (result !== null) setFailures((current) => new Map(current).set(member.principalPrn, { ...member, dialog, error: result.error }));
         return result;
       },
       show: (dialog) => {
         setShown((current) => new Set(current).add(dialog));
         return () => setShown((current) => new Set([...current].filter((other) => other !== dialog)));
       },
-      dismiss: (dialog) => setFailure((current) => (current?.dialog === dialog ? null : current)),
+      dismiss: (dialog) => setFailures((current) => without(current, (failure) => failure.dialog === dialog)),
     }),
     [],
   );
   return (
     <RoleSavesContext value={saves}>
       {/* Not while its dialog is on the screen: the dialog shows the same error. */}
-      {failure === null || shown.has(failure.dialog) ? null : <FormError error={failure.error} message={MEMBERS_COPY.saveFailedFor(failure.name, roleSaveErrorText(failure.error))} />}
+      {[...failures.values()].map((failure) =>
+        shown.has(failure.dialog) ? null : <FormError key={failure.principalPrn} error={failure.error} message={MEMBERS_COPY.saveFailedFor(failure.name, roleSaveErrorText(failure.error))} />,
+      )}
       {children}
     </RoleSavesContext>
   );

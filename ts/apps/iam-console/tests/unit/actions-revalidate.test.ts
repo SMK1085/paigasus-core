@@ -294,6 +294,16 @@ describe('editRolesAction', () => {
     expect(authz.grantRole).not.toHaveBeenCalled();
   });
 
+  it('reads_every_base_value_so_a_cleared_role_is_revoked', async () => {
+    authz.revokeRole.mockClear();
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
+
+    expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member']))).toEqual({ ok: true });
+
+    expect(authz.revokeRole.mock.calls.map(([request]) => request)).toEqual([{ id: 'g-mcp_user' }]);
+  });
+
   it('also_revalidates_after_a_failed_write', async () => {
     authz.grantRole.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
 
