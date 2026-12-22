@@ -377,7 +377,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   left no name. `playwright.config.ts` of the three console apps adds the reporter
   `ts/scripts/playwright-outcome-reporter.mjs` when `CI` is set. It writes `<app>.json` to
   `PLAYWRIGHT_OUTCOME_DIR` (`ci.yml` sets it), outside the app directory. `ci.yml` uploads the files
-  as `playwright-outcomes`. The reporter writes no error text, no stdout and no attachment path,
+  as `playwright-outcomes-<shard>`. The reporter writes no error text, no stdout and no attachment path,
   because a failed assertion can print a token. Do not replace it with the JUnit or JSON reporter of
   Playwright. A test with the outcome `flaky` is the one to look at. The `test-e2e` tasks have
   `cache: false`, so an affected tier always writes its file. A tier that the affected graph did

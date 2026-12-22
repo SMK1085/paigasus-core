@@ -230,7 +230,7 @@ a gate. Do not copy it here.
 
   **In CI this procedure does not apply as written.** There is no shell and the runner is
   destroyed, so step 0 is unexecutable; and `ci.yml` restores `.moon/cache` across runs, so a
-  cache-hit task's logs may be from an older commit entirely. Use the `moon-diagnostics` artifact
+  cache-hit task's logs may be from an older commit entirely. Use the `moon-diagnostics-<shard>` artifact
   that `ci.yml` uploads on failure.
   <!-- moon-diagnosis:end -->
 
