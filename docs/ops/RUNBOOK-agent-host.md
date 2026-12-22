@@ -1265,7 +1265,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
-inbox needs `agents.memory`. Without
+inbox needs `agents.memory`. The Timers tab needs `agents.timers`. Without
 `agents.registry`, the agent pages show "Agents are not available". Version `0.5.0` and older
 versions report none of the three. A host that has the memory RPCs is a release later than `0.6.0`. A host that reports only `agents.registry` shows the agent
 pages and no inbox page.
@@ -1460,7 +1460,22 @@ The line has no row id, because the only id of a file is its path, and a path ne
 An agent that lists the timer tools makes follow-ups and schedules. The owner of the inbox, and an
 admin, can control them with four RPCs of `OperatorService`: `ListTimers`, `PauseTimer`,
 `ResumeTimer` and `CancelTimer`. The host must report `agents.timers`. The agents console has a
-Timers tab for them after its release. Before that release, call the RPCs directly.
+Timers tab for them. Use the tab. If the console has no Timers tab, call the RPCs directly.
+
+To use the tab, do these steps:
+
+1. Open the agents console. Open the inbox, then the tab "Timers". If the tab is absent, check the
+   capability `agents.timers` (see "The agents console" above).
+2. Choose the filter "Live" or "Failed". "Live" shows `active` and `paused` timers.
+3. Select "Pause", "Resume" or "Cancel" on the row. "Cancel" asks for a confirmation, and a cancel
+   cannot be undone. An archived agent has no buttons.
+4. Read the notice. If the timer was not live any more, the tab reads the list again and shows the
+   current state. If the result is not known, select "Load the list".
+
+An admin of a person's inbox sees "Only the owner can see this" in place of the note and the failure
+text.
+
+To call the RPCs directly, do these steps:
 
 1. Call `ListTimers` with the inbox PRN. The filter `live` shows `active` and `paused` timers. The
    filter `failed` shows `failed` timers. An admin of a person's inbox does not get the fields `note`

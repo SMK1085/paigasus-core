@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [Unreleased]
+
+### Added
+
+- The Timers tab of an inbox (SMA-963). The owner of the inbox and an admin list the live timers and
+  the failed timers of the agent. They pause, resume and cancel a timer. The tab needs the
+  capability `agents.timers` of the agent host. Without it, the tab is absent, and `?tab=timers`
+  shows Events. The tab order is Events, Runs, Approvals, Timers and Memory.
+- An admin of a person's inbox sees "Only the owner can see this" in place of the note and the
+  failure text of a timer. The page drops both fields for an admin, also when the host sends them.
+- A paused timer of an archived agent has no button, and the page says that the agent is archived.
+- A change that finds the timer not live (`timer-not-active`) or not found reloads the list with the
+  same filter and page, and shows a notice. A cancel needs a confirmation.
+
 ## [0.6.0] - 2026-12-21
 
 ### Changed
