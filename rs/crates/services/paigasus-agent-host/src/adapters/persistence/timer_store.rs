@@ -110,7 +110,10 @@ impl PgTimerStore {
 #[async_trait]
 impl RunClockSource for PgTimerStore {
     async fn start(&self) -> Result<Arc<dyn RunClock>, RepositoryError> {
-        Ok(Arc::new(RunStartClock::new(self.db_now().await?)))
+        // Take the instant before the read. The clock may run ahead of the database time by the
+        // latency of the read. It never runs behind, so the minimum follow-up delay holds.
+        let started = tokio::time::Instant::now();
+        Ok(Arc::new(RunStartClock::started_at(self.db_now().await?, started)))
     }
 }
 
