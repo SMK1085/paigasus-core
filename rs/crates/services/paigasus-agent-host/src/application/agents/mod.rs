@@ -30,6 +30,7 @@ use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
 use paigasus_agent_host_core::registry::{
     AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError,
 };
+use paigasus_agent_host_core::timer::TimerToolName;
 use paigasus_egress_core::{HostPattern, covered_by, parse_domain_pattern};
 use uuid::Uuid;
 
@@ -258,6 +259,11 @@ impl AgentAdmin {
         }
         let mut seen = HashSet::with_capacity(tool_names.len());
         if !tool_names.iter().all(|t| seen.insert(t.as_str())) {
+            return Err(AdminError::InvalidField("tools"));
+        }
+        // The timer tools come as a set: an agent that makes a timer must also list and cancel timers.
+        let has = |tool: TimerToolName| tool_names.iter().any(|t| t == tool.as_str());
+        if (has(TimerToolName::ScheduleFollowUp) || has(TimerToolName::CreateSchedule)) && !(has(TimerToolName::ListTimers) && has(TimerToolName::CancelTimer)) {
             return Err(AdminError::InvalidField("tools"));
         }
         if !self.capabilities.has_model(model_id) {

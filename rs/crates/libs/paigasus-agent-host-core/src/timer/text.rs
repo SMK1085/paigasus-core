@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use super::workspace::{FollowUpSet, ListedTimer, ScheduleSet, TimerRefusal};
-use super::{NOTE_MAX_CHARS, NoteError, TimerKind, format_fire_at};
+use super::{NOTE_MAX_CHARS, NoteError, TimerKind, TimerStatus, format_fire_at};
 use crate::ids::TimerId;
 
 /// The text of a follow-up that is set. `thread_ttl` is the life of a conversation.
@@ -50,7 +50,7 @@ pub fn schedule_set_text(set: &ScheduleSet) -> String {
 #[must_use]
 pub fn list_text(timers: &[ListedTimer]) -> String {
     if timers.is_empty() {
-        return "There are no active timers.".to_string();
+        return "There are no timers.".to_string();
     }
     let lines: Vec<String> = timers.iter().map(list_line).collect();
     lines.join("\n")
@@ -68,6 +68,9 @@ fn list_line(listed: &ListedTimer) -> String {
             format!("- {id}: schedule \"{}\" in {}, next {at} (UTC). Note: {note}", schedule.text(), schedule.tz_name())
         }
     };
+    if t.status() == TimerStatus::Paused {
+        line.push_str(" (paused by an operator: it does not fire. Do not cancel it to make it again.)");
+    }
     if listed.buffered {
         line.push_str(" (set in this run)");
     }
@@ -104,7 +107,7 @@ pub(super) fn refusal_text(r: &TimerRefusal) -> String {
         TimerRefusal::Note(NoteError::TooLong { chars }) => format!("Error: The note has {chars} characters. The maximum is {NOTE_MAX_CHARS}."),
         TimerRefusal::Note(NoteError::Nul) => "Error: The note contains a NUL character (U+0000). Remove it and try again.".to_string(),
         TimerRefusal::CountCap { after, limit } => {
-            format!("Error: This inbox would have {after} active timers. The maximum is {limit}. Cancel a timer first.")
+            format!("Error: This inbox would have {after} active or paused timers. The maximum is {limit}. Cancel a timer first.")
         }
         TimerRefusal::Budget { after, limit } => {
             format!("Error: This inbox would have created {after} timers in the last 24 hours. The maximum is {limit}. Try again later.")
@@ -161,6 +164,17 @@ mod tests {
         let text = schedule_set_text(&set);
         assert!(text.contains("\n- 2026-03-29 02:30 (fires 03:00) Europe/Berlin (2026-03-29 01:00 UTC)"), "{text}");
         assert!(text.contains("\n- 2026-03-30 02:30 Europe/Berlin (2026-03-30 00:30 UTC)"), "{text}");
+    }
+
+    #[test]
+    fn an_empty_list_has_its_own_text() {
+        assert_eq!(list_text(&[]), "There are no timers.");
+    }
+
+    #[test]
+    fn the_count_cap_text_says_that_paused_timers_count() {
+        let text = refusal_text(&TimerRefusal::CountCap { after: 51, limit: 50 });
+        assert_eq!(text, "Error: This inbox would have 51 active or paused timers. The maximum is 50. Cancel a timer first.");
     }
 
     #[test]

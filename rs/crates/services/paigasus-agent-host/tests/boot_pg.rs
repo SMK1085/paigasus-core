@@ -615,11 +615,11 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
 
 /// SMA-799: with `[iam]` and a gRPC listener but no `[approvals]`, the binary mounts the
 /// `OperatorService` and reports `agents.registry`, `agents.operations`, `agents.memory` (the
-/// default backend is Postgres) and `agents.authoring`. It does not report `agents.approvals`. A mount that `main` forgets
+/// default backend is Postgres), `agents.timers` and `agents.authoring`. It does not report `agents.approvals`. A mount that `main` forgets
 /// answers `UNIMPLEMENTED`, so this test reds. A memory call must get a verdict too: an unknown
 /// inbox gives `PERMISSION_DENIED`, not `UNIMPLEMENTED`.
 #[tokio::test]
-async fn a_boot_without_approvals_serves_the_operator_service_and_reports_four_capabilities() {
+async fn a_boot_without_approvals_serves_the_operator_service_and_reports_five_capabilities() {
     use paigasus_proto::paigasus::agents::v1::ListOperatedInboxesRequest;
     use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
@@ -669,7 +669,7 @@ async fn a_boot_without_approvals_serves_the_operator_service_and_reports_four_c
     let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
     assert_eq!(
         json["capabilities"],
-        serde_json::json!(["agents.registry", "agents.operations", "agents.memory", "agents.authoring"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring"]),
         "log:\n{}",
         child.tail()
     );
@@ -743,7 +743,7 @@ async fn a_boot_with_approvals_reports_five_capabilities_and_serves_the_queue() 
 
     assert_eq!(
         service_info_capabilities(port, TOKEN).await,
-        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.authoring"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.timers", "agents.authoring"]),
         "log:\n{}",
         child.tail()
     );

@@ -453,14 +453,19 @@ async fn service_info_reports_each_combination_of_served() {
         (false, true, false, json!([])),
         (false, false, true, json!([])),
         (false, true, true, json!([])),
-        (true, false, false, json!(["agents.registry", "agents.operations", "agents.authoring"])),
-        (true, true, false, json!(["agents.registry", "agents.operations", "agents.approvals", "agents.authoring"])),
-        (true, false, true, json!(["agents.registry", "agents.operations", "agents.memory", "agents.authoring"])),
+        (true, false, false, json!(["agents.registry", "agents.operations", "agents.timers", "agents.authoring"])),
+        (
+            true,
+            true,
+            false,
+            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.timers", "agents.authoring"]),
+        ),
+        (true, false, true, json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring"])),
         (
             true,
             true,
             true,
-            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.authoring"]),
+            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.timers", "agents.authoring"]),
         ),
     ];
     for (grpc, approvals, memory, want) in cases {

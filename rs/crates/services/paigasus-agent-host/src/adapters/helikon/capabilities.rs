@@ -7,12 +7,21 @@ use std::sync::Arc;
 
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::ports::RunCapabilities;
+use paigasus_agent_host_core::timer::TimerToolName;
 
 use super::model_registry::ModelRegistry;
 use super::{BASH_TOOL_NAME, MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME};
 
 /// The tool names that an agent can list. `build_agent` maps each one to a tool.
-pub const KNOWN_TOOLS: &[&str] = &[MEMORY_TOOL_NAME, SEND_MESSAGE_TOOL_NAME, BASH_TOOL_NAME];
+pub const KNOWN_TOOLS: &[&str] = &[
+    MEMORY_TOOL_NAME,
+    SEND_MESSAGE_TOOL_NAME,
+    BASH_TOOL_NAME,
+    TimerToolName::ScheduleFollowUp.as_str(),
+    TimerToolName::CreateSchedule.as_str(),
+    TimerToolName::ListTimers.as_str(),
+    TimerToolName::CancelTimer.as_str(),
+];
 
 /// The `RunCapabilities` adapter over the model registry and [`KNOWN_TOOLS`].
 pub struct HelikonCapabilities {
@@ -80,11 +89,17 @@ mod tests {
         assert!(!caps.has_tool("Memory"));
         assert!(caps.has_tool("Bash"));
         assert!(!caps.has_tool("bash"));
+        for name in ["schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"] {
+            assert!(caps.has_tool(name), "{name}");
+        }
     }
 
     #[test]
     fn tool_names_are_the_known_tools_in_order() {
-        assert_eq!(capabilities(&[]).tool_names(), ["memory", "send_message", "Bash"]);
+        assert_eq!(
+            capabilities(&[]).tool_names(),
+            ["memory", "send_message", "Bash", "schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"]
+        );
     }
 
     #[test]

@@ -336,10 +336,10 @@ describe('devAgentsWorld: agent setup', () => {
   type Created = { agent: { agentPrn: string } };
   const names = (handlers: ReturnType<typeof devAgentsWorld>): string[] => (handlers.listAgents?.(request as never) as { agents: { name: string }[] }).agents.map((agent) => agent.name);
 
-  it('offers two sorted models, the three tools, one egress pattern and a free gateway', () => {
+  it('offers two sorted models, the tools of a host with a sandbox, one egress pattern and a free gateway', () => {
     expect(devAgentsWorld().getAgentOptions?.({ orgPrn: ORG_PRN } as never)).toEqual({
       models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
-      tools: ['memory', 'send_message', 'Bash'],
+      tools: ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'],
       egressAllowDomains: ['*.example.com'],
       gatewayOrgTaken: false,
     });
@@ -390,6 +390,14 @@ describe('devAgentsWorld: agent setup', () => {
     expect(refusalOf(() => handlers.createAgent?.({ ...create, name: 'sample-active' } as never))).toEqual({ code: Code.AlreadyExists, reason: 'agent-name-taken' });
     // The name of an archived agent is free.
     expect(() => handlers.createAgent?.({ ...create, name: 'sample-archived' } as never)).not.toThrow();
+  });
+
+  it('refuses a timer tool that creates with no list and cancel tools, as the host does', () => {
+    const handlers = devAgentsWorld();
+    for (const tools of [['schedule_follow_up'], ['create_schedule', 'list_timers'], ['create_schedule', 'cancel_timer']]) {
+      expect(refusalOf(() => handlers.createAgent?.({ ...create, tools } as never))).toEqual({ code: Code.InvalidArgument, reason: 'invalid-agent-field' });
+    }
+    expect(() => handlers.createAgent?.({ ...create, tools: ['schedule_follow_up', 'list_timers', 'cancel_timer'] } as never)).not.toThrow();
   });
 
   it('refuses a second inbox for the same agent and principal, and allows another principal', () => {

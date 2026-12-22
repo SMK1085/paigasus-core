@@ -561,4 +561,8 @@ enum ErrorReason {
   // "memory-limit-reached" — a memory limit would be passed. HTTP 409, gRPC FAILED_PRECONDITION.
   // Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
   ERROR_REASON_MEMORY_LIMIT_REACHED = 935;
+  // In the shared range (900-999). Emitted by the agent host.
+  // "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
+  // FAILED_PRECONDITION. No metadata. Not retryable.
+  ERROR_REASON_TIMER_NOT_ACTIVE = 936;
 }

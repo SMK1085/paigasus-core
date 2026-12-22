@@ -119,12 +119,12 @@ pub trait ClaimRepository: Send + Sync {
 /// Provisional: the owner may change the methods, not the responsibility.
 #[async_trait]
 pub trait TimerRepository: Send + Sync {
-    /// List the active timers of an inbox with one origin, ordered by `next_fire_at`.
-    async fn list_active(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError>;
+    /// List the live timers (active or paused) of an inbox with one origin, ordered by `next_fire_at`.
+    async fn list_live(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError>;
     /// Read one timer of an inbox. A timer of another inbox gives `None`.
     async fn get(&self, inbox: &InboxId, id: TimerId) -> Result<Option<TimerView>, RepositoryError>;
-    /// The IDs of the active timers that the agent made in an inbox.
-    async fn active_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError>;
+    /// The IDs of the live timers (active or paused) that the agent made in an inbox.
+    async fn live_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError>;
     /// The number of timers that the agent made in an inbox after `since`.
     async fn count_agent_created_since(&self, inbox: &InboxId, since: Timestamp) -> Result<u32, RepositoryError>;
 }

@@ -158,6 +158,7 @@ impl AgentRunner for HelikonAgentRunner {
             history_len,
             spec.workspace,
             spec.outbox,
+            spec.timers,
             spec.sandbox.as_ref(),
         ) {
             Ok(built) => built,

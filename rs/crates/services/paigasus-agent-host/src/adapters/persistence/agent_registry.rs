@@ -52,8 +52,11 @@ const UPDATE_AGENT_SQL: &str = concat!(
 
 const ARCHIVE_AGENT_SQL: &str = concat!("UPDATE agent SET archived_at = COALESCE(archived_at, now()) WHERE org_id = $1 AND id = $2 RETURNING ", agent_columns!());
 
+/// Cancels the live (`active` or `paused`) timers of every origin of the agent's inboxes. The
+/// subquery locks the rows in id order, the same order as `apply_in`, so the two cannot deadlock.
 const CANCEL_TIMERS_SQL: &str = "UPDATE timer SET status = 'cancelled', updated_at = now() \
-     WHERE status = 'active' AND inbox_id IN (SELECT id FROM inbox WHERE org_id = $1 AND agent_id = $2)";
+     WHERE id IN (SELECT t.id FROM timer t JOIN inbox i ON i.id = t.inbox_id \
+     WHERE i.org_id = $1 AND i.agent_id = $2 AND t.status IN ('active', 'paused') ORDER BY t.id FOR UPDATE OF t)";
 
 /// `$1` = org, `$2` = agent. The threads of the agent's inboxes with an open deferral, locked in
 /// id order. `FOR NO KEY UPDATE` does not block the key-share lock of an event insert on the

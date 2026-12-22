@@ -24,6 +24,7 @@ use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, ResolvedCall, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
+use paigasus_agent_host_core::timer::{TimerCaps, TimerChanges, TimerDeps, TimerToolName, TimerWorkspace};
 use paigasus_observability::names;
 use paigasus_telemetry::{add_event, link_traceparent, prepare_trace_ids, set_error_status, set_trace_ids};
 use tokio::sync::Mutex;
@@ -35,7 +36,7 @@ use super::breaker::{HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
 use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, TimerPorts, UserTurn};
 use super::resolution::{ResolutionRequest, ResolutionStep, ResumeCall, classify};
 use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
 use crate::adapters::helikon::resume::InvokeLog;
@@ -57,6 +58,9 @@ pub struct WorkerSettings {
     /// The most messages that one run can queue with `send_message`.
     pub outbox_max_messages_per_run: u32,
     pub caps: MemoryCaps,
+    /// The limits of the timer tools of a run. The composition root gives the committer the same
+    /// value, else a change that a tool accepted fails the commit at every attempt (spec §4.2).
+    pub timer_caps: TimerCaps,
     /// The pause of the pool after host faults in a row.
     pub host_fault: HostFaultSettings,
 }
@@ -99,6 +103,8 @@ pub struct WorkerPorts {
     /// The sandbox port of the Bash tool (SMA-925, spec §5.5). `Some` only when `[sandbox]` is set
     /// and the probe passed. The worker opens a sandbox run only for an agent with `Bash`.
     pub sandbox: Option<Arc<dyn SandboxProvider>>,
+    /// The timer tools of a run (spec §4.2). `None`: every timer tool of a run is refused.
+    pub timers: Option<TimerPorts>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -313,7 +319,7 @@ impl RunWorker {
                     retry: self.delays(&passed, None),
                     usage: None,
                 };
-                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory, Vec::new());
+                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory, Vec::new(), TimerChanges::default());
                 return match self.commit(keeper, denied).await {
                     Committed::Yes(step) => step,
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
@@ -384,7 +390,7 @@ impl RunWorker {
                     retry: self.delays(&passed, None),
                     usage: None,
                 };
-                let closed = record(claim, ids, class, Vec::new(), (p.nonce)(), true, memory, Vec::new());
+                let closed = record(claim, ids, class, Vec::new(), (p.nonce)(), true, memory, Vec::new(), TimerChanges::default());
                 return match self.commit(keeper, closed).await {
                     Committed::Yes(step) => step,
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
@@ -478,6 +484,35 @@ impl RunWorker {
             return Step::Shutdown;
         }
 
+        // The timer workspace of the run (spec §4.2). Only a run whose definition lists a timer
+        // tool reads the run clock: one more run-start read, raced against a lost lease and a
+        // shutdown. An error is transient, and every end here releases the markers of a resuming
+        // run, as the sandbox open below does.
+        let timers = match &p.timers {
+            Some(ports) if has_timer_tool(&agent.definition.tool_names) => {
+                let clock = match guarded(keeper, shutdown, ports.clocks.start()).await {
+                    Ok(Ok(clock)) => clock,
+                    Ok(Err(e)) => {
+                        self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                        return self.transient(keeper, claim, &passed, e.to_string(), None, None).await;
+                    }
+                    Err(why) => {
+                        self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                        return interrupted_run(why);
+                    }
+                };
+                let deps = TimerDeps {
+                    store: ports.store.clone(),
+                    tz: ports.tz.clone(),
+                    ids: p.ids.clone(),
+                    clock,
+                };
+                TimerWorkspace::new(inbox.clone(), claim.thread, self.settings.timer_caps, self.settings.claim.thread_ttl, deps)
+            }
+            _ => TimerWorkspace::closed(),
+        };
+        let timers = Arc::new(Mutex::new(timers));
+
         // The sandbox run of the Bash tool (SMA-925, spec §5.5): one more run-start read, raced
         // against a lost lease and a shutdown. Every end before the model call releases the
         // markers of a resuming run, so an approved call that never ran is not "outcome unknown".
@@ -538,6 +573,7 @@ impl RunWorker {
             turn,
             workspace: ws.clone(),
             outbox: outbox.clone(),
+            timers: timers.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
             defer: Arc::new(RunDeferGate::new(inputs)),
@@ -564,6 +600,9 @@ impl RunWorker {
         if let Some(opened) = sandbox {
             opened.close().await;
         }
+        // No timer call runs after the run: seal the workspace before every end below. Step 5c of
+        // the commit writes the changes only for a run that finishes its events.
+        let timer_changes = timers.lock().await.seal();
         p.faults.reach(FaultStage::AfterRun).await;
 
         // A cancel can give any end (runtime-tokio 0.1.26), so the lease and the shutdown token
@@ -658,7 +697,7 @@ impl RunWorker {
         } else {
             (ws.lock().await.take_changes(), Vec::new(), None)
         };
-        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued, timer_changes);
         // A full commit of a resuming run resolves every row of the deferred turn (spec §6.11).
         // A failure commit does not: the rows stay, unless the thread closes (§6.12).
         if full {
@@ -676,7 +715,7 @@ impl RunWorker {
                         retry: self.delays(&passed, None),
                         usage,
                     };
-                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory, Vec::new());
+                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory, Vec::new(), TimerChanges::default());
                     match self.commit(keeper, failure_record).await {
                         Committed::Yes(step) => step,
                         Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
@@ -1081,6 +1120,7 @@ fn record(
     close_thread: bool,
     memory: MemoryCommitSet,
     outbox: Vec<QueuedMessage>,
+    timers: TimerChanges,
 ) -> RunRecord {
     RunRecord {
         run: claim.run.clone(),
@@ -1093,7 +1133,13 @@ fn record(
         memory,
         outbox,
         resolved: Vec::new(),
+        timers,
     }
+}
+
+/// True when the definition lists a timer tool.
+fn has_timer_tool(tool_names: &[String]) -> bool {
+    tool_names.iter().any(|t| TimerToolName::ALL.iter().any(|n| n.as_str() == t))
 }
 
 /// The outcome of one row of the deferred turn at the full commit of the resuming run. An
@@ -1207,6 +1253,7 @@ mod tests {
 
     fn settings(max_runs_per_lease: u32) -> WorkerSettings {
         WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
@@ -1317,6 +1364,7 @@ mod tests {
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            timers: None,
             approvals: parts.approvals,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),

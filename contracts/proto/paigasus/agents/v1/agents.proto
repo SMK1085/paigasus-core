@@ -973,9 +973,118 @@ message DeleteMemoryFileRequest {
 // The file is deleted. The message has no field.
 message DeleteMemoryFileResponse {}
 
+// The status of an agent timer.
+enum TimerStatus {
+  TIMER_STATUS_UNSPECIFIED = 0;
+  // The timer waits to fire.
+  TIMER_STATUS_ACTIVE = 1;
+  // An operator paused the timer. It does not fire.
+  TIMER_STATUS_PAUSED = 2;
+  // The timer fired and has no next firing.
+  TIMER_STATUS_DONE = 3;
+  // A cancel ended the timer.
+  TIMER_STATUS_CANCELLED = 4;
+  // The timer cannot fire again.
+  TIMER_STATUS_FAILED = 5;
+}
+
+// The timers that ListTimers shows.
+enum TimerListFilter {
+  // The same as TIMER_LIST_FILTER_LIVE.
+  TIMER_LIST_FILTER_UNSPECIFIED = 0;
+  // The timers with the status active or paused.
+  TIMER_LIST_FILTER_LIVE = 1;
+  // The timers with the status failed.
+  TIMER_LIST_FILTER_FAILED = 2;
+}
+
+// One agent timer as the operator sees it. The fields `note` and `failure` are private. They are
+// absent for an admin of a person's inbox.
+message OperatorTimer {
+  // The ID of the timer, as a hyphenated UUID.
+  string timer_id = 1;
+  TimerKind kind = 2;
+  TimerStatus status = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp scheduled_at = 5;
+  google.protobuf.Timestamp next_fire_at = 6;
+  // Not set when the timer never fired.
+  google.protobuf.Timestamp last_fired_at = 7;
+  uint64 fire_count = 8;
+  uint32 fire_attempts = 9;
+  // The cron text, as stored. Only a schedule has it.
+  optional string cron = 10;
+  // The time zone text, as stored. Only a schedule has it.
+  optional string tz = 11;
+  // Private.
+  optional string note = 12;
+  // Private. The reason that a failed timer failed.
+  optional string failure = 13;
+}
+
+// The request of ListTimers.
+message ListTimersRequest {
+  // The PRN of the inbox.
+  string inbox_prn = 1;
+  // The default is live.
+  TimerListFilter filter = 2;
+  // The most timers in one page. 0 gives the default. A value over the host limit is refused.
+  uint32 page_size = 3;
+  // The value of `next_page_token` of the page before. Empty for the first page.
+  string page_token = 4;
+}
+
+// One page of timers, newest first.
+message ListTimersResponse {
+  repeated OperatorTimer timers = 1;
+  // Empty when this is the last page.
+  string next_page_token = 2;
+  InboxAccess access = 3;
+}
+
+// The request of PauseTimer.
+message PauseTimerRequest {
+  string inbox_prn = 1;
+  // The ID of the timer, as a UUID.
+  string timer_id = 2;
+}
+
+// The timer after the pause.
+message PauseTimerResponse {
+  OperatorTimer timer = 1;
+  InboxAccess access = 2;
+}
+
+// The request of ResumeTimer.
+message ResumeTimerRequest {
+  string inbox_prn = 1;
+  // The ID of the timer, as a UUID.
+  string timer_id = 2;
+}
+
+// The timer after the resume. A schedule that cannot be computed gives the status failed.
+message ResumeTimerResponse {
+  OperatorTimer timer = 1;
+  InboxAccess access = 2;
+}
+
+// The request of CancelTimer.
+message CancelTimerRequest {
+  string inbox_prn = 1;
+  // The ID of the timer, as a UUID.
+  string timer_id = 2;
+}
+
+// The timer after the cancel.
+message CancelTimerResponse {
+  OperatorTimer timer = 1;
+  InboxAccess access = 2;
+}
+
 // The operator view of inboxes, events and runs (SMA-799). Only an OIDC user may call each RPC. An
 // API key and a request with the header `paigasus-agent-egress` are refused before any store read.
-// An inbox owner and an admin of the organization may read. An unknown inbox and a refused inbox
+// An inbox owner and an admin of the organization may read. They can also pause, resume and cancel
+// the agent timers of the inbox. An unknown inbox and a refused inbox
 // give the same answer. The private fields of the messages above are absent for an admin.
 // GetMemoryFile, PutMemoryFile and DeleteMemoryFile refuse an admin of a person's inbox. They do not
 // only remove fields.
@@ -1005,6 +1114,16 @@ service OperatorService {
   rpc PutMemoryFile(PutMemoryFileRequest) returns (PutMemoryFileResponse);
   // Deletes one memory file. Same callers as GetMemoryFile. A missing file gives `memory-conflict`.
   rpc DeleteMemoryFile(DeleteMemoryFileRequest) returns (DeleteMemoryFileResponse);
+  // Lists the agent timers of an inbox, newest first. The owner and an admin may call it. The
+  // fields `note` and `failure` are private: they are absent for an admin of a person's inbox.
+  rpc ListTimers(ListTimersRequest) returns (ListTimersResponse);
+  // Pauses an active timer. Same callers as ListTimers. The reason `timer-not-active` is a
+  // possible refusal.
+  rpc PauseTimer(PauseTimerRequest) returns (PauseTimerResponse);
+  // Resumes a paused timer. Same callers and refusals as PauseTimer.
+  rpc ResumeTimer(ResumeTimerRequest) returns (ResumeTimerResponse);
+  // Cancels an active or paused timer. Same callers and refusals as PauseTimer.
+  rpc CancelTimer(CancelTimerRequest) returns (CancelTimerResponse);
 }
 
 // Why the approval content is hidden in a PendingApproval.

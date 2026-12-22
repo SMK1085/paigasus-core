@@ -3,7 +3,7 @@
 # (for example `EGRESS_PROXY_VAULT__PRIMARY_KEY_ID`). An unknown key stops the start.
 
 # Required. The agent-host database: the sidecar waits until its migration
-# `m0014_add_replay` is applied. Prefer the environment for a URL with a password.
+# `m0015_add_timer_paused` is applied. Prefer the environment for a URL with a password.
 database_url = "postgres://egress_proxy@localhost:5432/agent_host"
 
 # Health (`/healthz`, `/readyz`) and metrics (`/metrics`).

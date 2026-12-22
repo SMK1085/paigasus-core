@@ -57,6 +57,7 @@ describe('capability vocabulary', () => {
       'agents.operations',
       'agents.approvals',
       'agents.memory',
+      'agents.timers',
       'agents.authoring',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());

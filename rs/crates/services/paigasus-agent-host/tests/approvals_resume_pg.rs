@@ -210,6 +210,7 @@ impl Rig {
         );
         let models = Arc::new(models);
         let ports = WorkerPorts {
+            timers: None,
             approvals: self.approvals_on.load(Ordering::SeqCst).then(|| RunApprovals {
                 max_open_per_inbox: 20,
                 facts: self.facts.lock().expect("facts").clone().unwrap_or_else(|| Arc::new(PgApprovalFacts::new(self.db.clone()))),
@@ -233,6 +234,7 @@ impl Rig {
             principals: self.principals.lock().expect("principals").clone(),
         };
         let settings = WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,

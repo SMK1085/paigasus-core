@@ -12,6 +12,7 @@ pub mod migration;
 pub mod migration_lock;
 pub(crate) mod open_approval;
 pub mod operator_store;
+pub mod operator_timer_store;
 pub mod pending_calls;
 pub mod run_commit;
 pub mod scheduler;

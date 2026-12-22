@@ -461,7 +461,7 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
 /** What a new agent can use on the dev host (SMA-1001). */
 const DEV_AGENT_OPTIONS = {
   models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
-  tools: ['memory', 'send_message', 'Bash'],
+  tools: ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'],
   egressAllowDomains: ['*.example.com'],
   gatewayOrgTaken: false,
 };
@@ -672,6 +672,11 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     },
     createAgent: (req) => {
       ownOrg(req.orgPrn);
+      // As the host: the timer tools come as a set.
+      const makesTimers = req.tools.includes('schedule_follow_up') || req.tools.includes('create_schedule');
+      if (makesTimers && !(req.tools.includes('list_timers') && req.tools.includes('cancel_timer'))) {
+        throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field of the agent is not valid', { field: 'tools' });
+      }
       // As the host: the name of an active agent is unique in the organization.
       if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined)) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
