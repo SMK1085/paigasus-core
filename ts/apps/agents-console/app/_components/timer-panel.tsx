@@ -49,6 +49,14 @@ function changedText(notice: Extract<TimerNotice, { kind: 'changed' }>): string 
   return notice.status === 'failed' ? TIMER_COPY.changedResumeFailed : TIMER_COPY.changedResumed;
 }
 
+function LoadListButton({ canLoad, onLoad }: { readonly canLoad: boolean; readonly onLoad: () => void }): ReactElement {
+  return (
+    <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
+      {TIMER_COPY.loadList}
+    </button>
+  );
+}
+
 export function NoticeBody({
   notice,
   returnTo,
@@ -72,6 +80,7 @@ export function NoticeBody({
         <>
           <p>{TIMER_COPY.reloadFailed}</p>
           <CorrelationReference id={notice.correlationId} />
+          <LoadListButton canLoad={canLoad} onLoad={onLoad} />
         </>
       );
     case 'bad-token':
@@ -110,9 +119,7 @@ export function NoticeBody({
         <>
           <p>{TIMER_COPY.noticeUnknownResult}</p>
           <CorrelationReference id={notice.correlationId} />
-          <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
-            {TIMER_COPY.loadList}
-          </button>
+          <LoadListButton canLoad={canLoad} onLoad={onLoad} />
         </>
       );
   }
@@ -134,6 +141,8 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     rowSeq: {},
     listedAtSeq: 0,
     archived,
+    wholeAt: 0,
+    rowAt: {},
   });
   // A tick for every row change, every render and every list read, so a read that began before is old.
   const [clock] = useState(newClock);
