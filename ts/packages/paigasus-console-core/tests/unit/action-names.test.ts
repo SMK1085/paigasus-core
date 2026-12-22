@@ -53,6 +53,11 @@ describe('IAM_ACTIONS against the Rust action catalog', () => {
     expect(new Set(IAM_ACTIONS).size).toBe(IAM_ACTIONS.length);
   });
 
+  // SMA-1001. The agents console asks it for Create agent and Bind inbox.
+  it('holds ManageAgents', () => {
+    expect([...IAM_ACTIONS]).toContain('ManageAgents');
+  });
+
   it('wireNames refuses a misspelt name', () => {
     expect(wire.has('RenameTeams')).toBe(false);
     expect(wire.has('renameTeam')).toBe(false);

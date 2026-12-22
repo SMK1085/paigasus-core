@@ -14,6 +14,7 @@ export const REGISTRY_CAPABILITY = 'agents.registry';
 export const OPERATIONS_CAPABILITY = 'agents.operations';
 export const APPROVALS_CAPABILITY = 'agents.approvals';
 export const MEMORY_CAPABILITY = 'agents.memory';
+export const AUTHORING_CAPABILITY = 'agents.authoring';
 
 export type AgentsCapabilities = {
   readonly registry: boolean;
@@ -21,6 +22,8 @@ export type AgentsCapabilities = {
   readonly approvals: boolean;
   /** The host serves the memory files of an inbox. The Memory tab shows only then. */
   readonly memory: boolean;
+  /** The host serves the options of a new agent. Create agent shows only then. */
+  readonly authoring: boolean;
   /** The host answered the probe with a descriptor. */
   readonly reachable: boolean;
 };
@@ -28,12 +31,13 @@ export type AgentsCapabilities = {
 export async function agentsCapabilities(): Promise<AgentsCapabilities> {
   const session = await currentSession();
   const state = await discovery().getServiceState('agents', session.accessToken);
-  if (state.state !== 'available') return { registry: false, operations: false, approvals: false, memory: false, reachable: false };
+  if (state.state !== 'available') return { registry: false, operations: false, approvals: false, memory: false, authoring: false, reachable: false };
   return {
     registry: state.capabilities.includes(REGISTRY_CAPABILITY),
     operations: state.capabilities.includes(OPERATIONS_CAPABILITY),
     approvals: state.capabilities.includes(APPROVALS_CAPABILITY),
     memory: state.capabilities.includes(MEMORY_CAPABILITY),
+    authoring: state.capabilities.includes(AUTHORING_CAPABILITY),
     reachable: true,
   };
 }

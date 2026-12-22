@@ -35,7 +35,29 @@ const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
 export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] };
-export const AGENTS_DESCRIPTOR: Descriptor = { service: 'agents', version: '0.0.0-e2e', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
+export const AGENTS_DESCRIPTOR: Descriptor = {
+  service: 'agents',
+  version: '0.0.0-e2e',
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'],
+};
+
+/** What a new agent can use on the fake host (SMA-1001). */
+export const AGENT_OPTIONS = {
+  models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+  tools: ['memory', 'send_message'],
+  egressAllowDomains: ['*.example.com'],
+  gatewayOrgTaken: false,
+};
+/** The id of the first agent that a test creates, and of the first inbox that a test binds. */
+export const NEW_AGENT_ID = agentId(1000);
+export const newInboxId = (index: number): string => `0190a1f1-0000-7000-8000-${String(0xc000 + index).padStart(12, '0')}`;
+
+/** The service accounts that the organization node owns. The dialog offers the active one only. */
+export const BUILD_BOT_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000c1';
+const SERVICE_ACCOUNTS = [
+  { prn: BUILD_BOT_PRN, ownerPrn: ORG_PRN, name: 'build-bot', status: 'active' },
+  { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000c2', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
+];
 
 export type WorldOptions = {
   /** The instructions of every agent. */
@@ -58,6 +80,10 @@ export function iamHandlers(): FakeIamHandlers {
       memberships: [{ id: '0190a1d4-0000-7000-8000-0000000000f1', principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN }],
     }),
     'authz.listRoleGrants': () => ({ grants: [] }),
+    'authz.isAuthorized': () => ({ allowed: true, determiningPolicies: [], reason: '' }),
+    'serviceAccounts.listServiceAccounts': (req) => ({
+      serviceAccounts: SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
+    }),
     'tenancy.getOrganization': (req) => {
       if (req.prn !== ORG_PRN) throw denial({ code: Code.NotFound, reason: 'not-found' });
       return { organization: { prn: ORG_PRN, slug: 'acme', name: ORG_NAME, status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE } };
@@ -77,8 +103,24 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     createTime: CREATED,
     updateTime: CREATED,
   }));
+  // The inboxes that a test binds. Each world starts with none.
+  const bound: { inboxPrn: string; agentPrn: string; principalPrn: string; createTime: typeof CREATED }[] = [];
+  let created = 0;
   // The host answers a refused and an unknown resource in the same way, so a caller cannot probe for ids.
   const forbidden = (): Error => agentsError(Code.PermissionDenied, 'forbidden');
+  // The same map as the stateful world (ops-world.ts): inbox A belongs to agent 2, inbox B to agent 3, and
+  // no other agent has an inbox until a test binds one.
+  const inboxesOf = (agent: string): typeof bound => {
+    const principalPrn = options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN;
+    const fixed = [
+      { prn: INBOX_A_PRN, agent: agentPrn(agentId(INBOX_A_AGENT_INDEX)) },
+      { prn: INBOX_B_PRN, agent: agentPrn(agentId(INBOX_B_AGENT_INDEX)) },
+    ];
+    return [
+      ...fixed.filter((inbox) => inbox.agent === agent).map((inbox) => ({ inboxPrn: inbox.prn, agentPrn: inbox.agent, principalPrn, createTime: CREATED })),
+      ...bound.filter((inbox) => inbox.agentPrn === agent),
+    ];
+  };
   return {
     listAgents: (req) => {
       if (req.orgPrn !== ORG_PRN) throw forbidden();
@@ -92,18 +134,43 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
       if (agent === undefined) throw forbidden();
       return { agent };
     },
-    // The same map as the stateful world (ops-world.ts): inbox A belongs to agent 2, inbox B to agent 3,
-    // and no other agent has an inbox.
-    listInboxes: (req) => {
-      const principalPrn = options.ops?.role === 'admin' ? INBOX_PRINCIPAL_PRN : PRINCIPAL_PRN;
-      const mine = [
-        { prn: INBOX_A_PRN, agent: agentPrn(agentId(INBOX_A_AGENT_INDEX)) },
-        { prn: INBOX_B_PRN, agent: agentPrn(agentId(INBOX_B_AGENT_INDEX)) },
-      ].filter((inbox) => inbox.agent === req.agentPrn);
-      return {
-        inboxes: mine.map((inbox) => ({ inboxPrn: inbox.prn, agentPrn: inbox.agent, principalPrn, createTime: CREATED })),
-        nextPageToken: '',
+    listInboxes: (req) => ({ inboxes: inboxesOf(req.agentPrn), nextPageToken: '' }),
+    getAgentOptions: (req) => {
+      if (req.orgPrn !== ORG_PRN) throw forbidden();
+      return AGENT_OPTIONS;
+    },
+    createAgent: (req) => {
+      if (req.orgPrn !== ORG_PRN) throw forbidden();
+      // As the host: the name of an active agent is unique in the organization. No agent here is archived.
+      if (agents.some((agent) => agent.name === req.name)) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
+      const agent = {
+        agentPrn: agentPrn(agentId(1000 + created)),
+        orgPrn: ORG_PRN,
+        name: req.name,
+        model: req.model,
+        instructions: req.instructions,
+        tools: [...req.tools],
+        version: 1n,
+        createTime: CREATED,
+        updateTime: CREATED,
       };
+      created += 1;
+      agents.push(agent);
+      return { agent };
+    },
+    createInbox: (req) => {
+      if (!agents.some((agent) => agent.agentPrn === req.agentPrn)) throw forbidden();
+      // As the host: one inbox for each agent and principal.
+      const existing = inboxesOf(req.agentPrn).find((inbox) => inbox.principalPrn === req.principalPrn);
+      if (existing !== undefined) throw agentsError(Code.AlreadyExists, 'inbox-exists', 'the agent already has an inbox for this principal', { inbox: existing.inboxPrn });
+      const inbox = {
+        inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/${newInboxId(bound.length)}`,
+        agentPrn: req.agentPrn,
+        principalPrn: req.principalPrn,
+        createTime: CREATED,
+      };
+      bound.push(inbox);
+      return { inbox };
     },
     // The operator RPCs of the stateful world. The handlers of a test come last and win.
     ...ops.handlers,

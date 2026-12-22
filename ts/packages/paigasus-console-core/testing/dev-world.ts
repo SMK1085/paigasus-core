@@ -62,8 +62,13 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
  * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab.
+ * `agents.authoring` turns on the Create agent page.
  */
-export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = { service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory'] };
+export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = {
+  service: 'agents',
+  version: '0.0.0-dev',
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'],
+};
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
 type DeadLetterFixture = {
@@ -125,6 +130,12 @@ function seededDeadLetters(): Map<string, DeadLetterFixture> {
   ];
   return new Map(entries.map((entry) => [entry.id, entry]));
 }
+
+/** One account to bind and one disabled account, which the dialog does not offer. */
+const DEV_SERVICE_ACCOUNTS = [
+  { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301', ownerPrn: ORG_PRN, name: 'build-bot', status: 'active' },
+  { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
+];
 
 /** Same shape as the e2e world's `notFound()` (tests/e2e/support/world.ts): a PermissionDenied-style IAM error. */
 const notFound = (): Error => denial({ code: Code.NotFound, reason: 'not-found' });
@@ -433,6 +444,16 @@ export function devWorld(): FakeIamHandlers {
     }),
     'outbox.replayDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
     'outbox.discardDeadLetter': (req: { id: string }) => ({ entry: takeDeadLetter(req.id) }),
+    // The accounts that the organization node owns. The Bind inbox dialog of the agents console offers the active ones.
+    'serviceAccounts.listServiceAccounts': (req) => ({
+      serviceAccounts: DEV_SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
+    }),
+    // The service account page of the gateway console reads one account.
+    'serviceAccounts.getServiceAccount': (req) => {
+      const serviceAccount = DEV_SERVICE_ACCOUNTS.find((account) => account.prn === req.prn);
+      if (serviceAccount === undefined) throw notFound();
+      return { serviceAccount };
+    },
     // The agents console names the principal of an inbox. Only the dev user is a user.
     'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
       users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],
@@ -480,6 +501,14 @@ const SAMPLE_INBOXES: readonly Record<string, unknown>[] = [
     createTime: AGENT_CREATED,
   },
 ];
+
+/** What a new agent can use on the dev host (SMA-1001). */
+const DEV_AGENT_OPTIONS = {
+  models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+  tools: ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'],
+  egressAllowDomains: ['*.example.com'],
+  gatewayOrgTaken: false,
+};
 
 const INBOX_PRN = `prn:pgs:agents::${ORG_ID}:inbox/0190a1f1-0000-7000-8000-00000000b001`;
 const EVENT_ID = '0190a1f2-0000-7000-8000-00000000c001';
@@ -576,10 +605,14 @@ export type DevAgentsHandlers = {
 };
 
 /**
- * The agent host the DEV STACK talks to: the registry reads for the three sample agents. The dev user
- * owns the one inbox, which has one dead event, one run and one open approval. A call
- * for another organization gets an empty list. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with the reason
- * `forbidden`, as the real host answers it, so a caller cannot probe for ids.
+ * The agent host the DEV STACK talks to. One world keeps these things in memory for the life of one dev
+ * session: the agents and the inboxes that a person creates (with no field checks), the event, run and
+ * approval state of the sample inbox, and the memory files of each inbox.
+ *
+ * The dev user owns the sample inbox, which has one dead event, one run and one open approval. A new inbox
+ * opens with no event, no run, no approval and no memory file. A call for another organization gets an
+ * empty list or PermissionDenied. An unknown agent gets PermissionDenied (GetAgent and ListInboxes) with
+ * the reason `forbidden`, as the real host answers it, so a caller cannot probe for ids.
  */
 export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandlers {
   // The state of one dev session, so a browser can replay the event and decide the approval (SMA-799).
@@ -614,11 +647,6 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     deadEvents: state.status === InboxEventStatus.DEAD ? 1n : 0n,
     openApprovals: approvalOpen() ? 1n : 0n,
   });
-  // An administrator gets no private field of a run.
-  const runView = (run: Record<string, unknown>): Record<string, unknown> => {
-    if (owner) return { ...run, access };
-    return { ...run, finalOutput: undefined, error: undefined, access };
-  };
   const pendingRow = (): Record<string, unknown> => {
     if (owner) return DEV_APPROVAL;
     return { ...DEV_APPROVAL, approval: undefined, access, hidden: PendingApprovalHidden.NOT_OWNER };
@@ -630,19 +658,61 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     ['/notes/todo.md', 'Check the open tickets.\n'],
     ['/profile.md', 'The customer prefers email.\n'],
   ]);
-  // The dev user is the owner or a plain admin. Only the owner sees private fields.
-  const sees = (): boolean => owner;
-  const memoryInbox = (inboxPrn: string): void => {
-    if (inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  // Copies, so a created agent or a bound inbox lives in this world only.
+  const agents = [...SAMPLE_AGENTS];
+  const inboxes = [...SAMPLE_INBOXES];
+  const find = (agentPrn: string): Record<string, unknown> | undefined => agents.find((agent) => agent['agentPrn'] === agentPrn);
+  // An inbox that a person bound in this session. It has no event, no run and no approval.
+  const isNewInbox = (inboxPrn: string): boolean => inboxPrn !== INBOX_PRN && inboxes.some((inbox) => inbox['inboxPrn'] === inboxPrn);
+  // The access of the dev user to one inbox, as the host computes it. `seesPrivate` is the permission for
+  // the private reads and for the memory writes. The sample inbox follows the `admin` option. Another inbox
+  // follows its principal: the principal is the owner, an admin of the inbox of a service account has the
+  // rights of the owner, and an admin of the inbox of a person has no private field.
+  const accessOf = (inboxPrn: string): { access: InboxAccess; seesPrivate: boolean } => {
+    const principalPrn = inboxes.find((inbox) => inbox['inboxPrn'] === inboxPrn)?.['principalPrn'];
+    let granted: InboxAccess;
+    if (inboxPrn === INBOX_PRN) granted = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+    else if (principalPrn === PRINCIPAL_PRN) granted = InboxAccess.OWNER;
+    else if (DEV_SERVICE_ACCOUNTS.some((account) => account.prn === principalPrn)) granted = InboxAccess.ADMIN_SERVICE_ACCOUNT;
+    else granted = InboxAccess.ADMIN;
+    return { access: granted, seesPrivate: granted !== InboxAccess.ADMIN };
   };
-  const memoryWrite = (inboxPrn: string): void => {
-    memoryInbox(inboxPrn);
-    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
-    if (options.archived === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+  const newOperated = (inbox: Record<string, unknown>): Record<string, unknown> => ({
+    inboxPrn: inbox['inboxPrn'],
+    agentPrn: inbox['agentPrn'],
+    agentName: find(inbox['agentPrn'] as string)?.['name'],
+    principalPrn: inbox['principalPrn'],
+    access: accessOf(inbox['inboxPrn'] as string).access,
+    deadEvents: 0n,
+    openApprovals: 0n,
+    agentArchived: false,
+  });
+  // A run of the sample inbox. An administrator gets no private field of it.
+  const runView = (run: Record<string, unknown>): Record<string, unknown> => {
+    const view = accessOf(INBOX_PRN);
+    if (view.seesPrivate) return { ...run, access: view.access };
+    return { ...run, finalOutput: undefined, error: undefined, access: view.access };
   };
-  const find = (agentPrn: string): Record<string, unknown> | undefined => SAMPLE_AGENTS.find((agent) => agent['agentPrn'] === agentPrn);
+  const newMemories = new Map<string, ReturnType<typeof createFakeMemory>>();
+  const memoryInbox = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
+    if (inboxPrn === INBOX_PRN) return memory;
+    if (!isNewInbox(inboxPrn)) throw agentsError(Code.PermissionDenied, 'forbidden');
+    const files = newMemories.get(inboxPrn) ?? createFakeMemory([]);
+    newMemories.set(inboxPrn, files);
+    return files;
+  };
+  const memoryWrite = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
+    const files = memoryInbox(inboxPrn);
+    if (!accessOf(inboxPrn).seesPrivate) throw agentsError(Code.PermissionDenied, 'forbidden');
+    // Only the agent of the sample inbox can be archived.
+    if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    return files;
+  };
+  const ownOrg = (orgPrn: string): void => {
+    if (orgPrn !== ORG_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
   return {
-    listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? SAMPLE_AGENTS.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
+    listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? agents.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
     getAgent: (req) => {
       const agent = find(req.agentPrn);
       if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
@@ -650,20 +720,73 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     },
     listInboxes: (req) => {
       if (find(req.agentPrn) === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { inboxes: SAMPLE_INBOXES.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+      return { inboxes: inboxes.filter((inbox) => inbox['agentPrn'] === req.agentPrn) };
+    },
+    getAgentOptions: (req) => {
+      ownOrg(req.orgPrn);
+      return DEV_AGENT_OPTIONS;
+    },
+    createAgent: (req) => {
+      ownOrg(req.orgPrn);
+      // As the host: the timer tools come as a set.
+      const makesTimers = req.tools.includes('schedule_follow_up') || req.tools.includes('create_schedule');
+      if (makesTimers && !(req.tools.includes('list_timers') && req.tools.includes('cancel_timer'))) {
+        throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field of the agent is not valid', { field: 'tools' });
+      }
+      // As the host: the name of an active agent is unique in the organization.
+      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined)) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
+      const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
+      const agent = agentFixture(randomUUID(), req.name, {
+        model: req.model,
+        instructions: req.instructions,
+        tools: [...req.tools],
+        createTime: now,
+        updateTime: now,
+        // 0 means "no stored value", and an Agent then has no field.
+        context: { ...AGENT_CONTEXT, ...req.context, compactAtTokens: req.context?.compactAtTokens || undefined },
+        egressDomains: [...(req.egressDomains?.domains ?? [])],
+      });
+      agents.push(agent);
+      return { agent };
+    },
+    createInbox: (req) => {
+      const agent = find(req.agentPrn);
+      if (agent === undefined) throw agentsError(Code.PermissionDenied, 'forbidden');
+      // As the host: no bind to an archived agent, and one inbox for each agent and principal.
+      if (agent['archiveTime'] !== undefined || (options.archived === true && req.agentPrn === DEV_OPERATED_INBOX.agentPrn)) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+      const existing = inboxes.find((candidate) => candidate['agentPrn'] === req.agentPrn && candidate['principalPrn'] === req.principalPrn);
+      if (existing !== undefined) {
+        throw agentsError(Code.AlreadyExists, 'inbox-exists', 'the agent already has an inbox for this principal', { inbox: existing['inboxPrn'] as string });
+      }
+      const inbox = {
+        inboxPrn: `prn:pgs:agents::${ORG_ID}:inbox/${randomUUID()}`,
+        agentPrn: req.agentPrn,
+        principalPrn: req.principalPrn,
+        createTime: { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 },
+      };
+      inboxes.push(inbox);
+      return { inbox };
     },
     // The host filters on the request: an inbox with no dead event and no open approval is not in the "needs attention" list.
     listOperatedInboxes: (req) => {
       const now = operated();
       const needsAttention = Number(now['deadEvents']) > 0 || Number(now['openApprovals']) > 0;
       const listed = req.orgPrn === ORG_PRN && (!req.needsAttention || needsAttention) && (req.agentPrn === undefined || req.agentPrn === DEV_OPERATED_INBOX.agentPrn);
-      return { inboxes: listed ? [operated()] : [] };
+      // A new inbox needs no attention.
+      const added =
+        req.orgPrn === ORG_PRN && !req.needsAttention
+          ? inboxes.filter((inbox) => isNewInbox(inbox['inboxPrn'] as string) && (req.agentPrn === undefined || req.agentPrn === inbox['agentPrn'])).map(newOperated)
+          : [];
+      return { inboxes: [...(listed ? [operated()] : []), ...added] };
     },
     getOperatedInbox: (req) => {
+      const added = inboxes.find((inbox) => inbox['inboxPrn'] === req.inboxPrn);
+      if (added !== undefined && isNewInbox(req.inboxPrn)) return { inbox: newOperated(added) };
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { inbox: operated() };
     },
     listInboxEvents: (req) => {
+      if (isNewInbox(req.inboxPrn)) return { events: [], access: accessOf(req.inboxPrn).access };
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === state.status;
       return { events: wanted ? [eventNow()] : [], access };
@@ -686,6 +809,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       };
     },
     listRuns: (req) => {
+      if (req.scope.case === 'inboxPrn' && isNewInbox(req.scope.value)) return { runs: [] };
       if (req.scope.case !== 'inboxPrn' || req.scope.value !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       return { runs: state.runs.map(runView) };
     },
@@ -694,22 +818,21 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       approvals: approvalOpen() && req.orgPrn === ORG_PRN && (req.inboxPrn === undefined || req.inboxPrn === INBOX_PRN) ? [pendingRow()] : [],
     }),
     listMemoryFiles: (req) => {
-      memoryInbox(req.inboxPrn);
-      return { files: memory.list(), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+      const files = memoryInbox(req.inboxPrn);
+      return { files: files.list(), access: accessOf(req.inboxPrn).access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     getMemoryFile: (req) => {
-      memoryInbox(req.inboxPrn);
-      if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { ...memory.get(req.path), access, runActive: false, maxFileBytes: BigInt(memory.limits.maxFileBytes) };
+      const files = memoryInbox(req.inboxPrn);
+      const view = accessOf(req.inboxPrn);
+      if (!view.seesPrivate) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { ...files.get(req.path), access: view.access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     putMemoryFile: (req) => {
-      memoryWrite(req.inboxPrn);
-      memory.put(req.path, req.content, req.expected);
+      memoryWrite(req.inboxPrn).put(req.path, req.content, req.expected);
       return {};
     },
     deleteMemoryFile: (req) => {
-      memoryWrite(req.inboxPrn);
-      memory.delete(req.path, req.version);
+      memoryWrite(req.inboxPrn).delete(req.path, req.version);
       return {};
     },
     // The host sets a dead event to pending. An event that is not dead gives `event-not-dead`. An archived agent gives `agent-archived`.
