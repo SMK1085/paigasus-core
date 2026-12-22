@@ -156,6 +156,13 @@ class Capability(betterproto2.Enum):
     grant models to teams and projects (SMA-986).
     """
 
+    AGENTS_AUTHORING = 17
+    """
+    "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+    models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+    served.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -176,6 +183,7 @@ class Capability(betterproto2.Enum):
             14: "CAPABILITY_AGENTS_TIMERS",
             15: "CAPABILITY_IAM_INVITATION_LINKS",
             16: "CAPABILITY_IAM_MODELS",
+            17: "CAPABILITY_AGENTS_AUTHORING",
         }
 
     @classmethod
@@ -198,6 +206,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_TIMERS": 14,
             "CAPABILITY_IAM_INVITATION_LINKS": 15,
             "CAPABILITY_IAM_MODELS": 16,
+            "CAPABILITY_AGENTS_AUTHORING": 17,
         }
 
 

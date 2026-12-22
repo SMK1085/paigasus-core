@@ -16,8 +16,6 @@ import {
   addMemberForm,
   cancelInvite,
   cancelInviteForm,
-  changeRole,
-  changeRoleForm,
   inviteMember,
   inviteMemberForm,
   removeMember,
@@ -26,6 +24,7 @@ import {
   renewLinkForm,
   type InviteLinkState,
 } from './_members/commands';
+import { editRoles, editRolesForm } from './_members/edit-roles';
 import { createOrganization, createOrganizationForm, lookupUserForNode, lookupUserInput, searchUsersForNode, searchUsersInput, type PickerUser } from './commands';
 
 export async function createOrganizationAction(_previous: ActionState, form: FormData): Promise<ActionState> {
@@ -38,7 +37,7 @@ export async function createOrganizationAction(_previous: ActionState, form: For
   return result;
 }
 
-// The three member actions (SMA-931 spec § 7.4-7.6). Each revalidates after EVERY run of its command,
+// The member actions (SMA-931 spec § 7.4-7.6). Each revalidates after EVERY run of its command,
 // success or failure (plan D7): a failed second step leaves a write behind, and the next load shows it.
 export async function addMemberAction(_previous: ActionState, form: FormData): Promise<ActionState> {
   const clients = await iamClientsForAction();
@@ -50,12 +49,13 @@ export async function addMemberAction(_previous: ActionState, form: FormData): P
   return result;
 }
 
-export async function changeRoleAction(_previous: ActionState, form: FormData): Promise<ActionState> {
+// SMA-1001: save the difference of the roles. Revalidates after EVERY run, like the other member actions.
+export async function editRolesAction(_previous: ActionState, form: FormData): Promise<ActionState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = changeRoleForm.safeParse(formFields(form, ['principalPrn', 'nodePrn', 'role']));
+  const parsed = editRolesForm.safeParse({ ...formFields(form, ['principalPrn', 'nodePrn']), base: form.getAll('base'), selected: form.getAll('selected') });
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
-  const result = await changeRole({ authz: clients.value.authz }, parsed.data);
+  const result = await editRoles({ authz: clients.value.authz }, parsed.data);
   revalidatePath(TENANCY_PATH, 'layout');
   return result;
 }

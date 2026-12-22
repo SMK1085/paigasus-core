@@ -997,6 +997,10 @@ impl RunCapabilities for FakeCapabilities {
         Vec::new()
     }
 
+    fn tool_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn model_limits(&self, _model: &str) -> Option<ModelLimits> {
         self.0
     }

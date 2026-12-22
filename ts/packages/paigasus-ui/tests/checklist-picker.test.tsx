@@ -15,9 +15,10 @@ interface HarnessProps {
   readOnly?: boolean | undefined;
   emptyMessage?: string | undefined;
   formOnSubmit?: () => void;
+  flat?: boolean | undefined;
 }
 
-function Harness({ items = ITEMS, initial = [], onChange, readOnly, emptyMessage, formOnSubmit }: HarnessProps): ReactElement {
+function Harness({ items = ITEMS, initial = [], onChange, readOnly, emptyMessage, formOnSubmit, flat }: HarnessProps): ReactElement {
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(initial));
   return (
     <form
@@ -38,6 +39,7 @@ function Harness({ items = ITEMS, initial = [], onChange, readOnly, emptyMessage
         name="names"
         readOnly={readOnly}
         emptyMessage={emptyMessage}
+        flat={flat}
       />
     </form>
   );
@@ -193,6 +195,52 @@ describe('ChecklistPicker', () => {
     expect(screen.getByText('0 of 4 selected')).toBeInTheDocument();
     await userEvent.click(screen.getByLabelText('web.search'));
     expect(screen.getByText('1 of 4 selected')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('flat shows one list with no group and no "Select all"', () => {
+    render(<Harness flat />);
+    expect(screen.queryByText(/Select all in/)).toBeNull();
+    expect(document.querySelector('fieldset fieldset')).toBeNull();
+    expect(screen.getAllByRole('list')).toHaveLength(1);
+    expect(screen.getAllByRole('checkbox').map((box) => box.closest('li')?.textContent)).toEqual(['web.search', 'github.create_issue', 'github.list_repos', 'plain']);
+    expect(screen.getByRole('group', { name: 'Tools' })).toContainElement(screen.getByRole('list'));
+  });
+
+  it('a disabled item cannot be toggled', async () => {
+    const onChange = vi.fn();
+    render(<Harness flat items={[{ value: 'agent_host', disabled: true }, { value: 'web.search' }]} onChange={onChange} />);
+    const box = screen.getByRole('checkbox', { name: 'agent_host' });
+    expect(box).toBeDisabled();
+    await userEvent.click(box);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('checkbox', { name: 'web.search' })).toBeEnabled();
+  });
+
+  it('a disabled selected item still submits', () => {
+    render(<Harness flat items={[{ value: 'agent_host', disabled: true }, { value: 'web.search' }]} initial={['agent_host']} />);
+    const hidden = formOf().querySelectorAll<HTMLInputElement>('input[type="hidden"]');
+    expect(Array.from(hidden, (input) => input.value)).toEqual(['agent_host']);
+  });
+
+  it('Select all does not change a disabled item', async () => {
+    const onChange = vi.fn();
+    render(<Harness items={[{ value: 'g.held', disabled: true }, { value: 'g.free', disabled: true }, { value: 'g.open' }]} initial={['g.held']} onChange={onChange} />);
+    const all = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select all in g' });
+    // Only the enabled items count, so nothing is selected yet.
+    expect(all.checked).toBe(false);
+    expect(all.indeterminate).toBe(false);
+    await userEvent.click(all);
+    expect([...(onChange.mock.lastCall?.[0] as Set<string>)].sort()).toEqual(['g.held', 'g.open']);
+    expect(all.checked).toBe(true);
+    await userEvent.click(all);
+    expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(['g.held']);
+  });
+
+  it('Select all is disabled when every item in the group is disabled', () => {
+    render(<Harness items={[{ value: 'g.held', disabled: true }]} initial={['g.held']} />);
+    const all = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Select all in g' });
+    expect(all).toBeDisabled();
+    expect(all.checked).toBe(false);
   });
 
   it('has_no_axe_violations', async () => {

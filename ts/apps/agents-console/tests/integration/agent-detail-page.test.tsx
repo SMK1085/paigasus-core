@@ -24,7 +24,13 @@ const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
     throw new Error('called notFound()');
   }),
 }));
-vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  forbidden: forbiddenMock,
+  notFound: notFoundMock,
+  usePathname: () => '/orgs',
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
 }));
@@ -372,6 +378,55 @@ describe('the agent detail page', () => {
       env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
       await renderPage();
       expect(env.agents.operatorCalls).toEqual([]);
+    });
+  });
+
+  describe('the Bind inbox button', () => {
+    const BUTTON = /<button[^>]*data-testid="bind-inbox"[^>]*>Bind inbox<\/button>/;
+    const serve = (over: Record<string, unknown> = {}): void => {
+      env.agents.setHandlers({ getAgent: () => ({ agent: agent(over) }), listInboxes: () => ({ inboxes: [] }) });
+    };
+
+    // The host of these cases has agents.registry only, so no agents.authoring.
+    it('shows with agents.registry and ManageAgents, and asks IAM about the organization', async () => {
+      const asked: [string, string][] = [];
+      env.iam.setHandlers({
+        'authz.isAuthorized': (req) => {
+          asked.push([req.action, req.resourcePrn]);
+          return { allowed: true, determiningPolicies: [], reason: '' };
+        },
+      });
+      serve();
+      expect(await renderPage()).toMatch(BUTTON);
+      expect(asked).toEqual([['ManageAgents', organizationPrn(ORG)]]);
+    });
+
+    it('is hidden without ManageAgents', async () => {
+      env.iam.setHandlers({ 'authz.isAuthorized': () => ({ allowed: false, determiningPolicies: [], reason: '' }) });
+      serve();
+      expect(await renderPage()).not.toMatch(BUTTON);
+    });
+
+    it('is hidden for an archived agent', async () => {
+      serve({ archiveTime: T });
+      expect(await renderPage()).not.toMatch(BUTTON);
+    });
+
+    it('shows when ListInboxes fails', async () => {
+      env.agents.setHandlers({
+        getAgent: () => ({ agent: agent() }),
+        listInboxes: () => {
+          throw new ConnectError('down', Code.Unavailable);
+        },
+      });
+      expect(await renderPage()).toMatch(BUTTON);
+    });
+
+    it('costs no ListServiceAccounts call for the render of the page', async () => {
+      env.iam.calls.length = 0;
+      serve();
+      await renderPage();
+      expect(env.iam.callsTo('serviceAccounts.listServiceAccounts')).toEqual([]);
     });
   });
 

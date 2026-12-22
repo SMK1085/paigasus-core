@@ -469,6 +469,14 @@ mod tests {
     }
 
     #[test]
+    fn the_default_policy_needs_a_room_of_33495_and_an_output_of_4096() {
+        let with = |output, room| ContextPolicy::default().validate(Some(limits(output, output + room)));
+        assert_eq!(with(4096, 33_495), Ok(()));
+        assert_eq!(with(4096, 33_494), Err("compact_at_tokens"));
+        assert_eq!(with(4095, 33_495), Err("summary_max_tokens"));
+    }
+
+    #[test]
     fn off_skips_the_threshold_rule() {
         let p = ContextPolicy {
             compaction: Compaction::Off,
