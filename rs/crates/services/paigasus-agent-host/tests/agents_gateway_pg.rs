@@ -15,7 +15,8 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
-use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
 use paigasus_agent_host::adapters::iam::AvailableProvider;
 use paigasus_agent_host::adapters::id::MintIds;
@@ -82,8 +83,13 @@ async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh:
 
 /// [`catalog_router`], and the model registry that the catalog fills.
 async fn catalog_router_and_registry(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> (Router, Arc<ModelRegistry>) {
+    catalog_router_over(db, dir, refresh, ModelRegistry::default()).await
+}
+
+/// [`catalog_router_and_registry`] over `registry`, which can hold a fixed model.
+async fn catalog_router_over(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool, registry: ModelRegistry) -> (Router, Arc<ModelRegistry>) {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi)]));
-    let registry = Arc::new(ModelRegistry::default());
+    let registry = Arc::new(registry);
     let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir)).expect("build the catalog"));
     if refresh {
         catalog.refresh_once().await.expect("the first list");
@@ -284,6 +290,29 @@ async fn create_agent_in_another_org_is_refused_with_unknown_model() {
     assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "unknown-model"), "{body}");
     assert_eq!(agents_of(&db, org_b()).await, 0);
     assert_eq!(create(&app, org_a(), "own", "fast").await.0, StatusCode::CREATED, "the host org is accepted");
+}
+
+/// SMA-986 C13: the run refuses every model of an agent outside the host org once the catalog is
+/// ready, a fixed model too. So admission refuses a fixed model (the test model `scripted`) in
+/// another org with `unknown-model`, as for a catalog model. Before the first list, the run does
+/// not check the org, so admission accepts the fixed model in any org.
+#[tokio::test]
+async fn create_agent_on_a_fixed_model_in_another_org_is_refused_with_unknown_model() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let fixed = || {
+        let mut registry = ModelRegistry::default();
+        registry.register("scripted", SharedModel::new(ScriptedModel::new(vec![])));
+        registry
+    };
+    let (app, _) = catalog_router_over(&db, dir.path(), true, fixed()).await;
+    let (status, body, _) = create(&app, org_b(), "other", "scripted").await;
+    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "unknown-model"), "{body}");
+    assert_eq!(agents_of(&db, org_b()).await, 0, "the refused create writes nothing");
+    assert_eq!(create(&app, org_a(), "own", "scripted").await.0, StatusCode::CREATED, "the host org is accepted");
+
+    let (early, _) = catalog_router_over(&db, dir.path(), false, fixed()).await;
+    assert_eq!(create(&early, org_b(), "early", "scripted").await.0, StatusCode::CREATED, "no list yet: no org check");
 }
 
 /// SMA-986 C13: before the first list, the host cannot say which models it serves, so a create

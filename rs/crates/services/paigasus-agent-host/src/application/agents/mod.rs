@@ -252,8 +252,11 @@ impl AgentAdmin {
     }
 
     /// The model of an agent in `org`. Without a catalog: a registered model. With the catalog
-    /// (SMA-986 C13): a fixed model (the test model) in any org, else a catalog model of the host
-    /// org. While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`. A
+    /// (SMA-986 C13): a fixed model (the test model) or a catalog model, in the host org only.
+    /// The run checks the host org for every model once the catalog is ready, so admission must
+    /// refuse what the run refuses: a fixed model outside the host org is `UnknownModel`, as a
+    /// catalog model is. Before the first list, a fixed model passes in any org, as at run time.
+    /// While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`. A
     /// model that IAM lists with another provider is `ModelProviderUnsupported`.
     fn check_model(&self, org: Uuid, model_id: &str) -> Result<(), AdminError> {
         let unknown = || AdminError::UnknownModel(model_id.to_owned());
@@ -261,6 +264,9 @@ impl AgentAdmin {
             return if self.capabilities.has_model(model_id) { Ok(()) } else { Err(unknown()) };
         };
         if catalog.is_fixed(model_id) {
+            if catalog.is_ready() && catalog.host_org() != Some(org) {
+                return Err(unknown()); // SMA-986 fixed-model host-org check
+            }
             return Ok(());
         }
         let in_catalog = catalog.names().iter().any(|n| n == model_id);
