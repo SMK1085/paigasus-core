@@ -220,6 +220,15 @@ export function panelReducer(state: PanelState, event: PanelEvent): PanelState {
       if (startedAt < state.changedAt && result.kind === 'ok') {
         // A row that a newer change answer replaced keeps that answer. Every other row comes from the read.
         const timers = result.list.timers.map((row) => ((state.rowAt[row.timerId] ?? 0) > startedAt ? (state.timers.find((now) => now.timerId === row.timerId) ?? row) : row));
+        // A newer row that the read omits stays. It goes after the nearest earlier row of the current list that is kept.
+        state.timers.forEach((row, index) => {
+          if ((state.rowAt[row.timerId] ?? 0) <= startedAt || timers.some((kept) => kept.timerId === row.timerId)) return;
+          const before = state.timers
+            .slice(0, index)
+            .reverse()
+            .find((prev) => timers.some((kept) => kept.timerId === prev.timerId));
+          timers.splice(before === undefined ? 0 : timers.findIndex((kept) => kept.timerId === before.timerId) + 1, 0, row);
+        });
         return { ...state, timers, access: result.list.access, nextPageToken: result.nextPageToken, listedAtSeq: state.seq, wholeAt: Math.max(state.wholeAt, startedAt) };
       }
       const done = { ...state, busy: null, reloading: false };

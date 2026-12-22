@@ -425,6 +425,15 @@ describe('the sweep of SMA-963', () => {
     expect(panelReducer(rendered, { type: 'listed', seq: 0, startedAt: 4, cause: 'asked', result: okList2([A, B]) })).toBe(rendered);
   });
 
+  it('a newer row that a stale asked read omits stays, at its place among its neighbours', () => {
+    const C = view({ timerId: 'c', status: 'active' });
+    const bPaused = view({ timerId: 'b', status: 'paused' });
+    const sent = panelReducer({ ...start, timers: [A, B, C] }, { type: 'sent', timerId: 'b' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 2, result: changed(bPaused, 'pause') });
+    const listed = panelReducer(answered, { type: 'listed', seq: 1, startedAt: 1, cause: 'asked', result: okList2([A, C]) });
+    expect(listed.timers).toEqual([A, bPaused, C]);
+  });
+
   it('a merged asked read does not let an older read overwrite it', () => {
     const aPaused = view({ timerId: 'a', status: 'paused' });
     const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
