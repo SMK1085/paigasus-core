@@ -1,27 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The three member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. The fake IAM scripts
-// the grants. `iam.calls` gives the order of the IAM writes, so a test can prove "grant first, then
-// revoke" and "revoke every grant, then detach".
+// The member commands (SMA-931 spec § 7.4-7.6a): add and remove. Edit roles has its own test file.
+// The fake IAM scripts the grants. `iam.calls` gives the order of the IAM writes, so a test can prove "attach first, then
+// grant" and "revoke every grant, then detach".
 import { Code } from '@connectrpc/connect';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { callIam, organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  addMember,
-  addMemberForm,
-  cancelInvite,
-  cancelInviteForm,
-  changeRole,
-  changeRoleForm,
-  inviteMember,
-  inviteMemberForm,
-  lastAdminError,
-  removeMember,
-  removeMemberForm,
-} from '../../app/(console)/orgs/_members/commands';
+import { addMember, addMemberForm, cancelInvite, cancelInviteForm, inviteMember, inviteMemberForm, lastAdminError, removeMember, removeMemberForm } from '../../app/(console)/orgs/_members/commands';
 import { MEMBERS_COPY, consoleRuleOf } from '../../app/(console)/orgs/_members/roles';
 import { IDS, callsSince, clientsFor } from './support';
 
@@ -198,88 +186,6 @@ describe('addMember', () => {
     expect(addMemberForm.safeParse({ ...base, role: 'team_admin' }).success).toBe(false);
     expect(addMemberForm.safeParse({ ...base, role: 'admin' }).success).toBe(true);
     expect(addMemberForm.safeParse({ ...base, role: null }).success).toBe(true);
-  });
-});
-
-describe('changeRole', () => {
-  it('change_role_grants_first_then_revokes_the_other_level_key_only', async () => {
-    const held = [grant(TARGET, 'team_admin'), grant(TARGET, 'agent_admin'), grant(OTHER, 'team_admin')];
-    world({ grants: held });
-    const writes = writesSince();
-    const calls = callsSince(iam);
-
-    expect(await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' })).toEqual({ ok: true });
-
-    expect(writes()).toEqual(['authz.grantRole', 'authz.revokeRole']);
-    expect(bodies(calls('authz.grantRole'))).toEqual([expect.objectContaining({ principalPrn: TARGET, roleKey: 'team_member', scopePrn: TEAM })]);
-    expect(bodies(calls('authz.revokeRole'))).toEqual([expect.objectContaining({ id: held[0]?.id })]);
-  });
-
-  it('change_role_to_admin_revokes_the_member_key', async () => {
-    const held = [grant(TARGET, 'team_member')];
-    world({ grants: held });
-    const calls = callsSince(iam);
-
-    expect(await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'admin' })).toEqual({ ok: true });
-
-    expect(bodies(calls('authz.grantRole'))).toEqual([expect.objectContaining({ roleKey: 'team_admin' })]);
-    expect(bodies(calls('authz.revokeRole'))).toEqual([expect.objectContaining({ id: held[0]?.id })]);
-  });
-
-  it('change_role_to_member_is_refused_for_the_only_admin', async () => {
-    world({ grants: [grant(TARGET, 'team_admin'), grant(OTHER, 'team_member')] });
-    const writes = writesSince();
-
-    const result = await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' });
-
-    if (result.ok) throw new Error('expected a refusal');
-    expect(consoleRuleOf(result.error)).toBe('last-admin');
-    expect(result.error.presentation).toBe('conflict');
-    expect(writes()).toEqual([]);
-  });
-
-  it('change_role_to_member_is_allowed_when_another_admin_exists', async () => {
-    world({ grants: [grant(TARGET, 'team_admin'), grant(OTHER, 'team_admin')] });
-
-    expect(await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' })).toEqual({ ok: true });
-  });
-
-  it('change_role_reports_a_failed_revoke_after_the_grant', async () => {
-    world({
-      grants: [grant(TARGET, 'team_member'), grant(OTHER, 'team_admin')],
-      handlers: {
-        'authz.revokeRole': () => {
-          throw denial({ correlationId: 'corr-revoke' });
-        },
-      },
-    });
-    const writes = writesSince();
-
-    const result = await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'admin' });
-
-    if (result.ok) throw new Error('expected a failure');
-    expect(result.error.correlationId).toBe('corr-revoke');
-    expect(writes()).toEqual(['authz.grantRole', 'authz.revokeRole']);
-  });
-
-  it('change_role_counts_a_not_found_revoke_as_success', async () => {
-    world({
-      grants: [grant(TARGET, 'team_member')],
-      handlers: {
-        'authz.revokeRole': () => {
-          throw denial({ code: Code.NotFound, reason: 'grant-not-found' });
-        },
-      },
-    });
-
-    expect(await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'admin' })).toEqual({ ok: true });
-  });
-
-  it('change_role_form_takes_only_admin_or_member', () => {
-    const base = { principalPrn: TARGET, nodePrn: TEAM };
-    expect(changeRoleForm.safeParse({ ...base, role: 'member' }).success).toBe(true);
-    expect(changeRoleForm.safeParse({ ...base, role: null }).success).toBe(false);
-    expect(changeRoleForm.safeParse({ ...base, role: 'team_member' }).success).toBe(false);
   });
 });
 
@@ -549,15 +455,6 @@ describe('the command filters of the grant reads', () => {
     expect(writes()).toEqual([]);
   });
 
-  it('an_admin_of_another_scope_does_not_count_as_a_second_admin', async () => {
-    world({ grants: [grant(TARGET, 'team_admin'), grant(OTHER, 'team_admin', ORG)], ignoreFilters: true });
-
-    const result = await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'member' });
-
-    if (result.ok) throw new Error('expected a refusal');
-    expect(consoleRuleOf(result.error)).toBe('last-admin');
-  });
-
   it('the_guard_fails_closed_when_the_admin_read_shows_no_holder', async () => {
     world({
       handlers: {
@@ -578,16 +475,13 @@ describe('the command filters of the grant reads', () => {
     world({ handlers: { 'authz.listRoleGrants': (req: { limit?: number }) => ({ grants: Array.from({ length: req.limit ?? 200 }, () => grant(TARGET, 'team_member')) }) } });
     const writes = writesSince();
 
-    for (const result of [
-      await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership }),
-      await changeRole(deps(), { principalPrn: TARGET, nodePrn: TEAM, role: 'admin' }),
-    ]) {
-      if (result.ok) throw new Error('expected a failure');
-      expect(result.error.presentation).toBe('generic');
-      expect(consoleRuleOf(result.error)).toBe('too-many-grants');
-      expect(result.error.message).toBe(MEMBERS_COPY.tooManyGrants);
-      expect(result.error.transport).toEqual({ kind: 'http', status: 422 });
-    }
+    const result = await removeMember(deps(), { principalPrn: TARGET, nodePrn: TEAM, membershipId: IDS.membership });
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.presentation).toBe('generic');
+    expect(consoleRuleOf(result.error)).toBe('too-many-grants');
+    expect(result.error.message).toBe(MEMBERS_COPY.tooManyGrants);
+    expect(result.error.transport).toEqual({ kind: 'http', status: 422 });
     expect(writes()).toEqual([]);
   });
 });
@@ -600,7 +494,6 @@ describe('the node and principal PRN', () => {
 
     for (const result of [
       await addMember(deps(), { principalPrn: TARGET, nodePrn: bad, role: 'member' }),
-      await changeRole(deps(), { principalPrn: TARGET, nodePrn: bad, role: 'member' }),
       await removeMember(deps(), { principalPrn: TARGET, nodePrn: bad, membershipId: null }),
       await addMember(deps(), { principalPrn: ORG, nodePrn: TEAM, role: 'member' }),
       await removeMember(deps(), { principalPrn: 'junk', nodePrn: TEAM, membershipId: null }),

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. SMA-930 adds the cancel of an invite. A command takes its IAM
+// The member commands (SMA-931 spec § 7.4-7.6a): add and remove. edit-roles.ts changes the roles.
+// SMA-930 adds the cancel of an invite. A command takes its IAM
 // clients as ports and takes NO mayI: IAM decides. Each command first rebuilds the canonical node PRN and
 // principal PRN (plan D4), so a form that spells a UUID in upper case still finds its grants, and a PRN
 // that does not parse reaches IAM not at all.
 //
-// The write order never leaves a member without access by accident (spec 7.5): change role grants the new
-// key first, then revokes the old one. Remove revokes every grant at the node, then detaches. One case
-// reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
+// The write order never leaves a member without access by accident (spec 7.5). Remove revokes every grant
+// at the node, then detaches. One case reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
 // source of the detach permission (SMA-931 CodeRabbit thread, self-removal). An unknown caller
 // refuses before any write, because the order depends on who the caller is. The last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
 // at the same moment: IAM does not prevent it yet (SMA-932).
@@ -40,9 +40,6 @@ const levelRole = z.enum(['admin', 'member']);
 
 export const addMemberForm = z.object({ principalPrn: prnField, nodePrn: prnField, role: levelRole.nullable() });
 export type AddMemberInput = z.infer<typeof addMemberForm>;
-
-export const changeRoleForm = z.object({ principalPrn: prnField, nodePrn: prnField, role: levelRole });
-export type ChangeRoleInput = z.infer<typeof changeRoleForm>;
 
 /** A grant-only row has no membership: its form field is empty, and the empty text means "no detach" (R4). */
 export const removeMemberForm = z.object({
@@ -139,27 +136,6 @@ export async function addMember(deps: { readonly tenancy: Pick<IamClients['tenan
   const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey, scopePrn: target.nodePrn }));
   if (!granted.ok) return { ok: false, error: withRule(granted.error, attached.ok ? 'role-not-given' : 'member-exists-role-not-given') };
   return { ok: true };
-}
-
-/** Spec 7.5: grant the new key first, then revoke the grant of the other level key. Other roles stay. */
-export async function changeRole(deps: { readonly authz: Pick<Authz, 'grantRole' | 'listRoleGrants' | 'revokeRole'> }, input: ChangeRoleInput): Promise<ActionResult> {
-  const target = resolveTarget(input.nodePrn, input.principalPrn);
-  if (target === null) return { ok: false, error: invalidFormInput() };
-  const keys = LEVEL_ROLE_KEYS[target.level];
-  const otherRole = input.role === 'admin' ? 'member' : 'admin';
-  const held = await readGrants(deps.authz, target);
-  if (!held.ok) return { ok: false, error: held.error };
-  if (input.role === 'member' && held.value.some((grant) => grant.roleKey === keys.admin)) {
-    const refused = await checkLastAdmin(deps.authz, target, keys.admin);
-    if (refused !== null) return { ok: false, error: refused };
-  }
-  const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey: keys[input.role], scopePrn: target.nodePrn }));
-  if (!granted.ok) return { ok: false, error: granted.error };
-  const failure = await revokeAll(
-    deps.authz,
-    held.value.filter((grant) => grant.roleKey === keys[otherRole]),
-  );
-  return failure === null ? { ok: true } : { ok: false, error: failure };
 }
 
 /**

@@ -8,7 +8,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { inviteMemberAction, lookupUserAction, searchUsersAction } from '../../app/(console)/orgs/actions';
+import { editRolesAction, inviteMemberAction, lookupUserAction, searchUsersAction } from '../../app/(console)/orgs/actions';
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
@@ -21,7 +21,7 @@ vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal
 vi.mock('../../app/(console)/orgs/actions', () => ({
   addMemberAction: vi.fn(),
   cancelInviteAction: vi.fn(),
-  changeRoleAction: vi.fn(),
+  editRolesAction: vi.fn(),
   inviteMemberAction: vi.fn(),
   removeMemberAction: vi.fn(),
   searchUsersAction: vi.fn(),
@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 const NODE = { level: 'team' as const, prn: 'prn:pgs:iam::o:team/t', name: 'Core', path: '/orgs/acme/teams/core/members' };
-const NO_ACTIONS = { changeRole: false, toMemberBlocked: false, remove: false, removeBlocked: false, ownRow: false };
+const NO_ACTIONS = { editRoles: false, adminLocked: false, hostRoleLocked: false, remove: false, removeBlocked: false, ownRow: false };
 const ANN: MemberRowView = {
   principalPrn: 'prn:pgs:iam:::principal/a1',
   kind: 'user',
@@ -86,6 +86,37 @@ describe('MembersView', () => {
     expect(within(cells[2] as HTMLElement).getByText('Team admin')).toBeTruthy();
     expect(within(cells[2] as HTMLElement).getByText('Agent host')).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Role' })).toBeTruthy();
+  });
+
+  it('shows_two_roles_and_the_number_of_the_others', () => {
+    mount(
+      page({
+        rows: [
+          row({
+            grants: [
+              { id: 'g1', roleKey: 'mcp_user' },
+              { id: 'g2', roleKey: 'gateway_user' },
+              { id: 'g3', roleKey: 'team_admin' },
+            ],
+          }),
+        ],
+      }),
+    );
+    const cell = within(screen.getByRole('row', { name: /Ann Lee/ })).getAllByRole('cell')[2] as HTMLElement;
+    expect(within(cell).getByText('Team admin')).toBeTruthy();
+    expect(within(cell).getByText('Gateway user')).toBeTruthy();
+    expect(within(cell).queryByText('MCP user')).toBeNull();
+    expect(within(cell).getByRole('button', { name: '+1 more role: MCP user' }).textContent).toBe('+1');
+  });
+
+  it('wires_the_edit_roles_action_into_the_row_menu', async () => {
+    vi.mocked(editRolesAction).mockClear().mockResolvedValue({ ok: true });
+    const user = userEvent.setup();
+    mount(page({ rows: [row({ actions: { editRoles: true } })] }));
+    await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Edit roles' }));
+    await user.click(screen.getByRole('button', { name: 'Save roles' }));
+    await waitFor(() => expect(editRolesAction).toHaveBeenCalledTimes(1));
   });
 
   it('shows_a_status_badge_for_a_disabled_user', () => {

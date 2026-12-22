@@ -157,7 +157,7 @@ describe('loadMemberRows', () => {
     if (!page.ok) return failed();
     expect(page.value.notices).toMatchObject({ truncated: true, rolesUnavailable: true });
     expect(page.value.add.withRole).toBe(false);
-    expect(page.value.rows[0]?.actions.changeRole).toBe(false);
+    expect(page.value.rows[0]?.actions.editRoles).toBe(false);
   });
 
   it('a_complete_grant_list_keeps_the_roles_known', async () => {

@@ -65,9 +65,10 @@ export async function editRoles(deps: { readonly authz: Pick<IamClients['authz']
   }
   for (const grant of revokes) {
     const revoked = await callIam(() => deps.authz.revokeRole({ id: grant.id }));
-    // `not-found` is a race with another admin. The role is gone, so it counts as success.
-    if (!revoked.ok && revoked.error.presentation !== 'not-found') return stop(revoked.error);
-    changed = true;
+    if (revoked.ok) changed = true;
+    // `not-found` is a race with another admin. The role is gone, so it counts as success. This save
+    // did not remove it, so it is not a change.
+    else if (revoked.error.presentation !== 'not-found') return stop(revoked.error);
   }
   return { ok: true };
 }

@@ -142,11 +142,15 @@ describe('editRoles', () => {
     expect(iam.calls.length).toBe(before);
   });
 
-  it('refuses_a_node_that_is_not_a_tenancy_node_with_no_IAM_call', async () => {
+  it.each([
+    ['a principal as the node', TARGET, TARGET],
+    ['a node that does not parse', 'prn:pgs:iam:::gateway/not-a-node', TARGET],
+    ['a node as the principal', ORG, ORG],
+  ])('refuses_%s_with_no_IAM_call', async (_label, nodePrn, principalPrn) => {
     world();
     const before = iam.calls.length;
 
-    const result = await editRoles(deps(), input([], ['mcp_user'], TARGET));
+    const result = await editRoles(deps(), { ...input([], ['mcp_user'], nodePrn), principalPrn });
 
     expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
     expect(iam.calls.length).toBe(before);
@@ -228,6 +232,77 @@ describe('editRoles', () => {
     expect(result.error.presentation).toBe('forbidden');
     expect(rolesPartlyChanged(result.error)).toBe(false);
     expect(writes()).toEqual(['grant mcp_user']);
+  });
+
+  it('does_not_count_a_not_found_revoke_as_a_change', async () => {
+    world([grant('mcp_user'), grant('agent_admin')], {
+      'authz.revokeRole': (req: { id: string }) => {
+        if (req.id === grant('mcp_user').id) throw denial({ code: Code.NotFound, reason: 'grant-not-found' });
+        throw denial();
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['mcp_user', 'agent_admin'], []));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(writes()).toEqual(['revoke mcp_user', 'revoke agent_admin']);
+    expect(result.error.presentation).toBe('forbidden');
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+  });
+
+  it('revokes_only_the_grant_of_this_principal_on_this_node_when_iam_ignores_its_filters', async () => {
+    const mine = { ...grant('mcp_user'), id: 'g-mine' };
+    const grants = [{ ...grant('mcp_user', OTHER), id: 'g-other-principal' }, { ...grant('mcp_user', TARGET, TEAM), id: 'g-other-node' }, mine];
+    world([], { 'authz.listRoleGrants': () => ({ grants }) });
+    const calls = callsSince(iam);
+
+    expect(await editRoles(deps(), input(['mcp_user'], []))).toEqual({ ok: true });
+
+    expect(calls('authz.revokeRole').map((c) => (c.request as { id: string }).id)).toEqual(['g-mine']);
+  });
+
+  it('an_admin_of_another_scope_does_not_count_as_a_second_admin', async () => {
+    const grants = [grant('org_admin'), grant('org_admin', OTHER, TEAM)];
+    world([], { 'authz.listRoleGrants': () => ({ grants }) });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_admin'], []));
+
+    if (result.ok) throw new Error('expected a refusal');
+    expect(consoleRuleOf(result.error)).toBe('last-admin');
+    expect(writes()).toEqual([]);
+  });
+
+  it('writes_nothing_when_the_grant_read_fails', async () => {
+    world([], {
+      'authz.listRoleGrants': () => {
+        throw denial({ correlationId: 'corr-list' });
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_member'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.correlationId).toBe('corr-list');
+    expect(writes()).toEqual([]);
+  });
+
+  it('writes_nothing_when_the_admin_read_fails', async () => {
+    world([], {
+      'authz.listRoleGrants': (req: { principalPrn?: string }) => {
+        if (req.principalPrn === undefined || req.principalPrn === '') throw denial({ correlationId: 'corr-admins' });
+        return { grants: [grant('org_admin')] };
+      },
+    });
+    const writes = writesSince();
+
+    const result = await editRoles(deps(), input(['org_admin'], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(result.error.correlationId).toBe('corr-admins');
+    expect(writes()).toEqual([]);
   });
 
   it('counts_not_found_on_a_revoke_as_a_success', async () => {

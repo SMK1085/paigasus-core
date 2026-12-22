@@ -81,7 +81,7 @@ vi.mock('../../lib/console', () => ({
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, editRolesAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, createOrganizationAction, editRolesAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -171,10 +171,10 @@ describe('every Server Action revalidates /orgs with the layout scope', () => {
 const MEMBER_FIELDS = { principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN };
 const MEMBERSHIP_ID = '0190a1d4-0000-7000-8000-0000000000c1';
 
-describe('the three member actions', () => {
+describe('the member actions', () => {
   it('the member actions revalidate the tenancy layout on success', async () => {
     expect(await addMemberAction(null, form({ ...MEMBER_FIELDS, role: 'member' }))).toEqual({ ok: true });
-    expect(await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'admin' }))).toEqual({ ok: true });
+    expect(await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'mcp_user' }))).toEqual({ ok: true });
     expect(await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }))).toEqual({ ok: true });
     expect(revalidatedPaths).toEqual([...LAYOUT_REFRESH, ...LAYOUT_REFRESH, ...LAYOUT_REFRESH]);
   });
@@ -237,7 +237,7 @@ describe('the three member actions', () => {
     for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
     const results = [
       await addMemberAction(null, form({ ...MEMBER_FIELDS, nodePrn: '', role: 'member' })),
-      await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'owner' })),
+      await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'x'.repeat(65) })),
       await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: '', membershipId: '' })),
     ];
 

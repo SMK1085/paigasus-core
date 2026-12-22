@@ -27,7 +27,6 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(console)/orgs/actions.ts': [
     'addMemberAction',
     'cancelInviteAction',
-    'changeRoleAction',
     'createOrganizationAction',
     'editRolesAction',
     'inviteMemberAction',

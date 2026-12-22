@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
 //
-// The row menu of the members table (SMA-931 spec § 7.5-7.6). The two dialogs are siblings of the menu,
+// The row menu of the members table (SMA-931 spec § 7.5-7.6, SMA-1001 spec Part 2). The dialogs are siblings of the menu,
 // so they stay open when the menu closes.
 import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import { formMessage } from '../../app/_components/error-copy';
 import { MemberRowActions } from '../../app/(console)/orgs/_members/member-row-actions';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
 import type { MemberRowView } from '../../app/(console)/orgs/_members/load';
@@ -24,6 +25,7 @@ afterEach(() => {
 });
 
 const NODE = { prn: 'prn:pgs:iam::0190a100-0000-7000-8000-0000000000e1:team/0190a1b2-0000-7000-8000-0000000000e2', name: 'Core', level: 'team' as const };
+const ORG_NODE = { prn: 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000e1', name: 'Acme', level: 'organization' as const };
 const ANN_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000a1';
 
 function view(over: Partial<Omit<MemberRowView, 'actions'>> & { actions?: Partial<MemberRowView['actions']> } = {}): MemberRowView {
@@ -34,7 +36,7 @@ function view(over: Partial<Omit<MemberRowView, 'actions'>> & { actions?: Partia
     membershipId: 'mem-1',
     grants: [{ id: 'g1', roleKey: 'team_admin' }],
     user: { kind: 'found', user: { prn: ANN_PRN, email: 'ann@example.com', displayName: 'Ann Lee', status: 'active' } },
-    actions: { changeRole: true, toMemberBlocked: false, remove: true, removeBlocked: false, ownRow: false, ...actions },
+    actions: { editRoles: true, adminLocked: false, hostRoleLocked: false, remove: true, removeBlocked: false, ownRow: false, ...actions },
     ...rest,
   };
 }
@@ -60,30 +62,242 @@ function stub() {
   return vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: true }));
 }
 
-function mount(row: MemberRowView, changeRole: (previous: ActionState, form: FormData) => Promise<ActionState> = NOOP, remove: (previous: ActionState, form: FormData) => Promise<ActionState> = NOOP) {
-  return render(
+type Action = (previous: ActionState, form: FormData) => Promise<ActionState>;
+
+function mount(row: MemberRowView, editRoles: Action = NOOP, remove: Action = NOOP, node: typeof NODE | typeof ORG_NODE = NODE) {
+  const element = (next: MemberRowView) => (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <MemberRowActions row={row} node={NODE} changeRole={changeRole} remove={remove} />
-    </ZoneProvider>,
+      <MemberRowActions row={next} node={node} editRoles={editRoles} remove={remove} />
+    </ZoneProvider>
   );
+  const rendered = render(element(row));
+  // A refresh of the page gives the same component new row props.
+  return { ...rendered, refresh: (next: MemberRowView) => rendered.rerender(element(next)) };
 }
 
 async function openMenu(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
 }
 
+const grantsOf = (...roleKeys: string[]) => roleKeys.map((roleKey) => ({ id: `g-${roleKey}`, roleKey }));
+
+async function openEditRoles(user: ReturnType<typeof userEvent.setup>) {
+  await openMenu(user);
+  await user.click(screen.getByRole('menuitem', { name: 'Edit roles' }));
+  return screen.getByRole('dialog');
+}
+
+const box = (label: string) => screen.getByRole<HTMLInputElement>('checkbox', { name: label });
+const checkedRoles = (): string[] => screen.getAllByRole<HTMLInputElement>('checkbox').flatMap((input) => (input.checked ? [input.labels?.[0]?.textContent ?? ''] : []));
+const posted = (form: FormData | undefined, name: string): string[] => (form?.getAll(name) ?? []).map(String).sort();
+const save = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('button', { name: 'Save roles' }));
+const describedBy = (input: HTMLElement): string => document.getElementById(input.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+
+/** An error that stopped a save after a write. */
+function partial(error: PaigasusError): PaigasusError {
+  return { ...error, metadata: { ...error.metadata, consolePartial: 'yes' } };
+}
+
+describe('Edit roles', () => {
+  it('starts_with_the_held_roles_and_posts_them_as_base_and_selected', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ grants: grantsOf('mcp_user', 'team_admin') }), editRoles);
+    const dialog = await openEditRoles(user);
+    expect(within(dialog).getByRole('heading', { name: 'Edit roles' })).toBeTruthy();
+    expect(dialog.textContent).toContain('Edit the roles of Ann Lee on Core.');
+    expect(within(dialog).getByRole('group', { name: 'Roles' })).toBeTruthy();
+    expect(within(dialog).getByRole('searchbox', { name: 'Search roles' })).toBeTruthy();
+    expect(screen.getAllByRole<HTMLInputElement>('checkbox').map((input) => input.labels?.[0]?.textContent)).toEqual(['Team admin', 'Team member', 'Gateway user', 'MCP user']);
+    expect(checkedRoles()).toEqual(['Team admin', 'MCP user']);
+    expect([...dialog.querySelectorAll<HTMLInputElement>('input[name="base"]')].map((input) => input.value)).toEqual(['team_admin', 'mcp_user']);
+
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    const form = editRoles.mock.calls[0]?.[1];
+    expect(form?.get('principalPrn')).toBe(ANN_PRN);
+    expect(form?.get('nodePrn')).toBe(NODE.prn);
+    expect(posted(form, 'base')).toEqual(['mcp_user', 'team_admin']);
+    expect(posted(form, 'selected')).toEqual(['mcp_user', 'team_admin']);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('posts_the_changed_selection', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ grants: grantsOf('team_member') }), editRoles);
+    await openEditRoles(user);
+    await user.click(box('Team member'));
+    await user.click(box('Gateway user'));
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'base')).toEqual(['team_member']);
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['gateway_user']);
+  });
+
+  it('posts_a_selected_role_that_the_search_hides', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ grants: grantsOf('team_admin', 'mcp_user') }), editRoles);
+    await openEditRoles(user);
+    await user.type(screen.getByRole('searchbox', { name: 'Search roles' }), 'gate');
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['mcp_user', 'team_admin']);
+  });
+
+  it('keeps_the_base_of_the_opening_when_the_page_refreshes_under_the_dialog', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    const mounted = mount(view({ grants: grantsOf('team_member') }), editRoles);
+    await openEditRoles(user);
+    // Another admin gave a role. The dialog did not show it as held, so it must not be in base.
+    mounted.refresh(view({ grants: grantsOf('team_member', 'mcp_user') }));
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'base')).toEqual(['team_member']);
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['team_member']);
+  });
+
+  it('opens_for_the_last_admin_with_the_admin_role_locked', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ actions: { adminLocked: true } }), editRoles);
+    await openMenu(user);
+    expect(screen.getByRole('menuitem', { name: 'Edit roles' }).getAttribute('aria-disabled')).toBeNull();
+    await user.click(screen.getByRole('menuitem', { name: 'Edit roles' }));
+    expect(box('Team admin').checked).toBe(true);
+    expect(box('Team admin').disabled).toBe(true);
+    expect(describedBy(box('Team admin'))).toBe(MEMBERS_COPY.lastAdmin('team'));
+    await user.click(box('Gateway user'));
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['gateway_user', 'team_admin']);
+  });
+
+  it('locks_agent_host_for_a_caller_who_is_not_a_platform_admin_and_keeps_a_held_one', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ grants: grantsOf('agent_host'), actions: { hostRoleLocked: true } }), editRoles, NOOP, ORG_NODE);
+    await openEditRoles(user);
+    expect(box('Agent host').checked).toBe(true);
+    expect(box('Agent host').disabled).toBe(true);
+    expect(describedBy(box('Agent host'))).toBe('Only a platform admin can change this role.');
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'base')).toEqual(['agent_host']);
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['agent_host']);
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+  ])('on_an_organization_hostRoleLocked_%s_disables_agent_host', async (hostRoleLocked, disabled) => {
+    const user = userEvent.setup();
+    mount(view({ grants: [], actions: { hostRoleLocked } }), NOOP, NOOP, ORG_NODE);
+    await openEditRoles(user);
+    expect(box('Agent host').disabled).toBe(disabled);
+    expect(describedBy(box('Agent host'))).toBe(disabled ? 'Only a platform admin can change this role.' : '');
+  });
+
+  it('shows_an_unknown_held_role_as_checked_and_disabled_and_posts_it_in_both_lists', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    mount(view({ grants: grantsOf('future_role') }), editRoles);
+    await openEditRoles(user);
+    expect(box('future_role').checked).toBe(true);
+    expect(box('future_role').disabled).toBe(true);
+    expect(describedBy(box('future_role'))).toBe(MEMBERS_COPY.unknownRole);
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(1));
+    expect(posted(editRoles.mock.calls[0]?.[1], 'base')).toEqual(['future_role']);
+    expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['future_role']);
+  });
+
+  it.each([
+    ['mem-1', 'The member keeps the membership but has no access from this node.'],
+    [null, 'This row disappears from the list.'],
+  ])('with_membership_%s_says_what_no_role_means', async (membershipId, text) => {
+    const user = userEvent.setup();
+    mount(view({ membershipId, grants: grantsOf('team_member') }));
+    const dialog = await openEditRoles(user);
+    expect(dialog.textContent).not.toContain(text);
+    await user.click(box('Team member'));
+    expect(dialog.textContent).toContain(text);
+  });
+
+  it('warns_on_the_own_row_only_when_the_change_removes_the_admin_role', async () => {
+    const user = userEvent.setup();
+    const warning = 'You will lose your admin rights on this team.';
+    mount(view({ actions: { ownRow: true } }));
+    const dialog = await openEditRoles(user);
+    expect(dialog.textContent).not.toContain(warning);
+    await user.click(box('Team admin'));
+    expect(dialog.textContent).toContain(warning);
+    await user.click(box('Team admin'));
+    expect(dialog.textContent).not.toContain(warning);
+  });
+
+  it('keeps_the_selection_after_an_error', async () => {
+    const user = userEvent.setup();
+    const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Only admin of this team.') }));
+    mount(view({ grants: grantsOf('team_member') }), refused);
+    await openEditRoles(user);
+    await user.click(box('Team member'));
+    await user.click(box('Gateway user'));
+    await save(user);
+    expect((await screen.findByTestId('form-error')).textContent).toContain('Only admin of this team.');
+    expect(screen.getByTestId('form-error').textContent).not.toContain(MEMBERS_COPY.partlyChanged);
+    expect(checkedRoles()).toEqual(['Gateway user']);
+    await save(user);
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(2));
+    expect(posted(refused.mock.calls[1]?.[1], 'selected')).toEqual(['gateway_user']);
+  });
+
+  it.each([
+    ['a console rule', consoleError('too-many-grants', 'The console message'), MEMBERS_COPY.tooManyGrants],
+    ['an IAM error', { ...consoleError('', 'IAM text'), presentation: 'forbidden' as const, metadata: {} }, formMessage({ ...consoleError('', 'IAM text'), presentation: 'forbidden', metadata: {} })],
+  ])('shows_the_partial_text_together_with_the_error_text_of_%s', async (_label, error, text) => {
+    const user = userEvent.setup();
+    mount(view(), () => Promise.resolve({ ok: false, error: partial(error) }));
+    await openEditRoles(user);
+    await save(user);
+    const shown = await screen.findByTestId('form-error');
+    expect(shown.textContent).toContain('Some roles were changed.');
+    expect(shown.textContent).toContain(text);
+  });
+
+  it('a_second_open_after_a_save_starts_from_the_refreshed_roles', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    const mounted = mount(view({ grants: grantsOf('team_member') }), editRoles);
+    await openEditRoles(user);
+    await user.click(box('Gateway user'));
+    await save(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    mounted.refresh(view({ grants: grantsOf('mcp_user') }));
+    await openEditRoles(user);
+    expect(checkedRoles()).toEqual(['MCP user']);
+    await save(user);
+    await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(2));
+    expect(posted(editRoles.mock.calls[1]?.[1], 'base')).toEqual(['mcp_user']);
+    expect(posted(editRoles.mock.calls[1]?.[1], 'selected')).toEqual(['mcp_user']);
+  });
+});
+
 describe('MemberRowActions', () => {
-  it('shows_change_role_and_remove_by_the_affordances', async () => {
+  it('shows_edit_roles_and_remove_by_the_affordances', async () => {
     const user = userEvent.setup();
     mount(view());
     await openMenu(user);
-    expect(screen.getByRole('menuitem', { name: 'Change role' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Edit roles' })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: 'Remove' })).toBeTruthy();
     cleanup();
 
-    mount(view({ actions: { changeRole: false } }));
+    mount(view({ actions: { editRoles: false } }));
     await openMenu(user);
-    expect(screen.queryByRole('menuitem', { name: 'Change role' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Edit roles' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Remove' })).toBeTruthy();
   });
 
@@ -94,82 +308,6 @@ describe('MemberRowActions', () => {
     const item = screen.getByRole('menuitem', { name: /Remove/ });
     expect(item.getAttribute('aria-disabled')).toBe('true');
     expect(item.textContent).toContain(MEMBERS_COPY.lastAdmin('team'));
-  });
-
-  it('change_role_item_is_disabled_and_says_why_for_the_only_admin', async () => {
-    const user = userEvent.setup();
-    mount(view({ actions: { toMemberBlocked: true } }));
-    await openMenu(user);
-    const item = screen.getByRole('menuitem', { name: /Change role/ });
-    expect(item.getAttribute('aria-disabled')).toBe('true');
-    expect(item.textContent).toContain(MEMBERS_COPY.lastAdmin('team'));
-    await user.click(item);
-    expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('change_role_preselects_the_other_role_and_posts_it', async () => {
-    const user = userEvent.setup();
-    const changeRole = stub();
-    mount(view(), changeRole);
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByLabelText<HTMLSelectElement>('Role').value).toBe('member');
-    expect(within(dialog).getByRole<HTMLOptionElement>('option', { name: 'Member' }).disabled).toBe(false);
-    await user.click(within(dialog).getByRole('button', { name: 'Change role' }));
-    await waitFor(() => expect(changeRole).toHaveBeenCalledTimes(1));
-    expect(changeRole.mock.calls[0]?.[1].get('role')).toBe('member');
-  });
-
-  it('change_role_shows_the_own_row_warning', async () => {
-    const user = userEvent.setup();
-    mount(view({ actions: { ownRow: true } }));
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    expect(screen.getByRole('dialog').textContent).toContain(MEMBERS_COPY.ownRow('team'));
-  });
-
-  it('shows_the_last_admin_message_of_a_refused_change', async () => {
-    const user = userEvent.setup();
-    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Only admin of this team.') }));
-    mount(view(), refused);
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
-    expect((await screen.findByTestId('form-error')).textContent).toContain('Only admin of this team.');
-  });
-
-  // The observer runs right after the commit that shows the error, before React runs a passive effect.
-  it('shows_the_chosen_role_from_the_first_moment_of_a_refused_change', async () => {
-    const user = userEvent.setup();
-    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Only admin of this team.') }));
-    mount(view(), refused);
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
-    const shown: string[] = [];
-    const observer = new MutationObserver(() => {
-      if (screen.queryByTestId('form-error') === null) return;
-      observer.disconnect();
-      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
-    await screen.findByTestId('form-error');
-    expect(shown).toEqual(['admin']);
-    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('admin');
-  });
-
-  it('shows_the_too_many_roles_copy_of_a_refused_change', async () => {
-    const user = userEvent.setup();
-    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('too-many-grants', 'The console message') }));
-    mount(view(), refused);
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
-    const error = await screen.findByTestId('form-error');
-    expect(error.textContent).toContain(MEMBERS_COPY.tooManyGrants);
-    expect(error.textContent).not.toContain('The console message');
   });
 
   it('shows_the_caller_unknown_copy_of_a_refused_removal', async () => {
@@ -186,12 +324,15 @@ describe('MemberRowActions', () => {
 
   it('a_second_open_after_a_refused_action_shows_no_old_error', async () => {
     const user = userEvent.setup();
-    const refused = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
+    const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
     mount(view(), refused, refused);
-    for (const item of ['Change role', 'Remove']) {
+    for (const [item, button] of [
+      ['Edit roles', 'Save roles'],
+      ['Remove', 'Remove'],
+    ] as const) {
       await openMenu(user);
       await user.click(screen.getByRole('menuitem', { name: item }));
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: item }));
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: button }));
       await screen.findByTestId('form-error');
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -201,39 +342,6 @@ describe('MemberRowActions', () => {
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     }
-  });
-
-  it('a_second_open_with_new_row_props_preselects_the_new_other_role', async () => {
-    const user = userEvent.setup();
-    const props = (row: MemberRowView) => (
-      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <MemberRowActions row={row} node={NODE} changeRole={NOOP} remove={NOOP} />
-      </ZoneProvider>
-    );
-    const view1 = render(props(view()));
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('member');
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    view1.rerender(props(view({ grants: [{ id: 'g3', roleKey: 'team_member' }] })));
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('admin');
-  });
-
-  it('change_role_posts_principal_node_and_role', async () => {
-    const user = userEvent.setup();
-    const changeRole = stub();
-    mount(view(), changeRole);
-    await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: 'Change role' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Change role' }));
-    await waitFor(() => expect(changeRole).toHaveBeenCalledTimes(1));
-    const form = changeRole.mock.calls[0]?.[1];
-    expect(form?.get('principalPrn')).toBe(ANN_PRN);
-    expect(form?.get('nodePrn')).toBe(NODE.prn);
-    expect(form?.get('role')).toBe('member');
   });
 
   it('remove_lists_every_role_it_revokes', async () => {

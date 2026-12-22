@@ -5,11 +5,12 @@
 import type { ReactElement } from 'react';
 import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
-import { addMemberAction, cancelInviteAction, changeRoleAction, inviteMemberAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
+import { addMemberAction, cancelInviteAction, editRolesAction, inviteMemberAction, lookupUserAction, removeMemberAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
 import { AddMemberDialog } from './add-member-dialog';
 import { InvitedSection } from './invited-section';
 import { MemberRowActions } from './member-row-actions';
+import { RoleBadges } from './role-badges';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
 
 // The value `parseRoleFilter` reads as "no role". A `__none__` value is refused by the parser (role keys start with a letter).
@@ -32,17 +33,6 @@ function NameCell({ row }: { row: MemberRowView }): ReactElement {
     <span className="flex items-center gap-2">
       <span>{displayName(row)}</span>
       {status === null ? null : <Badge tone="muted">{status}</Badge>}
-    </span>
-  );
-}
-
-function RoleCell({ row }: { row: MemberRowView }): ReactElement {
-  if (row.grants.length === 0) return <Badge tone="warning">{`⚠ ${MEMBERS_COPY.noRole}`}</Badge>;
-  return (
-    <span className="flex flex-wrap gap-1">
-      {row.grants.map((grant) => (
-        <Badge key={grant.id}>{roleLabel(grant.roleKey)}</Badge>
-      ))}
     </span>
   );
 }
@@ -129,12 +119,12 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
                 <TableCell>{emailCell(row)}</TableCell>
                 {rolesKnown ? (
                   <TableCell>
-                    <RoleCell row={row} />
+                    <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
                   </TableCell>
                 ) : null}
                 <TableCell>
-                  {row.actions.changeRole || row.actions.remove ? (
-                    <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} changeRole={changeRoleAction} remove={removeMemberAction} />
+                  {row.actions.editRoles || row.actions.remove ? (
+                    <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
                   ) : null}
                 </TableCell>
               </TableRow>

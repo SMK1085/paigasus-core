@@ -94,6 +94,13 @@ export const MEMBERS_COPY = {
   inviteForbidden: 'You cannot invite this person. An organization admin must invite a person from outside the organization.',
   lastAdmin: (level: NodeLevel): string => `This is the only admin of this ${level}. Make another member admin first.`,
   ownRow: (level: NodeLevel): string => `You will lose your access to this ${level}.`,
+  ownAdminRemoved: (level: NodeLevel): string => `You will lose your admin rights on this ${level}.`,
+  platformAdminOnly: 'Only a platform admin can change this role.',
+  unknownRole: 'This list cannot change this role.',
+  noAccess: 'The member keeps the membership but has no access from this node.',
+  rowDisappears: 'This row disappears from the list.',
+  partlyChanged: 'Some roles were changed.',
+  moreRoles: (labels: readonly string[]): string => `+${String(labels.length)} more ${labels.length === 1 ? 'role' : 'roles'}: ${labels.join(', ')}`,
   removeConfirm: (name: string, nodeName: string, level: NodeLevel): string =>
     `Remove ${name} from ${nodeName}? This removes the membership and the roles at this ${level}. Roles on teams or projects below stay.`,
 } as const;
