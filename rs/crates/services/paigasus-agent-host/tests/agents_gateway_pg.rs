@@ -19,7 +19,7 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
-use paigasus_agent_host_core::ports::RunCapabilities;
+use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
 use paigasus_agent_host_core::registry::GatewayModels;
 use sea_orm::DatabaseConnection;
 use serde_json::{Value, json};
@@ -44,6 +44,10 @@ impl RunCapabilities for Capabilities {
 
     fn model_ids(&self) -> Vec<String> {
         vec!["claude".to_owned(), "gpt".to_owned(), "plain".to_owned()]
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        vec!["memory".to_owned()]
     }
 }
 
@@ -221,4 +225,25 @@ async fn two_concurrent_creates_in_two_orgs_give_one_201_and_one_409() {
     statuses.sort();
     assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT], "{body_a} / {body_b}");
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 1);
+}
+
+#[tokio::test]
+async fn gateway_org_taken_reads_only_active_agents_of_other_orgs() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let gateway = GatewayModels::new(GATEWAY);
+    let app = router(&db, gateway.clone());
+    let registry = PgAgentRegistry::new(db.clone());
+    let taken = |org: Uuid| registry.gateway_org_taken(org, &gateway);
+
+    assert_eq!(create(&app, org_b(), "plain", "plain").await.0, StatusCode::CREATED);
+    assert!(!taken(org_a()).await.expect("read"), "a non-gateway model");
+
+    let (status, _, id) = create(&app, org_a(), "first", "gpt").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(taken(org_b()).await.expect("read"), "an active agent of another org");
+    assert!(!taken(org_a()).await.expect("read"), "the same org");
+
+    let (status, _) = send(&app, Method::DELETE, &format!("/v1/agents/{}", id.expect("id")), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!taken(org_b()).await.expect("read"), "an archived agent");
 }

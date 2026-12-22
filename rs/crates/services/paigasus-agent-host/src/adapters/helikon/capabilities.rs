@@ -40,6 +40,11 @@ impl RunCapabilities for HelikonCapabilities {
         self.models.ids()
     }
 
+    /// [`KNOWN_TOOLS`], in its order.
+    fn tool_names(&self) -> Vec<String> {
+        KNOWN_TOOLS.iter().map(|tool| (*tool).to_owned()).collect()
+    }
+
     fn model_limits(&self, model: &str) -> Option<ModelLimits> {
         self.models.limits(model)
     }
@@ -75,6 +80,11 @@ mod tests {
         assert!(!caps.has_tool("Memory"));
         assert!(caps.has_tool("Bash"));
         assert!(!caps.has_tool("bash"));
+    }
+
+    #[test]
+    fn tool_names_are_the_known_tools_in_order() {
+        assert_eq!(capabilities(&[]).tool_names(), ["memory", "send_message", "Bash"]);
     }
 
     #[test]

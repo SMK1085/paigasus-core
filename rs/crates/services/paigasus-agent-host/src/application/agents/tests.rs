@@ -177,7 +177,10 @@ impl MemRegistry {
     }
 
     fn writes(&self) -> Vec<&'static str> {
-        self.calls().into_iter().filter(|c| !matches!(*c, "get" | "get_inbox" | "list" | "list_inboxes")).collect()
+        self.calls()
+            .into_iter()
+            .filter(|c| !matches!(*c, "get" | "get_inbox" | "list" | "list_inboxes" | "gateway_org_taken"))
+            .collect()
     }
 
     /// Store an agent directly, with no rule.
@@ -206,6 +209,13 @@ impl MemRegistry {
         let mut agents = self.agents.lock().unwrap();
         let row = agents.iter_mut().find(|r| &r.definition.id == agent).expect("the seeded agent");
         row.definition.tool_names = tools.iter().map(|t| (*t).to_owned()).collect();
+    }
+
+    /// Set the model of a stored agent directly, with no rule.
+    fn set_model(&self, agent: &AgentId, model: &str) {
+        let mut agents = self.agents.lock().unwrap();
+        let row = agents.iter_mut().find(|r| &r.definition.id == agent).expect("the seeded agent");
+        row.definition.model_id = model.to_owned();
     }
 
     /// Store an inbox directly, with no rule.
@@ -324,6 +334,16 @@ impl AgentRegistry for MemRegistry {
         Ok(row.clone())
     }
 
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError> {
+        self.call("gateway_org_taken");
+        Ok(self
+            .agents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.definition.id.org() != org && a.archived_at.is_none() && gateway.names().contains(&a.definition.model_id)))
+    }
+
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {
         self.call("archive");
         let mut agents = self.agents.lock().unwrap();
@@ -392,6 +412,10 @@ impl RunCapabilities for FakeCapabilities {
 
     fn model_ids(&self) -> Vec<String> {
         vec!["m1".to_owned()]
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        vec!["memory".to_owned(), "Bash".to_owned()]
     }
 }
 
@@ -1393,4 +1417,143 @@ async fn no_manage_right_means_no_bind_check() {
     let agent = h.registry.seed_agent(org(), u(0x2000), "a");
     assert_eq!(h.admin.create_inbox(&user(), key(agent.uuid()), PrincipalId::from_uuid(u(0x77))).await, Err(AdminError::Forbidden));
     assert!(h.iam.bind_queries().is_empty());
+}
+
+// ---- the options of a new agent (SMA-1001) --------------------------------------------------
+
+/// Capabilities with a given list of models and the three tools of the host. `has_model` and
+/// `has_tool` accept exactly the listed values, so `create` and `options` read one source.
+struct ListedCapabilities(Vec<(&'static str, Option<ModelLimits>)>);
+
+const HOST_TOOLS: [&str; 3] = ["memory", "send_message", "Bash"];
+
+impl RunCapabilities for ListedCapabilities {
+    fn has_model(&self, model: &str) -> bool {
+        self.0.iter().any(|(id, _)| *id == model)
+    }
+
+    fn has_tool(&self, tool: &str) -> bool {
+        HOST_TOOLS.contains(&tool)
+    }
+
+    fn model_ids(&self) -> Vec<String> {
+        self.0.iter().map(|(id, _)| (*id).to_owned()).collect()
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        HOST_TOOLS.iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    fn model_limits(&self, model: &str) -> Option<ModelLimits> {
+        self.0.iter().find(|(id, _)| *id == model).and_then(|(_, limits)| *limits)
+    }
+}
+
+const BIG: ModelLimits = ModelLimits {
+    max_output_tokens: 8_192,
+    context_window_tokens: 200_000,
+};
+const SMALL: ModelLimits = ModelLimits {
+    max_output_tokens: 512,
+    context_window_tokens: 8_192,
+};
+
+/// An admin over `models` for a caller who holds both actions on `org()`.
+fn listed_admin(models: Vec<(&'static str, Option<ModelLimits>)>) -> AgentAdmin {
+    AgentAdmin::new(
+        Arc::new(MemRegistry::default()),
+        Arc::new(ListedCapabilities(models)),
+        Arc::new(RecordingIam::new(Answer::Grants(BOTH))),
+        Arc::new(CountingIds::default()),
+        GatewayModels::default(),
+    )
+}
+
+#[tokio::test]
+async fn options_need_manage_agents() {
+    let h = gateway_harness(Answer::Grants(READ_ONLY));
+    assert_eq!(h.admin.options(&user(), org()).await, Err(AdminError::Forbidden));
+    assert_eq!(h.iam.self_queries(), vec![query(bearer(), "ManageAgents", org())]);
+    assert!(h.registry.calls().is_empty(), "{:?}", h.registry.calls());
+}
+
+#[tokio::test]
+async fn options_leave_out_a_model_that_is_too_small() {
+    let admin = listed_admin(vec![("big", Some(BIG)), ("small", Some(SMALL))]);
+    let options = admin.options(&user(), org()).await.expect("options");
+    assert_eq!(options.models, ["big"]);
+}
+
+#[tokio::test]
+async fn options_keep_a_model_with_no_limits() {
+    let admin = listed_admin(vec![("plain", None)]);
+    let options = admin.options(&user(), org()).await.expect("options");
+    assert_eq!(options.models, ["plain"]);
+}
+
+#[tokio::test]
+async fn options_leave_out_bash_without_a_sandbox() {
+    let without = listed_admin(vec![]).options(&user(), org()).await.expect("options");
+    assert_eq!(without.tools, ["memory", "send_message"]);
+    let with = listed_admin(vec![]).with_sandbox(true).options(&user(), org()).await.expect("options");
+    assert_eq!(with.tools, ["memory", "send_message", "Bash"]);
+}
+
+#[tokio::test]
+async fn options_give_the_egress_limit_as_patterns() {
+    let entries = ["*.example.com", "api.example.org"];
+    let limit = entries.iter().map(|e| parse_domain_pattern(e).expect("pattern")).collect();
+    let options = listed_admin(vec![]).with_egress_limit(limit).options(&user(), org()).await.expect("options");
+    assert_eq!(options.egress_allow_domains, entries);
+    for entry in &options.egress_allow_domains {
+        assert!(parse_domain_pattern(entry).is_ok(), "{entry}");
+    }
+    let none = listed_admin(vec![]).options(&user(), org()).await.expect("options");
+    assert!(none.egress_allow_domains.is_empty());
+}
+
+#[tokio::test]
+async fn options_report_a_taken_gateway() {
+    let taken = |h: Harness| async move { h.admin.options(&user(), org()).await.expect("options").gateway_org_taken };
+    let with_agent = |agent_org: Uuid, h: Harness| {
+        let agent = h.registry.seed_agent(agent_org, u(0x2000), "a");
+        h.registry.set_model(&agent, "g1");
+        (h, agent)
+    };
+
+    let (h, _) = with_agent(other_org(), gateway_harness(Answer::Grants(BOTH)));
+    assert!(taken(h).await, "another org holds the gateway");
+
+    let (h, _) = with_agent(org(), gateway_harness(Answer::Grants(BOTH)));
+    assert!(!taken(h).await, "the same org");
+
+    let (h, agent) = with_agent(other_org(), gateway_harness(Answer::Grants(BOTH)));
+    h.registry.archive(&agent).await.expect("archived");
+    assert!(!taken(h).await, "an archived agent");
+
+    let (h, _) = with_agent(other_org(), harness(Answer::Grants(BOTH)));
+    let registry = h.registry.clone();
+    assert!(!taken(h).await, "no gateway models");
+    assert!(registry.calls().is_empty(), "with no gateway, the registry is not read: {:?}", registry.calls());
+}
+
+#[tokio::test]
+async fn every_option_passes_create() {
+    let limit = ["*.example.com", "api.example.org"].iter().map(|e| parse_domain_pattern(e).expect("pattern")).collect();
+    let admin = listed_admin(vec![("big", Some(BIG)), ("plain", None), ("small", Some(SMALL))])
+        .with_sandbox(true)
+        .with_egress_limit(limit);
+    let options = admin.options(&user(), org()).await.expect("options");
+    assert_eq!(options.models, ["big", "plain"]);
+    for model in &options.models {
+        let write = AgentWrite {
+            name: format!("agent-{model}"),
+            model_id: model.clone(),
+            tool_names: options.tools.clone(),
+            egress_domains: Some(options.egress_allow_domains.clone()),
+            ..fields()
+        };
+        let got = admin.create(&user(), org(), write).await.map(|_| ());
+        assert_eq!(got, Ok(()), "{model}");
+    }
 }

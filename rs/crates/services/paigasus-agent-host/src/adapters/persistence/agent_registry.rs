@@ -95,6 +95,9 @@ const GATEWAY_ORG_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1)";
 /// The organizations of the active agents on a gateway model, the agent of the write excluded.
 const GATEWAY_ORGS_SQL: &str = "SELECT DISTINCT org_id FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND id <> $2";
 
+/// Is an active agent of another organization on a gateway model?
+const GATEWAY_ORG_TAKEN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND org_id <> $2) AS taken";
+
 const ACTIVE_MODELS_SQL: &str = "SELECT id, org_id, model FROM agent WHERE archived_at IS NULL ORDER BY id";
 
 /// The agent registry on a Postgres pool.
@@ -352,6 +355,17 @@ impl AgentRegistry for PgAgentRegistry {
         }
         tx.commit().await.map_err(store)?;
         Ok(record)
+    }
+
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError> {
+        let statement = stmt(GATEWAY_ORG_TAKEN_SQL, vec![gateway.names().to_vec().into(), org.into()]);
+        let row = self
+            .db
+            .query_one_raw(statement)
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RegistryError::Store("the gateway read gave no row".to_owned()))?;
+        row.try_get("", "taken").map_err(store)
     }
 
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {

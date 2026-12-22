@@ -49,6 +49,17 @@ pub struct ResourceKey {
     pub org: Option<Uuid>,
 }
 
+/// What a new agent of one organization can use. `create` accepts each value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOptions {
+    pub models: Vec<String>,
+    pub tools: Vec<String>,
+    /// The `[egress].allow_domains` limit as domain patterns. Empty with no `[egress]`.
+    pub egress_allow_domains: Vec<String>,
+    /// `true` when another organization uses the gateway, so a gateway model gives a refusal.
+    pub gateway_org_taken: bool,
+}
+
 /// The agent API rules over the registry port. The gRPC service and the REST routes call this
 /// service. They do not call the port.
 pub struct AgentAdmin {
@@ -111,6 +122,28 @@ impl AgentAdmin {
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("CreateAgent", caller, &record);
         Ok(record)
+    }
+
+    /// The options of a new agent in `org`. It needs the right of `create`.
+    pub async fn options(&self, caller: &Caller, org: Uuid) -> Result<AgentOptions, AdminError> {
+        authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
+        // `create` refuses a model that has no room for the default policy.
+        let policy = ContextPolicy::default();
+        let mut models = self.capabilities.model_ids();
+        models.retain(|model| policy.validate(self.capabilities.model_limits(model)).is_ok());
+        let mut tools = self.capabilities.tool_names();
+        if !self.sandbox_configured {
+            tools.retain(|tool| tool != BASH_TOOL_NAME);
+        }
+        // `host()` keeps the `*.` of a wildcard and has no port, which `parse_domain_pattern` needs.
+        let egress_allow_domains = self.egress.iter().flatten().map(|pattern| pattern.host().to_owned()).collect();
+        let gateway_org_taken = !self.gateway.names().is_empty() && self.registry.gateway_org_taken(org, &self.gateway).await?;
+        Ok(AgentOptions {
+            models,
+            tools,
+            egress_allow_domains,
+            gateway_org_taken,
+        })
     }
 
     /// Read an agent.

@@ -264,6 +264,11 @@ pub trait AgentRegistry: Send + Sync {
     /// stored at the time of the write, and two updates cannot lose each other's fields. It then
     /// runs `check` on the merged fields. An `Err` of `check` is returned and nothing is written.
     async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError>;
+    /// True when an active agent of an organization other than `org` is on a gateway model.
+    ///
+    /// This read takes no lock, so the answer can be out of date at once. The write rule of
+    /// [`AgentRegistry::create`] stays the check.
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError>;
     /// Archive an agent.
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError>;
     /// Store a new inbox for an agent.
@@ -283,6 +288,8 @@ pub trait RunCapabilities: Send + Sync {
     fn has_tool(&self, tool: &str) -> bool;
     /// The ids of every model that the host serves.
     fn model_ids(&self) -> Vec<String>;
+    /// The names of every tool that `has_tool` accepts.
+    fn tool_names(&self) -> Vec<String>;
     /// The token limits of a model. A model with no known limits (a test model) returns `None`.
     fn model_limits(&self, _model: &str) -> Option<crate::context::ModelLimits> {
         None
