@@ -200,6 +200,58 @@ impl From<NoteError> for TimerRefusal {
     }
 }
 
+/// The ports of [`TimerWorkspace::closed`]. A sealed workspace never calls them.
+mod closed {
+    use async_trait::async_trait;
+    use jiff::Timestamp;
+
+    use super::super::{TimerOrigin, TimerView};
+    use crate::ids::{InboxId, TimerId};
+    use crate::ports::{IdSource, RepositoryError, RunClock, TimerRepository, TzError, TzResolver};
+
+    pub(super) struct NoStore;
+
+    #[async_trait]
+    impl TimerRepository for NoStore {
+        async fn list_live(&self, _inbox: &InboxId, _origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+            Ok(Vec::new())
+        }
+        async fn get(&self, _inbox: &InboxId, _id: TimerId) -> Result<Option<TimerView>, RepositoryError> {
+            Ok(None)
+        }
+        async fn live_agent_ids(&self, _inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+            Ok(Vec::new())
+        }
+        async fn count_agent_created_since(&self, _inbox: &InboxId, _since: Timestamp) -> Result<u32, RepositoryError> {
+            Ok(0)
+        }
+    }
+
+    pub(super) struct NoZones;
+
+    impl TzResolver for NoZones {
+        fn resolve(&self, name: &str) -> Result<jiff::tz::TimeZone, TzError> {
+            Err(TzError::Unknown { name: name.to_owned() })
+        }
+    }
+
+    pub(super) struct NoIds;
+
+    impl IdSource for NoIds {
+        fn new_uuid(&self) -> uuid::Uuid {
+            uuid::Uuid::nil()
+        }
+    }
+
+    pub(super) struct NoClock;
+
+    impl RunClock for NoClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+    }
+}
+
 /// The timers of one run: a buffer of inserts and cancels over the store.
 pub struct TimerWorkspace {
     inbox: InboxId,
@@ -228,6 +280,28 @@ impl TimerWorkspace {
         }
     }
 
+    /// Make a sealed workspace over ports that do nothing. Every call gives `Sealed`. The summary
+    /// and the flush build the timer tools over it: the tool array is that of the run, but no
+    /// timer call can run.
+    #[must_use]
+    pub fn closed() -> Self {
+        let deps = TimerDeps {
+            store: Arc::new(closed::NoStore),
+            tz: Arc::new(closed::NoZones),
+            ids: Arc::new(closed::NoIds),
+            clock: Arc::new(closed::NoClock),
+        };
+        let mut ws = TimerWorkspace::new(
+            InboxId::new(uuid::Uuid::nil(), uuid::Uuid::nil()),
+            ThreadId::from_uuid(uuid::Uuid::nil()),
+            TimerCaps::default(),
+            Duration::ZERO,
+            deps,
+        );
+        ws.sealed = true;
+        ws
+    }
+
     /// True after `seal`.
     #[must_use]
     pub fn is_sealed(&self) -> bool {
@@ -253,11 +327,11 @@ impl TimerWorkspace {
     }
 
     /// The one check for a new timer: the count cap, then the daily budget. Every command that adds
-    /// a timer calls it. The count is a fresh read of the active IDs, minus the buffered cancels
-    /// that are in that set, plus the buffered inserts. A cancel of a timer that is not active now
+    /// a timer calls it. The count is a fresh read of the live IDs (active or paused), minus the buffered cancels
+    /// that are in that set, plus the buffered inserts. A cancel of a timer that is not live now
     /// is not subtracted.
     async fn check_room_for_insert(&self, now: Timestamp) -> Result<(), TimerRefusal> {
-        let ids = self.deps.store.active_agent_ids(&self.inbox).await?;
+        let ids = self.deps.store.live_agent_ids(&self.inbox).await?;
         let cancelled = self.cancels.iter().filter(|(id, _)| ids.contains(id)).count();
         let count = ids.len().saturating_sub(cancelled).saturating_add(self.inserts.len());
         let after = u32::try_from(count.saturating_add(1)).unwrap_or(u32::MAX);
@@ -401,11 +475,11 @@ impl TimerWorkspace {
         Ok(ScheduleSet { id, schedule, next })
     }
 
-    /// List the active timers of the agent: the stored ones without the buffered cancels, and the
+    /// List the live timers of the agent (active or paused): the stored ones without the buffered cancels, and the
     /// buffered inserts, ordered by the next firing.
     pub async fn list(&mut self) -> Result<Vec<ListedTimer>, TimerRefusal> {
         self.check_open()?;
-        let stored = self.deps.store.list_active(&self.inbox, TimerOrigin::Agent).await?;
+        let stored = self.deps.store.list_live(&self.inbox, TimerOrigin::Agent).await?;
         let mut out: Vec<ListedTimer> = stored
             .into_iter()
             .filter(|v| !self.cancels.iter().any(|(id, _)| *id == v.timer.id()))
@@ -437,9 +511,10 @@ impl TimerWorkspace {
             Ok(view) => view.ok_or_else(unknown)?,
             Err(read_err) => {
                 // A row that does not decode makes `get` fail. The agent must still be able to
-                // cancel such an active timer, so the cancel works from the active agent IDs.
-                let active = self.deps.store.active_agent_ids(&self.inbox).await.map_err(|_| read_err.clone())?;
-                if !active.contains(&id) {
+                // cancel such a live timer (active or paused), so the cancel works from the live
+                // agent IDs.
+                let live = self.deps.store.live_agent_ids(&self.inbox).await.map_err(|_| read_err.clone())?;
+                if !live.contains(&id) {
                     return Err(read_err.into());
                 }
                 if !self.cancels.iter().any(|(c, _)| *c == id) {
@@ -451,7 +526,7 @@ impl TimerWorkspace {
         if view.timer.origin() != TimerOrigin::Agent {
             return Err(unknown());
         }
-        if view.timer.status() != TimerStatus::Active {
+        if !view.timer.status().is_live() {
             return Err(TimerRefusal::NotActive { id, status: view.timer.status() });
         }
         if !self.cancels.iter().any(|(c, _)| *c == id) {
@@ -737,9 +812,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_agent_can_cancel_a_paused_timer() {
+        let (mut ws, rig) = rig(TimerCaps::default());
+        let id = seed(&rig, inbox_x(), 0, TimerOrigin::Agent, TimerStatus::Paused, old());
+        assert_eq!(ws.cancel(&id.uuid().to_string()).await, Ok(id));
+        assert_eq!(ws.seal().cancels, vec![(id, TimerOrigin::Agent)]);
+    }
+
+    #[tokio::test]
+    async fn a_paused_timer_counts_against_the_cap() {
+        let caps = TimerCaps {
+            max_active_per_inbox: 1,
+            ..TimerCaps::default()
+        };
+        let (mut ws, rig) = rig(caps);
+        seed(&rig, inbox_x(), 0, TimerOrigin::Agent, TimerStatus::Paused, old());
+        assert_eq!(ws.schedule_follow_up(FollowUpDue::InSeconds(120), "c", false).await, Err(TimerRefusal::CountCap { after: 2, limit: 1 }));
+    }
+
+    #[tokio::test]
+    async fn the_list_shows_a_paused_timer_as_paused() {
+        let (mut ws, rig) = rig(TimerCaps::default());
+        seed(&rig, inbox_x(), 0, TimerOrigin::Agent, TimerStatus::Paused, old());
+        let text = list_text(&ws.list().await.unwrap());
+        assert!(text.contains(" (paused by an operator: it does not fire. Do not cancel it to make it again.)"), "{text}");
+    }
+
+    #[tokio::test]
     async fn list_merges_the_buffer() {
         let (mut ws, rig) = rig(TimerCaps::default());
-        assert_eq!(list_text(&ws.list().await.unwrap()), "There are no active timers.");
+        assert_eq!(list_text(&ws.list().await.unwrap()), "There are no timers.");
         let a = seed(&rig, inbox_x(), 0, TimerOrigin::Agent, TimerStatus::Active, old());
         let b = seed(&rig, inbox_x(), 1, TimerOrigin::Agent, TimerStatus::Active, old());
         seed(&rig, inbox_x(), 2, TimerOrigin::System, TimerStatus::Active, old());
@@ -763,6 +865,17 @@ mod tests {
         assert_eq!(ws.list().await, Err(TimerRefusal::Sealed));
         assert_eq!(ws.cancel("x").await, Err(TimerRefusal::Sealed));
         assert_eq!(TimerRefusal::Sealed.to_string(), "The run is ending. Timers are read-only now.");
+    }
+
+    #[tokio::test]
+    async fn a_closed_workspace_refuses_every_call() {
+        let mut ws = TimerWorkspace::closed();
+        assert!(ws.is_sealed());
+        assert_eq!(ws.schedule_follow_up(FollowUpDue::InSeconds(120), "n", false).await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.create_schedule("0 9 * * *", "Europe/Berlin", "n").await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.list().await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.cancel("x").await, Err(TimerRefusal::Sealed));
+        assert_eq!(ws.seal(), TimerChanges::default());
     }
 
     fn at_time(rig: &Rig, t: &str) {
@@ -1032,13 +1145,13 @@ mod tests {
 
     #[async_trait]
     impl TimerRepository for FailingStore {
-        async fn list_active(&self, _: &InboxId, _: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+        async fn list_live(&self, _: &InboxId, _: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
             Err(RepositoryError::Store("boom".into()))
         }
         async fn get(&self, _: &InboxId, _: TimerId) -> Result<Option<TimerView>, RepositoryError> {
             Err(RepositoryError::Store("boom".into()))
         }
-        async fn active_agent_ids(&self, _: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+        async fn live_agent_ids(&self, _: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
             Err(RepositoryError::Store("boom".into()))
         }
         async fn count_agent_created_since(&self, _: &InboxId, _: Timestamp) -> Result<u32, RepositoryError> {
@@ -1053,13 +1166,13 @@ mod tests {
 
     #[async_trait]
     impl TimerRepository for UndecodableStore {
-        async fn list_active(&self, _: &InboxId, _: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+        async fn list_live(&self, _: &InboxId, _: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
             Ok(Vec::new())
         }
         async fn get(&self, _: &InboxId, _: TimerId) -> Result<Option<TimerView>, RepositoryError> {
             Err(RepositoryError::Store("the row does not decode".into()))
         }
-        async fn active_agent_ids(&self, _: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+        async fn live_agent_ids(&self, _: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
             Ok(self.active.clone())
         }
         async fn count_agent_created_since(&self, _: &InboxId, _: Timestamp) -> Result<u32, RepositoryError> {

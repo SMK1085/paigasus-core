@@ -34,7 +34,7 @@ fn the_desk_and_the_operator_api_get_one_access_rule() {
         Arc::clone(&iam),
         approver_clients(),
     );
-    let (desk, admin) = wire_access_rule(&iam, None, Some(desk), Arc::new(PgOperatorStore::new(db)), support::operator_memory::operator_memory());
+    let (desk, admin) = wire_access_rule(&iam, None, Some(desk), Arc::new(PgOperatorStore::new(db)), support::operator_memory::operator_memory(), None);
     let desk = desk.expect("the desk comes back");
     assert!(Arc::ptr_eq(desk.access_rule(), admin.access_rule()), "the desk and the operator API have different rules");
 }
@@ -62,7 +62,7 @@ fn the_approver_list_of_the_desk_reaches_the_operator_api() {
         Arc::clone(&iam),
         approver_clients(),
     );
-    let (_desk, admin) = wire_access_rule(&iam, None, Some(desk), Arc::new(PgOperatorStore::new(db)), support::operator_memory::operator_memory());
+    let (_desk, admin) = wire_access_rule(&iam, None, Some(desk), Arc::new(PgOperatorStore::new(db)), support::operator_memory::operator_memory(), None);
     assert!(
         admin.caller_can_approve(&console_caller(APPROVER_CLIENT), Access::Owner),
         "an owner with an approver client cannot approve"
@@ -75,7 +75,7 @@ fn the_approver_list_of_the_desk_reaches_the_operator_api() {
 fn without_a_desk_nobody_can_approve() {
     let iam: Arc<dyn Iam> = Arc::new(StubIam::unprovisioned());
     let store = Arc::new(PgOperatorStore::new(DatabaseConnection::default()));
-    let (desk, admin) = wire_access_rule(&iam, None, None, store, support::operator_memory::operator_memory());
+    let (desk, admin) = wire_access_rule(&iam, None, None, store, support::operator_memory::operator_memory(), None);
     assert!(desk.is_none());
     assert!(!admin.caller_can_approve(&console_caller(APPROVER_CLIENT), Access::Owner), "a host with no desk lets an owner approve");
 }

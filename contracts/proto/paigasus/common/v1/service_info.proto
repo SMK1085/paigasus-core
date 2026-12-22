@@ -182,6 +182,10 @@ enum Capability {
   // OperatorService (SMA-799). Present only when the gRPC listener is served and the memory backend
   // is Postgres.
   CAPABILITY_AGENTS_MEMORY = 13;
+
+  // "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+  // through OperatorService.
+  CAPABILITY_AGENTS_TIMERS = 14;
 }
 
 message GetServiceInfoRequest {}

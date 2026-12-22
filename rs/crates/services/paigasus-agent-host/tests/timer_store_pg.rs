@@ -11,12 +11,17 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp, civil};
 use metrics_util::debugging::DebuggingRecorder;
+use paigasus_agent_host::adapters::clock::RunStartClock;
+use paigasus_agent_host::adapters::helikon::timer_tools::TimerTool;
+use paigasus_agent_host::adapters::id::MintIds;
 use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host_core::ids::{DeferralId, InboxId, ThreadId, TimerId};
 use paigasus_agent_host_core::ports::TimerRepository;
 use paigasus_agent_host_core::timer::{
-    ApplyError, ApplyReport, BundledTzResolver, CancelOutcome, CronSchedule, Note, Slot, Timer, TimerCaps, TimerChanges, TimerKind, TimerOrigin, TimerParts, TimerStatus,
+    ApplyError, ApplyReport, BundledTzResolver, CancelOutcome, CronSchedule, Note, Slot, Timer, TimerCaps, TimerChanges, TimerDeps, TimerKind, TimerOrigin, TimerParts, TimerStatus, TimerToolName,
+    TimerWorkspace,
 };
+use paigasus_helikon::core::{CancellationToken, Tool, ToolContext, TracerHandle};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
@@ -193,12 +198,12 @@ async fn apply_in_inserts_and_the_store_reads_back() {
     let got = env.store.get(&ib.id, sched.id()).await.expect("get").expect("the schedule");
     assert_eq!(got.timer, sched, "the cron text, the zone, the slot and the instant round-trip");
 
-    let listed = env.store.list_active(&ib.id, TimerOrigin::Agent).await.expect("list");
+    let listed = env.store.list_live(&ib.id, TimerOrigin::Agent).await.expect("list");
     let ids: Vec<TimerId> = listed.iter().map(|v| v.timer.id()).collect();
     assert_eq!(ids, [one.id(), sched.id()], "ordered by next_fire_at");
-    assert!(env.store.list_active(&ib.id, TimerOrigin::System).await.expect("list").is_empty());
+    assert!(env.store.list_live(&ib.id, TimerOrigin::System).await.expect("list").is_empty());
 
-    let mut active = env.store.active_agent_ids(&ib.id).await.expect("ids");
+    let mut active = env.store.live_agent_ids(&ib.id).await.expect("ids");
     active.sort_by_key(TimerId::uuid);
     let mut want = [one.id(), sched.id()];
     want.sort_by_key(TimerId::uuid);
@@ -221,13 +226,13 @@ async fn store_reads_are_scoped_to_the_inbox() {
     support::timer::insert_follow_up_row(&env.db, y.uuid, ty_sys, "system", "date_trunc('second', now() + interval '1 hour')", "y").await;
     let now = env.store.db_now().await.expect("now");
 
-    let listed = env.store.list_active(&x.id, TimerOrigin::Agent).await.expect("list");
+    let listed = env.store.list_live(&x.id, TimerOrigin::Agent).await.expect("list");
     assert_eq!(listed.iter().map(|v| v.timer.id().uuid()).collect::<Vec<_>>(), [tx]);
-    assert!(env.store.list_active(&x.id, TimerOrigin::System).await.expect("list").is_empty());
+    assert!(env.store.list_live(&x.id, TimerOrigin::System).await.expect("list").is_empty());
     assert!(env.store.get(&x.id, TimerId::from_uuid(ty)).await.expect("get").is_none());
     assert!(env.store.get(&x.id, TimerId::from_uuid(ty_sys)).await.expect("get").is_none());
     assert!(env.store.get(&y.id, TimerId::from_uuid(ty)).await.expect("get").is_some());
-    let ids: Vec<Uuid> = env.store.active_agent_ids(&x.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
+    let ids: Vec<Uuid> = env.store.live_agent_ids(&x.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
     assert_eq!(ids, [tx]);
     assert_eq!(env.store.count_agent_created_since(&x.id, hours(now, -1)).await.expect("count"), 1);
 }
@@ -244,10 +249,10 @@ async fn a_row_that_does_not_decode_does_not_block_the_list_and_can_be_cancelled
     support::timer::insert_schedule_row(&env.db, ib.uuid, bad, "*/15 * * * *", "Mars/Olympus", "2030-01-01T09:00:00", "now() + interval '2 hours'").await;
     env.db.execute_unprepared(&format!("UPDATE timer SET note = 'x' WHERE id = '{bad}'")).await.expect("note");
 
-    let listed = env.store.list_active(&ib.id, TimerOrigin::Agent).await.expect("list skips the bad row");
+    let listed = env.store.list_live(&ib.id, TimerOrigin::Agent).await.expect("list skips the bad row");
     assert_eq!(listed.iter().map(|v| v.timer.id().uuid()).collect::<Vec<_>>(), [good]);
     assert!(env.store.get(&ib.id, TimerId::from_uuid(bad)).await.is_err(), "get cannot decode the bad row");
-    let ids: Vec<Uuid> = env.store.active_agent_ids(&ib.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
+    let ids: Vec<Uuid> = env.store.live_agent_ids(&ib.id).await.expect("ids").iter().map(|i| i.uuid()).collect();
     assert!(ids.contains(&bad), "the bad row is still an active agent timer");
 
     let report = apply(&env, &ib, &TimerCaps::default(), cancel(bad, TimerOrigin::Agent)).await.expect("apply");
@@ -622,4 +627,135 @@ async fn the_lease_row_lock_serializes_apply_in() {
     let r = tokio::time::timeout(Duration::from_secs(5), task).await.expect("done within 5 s").expect("join");
     r.expect("apply");
     assert_eq!(count(&env, &x, "").await, 1);
+}
+
+const IN_AN_HOUR: &str = "date_trunc('second', now() + interval '1 hour')";
+
+async fn pause(env: &Env, id: Uuid) {
+    env.db.execute_unprepared(&format!("UPDATE timer SET status = 'paused' WHERE id = '{id}'")).await.expect("pause");
+}
+
+#[tokio::test]
+async fn a_paused_timer_is_listed_and_counted() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let (a, p) = (Uuid::new_v4(), Uuid::new_v4());
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+
+    let live = env.store.list_live(&x.id, TimerOrigin::Agent).await.expect("list");
+    assert_eq!(live.len(), 2);
+    let paused = live.iter().find(|v| v.timer.id() == TimerId::from_uuid(p)).expect("the paused timer is listed");
+    assert_eq!(paused.timer.status(), TimerStatus::Paused);
+    assert_eq!(env.store.live_agent_ids(&x.id).await.expect("ids").len(), 2);
+}
+
+#[tokio::test]
+async fn a_paused_timer_counts_against_the_cap_at_apply() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let now = env.store.db_now().await.expect("now");
+    let (a, p) = (Uuid::new_v4(), Uuid::new_v4());
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+    let caps = TimerCaps {
+        max_active_per_inbox: 2,
+        ..TimerCaps::default()
+    };
+    let err = apply(&env, &x, &caps, ins(vec![follow_up(&x, TimerOrigin::Agent, hours(now, 3))])).await.expect_err("over the cap");
+    assert_eq!(err, ApplyError::CapExceeded { before: 2, after: 3, limit: 2 });
+}
+
+#[tokio::test]
+async fn apply_in_cancels_a_paused_timer() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let p = Uuid::new_v4();
+    support::timer::insert_follow_up_row(&env.db, x.uuid, p, "agent", IN_AN_HOUR, "p").await;
+    pause(&env, p).await;
+    let report = apply(&env, &x, &TimerCaps::default(), cancel(p, TimerOrigin::Agent)).await.expect("apply");
+    assert_eq!(report.cancels, [(TimerId::from_uuid(p), CancelOutcome::Cancelled)]);
+    assert_eq!(support::timer::timer_state(&env.db, p).await.status, "cancelled");
+}
+
+#[tokio::test]
+async fn two_cancels_in_descending_id_order_both_apply() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let x = new_inbox(&env).await;
+    let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    support::timer::insert_follow_up_row(&env.db, x.uuid, a, "agent", IN_AN_HOUR, "a").await;
+    support::timer::insert_follow_up_row(&env.db, x.uuid, b, "agent", IN_AN_HOUR, "b").await;
+    let changes = TimerChanges {
+        inserts: vec![],
+        cancels: vec![(TimerId::from_uuid(b), TimerOrigin::Agent), (TimerId::from_uuid(a), TimerOrigin::Agent)],
+    };
+    let report = apply(&env, &x, &TimerCaps::default(), changes).await.expect("apply");
+    // The report follows the id order of the statements.
+    assert_eq!(report.cancels, [(TimerId::from_uuid(a), CancelOutcome::Cancelled), (TimerId::from_uuid(b), CancelOutcome::Cancelled)]);
+    assert_eq!(support::timer::timer_state(&env.db, a).await.status, "cancelled");
+    assert_eq!(support::timer::timer_state(&env.db, b).await.status, "cancelled");
+}
+
+/// A cancel by the agent of a row that is not live and does not decode fails with a store error.
+/// The warn log of the tool holds the category of the row error only: no zone and no cron text
+/// (the final review of the agent timers issue, I2).
+#[tokio::test]
+async fn an_agent_cancel_of_a_bad_row_logs_no_zone_and_no_cron() {
+    let Some(env) = env().await else {
+        eprintln!("skipping timer_store_pg: Docker unavailable");
+        return;
+    };
+    let ib = new_inbox(&env).await;
+    let bad = Uuid::new_v4();
+    support::timer::insert_schedule_row(&env.db, ib.uuid, bad, "17 3 * * *", "Mars/Olympus", "2030-01-01T03:17:00", "now() + interval '2 hours'").await;
+    env.db
+        .execute_unprepared(&format!("UPDATE timer SET status = 'failed' WHERE id = '{bad}'"))
+        .await
+        .expect("fail the row");
+
+    let tz = Arc::new(BundledTzResolver::new());
+    let deps = TimerDeps {
+        store: Arc::new(env.store.clone()),
+        tz,
+        ids: Arc::new(MintIds),
+        clock: Arc::new(RunStartClock::new(env.store.db_now().await.expect("db now"))),
+    };
+    let ws = Arc::new(tokio::sync::Mutex::new(TimerWorkspace::new(
+        ib.id.clone(),
+        ThreadId::from_uuid(ib.thread),
+        TimerCaps::default(),
+        Duration::from_secs(86_400),
+        deps,
+    )));
+    let tool = TimerTool::new(TimerToolName::CancelTimer, ws);
+    let ctx = ToolContext::new(Arc::new(()), TracerHandle::default(), CancellationToken::new(), 0, 3);
+
+    let (logs, guard) = paigasus_logging::test_support::capture_logs();
+    let reply = Tool::<()>::invoke(&tool, &ctx, serde_json::json!({"timer_id": bad.to_string()})).await.expect("the tool answers");
+    let text = logs.text();
+    drop(guard);
+
+    assert!(text.contains("the timer store failed"), "the store error is logged: {text}");
+    assert!(text.contains("unknown time zone"), "the log names the category: {text}");
+    for secret in ["Mars", "Olympus", "17 3"] {
+        assert!(!text.contains(secret), "the log holds {secret:?}: {text}");
+    }
+    let reply = reply.content.as_str().expect("a text reply").to_owned();
+    for secret in ["Mars", "Olympus", "17 3"] {
+        assert!(!reply.contains(secret), "the reply holds {secret:?}: {reply}");
+    }
 }

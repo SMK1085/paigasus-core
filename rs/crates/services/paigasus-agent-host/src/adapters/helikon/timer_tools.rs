@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The four Helikon timer tools over the timer workspace of the run. Nothing registers them for
-//! a run before SMA-790. The tests call them directly.
+//! The four Helikon timer tools over the timer workspace of the run. An agent definition enables
+//! a tool by its name in the tool list, and `build_agent` builds the tools in the order of the
+//! definition. The tools come as a set: a definition that lists `schedule_follow_up` or
+//! `create_schedule` must also list `list_timers` and `cancel_timer`, else the registry refuses it.
 
 use std::sync::Arc;
 
@@ -33,8 +35,9 @@ the context that you need.";
 
 /// The description of `list_timers`.
 pub const LIST_TIMERS_DESCRIPTION: &str = "\
-List your active timers: the id, the kind, the next fire time and the note of each timer. Use the \
-id with cancel_timer. This tool takes no arguments.";
+List your timers: the id, the kind, the next fire time and the note of each timer. An operator \
+can pause a timer: a paused timer does not fire until the operator resumes it. Use the id with \
+cancel_timer. This tool takes no arguments.";
 
 /// The description of `cancel_timer`.
 pub const CANCEL_TIMER_DESCRIPTION: &str = "\
@@ -242,6 +245,13 @@ mod tests {
             assert!(schema.get("oneOf").is_none() && schema.get("anyOf").is_none());
             assert!(!Tool::<()>::description(t).is_empty());
         }
+    }
+
+    #[test]
+    fn the_list_description_does_not_say_active() {
+        assert!(!super::LIST_TIMERS_DESCRIPTION.to_lowercase().contains("active"), "{}", super::LIST_TIMERS_DESCRIPTION);
+        assert!(super::LIST_TIMERS_DESCRIPTION.starts_with("List your timers"));
+        assert!(super::LIST_TIMERS_DESCRIPTION.contains("paused"));
     }
 
     #[test]
