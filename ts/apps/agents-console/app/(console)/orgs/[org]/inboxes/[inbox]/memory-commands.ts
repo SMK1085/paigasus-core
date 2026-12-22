@@ -12,12 +12,12 @@
 // file that the caller may read. An answer for an admin that holds a content is a
 // leaky host: toMemoryFileView gives null for it and the action gives `forbidden`.
 import 'server-only';
+import { resultUnknown } from '@paigasus/console-core';
 import { z } from 'zod';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { OperatorServiceClient } from '@paigasus/sdk/agents';
 import { callAgents } from '../../../../../../lib/agents';
 import { toMemoryFileView, toMemoryListView } from '../../../../../../lib/operator-view';
-import { resultUnknown } from '../../../../../../lib/result-unknown';
 import { canonicalInbox, inboxField } from './commands';
 import type { MemoryDeleteResult, MemoryFailure, MemoryFileResult, MemoryLimitName, MemoryListResult, MemoryPutResult, MemoryRule } from './memory-state';
 

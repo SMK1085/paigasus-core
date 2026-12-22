@@ -343,6 +343,33 @@ describe('Edit roles', () => {
     });
   });
 
+  describe('after a lost answer to a write', () => {
+    const lost = (): PaigasusError => ({ ...consoleError('', 'the deadline is over'), presentation: 'degraded', metadata: { consolePartial: 'unknown' } });
+
+    // IAM committed the first save, but its answer was lost. The second save undoes the change.
+    it.each([
+      ['an added role', ['org_member'], 'Agent admin', ['org_member', 'agent_admin'], ['agent_admin', 'org_member'], ['org_member']],
+      ['a removed role', ['org_member', 'mcp_user'], 'MCP user', ['org_member'], ['org_member'], ['mcp_user', 'org_member']],
+    ])('lets_the_user_undo_%s', async (_label, held, role, after, base, selected) => {
+      const user = userEvent.setup();
+      const editRoles = vi.fn<Action>(() => Promise.resolve({ ok: false, error: lost() }));
+      const mounted = mount(view({ grants: grantsOf(...held) }), editRoles, NOOP, ORG_NODE);
+      await openEditRoles(user);
+      await user.click(box(role));
+      await save(user);
+      const shown = await screen.findByTestId('form-error');
+      mounted.refresh(view({ grants: grantsOf(...after) }));
+      expect(shown.textContent).toContain('Some roles may have changed.');
+      expect(shown.textContent).not.toContain(MEMBERS_COPY.partlyChanged);
+
+      await user.click(box(role));
+      await save(user);
+      await waitFor(() => expect(editRoles).toHaveBeenCalledTimes(2));
+      expect(posted(editRoles.mock.calls[1]?.[1], 'base')).toEqual(base);
+      expect(posted(editRoles.mock.calls[1]?.[1], 'selected')).toEqual(selected);
+    });
+  });
+
   it('keeps_base_and_the_selection_after_an_error_that_is_not_partial', async () => {
     const user = userEvent.setup();
     const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));

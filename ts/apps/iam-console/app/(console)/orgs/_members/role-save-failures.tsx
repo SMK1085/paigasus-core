@@ -10,12 +10,13 @@ import type { FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { formMessage } from '../../../_components/error-copy';
 import { FormError } from '../../../_components/form-error';
-import { MEMBERS_COPY, consoleRuleMessage, rolesPartlyChanged } from './roles';
+import { MEMBERS_COPY, consoleRuleMessage, rolesMayHaveChanged, rolesPartlyChanged } from './roles';
 
-/** The text of a failed role save. It says when some roles were changed, and why the save stopped. */
+/** The text of a failed role save. It says when roles changed or may have changed, and why the save stopped. */
 export function roleSaveErrorText(error: PaigasusError): string {
   const reason = consoleRuleMessage(error) ?? formMessage(error);
-  return rolesPartlyChanged(error) ? `${MEMBERS_COPY.partlyChanged} ${reason}` : reason;
+  if (rolesPartlyChanged(error)) return `${MEMBERS_COPY.partlyChanged} ${reason}`;
+  return rolesMayHaveChanged(error) ? `${MEMBERS_COPY.mayHaveChanged} ${reason}` : reason;
 }
 
 type Member = { readonly principalPrn: string; readonly name: string };

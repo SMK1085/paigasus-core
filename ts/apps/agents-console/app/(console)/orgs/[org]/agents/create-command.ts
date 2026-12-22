@@ -8,11 +8,10 @@
 // method and the reason only.
 import 'server-only';
 import { z } from 'zod';
-import { isUuid, organizationPrn, parseAgentPrn } from '@paigasus/console-core';
+import { isUuid, organizationPrn, parseAgentPrn, resultUnknown } from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { AgentServiceClient } from '@paigasus/sdk/agents';
 import { callAgents } from '../../../../../lib/agents';
-import { resultUnknown } from '../../../../../lib/result-unknown';
 import type { AgentField, CreateAgentResult, SetupFailure } from './setup-state';
 
 /** The limits of the host (`check_text_fields` and `check_egress`). */

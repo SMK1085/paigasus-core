@@ -8,7 +8,7 @@
 import 'server-only';
 import { z } from 'zod';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { callIam, invalidFormInput, prnField, type ActionResult, type IamClients } from '@paigasus/console-core';
+import { callIam, invalidFormInput, prnField, resultUnknown, type ActionResult, type IamClients } from '@paigasus/console-core';
 import { checkLastAdmin, readGrants, resolveTarget } from './commands';
 import { GRANTABLE_ROLES } from './role-table';
 import { CONSOLE_PARTIAL_KEY, LEVEL_ROLE_KEYS } from './roles';
@@ -23,9 +23,14 @@ export type EditRolesInput = {
   readonly selected: readonly string[];
 };
 
-/** Marks an error that stopped a save after a write. The reason and the code stay, so the form shows the same text. */
-function asPartial(error: PaigasusError): PaigasusError {
-  return { ...error, metadata: { ...error.metadata, [CONSOLE_PARTIAL_KEY]: 'yes' } };
+/**
+ * Marks the error of a write that stopped a save. `changed` says that an earlier write succeeded. Without
+ * it, a lost answer is marked too: IAM can have done that write. The reason and the code stay, so the
+ * form shows the same text. A definite refusal of the first write gets no mark.
+ */
+function markStopped(error: PaigasusError, changed: boolean): PaigasusError {
+  const mark = changed ? 'yes' : resultUnknown(error) ? 'unknown' : null;
+  return mark === null ? error : { ...error, metadata: { ...error.metadata, [CONSOLE_PARTIAL_KEY]: mark } };
 }
 
 /** The entries of `from` that are not in `without`, each one time. */
@@ -57,7 +62,7 @@ export async function editRoles(deps: { readonly authz: Pick<IamClients['authz']
   revokes.sort((a, b) => Number(a.roleKey === adminKey) - Number(b.roleKey === adminKey));
 
   let changed = false;
-  const stop = (error: PaigasusError): ActionResult => ({ ok: false, error: changed ? asPartial(error) : error });
+  const stop = (error: PaigasusError): ActionResult => ({ ok: false, error: markStopped(error, changed) });
   for (const roleKey of add.filter((key) => !held.has(key))) {
     const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey, scopePrn: target.nodePrn }));
     if (!granted.ok) return stop(granted.error);

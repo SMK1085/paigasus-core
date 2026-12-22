@@ -2,14 +2,14 @@
 //
 // The Edit roles command (SMA-1001 spec Part 2). The fake IAM scripts the grants. `writesSince` gives the
 // grant and revoke calls in order, with the role of each, so a test can prove "grant first, admin last".
-import { Code } from '@connectrpc/connect';
+import { Code, ConnectError } from '@connectrpc/connect';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { editRoles, editRolesForm } from '../../app/(console)/orgs/_members/edit-roles';
-import { consoleRuleOf, rolesPartlyChanged } from '../../app/(console)/orgs/_members/roles';
+import { consoleRuleOf, rolesMayHaveChanged, rolesPartlyChanged } from '../../app/(console)/orgs/_members/roles';
 import { IDS, callsSince, clientsFor } from './support';
 
 let iam: FakeIam;
@@ -231,7 +231,87 @@ describe('editRoles', () => {
     if (result.ok) throw new Error('expected a failure');
     expect(result.error.presentation).toBe('forbidden');
     expect(rolesPartlyChanged(result.error)).toBe(false);
+    expect(rolesMayHaveChanged(result.error)).toBe(false);
     expect(writes()).toEqual(['grant mcp_user']);
+  });
+
+  const lostAnswer = () => new ConnectError('the deadline is over', Code.DeadlineExceeded);
+
+  it('marks_a_first_grant_with_a_lost_answer_as_unknown', async () => {
+    const stored: Grant[] = [grant('org_member')];
+    world(stored, {
+      'authz.grantRole': (req: { roleKey: string }) => {
+        stored.push(grant(req.roleKey));
+        throw lostAnswer();
+      },
+    });
+
+    const result = await editRoles(deps(), input(['org_member'], ['org_member', 'agent_admin']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(stored.map((g) => g.roleKey)).toEqual(['org_member', 'agent_admin']);
+    expect(rolesMayHaveChanged(result.error)).toBe(true);
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+  });
+
+  it('marks_a_first_revoke_with_a_lost_answer_as_unknown', async () => {
+    const stored: Grant[] = [grant('mcp_user')];
+    world(stored, {
+      'authz.revokeRole': () => {
+        stored.splice(0);
+        throw lostAnswer();
+      },
+    });
+
+    const result = await editRoles(deps(), input(['mcp_user'], []));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(stored).toEqual([]);
+    expect(rolesMayHaveChanged(result.error)).toBe(true);
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+  });
+
+  it.each([
+    ['internal', Code.Internal],
+    ['store-unavailable', Code.Unavailable],
+  ])('marks_a_write_that_answers_%s_as_unknown', async (reason, code) => {
+    world([], {
+      'authz.grantRole': () => {
+        throw denial({ code, reason });
+      },
+    });
+
+    const result = await editRoles(deps(), input([], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(rolesMayHaveChanged(result.error)).toBe(true);
+  });
+
+  it('keeps_a_confirmed_change_when_a_later_answer_is_lost', async () => {
+    world([grant('mcp_user')], {
+      'authz.revokeRole': () => {
+        throw lostAnswer();
+      },
+    });
+
+    const result = await editRoles(deps(), input(['mcp_user'], ['agent_admin']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(rolesPartlyChanged(result.error)).toBe(true);
+  });
+
+  it('does_not_call_a_lost_read_an_unknown_write', async () => {
+    world([], {
+      'authz.listRoleGrants': () => {
+        throw lostAnswer();
+      },
+    });
+
+    const result = await editRoles(deps(), input([], ['mcp_user']));
+
+    if (result.ok) throw new Error('expected a failure');
+    expect(rolesPartlyChanged(result.error)).toBe(false);
+    expect(rolesMayHaveChanged(result.error)).toBe(false);
   });
 
   it('does_not_count_a_not_found_revoke_as_a_change', async () => {

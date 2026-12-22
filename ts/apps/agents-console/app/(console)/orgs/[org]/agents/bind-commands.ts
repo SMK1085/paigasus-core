@@ -7,12 +7,23 @@
 // key of the target, so a PRN that the browser adds goes nowhere.
 import 'server-only';
 import { z } from 'zod';
-import { callIam, isUuid, organizationPrn, parseAgentPrn, parseInboxPrn, parsePrincipalPrn, principalPrn, type IamClients, type IamResult, type Principal } from '@paigasus/console-core';
+import {
+  callIam,
+  isUuid,
+  organizationPrn,
+  parseAgentPrn,
+  parseInboxPrn,
+  parsePrincipalPrn,
+  principalPrn,
+  type IamClients,
+  type IamResult,
+  type Principal,
+  resultUnknown,
+} from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { AgentServiceClient } from '@paigasus/sdk/agents';
 import { agentPrn } from '../../../../../lib/agent-prn';
 import { callAgents } from '../../../../../lib/agents';
-import { resultUnknown } from '../../../../../lib/result-unknown';
 import type { BindInboxResult, ServiceAccountChoices, SetupFailure } from './setup-state';
 
 const bindInput = z.object({

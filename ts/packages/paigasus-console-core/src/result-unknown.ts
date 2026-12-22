@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The rule for a write whose answer was lost, for each write of this zone.
+// The rule for a write whose answer was lost. The consoles share it.
 import 'server-only';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 
 /**
  * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
- * host, and it is no refusal that the console can read (a timeout, a transport error). It is also so for
- * `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
- * (approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating` come before any write,
- * so they stay `unavailable`. `Unimplemented` is no unknown result: the host said that it does not serve
- * the call, so nothing happened.
+ * service, and it is no refusal that the console can read (a timeout, a transport error). It is also so
+ * for `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
+ * (in the agent host: approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating`
+ * come before any write, so they stay `unavailable`. `Unimplemented` is no unknown result: the service
+ * said that it does not serve the call, so nothing happened.
  */
 export function resultUnknown(error: PaigasusError): boolean {
   if (error.reason === ErrorReason.STORE_UNAVAILABLE || error.reason === ErrorReason.INTERNAL) return true;

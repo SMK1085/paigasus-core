@@ -66,11 +66,17 @@ export function consoleRuleMessage(error: PaigasusError): string | undefined {
   return undefined;
 }
 
-/** The metadata key that marks an error that stopped a save after some roles changed (SMA-1001). */
+/** The metadata key that marks an error that stopped a save after which the roles can be different (SMA-1001). */
 export const CONSOLE_PARTIAL_KEY = 'consolePartial';
 
+/** A write of this save succeeded before the error. */
 export function rolesPartlyChanged(error: PaigasusError): boolean {
   return error.metadata[CONSOLE_PARTIAL_KEY] === 'yes';
+}
+
+/** No write is confirmed, but the answer to one write was lost, so IAM can have done it. */
+export function rolesMayHaveChanged(error: PaigasusError): boolean {
+  return error.metadata[CONSOLE_PARTIAL_KEY] === 'unknown';
 }
 
 /** The name of a row: the user's display name, else the principal PRN. */
@@ -100,6 +106,7 @@ export const MEMBERS_COPY = {
   noAccess: 'The member keeps the membership but has no access from this node.',
   rowDisappears: 'This row disappears from the list.',
   partlyChanged: 'Some roles were changed.',
+  mayHaveChanged: 'Some roles may have changed.',
   saveFailedFor: (name: string, reason: string): string => `The save of the roles of ${name} failed. ${reason}`,
   closeDialog: 'The roles are not available. Close this dialog.',
   moreRoles: (labels: readonly string[]): string => `+${String(labels.length)} more ${labels.length === 1 ? 'role' : 'roles'}: ${labels.join(', ')}`,
