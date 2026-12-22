@@ -557,3 +557,24 @@ async fn the_token_is_not_in_any_log_line_or_audit_record() {
         }
     }
 }
+
+/// The token claim decides, not the stored email: the wire shows both refusals (SMA-974, rule A).
+#[tokio::test]
+async fn the_claims_of_the_token_decide_the_email_rules() {
+    let Some(mut h) = harness(true).await else { return };
+    let (_, token) = h.invite("dora@example.com", "org_member").await;
+    let _ = h.person("dora-sub", "dora@example.com").await;
+
+    let unverified = h.idp.bearer_with("dora-sub", Some("dora@example.com"), "paigasus", 3600, serde_json::json!({"email_verified": false}));
+    let err = h.accept(&token, &unverified).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationEmailNotVerified));
+
+    let other_claim = h.idp.bearer_with("dora-sub", Some("other@example.com"), "paigasus", 3600, serde_json::json!({"email_verified": true}));
+    let err = h.accept(&token, &other_claim).await.unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    assert_eq!(reason_of(&err), wire(ErrorReason::InvitationEmailMismatch));
+
+    let ok = h.idp.bearer_with("dora-sub", Some("dora@example.com"), "paigasus", 3600, serde_json::json!({"email_verified": true}));
+    h.accept(&token, &ok).await.unwrap();
+}

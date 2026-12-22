@@ -462,6 +462,7 @@ async fn the_token_is_not_in_any_log_line_or_audit_record() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let log_text = logs.text();
+    assert!(!log_text.is_empty(), "the log capture recorded nothing, so the absence of the token proves nothing");
     let audit = h.text("SELECT coalesce(string_agg(row_to_json(a)::text, E'\\n'), '') FROM audit_log a").await;
     let events = h.text("SELECT coalesce(string_agg(row_to_json(e)::text, E'\\n'), '') FROM event_outbox e").await;
     assert!(audit.contains("AcceptInvitation") || audit.contains("invitation"), "the audit rows exist: {audit}");
@@ -470,4 +471,28 @@ async fn the_token_is_not_in_any_log_line_or_audit_record() {
             assert!(!text.contains(secret.as_str()), "the {what} holds a secret");
         }
     }
+}
+
+/// The token claim decides, not the stored email: the wire shows both refusals (SMA-974, rule A).
+#[tokio::test]
+async fn the_claims_of_the_token_decide_the_email_rules() {
+    let Some(h) = harness().await else { return };
+    let (_, token) = h.invite("dora@example.com", "org_member").await;
+    // The stored email is the invite email.
+    let _ = h.person("dora-sub", "dora@example.com").await;
+
+    let unverified = h.idp.bearer_with("dora-sub", Some("dora@example.com"), "paigasus", 3600, json!({"email_verified": false}));
+    let (status, body) = h.accept(&token, Some(&unverified)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "invitation-email-not-verified");
+
+    let other_claim = h.idp.bearer_with("dora-sub", Some("other@example.com"), "paigasus", 3600, json!({"email_verified": true}));
+    let (status, body) = h.accept(&token, Some(&other_claim)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "invitation-email-mismatch");
+
+    // Neither refusal consumed the invite.
+    let ok = h.idp.bearer_with("dora-sub", Some("dora@example.com"), "paigasus", 3600, json!({"email_verified": true}));
+    let (status, body) = h.accept(&token, Some(&ok)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
