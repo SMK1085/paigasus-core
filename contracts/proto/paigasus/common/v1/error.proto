@@ -329,8 +329,8 @@ enum ErrorReason {
   // "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
   // gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
   ERROR_REASON_INVITATION_EMAIL_MISMATCH = 81;
-  // "invitation-email-not-verified" — the provider does not say that the email of the signed-in
-  // user is verified. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+  // "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+  // not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
   ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED = 82;
   // "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
   // FAILED_PRECONDITION, HTTP 409 (SMA-974).

@@ -5703,8 +5703,8 @@ class InvitationServiceStub(betterproto2_grpclib.ServiceStub):
         metadata: "MetadataLike | None" = None,
     ) -> "AcceptInvitationResponse":
         """
-        POST /v1/invitations/accept. Any signed-in user whose verified email is the invite email
-        (SMA-974).
+        POST /v1/invitations/accept. Any signed-in user whose email is the invite email. IAM refuses
+        only an explicit email_verified=false. An absent claim is accepted (SMA-974).
         """
 
         return await self._unary_unary(

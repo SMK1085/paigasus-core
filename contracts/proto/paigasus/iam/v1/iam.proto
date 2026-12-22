@@ -1859,7 +1859,7 @@ service InvitationService {
   rpc RenewInvitationLink(RenewInvitationLinkRequest) returns (RenewInvitationLinkResponse);
   // POST /v1/invitations/preview. Any signed-in user. The token is the proof (SMA-974).
   rpc PreviewInvitation(PreviewInvitationRequest) returns (PreviewInvitationResponse);
-  // POST /v1/invitations/accept. Any signed-in user whose verified email is the invite email
-  // (SMA-974).
+  // POST /v1/invitations/accept. Any signed-in user whose email is the invite email. IAM refuses
+  // only an explicit email_verified=false. An absent claim is accepted (SMA-974).
   rpc AcceptInvitation(AcceptInvitationRequest) returns (AcceptInvitationResponse);
 }

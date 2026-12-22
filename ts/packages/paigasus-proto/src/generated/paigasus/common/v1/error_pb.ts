@@ -701,8 +701,8 @@ export enum ErrorReason {
   INVITATION_EMAIL_MISMATCH = 81,
 
   /**
-   * "invitation-email-not-verified" — the provider does not say that the email of the signed-in
-   * user is verified. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+   * "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+   * not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
    *
    * @generated from enum value: ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED = 82;
    */

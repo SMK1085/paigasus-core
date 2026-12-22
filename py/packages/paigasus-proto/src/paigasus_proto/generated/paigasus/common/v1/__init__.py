@@ -116,8 +116,7 @@ class Capability(betterproto2.Enum):
     IAM_INVITATIONS = 10
     """
     "iam.invitations" — an admin can invite a person by email before the first login
-    (InvitationService, SMA-930). Present when at least one configured issuer can accept
-    invites. Absent otherwise.
+    (InvitationService, SMA-930). Always present.
     """
 
     AGENTS_OPERATIONS = 11
@@ -142,7 +141,7 @@ class Capability(betterproto2.Enum):
     IAM_INVITATION_LINKS = 14
     """
     "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
-    (SMA-974). Present when invites are present and a link base URL is configured.
+    (SMA-974). Always present.
     """
 
     @classmethod
@@ -779,8 +778,8 @@ class ErrorReason(betterproto2.Enum):
 
     INVITATION_EMAIL_NOT_VERIFIED = 82
     """
-    "invitation-email-not-verified" — the provider does not say that the email of the signed-in
-    user is verified. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+    not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
     """
 
     INVITATION_NODE_ARCHIVED = 83

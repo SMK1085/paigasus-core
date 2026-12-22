@@ -7798,8 +7798,8 @@ export const InvitationService: GenService<{
     output: typeof PreviewInvitationResponseSchema;
   },
   /**
-   * POST /v1/invitations/accept. Any signed-in user whose verified email is the invite email
-   * (SMA-974).
+   * POST /v1/invitations/accept. Any signed-in user whose email is the invite email. IAM refuses
+   * only an explicit email_verified=false. An absent claim is accepted (SMA-974).
    *
    * @generated from rpc paigasus.iam.v1.InvitationService.AcceptInvitation
    */
