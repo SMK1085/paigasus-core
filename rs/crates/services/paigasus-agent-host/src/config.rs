@@ -3754,7 +3754,7 @@ mod tests {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
             jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
             jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
-            jail.create_file("agent-host.toml", &text)?;
+            jail.create_file("agent-host.toml", text)?;
             let cfg = Config::load()?;
             assert_eq!(cfg.validate(), Ok(()));
             assert!(!cfg.worker.enabled);
