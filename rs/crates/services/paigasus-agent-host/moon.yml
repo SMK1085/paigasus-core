@@ -78,7 +78,7 @@ tasks:
     # `rs/target/debug/paigasus-agent-host`. Run in parallel, the plain build could finish last
     # and the boot tests then started a binary with no `scripted` model. With this dep the
     # test task's own `test-model` compile always writes the binary last.
-    deps: ['^:build', '~:build', 'test-build']
+    deps: ['^:build', '~:build']
     inputs:
       # SMA-787 Task 17: a unit test pins the NATS constants to this file.
       - '/ops/nats/subjects.env'
@@ -96,26 +96,6 @@ tasks:
     # The Postgres tests start containers. They share a runner with the console e2e tasks.
     options:
       mutex: 'heavy-integration'
-  # SMA-1016 — compiles the test binaries of `test` OUTSIDE the `heavy-integration` mutex, as
-  # `paigasus-iam-rs:test-build` does (the reasons are there).
-  # The features must equal those of `test`. If not, `test` compiles again under the lock. The
-  # `~:build` dep keeps the `test-model` binary the last one written (see `test`).
-  test-build:
-    command: 'cargo nextest run --locked --no-run --features test-model'
-    deps: ['^:build', '~:build']
-    inputs:
-      - '@group(sources)'
-      - '@group(tests)'
-      - 'Cargo.toml'
-      - '/rs/.config/nextest.toml'
-      - '@group(upstreams)'
-      - '/rs/.cargo/config.toml'
-      - '/ops/nats/subjects.env'
-      - '/rs/crates/libs/paigasus-cloudevents/tests/fixtures/iam/organization_created_trailing_zeros.json'
-      - '/rs/crates/services/paigasus-gateway/tests/fixtures/anthropic/**/*'
-      - '/ops/observability/prometheus/rules/agent-host.rules.yml'
-      - '/charts/paigasus/tests/agent-host/agent-host.toml'
-      - '/docs/ops/RUNBOOK-agent-host.md'
   sandbox-e2e:
     # SMA-925 §5.11: the "done when" test of the Bash tool. Linux only; the script prints SKIP elsewhere.
     script: 'bash ../../../../ci/sandbox-e2e/run.sh'

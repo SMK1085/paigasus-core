@@ -86,7 +86,7 @@ tasks:
       # `include_str!`.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
   test:
-    deps: ['^:build', 'test-build']
+    deps: ['^:build']
     inputs:
       - 'tool-policies/**/*'
       # SMA-762: tests embed GC captures with `include_bytes!`.
@@ -106,25 +106,6 @@ tasks:
     # same mutex as paigasus-iam-rs:test.
     options:
       mutex: 'heavy-integration'
-  # SMA-1016 — compiles the test binaries of `test` OUTSIDE the `heavy-integration` mutex, as
-  # `paigasus-iam-rs:test-build` does (the reasons are there).
-  test-build:
-    command: 'cargo nextest run --locked --no-run'
-    deps: ['^:build']
-    inputs:
-      - '@group(sources)'
-      - '@group(tests)'
-      - 'Cargo.toml'
-      - '/rs/.config/nextest.toml'
-      - '@group(upstreams)'
-      - '/rs/.cargo/config.toml'
-      - 'tool-policies/**/*'
-      - '/rs/crates/libs/paigasus-gateway-core/tests/fixtures/openai/**/*'
-      - '/ops/nats/subjects.env'
-      - '/docs/tool-policies/detector-policies.cedar'
-      - '/docs/tool-policies/webhook-protocol.md'
-      - '/docs/evals/sma-857-judge-bench/**/*'
-      - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_screen/**/*'
   # SMA-635. The gateway-console `playground` Playwright project runs THIS binary, so the e2e tier
   # must never run an old one. The Rust `build` task declares no `outputs` (.moon/tasks/rust.yml)
   # and CI restores both rs/target and .moon/cache, so a cache hit on `build` can leave a stale
