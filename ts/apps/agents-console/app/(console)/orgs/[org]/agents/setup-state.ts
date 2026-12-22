@@ -27,3 +27,17 @@ export type SetupFailure = {
 };
 
 export type CreateAgentResult = { readonly kind: 'created'; readonly agentId: string } | { readonly kind: 'invalid'; readonly field: AgentField | null } | { readonly kind: 'relogin' } | SetupFailure;
+
+/** The principal of a new inbox. `me` has no PRN: the server reads it, and the browser never sends it. */
+export type BindTarget = { readonly kind: 'me' } | { readonly kind: 'service-account'; readonly prn: string };
+
+export type BindInboxInput = { readonly agentPrn: string; readonly target: BindTarget };
+
+export type BindInboxResult = { readonly kind: 'bound'; readonly inboxId: string } | { readonly kind: 'invalid' } | { readonly kind: 'relogin' } | SetupFailure;
+
+/** The active service accounts that the organization node owns. `truncated`: the list does not show all of them. */
+export type ServiceAccountChoices =
+  | { readonly kind: 'ok'; readonly accounts: { readonly prn: string; readonly name: string }[]; readonly truncated: boolean }
+  | { readonly kind: 'forbidden' }
+  | { readonly kind: 'relogin' }
+  | { readonly kind: 'unavailable' };

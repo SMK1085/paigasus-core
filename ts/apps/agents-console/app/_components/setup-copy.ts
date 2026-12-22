@@ -33,4 +33,13 @@ export const BIND_FAILURE_COPY = {
   'agent-archived': 'This agent is archived.',
   forbiddenMe: 'You must be an active member of this organization and hold the role Agent admin.',
   forbiddenServiceAccount: 'The account is not in this organization, or you do not have enough rights to use it.',
+  unknown: 'The inbox may exist. You can try again. The host makes no second inbox.',
+  invalid: 'This is not the PRN of a service account.',
 } as const;
+
+export const BIND_WARNING = 'You cannot remove or move this inbox later. Only archiving the agent stops it.';
+export const BIND_LIST_FORBIDDEN_TEXT = 'To bind a service account, you also need the role Org admin.';
+export const BIND_LIST_CUT_TEXT = 'The list does not show all service accounts. For another one, enter its PRN.';
+export const BIND_PRN_MISSING_TEXT = 'Enter the PRN of a service account.';
+export const BOUND_TEXT = 'The inbox is bound.';
+export const BOUND_LINK = 'Open the inbox';
