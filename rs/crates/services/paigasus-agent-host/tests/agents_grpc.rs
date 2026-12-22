@@ -10,7 +10,8 @@ use std::sync::Arc;
 use paigasus_agent_host::adapters::grpc::AgentGrpcSlot;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
-use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
+use paigasus_agent_host::adapters::helikon::model_registry::{ModelRegistry, SharedModel};
+use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
 use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider, CallerCredential};
 use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
@@ -640,6 +641,12 @@ fn listed(name: &str, provider: AvailableProvider, room: bool) -> AvailableModel
 /// An admin over the live catalog of `org()`. `iam` says what the caller holds. With `refresh`,
 /// the catalog has read the list once.
 async fn catalog_admin(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: bool) -> AgentAdmin {
+    catalog_admin_over(registry, iam, refresh, ModelRegistry::default()).await.0
+}
+
+/// [`catalog_admin`] over `models`, which can hold a fixed model. It also gives the registry that
+/// the catalog fills.
+async fn catalog_admin_over(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: bool, models: ModelRegistry) -> (AgentAdmin, Arc<ModelRegistry>) {
     let iam = Arc::new(iam.with_catalog(
         org(),
         vec![
@@ -649,20 +656,21 @@ async fn catalog_admin(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: 
             listed("gpt-4o", AvailableProvider::OpenAi, true),
         ],
     ));
-    let models = Arc::new(ModelRegistry::default());
+    let models = Arc::new(models);
     let dir = tempfile::tempdir().unwrap();
     let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&models), &catalog_gateway(dir.path())).expect("build the catalog"));
     if refresh {
         catalog.refresh_once().await.expect("the first list");
     }
-    AgentAdmin::new(
+    let admin = AgentAdmin::new(
         registry,
-        Arc::new(HelikonCapabilities::new(models)),
+        Arc::new(HelikonCapabilities::new(Arc::clone(&models))),
         iam,
         Arc::new(CountingIds::default()),
         GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
     )
-    .with_catalog(catalog)
+    .with_catalog(catalog);
+    (admin, models)
 }
 
 fn options_of(org: Uuid) -> Request<GetAgentOptionsRequest> {
@@ -729,6 +737,33 @@ async fn get_agent_options_before_the_first_list_is_unavailable() {
     let status = client.get_agent_options(options_of(org())).await.unwrap_err();
     assert_eq!(status.code(), Code::PermissionDenied);
     assert_eq!(info(&status).0, reason(ErrorReason::Forbidden));
+}
+
+/// A refresh publishes the list before the registry holds the models. In that time the answer is
+/// an outage, not an empty list.
+#[tokio::test]
+async fn get_agent_options_with_a_listed_catalog_and_no_limits_is_unavailable() {
+    let (admin, models) = catalog_admin_over(Arc::new(UnreachableRegistry), key_iam().granting(org(), BOTH), true, ModelRegistry::default()).await;
+    models.replace(std::collections::HashMap::new());
+    let mut client = serve_admin(Some(admin)).await;
+    let status = client.get_agent_options(options_of(org())).await.unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+    assert_eq!(info(&status).0, reason(ErrorReason::ModelRegistryUnavailable));
+}
+
+/// A fixed model (the test model `scripted`) is usable before the first list. After it, only the
+/// host org has models.
+#[tokio::test]
+async fn get_agent_options_with_a_fixed_model_follows_the_admission_rule() {
+    let cases: [(bool, Uuid, &[&str]); 3] = [(false, org(), &["scripted"]), (true, org(), &["fast", "large", "scripted"]), (true, other_org(), &[])];
+    for (refresh, target, want) in cases {
+        let mut models = ModelRegistry::default();
+        models.register("scripted", SharedModel::new(ScriptedModel::new(vec![])));
+        let (admin, _) = catalog_admin_over(Arc::new(MemoryRegistry::default()), key_iam(), refresh, models).await;
+        let mut client = serve_admin(Some(admin)).await;
+        let options = client.get_agent_options(options_of(target)).await.unwrap().into_inner();
+        assert_eq!(options.models, want, "refresh {refresh}, org {target}");
+    }
 }
 
 #[tokio::test]

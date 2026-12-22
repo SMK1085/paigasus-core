@@ -87,8 +87,9 @@ Who can bind a service account (decided by Sven): a person who holds both `org_a
     state can change between the two calls. A `scripted` model of a test build is not a gateway model.
 - Authorization: `authorize_org` with `ManageAgents`, before any other work. The errors are those of
   the other methods: `invalid-token`, `forbidden`, `iam-unavailable`, `store-unavailable`,
-  `invalid-agent-field` (`org_prn`). While the host has no model list and no model is usable, the
-  answer is `model-registry-unavailable` (UNAVAILABLE), not an empty list.
+  `invalid-agent-field` (`org_prn`). While the host has no model list, or no limits yet for a
+  served model, and no model is usable, the answer is `model-registry-unavailable` (UNAVAILABLE),
+  not an empty list.
 - `RunCapabilities` gets a method that lists the tool names. `HelikonCapabilities` returns
   `KNOWN_TOOLS`. `AgentAdmin` removes `Bash` when no sandbox is configured, next to the check that
   refuses it.

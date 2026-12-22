@@ -142,17 +142,36 @@ impl AgentAdmin {
     }
 
     /// The options of a new agent in `org`. It needs the right of `create`. While the catalog has
-    /// no list and no model is usable, the answer is `ModelRegistryUnavailable`, not an empty list.
+    /// no list, or no limits yet for a served model, and no model is usable, the answer is
+    /// `ModelRegistryUnavailable`, not an empty list.
     pub async fn options(&self, caller: &Caller, org: Uuid) -> Result<AgentOptions, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
         // The rules of `create`: admission first, then the room for the default policy, with the
         // limits that admission read.
         let policy = ContextPolicy::default();
-        let mut models = self.capabilities.model_ids();
-        models.retain(|model| self.check_model(org, model).is_ok_and(|limits| policy.validate(limits).is_ok()));
-        // Before the first list, the host cannot say which models it has. An empty list would say
-        // that it has none for this organization.
-        if models.is_empty() && self.catalog.as_ref().is_some_and(|catalog| !catalog.is_ready()) {
+        // Read `ready` before the names. A first refresh sets it before the registry holds the
+        // models, so the names of the catalog are checked too.
+        let ready = self.catalog.as_ref().is_none_or(|catalog| catalog.is_ready());
+        let mut names = self.capabilities.model_ids();
+        if let Some(catalog) = &self.catalog {
+            names.extend(catalog.names().iter().cloned());
+            names.sort();
+            names.dedup();
+        }
+        let mut unavailable = false;
+        let models: Vec<String> = names
+            .into_iter()
+            .filter(|model| match self.check_model(org, model) {
+                Ok(limits) => policy.validate(limits).is_ok(),
+                Err(error) => {
+                    unavailable |= error == AdminError::ModelRegistryUnavailable;
+                    false
+                }
+            })
+            .collect();
+        // The host cannot say yet which models it has. An empty list would say that it has none
+        // for this organization.
+        if models.is_empty() && (!ready || unavailable) {
             return Err(AdminError::ModelRegistryUnavailable);
         }
         let mut tools = self.capabilities.tool_names();
