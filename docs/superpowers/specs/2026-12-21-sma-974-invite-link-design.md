@@ -33,8 +33,12 @@ the role, and accepts.
 
 - **No hidden apply.** Access comes only from a click on "Accept". The first login never applies an
   invite (Sven, 2026-12-21).
-- **No new information about accounts.** An admin must not learn whether an email has an account in
-  IAM, also not in another organization.
+- **No new information about accounts.** The invite calls (create, preview, accept) must not tell an
+  admin whether an email has an account in IAM, also not in another organization. This goal does NOT
+  cover `LookupUserForMembership` (SMA-928). That call answers for any email in IAM. It needs
+  `AttachMembership` on the node, and it writes one audit record. So a person with that permission on
+  any one node can learn whether an email has an account anywhere in IAM, with the display name and the
+  status. The sweep after SMA-974 left this behaviour as it is. The decision is open.
 - **The link alone is not enough.** A forwarded or leaked link must not give access to a person with
   another email.
 
