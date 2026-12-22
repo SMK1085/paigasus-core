@@ -102,6 +102,8 @@ const start: PanelState = {
   rowSeq: {},
   listedAtSeq: 0,
   archived: false,
+  wholeAt: 0,
+  rowAt: {},
 };
 const changed = (timer: TimerView, change: 'pause' | 'resume' | 'cancel'): TimerChangeResult => ({ kind: 'changed', change, timer });
 
@@ -393,6 +395,73 @@ describe('panelReducer', () => {
     expect(listed.busy).toBeNull();
     expect(listed.reloading).toBe(false);
     expect(listed.timers).toEqual([B]);
-    expect(listed.notice).toBeNull();
+    // The reload ended with no rows: the user still learns that the change was refused.
+    expect(listed.notice).toEqual({ kind: 'not-active' });
+  });
+});
+
+describe('the sweep of SMA-963', () => {
+  const okList2 = (timers: TimerView[]): TimerListResult => ({ kind: 'ok', list: { timers, access: accessOf(InboxAccess.OWNER) }, nextPageToken: 'n' });
+
+  // Item 1.
+  it('a stale asked read applies its rows for the timers that no newer change answer touched', () => {
+    const C = view({ timerId: 'c', status: 'active' });
+    const base = { ...start, timers: [A, B, C] };
+    const sent = panelReducer(base, { type: 'sent', timerId: 'a' });
+    // The read starts at tick 1 and sees A active, B active and C changed by someone else (paused).
+    const cPaused = view({ timerId: 'c', status: 'paused' });
+    const aPaused = view({ timerId: 'a', status: 'paused' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 2, result: changed(aPaused, 'pause') });
+    const listed = panelReducer(answered, { type: 'listed', seq: 1, startedAt: 1, cause: 'asked', result: okList2([A, B, cPaused]) });
+    // A is newer from the change answer. B stays. C comes from the read.
+    expect(listed.timers).toEqual([aPaused, B, cPaused]);
+    expect(listed.nextPageToken).toBe('n');
+    expect(listed.busy).toBeNull();
+    expect(listed.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
+  });
+
+  it('a stale asked read that a render made stale is still dropped whole', () => {
+    const rendered = panelReducer(start, { type: 'rendered', timers: [B], at: 5 });
+    expect(panelReducer(rendered, { type: 'listed', seq: 0, startedAt: 4, cause: 'asked', result: okList2([A, B]) })).toBe(rendered);
+  });
+
+  it('a merged asked read does not let an older read overwrite it', () => {
+    const aPaused = view({ timerId: 'a', status: 'paused' });
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 3, result: changed(aPaused, 'pause') });
+    const merged = panelReducer(answered, { type: 'listed', seq: 1, startedAt: 2, cause: 'asked', result: okList2([A, B]) });
+    const older = panelReducer(merged, { type: 'listed', seq: 1, startedAt: 1, cause: 'asked', result: okList2([A]) });
+    expect(older).toBe(merged);
+  });
+
+  // Item 2.
+  it('a stale reload that a render ended shows the refusal notice', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 1, result: { kind: 'not-found' } });
+    const rendered = panelReducer(answered, { type: 'rendered', timers: [B], at: 3 });
+    const listed = panelReducer(rendered, { type: 'listed', seq: 1, startedAt: 2, cause: 'not-found', result: okList2([A]) });
+    expect(listed.reloading).toBe(false);
+    expect(listed.busy).toBeNull();
+    expect(listed.timers).toEqual([B]);
+    expect(listed.notice).toEqual({ kind: 'not-found' });
+  });
+
+  // Item 3.
+  it.each([{ kind: 'relogin' }, { kind: 'bad-token' }] as const)('a stale %s list result still shows its notice and keeps the rows', (result) => {
+    const rendered = panelReducer(start, { type: 'rendered', timers: [B], at: 5 });
+    const listed = panelReducer(rendered, { type: 'listed', seq: 0, startedAt: 4, cause: 'asked', result });
+    expect(listed.notice).toEqual(result);
+    expect(listed.timers).toEqual([B]);
+    expect(listed.busy).toBeNull();
+  });
+
+  it('a stale relogin on a reload ends the reload and shows the relogin notice', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, at: 1, result: { kind: 'not-active' } });
+    const rendered = panelReducer(answered, { type: 'rendered', timers: [B], at: 3 });
+    const listed = panelReducer(rendered, { type: 'listed', seq: 1, startedAt: 2, cause: 'not-active', result: { kind: 'relogin' } });
+    expect(listed.reloading).toBe(false);
+    expect(listed.busy).toBeNull();
+    expect(listed.notice).toEqual({ kind: 'relogin' });
   });
 });
