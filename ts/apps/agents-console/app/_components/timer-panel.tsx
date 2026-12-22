@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+// The Timers tab of an inbox, with Pause, Resume and Cancel. The page gives the server-rendered list and
+// the two Server Actions as props (SMA-976). The reducer in `timer-model.ts` decides every state change.
+//
+// A change that has no answer after 20 seconds shows "The result is not known", and its late answer still
+// replaces the row. A call that throws is an unknown result (`timer-calls.ts`). After `not-active` or
+// `not-found` the panel reads the list again with the filter and the page token of the render.
+import { useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
+import { EmptyState, Link, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import type { TimerListView, TimerView } from '../../lib/operator-view';
+import { SignInAgain } from './error-reference';
+import type { TimerFilter } from './inbox-tabs';
+import { startPendingGuard, type GuardEnv } from './pending-guard';
+import { timerCalls, type TimerActions } from './timer-calls';
+import { TimerCancel } from './timer-cancel';
+import { TIMER_COPY } from './timer-copy';
+import { needsReload, panelReducer, rowActions, type TimerNotice } from './timer-model';
+import { TimerRows } from './timer-rows';
+import type { TimerChange } from '../(console)/orgs/[org]/inboxes/[inbox]/timer-state';
+
+const browserEnv: GuardEnv = {
+  setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+  clearTimeout: (handle) => {
+    window.clearTimeout(handle as number);
+  },
+};
+
+export type TimerPanelProps = {
+  readonly actions: TimerActions;
+  readonly inboxPrn: string;
+  readonly filter: TimerFilter;
+  readonly pageToken: string;
+  readonly initial: TimerListView;
+  readonly archived: boolean;
+  readonly returnTo: string;
+  readonly firstPage: string;
+};
+
+function changedText(notice: Extract<TimerNotice, { kind: 'changed' }>): string {
+  if (notice.change === 'pause') return TIMER_COPY.changedPaused;
+  if (notice.change === 'cancel') return TIMER_COPY.changedCancelled;
+  return notice.status === 'failed' ? TIMER_COPY.changedResumeFailed : TIMER_COPY.changedResumed;
+}
+
+function NoticeBody({
+  notice,
+  returnTo,
+  firstPage,
+  canLoad,
+  onLoad,
+}: {
+  readonly notice: TimerNotice;
+  readonly returnTo: string;
+  readonly firstPage: string;
+  readonly canLoad: boolean;
+  readonly onLoad: () => void;
+}): ReactElement {
+  switch (notice.kind) {
+    case 'changed':
+      return <p>{changedText(notice)}</p>;
+    case 'reloaded':
+      return <p>{notice.cause === 'not-active' ? TIMER_COPY.reloadedNotActive : TIMER_COPY.reloadedNotFound}</p>;
+    case 'reload-failed':
+      return <p>{TIMER_COPY.reloadFailed}</p>;
+    case 'bad-token':
+      return (
+        <p>
+          {TIMER_COPY.badToken}{' '}
+          <Link prefetch={false} href={firstPage} className="hover:underline">
+            {TIMER_COPY.firstPage}
+          </Link>
+        </p>
+      );
+    case 'not-active':
+      return <p>{TIMER_COPY.reloadedNotActive}</p>;
+    case 'not-found':
+      return <p>{TIMER_COPY.reloadedNotFound}</p>;
+    case 'archived':
+      return <p>{TIMER_COPY.noticeArchived}</p>;
+    case 'forbidden':
+      return <p>{TIMER_COPY.noticeForbidden}</p>;
+    case 'unavailable':
+      return <p>{TIMER_COPY.noticeUnavailable}</p>;
+    case 'relogin':
+      return (
+        <>
+          <p>{TIMER_COPY.noticeRelogin}</p>
+          <SignInAgain returnTo={returnTo} newTab />
+        </>
+      );
+    case 'unknown-result':
+      return (
+        <>
+          <p>{TIMER_COPY.noticeUnknownResult}</p>
+          <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
+            {TIMER_COPY.loadList}
+          </button>
+        </>
+      );
+  }
+}
+
+export function TimerPanel({ actions, inboxPrn, filter, pageToken, initial, archived, returnTo, firstPage }: TimerPanelProps): ReactElement {
+  const hydrated = useHydrated();
+  // The calls of the first render: a new render sends the actions as new objects.
+  const [{ listCall, changeCall }] = useState(() => timerCalls(actions));
+  const [state, dispatch] = useReducer(panelReducer, { timers: initial.timers, busy: null, seq: 0, notice: null });
+  const [seen, setSeen] = useState(initial);
+  if (seen !== initial) {
+    setSeen(initial);
+    dispatch({ type: 'rendered', timers: initial.timers });
+  }
+  const [asking, setAsking] = useState(false);
+  const clickedRef = useRef(false);
+  useEffect(() => {
+    clickedRef.current = false;
+  });
+
+  const { busy, seq } = state;
+  useEffect(() => {
+    if (busy === null) return undefined;
+    return startPendingGuard(() => {
+      dispatch({ type: 'elapsed', seq });
+    }, browserEnv);
+  }, [busy, seq]);
+
+  const enabled = hydrated && busy === null;
+  const read = async (cause: 'not-active' | 'not-found' | 'asked'): Promise<void> => {
+    const result = await listCall({ inboxPrn, filter, pageToken });
+    dispatch({ type: 'listed', cause, result });
+  };
+  const send = (view: TimerView, change: TimerChange): void => {
+    if (!enabled || clickedRef.current) return;
+    clickedRef.current = true;
+    const sentSeq = state.seq + 1;
+    dispatch({ type: 'sent', timerId: view.timerId });
+    void changeCall({ inboxPrn, timerId: view.timerId, change }).then(async (result) => {
+      dispatch({ type: 'answered', seq: sentSeq, result });
+      if (needsReload(result) && (result.kind === 'not-active' || result.kind === 'not-found')) await read(result.kind);
+    });
+  };
+  const ask = (): void => {
+    if (asking) return;
+    setAsking(true);
+    void read('asked').finally(() => {
+      setAsking(false);
+    });
+  };
+
+  const ctx = { archived, access: initial.access };
+  return (
+    <div className="flex flex-col gap-4" data-testid="timer-panel">
+      <div role="status" aria-live="polite" data-testid="timer-notice">
+        {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking} onLoad={ask} />}
+      </div>
+      {state.timers.length === 0 ? (
+        <EmptyState title={filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} />
+      ) : (
+        <TimerRows
+          timers={state.timers}
+          actions={(view) => {
+            const offered = rowActions(view, ctx);
+            if (offered.length === 0) return null;
+            return (
+              <div className="flex gap-2" data-testid="timer-actions">
+                {offered.includes('pause') ? (
+                  <button
+                    type="button"
+                    className={SECONDARY_BUTTON_CLASS}
+                    disabled={!enabled}
+                    onClick={() => {
+                      send(view, 'pause');
+                    }}
+                    data-testid="timer-pause"
+                  >
+                    {TIMER_COPY.pause}
+                  </button>
+                ) : null}
+                {offered.includes('resume') ? (
+                  <button
+                    type="button"
+                    className={SECONDARY_BUTTON_CLASS}
+                    disabled={!enabled}
+                    onClick={() => {
+                      send(view, 'resume');
+                    }}
+                    data-testid="timer-resume"
+                  >
+                    {TIMER_COPY.resume}
+                  </button>
+                ) : null}
+                {offered.includes('cancel') ? (
+                  <TimerCancel
+                    enabled={enabled}
+                    onConfirm={() => {
+                      send(view, 'cancel');
+                    }}
+                  />
+                ) : null}
+              </div>
+            );
+          }}
+        />
+      )}
+    </div>
+  );
+}

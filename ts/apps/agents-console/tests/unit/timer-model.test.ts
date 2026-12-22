@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { TimerView } from '../../lib/operator-view';
 import { accessOf } from '../../lib/operator-view';
 import { InboxAccess } from '@paigasus/sdk/agents';
-import { rowActions, timeLines } from '../../app/_components/timer-model';
+import { needsReload, panelReducer, rowActions, timeLines, type PanelState } from '../../app/_components/timer-model';
+import type { TimerChangeResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const at = (text: string): TimerView['nextFireAt'] => ({ iso: '2026-12-22T08:00:00Z', text, zone: 'own' });
 
@@ -84,5 +85,95 @@ describe('timeLines', () => {
     const unknown = view({ status: 'unknown' });
     expect(rowActions(unknown, owner)).toEqual([]);
     expect(timeLines(unknown)).toEqual([]);
+  });
+});
+
+const A = view({ timerId: 'a', status: 'active' });
+const B = view({ timerId: 'b', status: 'active' });
+const start: PanelState = { timers: [A, B], busy: null, seq: 0, notice: null };
+const changed = (timer: TimerView, change: 'pause' | 'resume' | 'cancel'): TimerChangeResult => ({ kind: 'changed', change, timer });
+
+describe('panelReducer', () => {
+  it('a change answer replaces only its row', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    expect(sent.busy).toBe('a');
+    expect(sent.seq).toBe(1);
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const next = panelReducer(sent, { type: 'answered', seq: 1, result: changed(paused, 'pause') });
+    expect(next.timers).toEqual([paused, B]);
+    expect(next.busy).toBeNull();
+    expect(next.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
+  });
+
+  it('a late answer of an old seq is dropped', () => {
+    const second = panelReducer(panelReducer(start, { type: 'sent', timerId: 'a' }), { type: 'sent', timerId: 'b' });
+    const next = panelReducer(second, { type: 'answered', seq: 1, result: changed(view({ timerId: 'a', status: 'paused' }), 'pause') });
+    expect(next).toBe(second);
+    expect(panelReducer(second, { type: 'elapsed', seq: 1 })).toBe(second);
+  });
+
+  it('elapsed gives unknown-result and the late answer still replaces the row', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const late = panelReducer(sent, { type: 'elapsed', seq: 1 });
+    expect(late.busy).toBeNull();
+    expect(late.notice).toEqual({ kind: 'unknown-result', correlationId: null });
+    const paused = view({ timerId: 'a', status: 'paused' });
+    const next = panelReducer(late, { type: 'answered', seq: 1, result: changed(paused, 'pause') });
+    expect(next.timers).toEqual([paused, B]);
+    expect(next.notice).toEqual({ kind: 'changed', change: 'pause', status: 'paused' });
+  });
+
+  it('not-active and not-found ask for a reload, and the list replaces the rows with the notice', () => {
+    expect(needsReload({ kind: 'not-active' })).toBe(true);
+    expect(needsReload({ kind: 'not-found' })).toBe(true);
+    expect(needsReload({ kind: 'unknown-result', correlationId: null })).toBe(false);
+    expect(needsReload({ kind: 'forbidden' })).toBe(false);
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const answered = panelReducer(sent, { type: 'answered', seq: 1, result: { kind: 'not-active' } });
+    expect(answered.busy).toBe('a');
+    const fresh = view({ timerId: 'a', status: 'done' });
+    const listed = panelReducer(answered, {
+      type: 'listed',
+      cause: 'not-active',
+      result: { kind: 'ok', list: { timers: [fresh], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' },
+    });
+    expect(listed.timers).toEqual([fresh]);
+    expect(listed.busy).toBeNull();
+    expect(listed.notice).toEqual({ kind: 'reloaded', cause: 'not-active' });
+  });
+
+  it('a resume that answers failed shows the row as failed with no action', () => {
+    const sent = panelReducer({ ...start, timers: [view({ timerId: 'a', status: 'paused' })] }, { type: 'sent', timerId: 'a' });
+    const failed = view({ timerId: 'a', status: 'failed', failure: 'no slot' });
+    const next = panelReducer(sent, { type: 'answered', seq: 1, result: changed(failed, 'resume') });
+    expect(next.timers[0]?.status).toBe('failed');
+    expect(next.notice).toEqual({ kind: 'changed', change: 'resume', status: 'failed' });
+    expect(rowActions(next.timers[0] as TimerView, owner)).toEqual([]);
+  });
+
+  it('agent-archived after the render keeps the rows and says why', () => {
+    const sent = panelReducer(start, { type: 'sent', timerId: 'a' });
+    const next = panelReducer(sent, { type: 'answered', seq: 1, result: { kind: 'archived' } });
+    expect(next.timers).toEqual([A, B]);
+    expect(next.busy).toBeNull();
+    expect(next.notice).toEqual({ kind: 'archived' });
+  });
+
+  it('a failed reload keeps the rows and gives reload-failed', () => {
+    const next = panelReducer(start, { type: 'listed', cause: 'not-found', result: { kind: 'unavailable', correlationId: null } });
+    expect(next.timers).toEqual([A, B]);
+    expect(next.notice).toEqual({ kind: 'reload-failed' });
+    expect(panelReducer(start, { type: 'listed', cause: 'asked', result: { kind: 'bad-token' } }).notice).toEqual({ kind: 'bad-token' });
+  });
+
+  it('a list that the user asked for clears the notice', () => {
+    const noisy = { ...start, notice: { kind: 'unknown-result', correlationId: null } } as const;
+    const next = panelReducer(noisy, { type: 'listed', cause: 'asked', result: { kind: 'ok', list: { timers: [B], access: accessOf(InboxAccess.OWNER) }, nextPageToken: '' } });
+    expect(next.timers).toEqual([B]);
+    expect(next.notice).toBeNull();
+  });
+
+  it('a new render replaces the rows', () => {
+    expect(panelReducer(start, { type: 'rendered', timers: [B] }).timers).toEqual([B]);
   });
 });

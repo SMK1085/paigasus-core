@@ -22,7 +22,7 @@ import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
 import { RunTable } from '../../../../../_components/run-table';
 import { TIMER_COPY } from '../../../../../_components/timer-copy';
-import { TimerRows } from '../../../../../_components/timer-rows';
+import { TimerPanel } from '../../../../../_components/timer-panel';
 import { Untrusted } from '../../../../../_components/untrusted';
 import { Badge } from '@paigasus/ui';
 import { SectionError } from '../../../../../_components/section-error';
@@ -31,11 +31,14 @@ import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav'
 import { myScopes } from '../../../../../../lib/console';
 import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
-import { deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, putMemoryFileAction } from './actions';
+import { changeTimerAction, deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, listTimersAction, putMemoryFileAction } from './actions';
 import { filterOf, loadInbox, tabOf, timerFilterOf, type Section } from './load';
 
 // The Server Actions of the memory panel. The page passes them, so no client module imports an action (SMA-976).
 const MEMORY_ACTIONS = { list: listMemoryFilesAction, get: getMemoryFileAction, put: putMemoryFileAction, delete: deleteMemoryFileAction } as const;
+
+// The Server Actions of the timer panel, passed as props for the same reason.
+const TIMER_ACTIONS = { list: listTimersAction, change: changeTimerAction } as const;
 
 type Props = {
   params: Promise<{ org: string; inbox: string }>;
@@ -170,14 +173,19 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         {content.tab === 'timers' && content.section.kind === 'ok' ? (
           <>
             {header.agentArchived ? <p data-testid="timers-archived">{TIMER_COPY.archived}</p> : null}
-            {content.section.value.timers.length === 0 ? (
-              <EmptyState title={content.filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} />
-            ) : (
-              <>
-                {header.agentArchived || header.access.privateState === 'unknown' ? null : <p data-testid="timers-what-pause-does">{TIMER_COPY.whatPauseDoes}</p>}
-                <TimerRows timers={content.section.value.timers} />
-              </>
+            {content.section.value.timers.length === 0 || header.agentArchived || header.access.privateState === 'unknown' ? null : (
+              <p data-testid="timers-what-pause-does">{TIMER_COPY.whatPauseDoes}</p>
             )}
+            <TimerPanel
+              actions={TIMER_ACTIONS}
+              inboxPrn={inboxPrn(orgId, inboxId)}
+              filter={content.filter}
+              pageToken={pageToken}
+              initial={content.section.value}
+              archived={header.agentArchived}
+              returnTo={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
+              firstPage={first}
+            />
             <Pager label="Timers pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
         ) : null}
