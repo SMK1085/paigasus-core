@@ -87,7 +87,7 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the five capabilities', () => {
+  it('reports the six capabilities', () => {
     expect(DEV_AGENTS_DESCRIPTOR).toEqual({
       service: 'agents',
       version: '0.0.0-dev',
