@@ -93,6 +93,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, model: SharedModel,
 
 fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<ModelRegistry>, batch_limit: u32, max_runs_per_lease: u32) -> RunWorker {
     let ports = WorkerPorts {
+        timers: None,
         approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
@@ -113,6 +114,7 @@ fn worker_with(db: &DatabaseConnection, store: Arc<PgLeaseStore>, models: Arc<Mo
         principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
         outbox_max_messages_per_run: 5,
         claim: ClaimConfig {
             batch_limit,

@@ -11,12 +11,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::ids::{InboxId, TimerId};
-use paigasus_agent_host_core::ports::{RepositoryError, TimerRepository, TzResolver};
+use paigasus_agent_host_core::ports::{RepositoryError, RunClock, TimerRepository, TzResolver};
 use paigasus_agent_host_core::timer::{ApplyError, ApplyReport, CancelOutcome, Timer, TimerCaps, TimerChanges, TimerKind, TimerOrigin, TimerStatus, TimerView};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait, Value};
 
 use super::time::{from_micros, to_micros};
 use super::timer_rows::{RowError, TIMER_COLUMNS, civil_param, row_to_view};
+use crate::adapters::clock::RunStartClock;
+use crate::application::worker::ports::RunClockSource;
 
 /// The Postgres timer store.
 #[derive(Clone)]
@@ -101,6 +103,14 @@ impl PgTimerStore {
                 }
             })
             .collect()
+    }
+}
+
+/// The run clock of the timer tools: [`RunStartClock`] over one read of the database clock.
+#[async_trait]
+impl RunClockSource for PgTimerStore {
+    async fn start(&self) -> Result<Arc<dyn RunClock>, RepositoryError> {
+        Ok(Arc::new(RunStartClock::new(self.db_now().await?)))
     }
 }
 

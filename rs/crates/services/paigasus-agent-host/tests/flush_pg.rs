@@ -151,6 +151,7 @@ fn run_spec(rig: &Rig, policy: PromptCache) -> RunSpec {
         resume: None,
         sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+        timers: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
         agent: definition(policy),
         run: support::permissions::any_run(),
         principal: support::permissions::any_principal(),

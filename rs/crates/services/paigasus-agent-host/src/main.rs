@@ -93,7 +93,7 @@ use paigasus_agent_host::application::sandbox::SandboxProvider;
 use paigasus_agent_host::application::scheduler_loop::run_scheduler_loop;
 use paigasus_agent_host::application::worker::compaction::prime_compaction_metrics;
 use paigasus_agent_host::application::worker::pool::{PoolSettings, holder_prefix, run_worker_pool};
-use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits};
+use paigasus_agent_host::application::worker::ports::{RunApprovals, RunLimits, TimerPorts};
 use paigasus_agent_host::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
 use paigasus_agent_host::config::{Config, ScreenAdapter};
 use paigasus_agent_host_core::fault::FaultPoint;
@@ -593,8 +593,18 @@ fn worker_pool_task(
     // The committer also runs the resolution step of a deferred thread (spec §6.11).
     // One read of the timer caps: the committer and the timer tools of a run must use the same
     // value, else a change that the tool accepted fails the commit at every attempt (spec §4.2).
+    // The timer tools of a run and the committer share one timer store.
     let timer_caps = config.timers.to_caps();
-    let committer = Arc::new(run_committer(db, config, memory.clone(), caps, timer_caps, Arc::clone(&faults), approval_keys));
+    let timer_store = Arc::new(PgTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new())));
+    let committer = Arc::new(run_committer(
+        db,
+        config,
+        memory.clone(),
+        caps,
+        ((*timer_store).clone(), timer_caps),
+        Arc::clone(&faults),
+        approval_keys,
+    ));
     let ports = WorkerPorts {
         approvals,
         leases: leases.clone(),
@@ -614,6 +624,11 @@ fn worker_pool_task(
         compacted_row,
         principals,
         ids: Arc::new(MintIds),
+        timers: Some(TimerPorts {
+            store: timer_store.clone(),
+            tz: Arc::new(BundledTzResolver::new()),
+            clocks: timer_store,
+        }),
     };
     let settings = WorkerSettings {
         claim: config.claim.to_claim_config(),
@@ -626,6 +641,7 @@ fn worker_pool_task(
         max_runs_per_lease: config.worker.max_runs_per_lease,
         outbox_max_messages_per_run: config.outbox.max_messages_per_run,
         caps,
+        timer_caps,
         host_fault: config.worker.host_fault_settings(),
     };
     let pool = WorkerPoolTask {
@@ -718,7 +734,7 @@ fn test_leak_env() -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The run committer of the worker. It always holds the timer store and `timer_caps`, so a run
+/// The run committer of the worker. It always holds the timer store and the timer caps, so a run
 /// with timer changes can commit them (step 5c). With `[approvals]` it holds the approval issuer,
 /// so a deferred run can commit its approval requests. `keys` is the one boot read of the token
 /// keys; boot sets it exactly when `[approvals]` is set.
@@ -727,11 +743,10 @@ fn run_committer(
     config: &Config,
     memory: MemoryCommit,
     caps: paigasus_agent_host_core::memory::MemoryCaps,
-    timer_caps: TimerCaps,
+    (timers, timer_caps): (PgTimerStore, TimerCaps),
     faults: Arc<dyn FaultPoint>,
     keys: Option<Arc<TokenKeys>>,
 ) -> PgRunCommitter {
-    let timers = PgTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new()));
     let committer = PgRunCommitter::new(db.clone(), memory, caps, faults).with_timers(timers, timer_caps);
     let (Some(approvals), Some(keys)) = (&config.approvals, keys) else {
         return committer;
