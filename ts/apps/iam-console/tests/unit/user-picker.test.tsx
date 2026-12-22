@@ -9,7 +9,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import type { IamResult } from '@paigasus/console-core';
+import type { ActionState, IamResult } from '@paigasus/console-core';
 import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
 import { AttachMembershipForm } from '../../app/_components/membership-form';
 import type { PickerUser } from '../../app/(console)/orgs/commands';
@@ -455,5 +455,74 @@ describe('UserPicker', () => {
     });
     await settle(10);
     expect(hidden()).toBe(ANN.prn);
+  });
+});
+
+// The attach form after a refusal (SMA-974: ported from the SMA-930 invite tests, whose code stays in the form).
+describe('AttachMembershipForm after a refused attach', () => {
+  type Act = (previous: ActionState, form: FormData) => Promise<ActionState>;
+  const refusedState: ActionState = { ok: false, error: failure('conflict', ErrorReason.DUPLICATE_MEMBERSHIP).error };
+
+  function mountRefused() {
+    const action = vi.fn<Act>(() => Promise.resolve(refusedState));
+    const search = vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [ANNA]));
+    render(
+      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+        <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+      </ZoneProvider>,
+    );
+    return action;
+  }
+
+  async function choose(user: ReturnType<typeof typer>, text: string, label: string): Promise<void> {
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, text);
+    await settle();
+    await user.click(await screen.findByRole('option', { name: label }));
+    await settle(10);
+  }
+
+  it('hides_the_error_when_another_person_is_chosen_and_shows_it_again_for_the_first', async () => {
+    const user = typer();
+    mountRefused();
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    await user.click(screen.getByRole('button', { name: 'Add member' }));
+    expect(await screen.findByTestId('form-error')).toBeTruthy();
+
+    // The same selection: the error stays, also after the form reset of React and a later render.
+    await settle(10);
+    expect(screen.getByTestId('form-error')).toBeTruthy();
+
+    // Another person: the old error goes away.
+    await choose(user, 'anna', 'Anna Ray <anna@example.com>');
+    expect(screen.queryByTestId('form-error')).toBeNull();
+
+    // The first person again: the error belongs to that selection, so it shows again.
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    expect(screen.getByTestId('form-error')).toBeTruthy();
+  });
+
+  // The observer runs right after the commit that shows the error, before React runs a passive effect.
+  it('shows_and_posts_the_chosen_role_from_the_first_moment_of_a_refused_attach', async () => {
+    const user = typer();
+    const action = mountRefused();
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => {
+      if (screen.queryByTestId('form-error') === null) return;
+      observer.disconnect();
+      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
+      screen.getByRole('button', { name: 'Add member' }).click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await user.click(screen.getByRole('button', { name: 'Add member' }));
+    await vi.waitFor(() => {
+      expect(action).toHaveBeenCalledTimes(2);
+    });
+    await settle(10);
+
+    expect(shown).toEqual(['admin']);
+    expect(action.mock.calls.map(([, form]) => form.get('role'))).toEqual(['admin', 'admin']);
   });
 });
