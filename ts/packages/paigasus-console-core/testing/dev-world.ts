@@ -404,6 +404,12 @@ export function devWorld(): FakeIamHandlers {
     'serviceAccounts.listServiceAccounts': (req) => ({
       serviceAccounts: DEV_SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
     }),
+    // The service account page of the gateway console reads one account.
+    'serviceAccounts.getServiceAccount': (req) => {
+      const serviceAccount = DEV_SERVICE_ACCOUNTS.find((account) => account.prn === req.prn);
+      if (serviceAccount === undefined) throw notFound();
+      return { serviceAccount };
+    },
     // The agents console names the principal of an inbox. Only the dev user is a user.
     'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
       users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],

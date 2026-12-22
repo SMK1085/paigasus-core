@@ -21,6 +21,15 @@ describe('devWorld', () => {
   });
 });
 
+describe('devWorld, one service account', () => {
+  const get = (prn: string): unknown => devWorld()['serviceAccounts.getServiceAccount']?.({ prn } as never, {} as never);
+
+  it('gives the account of a PRN with its owner, and no account for an unknown PRN', () => {
+    expect(get('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301')).toMatchObject({ serviceAccount: { name: 'build-bot', ownerPrn: ORG_PRN, status: 'active' } });
+    expect(() => get('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000ffff')).toThrow();
+  });
+});
+
 describe('devAgentsWorld', () => {
   it('opens a new inbox as an empty inbox, and keeps an unknown one forbidden', () => {
     const handlers = devAgentsWorld();
