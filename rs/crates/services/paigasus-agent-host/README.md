@@ -423,7 +423,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 - A run that ends `Completed` or `Stopped` can leave a `tool_called` row with no `tool_returned` row later in the thread. The maintainer could not prove that this never happens.
   Such a row holds every later cut before its run. Compaction then stays `ineffective` on that thread until the context limit closes it.
 - After m0008, the host refuses any update of an existing agent whose model room is too small for the default threshold. The window must be at least `max_output_tokens` plus 33495.
-  The error is `InvalidField("compact_at_tokens")`. It also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
+  The error is `InvalidField("compact_at_tokens")`. A model with `max_output_tokens` below 4096 gets the same refusal,
+  with `InvalidField("summary_max_tokens")`. The refusal also applies to an unrelated update, for example new instructions. Set `compaction = off` on the agent to clear it.
   At run time, such a thread only counts `ineffective`.
 - A run or a flush turn that fails, times out or is cancelled adds no tokens to the token counters.
   A summary call that times out or is cancelled also adds none, also when the model already sent a usage event. So the counters can be lower than the provider bill.
@@ -574,8 +575,10 @@ the envelope and replaces any value from the caller.
 capabilities `agents.registry` and `agents.operations` when `grpc_addr` is set, because the host
 then serves `AgentService` and `OperatorService` over gRPC. It also reports `agents.approvals`
 when `[iam]` and `[approvals]` are set, because the approval desk then exists. It reports
-`agents.memory` when `memory.backend` is `postgres`. Without `grpc_addr` the capability list is
-empty.
+`agents.memory` when `memory.backend` is `postgres`. It reports `agents.timers` when `grpc_addr`
+is set, because `OperatorService` holds the timer RPCs. It reports `agents.authoring` when
+`grpc_addr` is set, because the host then serves `GetAgentOptions`. Without `grpc_addr` the
+capability list is empty.
 
 ### Authentication and authorisation
 
@@ -613,6 +616,26 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 | `POST /v1/agents/{agent}/inboxes` | `CreateInbox` | Bind the agent to a principal. Answer 201. |
 | `GET /v1/agents/{agent}/inboxes` | `ListInboxes` | List the inboxes of an agent. |
 | `GET /v1/inboxes/{inbox}` | `GetInbox` | Read one inbox. |
+
+`GetAgentOptions` is a gRPC call with no REST route (SMA-1001). It takes `org_prn` and needs
+`ManageAgents` on that organization. The answer says what a new agent can use:
+
+- `models`: the models that `CreateAgent` accepts for this organization, sorted. They come from
+  the IAM model list of the host organization. See the Model gateway section. Only a model of the
+  provider `anthropic` is an option. Another organization gets no model. A model that is too small
+  for the default context policy is not an option. The default policy needs two things:
+  `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
+  least 4096. The Compaction section holds the room rule. Before the host has its first model list,
+  the call gives `model-registry-unavailable` (gRPC `UNAVAILABLE`).
+- `tools`: the tools that `CreateAgent` accepts. `Bash` is absent when the host has no
+  `[sandbox]`. The sandbox probe at boot has no effect on this list. `schedule_follow_up` and
+  `create_schedule` also need `list_timers` and `cancel_timer`.
+- `egress_allow_domains`: the `[egress].allow_domains` patterns, without a port and without
+  repeats. Empty when the host has no `[egress]`. The list is for the whole host, and every
+  `agent_admin` can read it.
+- `gateway_org_taken`: true when an active agent of another organization uses a gateway model, that
+  is, a served model of the IAM list.
+  `CreateAgent` still checks this rule, because the state can change after the call.
 
 `{agent}` and `{inbox}` are UUIDs. An answer gives the PRN of an agent in `agent` and the PRN of
 an inbox in `inbox`. A path takes only the last segment of the PRN, which is the UUID. A page token
@@ -679,7 +702,8 @@ organization of the agent. Two IAM actions apply:
 - `ReadAgents` allows get and list.
 
 The role template `agent_admin` holds both actions at an organization. The role `org_admin` holds
-`ReadAgents` only. An `org_admin` grants `agent_admin` through the IAM call `GrantRole`, with the
+`ReadAgents` only. An `org_admin` grants `agent_admin` with **Edit roles** on the Members page of
+the organization in the IAM console. The IAM call `GrantRole` does the same, with the
 `principal_prn`, the `role_key` `agent_admin` and the `scope_prn` of the organization. IAM audits
 the grant. An API key must have the scope Root or the organization of the agent. An unknown id, an
 id of another organization, a key of another organization and a missing right all give the same
@@ -1348,8 +1372,9 @@ after the commit can have no `info` line and no count. The write itself is corre
 
 **Capabilities.** `GET /v1/service-info` reports `agents.operations` (number 11) when `grpc_addr` is
 set, and `agents.approvals` (number 12) when the approval desk exists. It reports `agents.memory`
-(number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory
-does not report it, because the config refuses `s3` with a worker pool, so no run reads that
+(number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. It reports
+`agents.authoring` (number 17) when `grpc_addr` is set. A host with `s3` memory
+does not report `agents.memory`, because the config refuses `s3` with a worker pool, so no run reads that
 store. The memory RPCs still work on `s3`. `CAPABILITY_IAM_INVITATIONS` keeps number 10. The
 console hides each section whose key is absent, so a host with `s3` memory has no Memory tab.
 The host reports `agents.timers` (number 14) when `grpc_addr` is set. The timer RPCs use Postgres

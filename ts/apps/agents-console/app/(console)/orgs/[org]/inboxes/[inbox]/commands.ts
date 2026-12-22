@@ -8,7 +8,7 @@
 // line here.
 import 'server-only';
 import { z } from 'zod';
-import { approvalFailureOf, formFields, inboxPrn as buildInboxPrn, isUuid, parseInboxPrn, toApprovalView, type ApprovalFailure } from '@paigasus/console-core';
+import { approvalFailureOf, formFields, inboxPrn as buildInboxPrn, isUuid, parseInboxPrn, toApprovalView, type ApprovalFailure, resultUnknown } from '@paigasus/console-core';
 import { ApprovalDecisionKind, InboxAccess, InboxEventStatus, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { DecideState } from '@paigasus/ui';
@@ -38,21 +38,6 @@ export const inboxField = z.unknown().transform((value, ctx) => {
   return inbox;
 });
 const uuidField = z.string().refine((value) => isUuid(value));
-
-/**
- * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
- * host, and it is no refusal that the console can read (a timeout, a transport error). It is also so for
- * `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
- * (approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating` come before any write,
- * so they stay `unavailable`. `Unimplemented` is no unknown result: the host said that it does not serve
- * the call, so nothing happened.
- */
-export function resultUnknown(error: PaigasusError): boolean {
-  if (error.reason === ErrorReason.STORE_UNAVAILABLE || error.reason === ErrorReason.INTERNAL) return true;
-  if (error.reason !== null) return false;
-  if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
-  return !(error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented');
-}
 
 const replayForm = z.object({
   inboxPrn: inboxField,

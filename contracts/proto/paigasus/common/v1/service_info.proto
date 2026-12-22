@@ -193,6 +193,11 @@ enum Capability {
   // "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
   // grant models to teams and projects (SMA-986).
   CAPABILITY_IAM_MODELS = 16;
+
+  // "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+  // models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+  // served.
+  CAPABILITY_AGENTS_AUTHORING = 17;
 }
 
 message GetServiceInfoRequest {}

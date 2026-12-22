@@ -51,6 +51,19 @@ pub struct ResourceKey {
     pub org: Option<Uuid>,
 }
 
+/// What a new agent of one organization can use. `create` accepts each value. `models` holds only
+/// the models that [`AgentAdmin::check_model`] admits for the organization, so it is empty for an
+/// organization other than the host organization of the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOptions {
+    pub models: Vec<String>,
+    pub tools: Vec<String>,
+    /// The `[egress].allow_domains` limit as domain patterns. Empty with no `[egress]`.
+    pub egress_allow_domains: Vec<String>,
+    /// `true` when another organization uses the gateway, so a gateway model gives a refusal.
+    pub gateway_org_taken: bool,
+}
+
 /// The agent API rules over the registry port. The gRPC service and the REST routes call this
 /// service. They do not call the port.
 pub struct AgentAdmin {
@@ -126,6 +139,56 @@ impl AgentAdmin {
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("CreateAgent", caller, &record);
         Ok(record)
+    }
+
+    /// The options of a new agent in `org`. It needs the right of `create`. While the catalog has
+    /// no list, or no limits yet for a served model, and no model is usable, the answer is
+    /// `ModelRegistryUnavailable`, not an empty list.
+    pub async fn options(&self, caller: &Caller, org: Uuid) -> Result<AgentOptions, AdminError> {
+        authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
+        // The rules of `create`: admission first, then the room for the default policy, with the
+        // limits that admission read.
+        let policy = ContextPolicy::default();
+        // Read `ready` before the names. A first refresh sets it before the registry holds the
+        // models, so the names of the catalog are checked too.
+        let ready = self.catalog.as_ref().is_none_or(|catalog| catalog.is_ready());
+        let mut names = self.capabilities.model_ids();
+        if let Some(catalog) = &self.catalog {
+            names.extend(catalog.names().iter().cloned());
+            names.sort();
+            names.dedup();
+        }
+        let mut unavailable = false;
+        let models: Vec<String> = names
+            .into_iter()
+            .filter(|model| match self.check_model(org, model) {
+                Ok(limits) => policy.validate(limits).is_ok(),
+                Err(error) => {
+                    unavailable |= error == AdminError::ModelRegistryUnavailable;
+                    false
+                }
+            })
+            .collect();
+        // The host cannot say yet which models it has. An empty list would say that it has none
+        // for this organization.
+        if models.is_empty() && (!ready || unavailable) {
+            return Err(AdminError::ModelRegistryUnavailable);
+        }
+        let mut tools = self.capabilities.tool_names();
+        if !self.sandbox_configured {
+            tools.retain(|tool| tool != BASH_TOOL_NAME);
+        }
+        // `host()` keeps the `*.` of a wildcard and has no port, which `parse_domain_pattern` needs.
+        // The config accepts a repeat and `create` refuses one. The first occurrence stays.
+        let mut seen = HashSet::new();
+        let egress_allow_domains = self.egress.iter().flatten().map(HostPattern::host).filter(|host| seen.insert(*host)).map(str::to_owned).collect();
+        let gateway_org_taken = !self.gateway.names().is_empty() && self.registry.gateway_org_taken(org, &self.gateway).await?;
+        Ok(AgentOptions {
+            models,
+            tools,
+            egress_allow_domains,
+            gateway_org_taken,
+        })
     }
 
     /// Read an agent.

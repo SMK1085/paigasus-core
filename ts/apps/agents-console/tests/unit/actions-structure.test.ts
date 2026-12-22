@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The rules for a Server Action. The three actions of the inbox (SMA-799) are in EXPECTED. The negative
+// The rules for a Server Action. The actions of the inbox (SMA-799) and of the agent setup (SMA-1001) are in EXPECTED. The negative
 // cases at the bottom prove that the checker can fail.
 //
 //   - Every exported action gets its client through agentClientsForAction() (or iamClientsForAction()), so
@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
+  '(console)/orgs/[org]/agents/actions.ts': ['bindInboxAction', 'createAgentAction', 'listBindableServiceAccountsAction'],
   '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [
     'decidePendingApprovalAction',
     'deleteMemoryFileAction',
