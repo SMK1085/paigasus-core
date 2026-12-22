@@ -52,6 +52,18 @@ test('the owner pauses a schedule, sees it paused, resumes it, and sees the next
   ]);
 });
 
+test('a filter change resets the panel: the old notice goes and the failed rows show', async ({ page, harness }) => {
+  harness.useWorld();
+  await signInAt(page, harness, TIMERS_TAB_PATH);
+  await rowOf(page, TIMER_SCHEDULE_ID).getByTestId('timer-pause').click();
+  await expect(notice(page)).toContainText('The timer is paused.');
+
+  await page.getByTestId('timers-failed').click();
+  await expect(rowOf(page, TIMER_FAILED_ID)).toBeVisible();
+  await expect(rowOf(page, TIMER_SCHEDULE_ID)).toHaveCount(0);
+  await expect(notice(page)).toHaveText('');
+});
+
 test('a paused follow-up in the past says that it fires at once when resumed', async ({ page, harness }) => {
   harness.useWorld({ ops: { timers: [{ timerId: TIMER_FOLLOW_UP_ID, kind: 'follow-up', status: 'paused', createdAt: 1797810000n, scheduledAt: LONG_PAST }] } });
   await signInAt(page, harness, TIMERS_TAB_PATH);

@@ -176,7 +176,9 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             {content.section.value.timers.length === 0 || header.agentArchived || header.access.privateState === 'unknown' ? null : (
               <p data-testid="timers-what-pause-does">{TIMER_COPY.whatPauseDoes}</p>
             )}
+            {/* The key resets the panel state (rows, notice) when the filter or the page changes: Next keeps client state when only the search params change. */}
             <TimerPanel
+              key={`${content.filter}:${pageToken}`}
               actions={TIMER_ACTIONS}
               inboxPrn={inboxPrn(orgId, inboxId)}
               filter={content.filter}
