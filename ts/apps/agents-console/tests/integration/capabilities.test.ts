@@ -25,13 +25,14 @@ afterEach(() => {
 
 describe('agentsCapabilities', () => {
   it.each([
-    [['agents.registry'], { registry: true, operations: false, approvals: false, memory: false, timers: false, reachable: true }],
-    [['agents.registry', 'agents.operations', 'agents.approvals'], { registry: true, operations: true, approvals: true, memory: false, timers: false, reachable: true }],
-    [['agents.registry', 'agents.operations', 'agents.memory'], { registry: true, operations: true, approvals: false, memory: true, timers: false, reachable: true }],
-    [['agents.registry', 'agents.timers'], { registry: true, operations: false, approvals: false, memory: false, timers: true, reachable: true }],
-    [['agents.operations'], { registry: false, operations: true, approvals: false, memory: false, timers: false, reachable: true }],
-    [['agents.approvals'], { registry: false, operations: false, approvals: true, memory: false, timers: false, reachable: true }],
-    [[], { registry: false, operations: false, approvals: false, memory: false, timers: false, reachable: true }],
+    [['agents.registry'], { registry: true, operations: false, approvals: false, memory: false, timers: false, authoring: false, reachable: true }],
+    [['agents.registry', 'agents.operations', 'agents.approvals'], { registry: true, operations: true, approvals: true, memory: false, timers: false, authoring: false, reachable: true }],
+    [['agents.registry', 'agents.operations', 'agents.memory'], { registry: true, operations: true, approvals: false, memory: true, timers: false, authoring: false, reachable: true }],
+    [['agents.registry', 'agents.timers'], { registry: true, operations: false, approvals: false, memory: false, timers: true, authoring: false, reachable: true }],
+    [['agents.operations'], { registry: false, operations: true, approvals: false, memory: false, timers: false, authoring: false, reachable: true }],
+    [['agents.approvals'], { registry: false, operations: false, approvals: true, memory: false, timers: false, authoring: false, reachable: true }],
+    [['agents.registry', 'agents.authoring'], { registry: true, operations: false, approvals: false, memory: false, timers: false, authoring: true, reachable: true }],
+    [[], { registry: false, operations: false, approvals: false, memory: false, timers: false, authoring: false, reachable: true }],
   ])('reads %j', async (capabilities, expected) => {
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities });
     expect(await agentsCapabilities()).toEqual(expected);
@@ -39,7 +40,7 @@ describe('agentsCapabilities', () => {
 
   it('is not reachable, with no capability, when the host does not answer', async () => {
     env.agentsHttp.setReachable(false);
-    expect(await agentsCapabilities()).toEqual({ registry: false, operations: false, approvals: false, memory: false, timers: false, reachable: false });
+    expect(await agentsCapabilities()).toEqual({ registry: false, operations: false, approvals: false, memory: false, timers: false, authoring: false, reachable: false });
   });
 
   it('is not reachable when the host answers an error status', async () => {

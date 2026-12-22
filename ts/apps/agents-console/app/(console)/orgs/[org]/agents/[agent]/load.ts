@@ -25,10 +25,19 @@ import { InboxAccess, type Agent, type Inbox } from '@paigasus/sdk/agents';
 import { agentClient, callAgents, operatorClient, type AgentsResult } from '../../../../../../lib/agents';
 import { agentPrn } from '../../../../../../lib/agent-prn';
 import { agentsCapabilities } from '../../../../../../lib/capabilities';
+import { mayI } from '../../../../../../lib/console';
 import { PAGE_SIZE } from '../../../../../../lib/page-token';
 
 export type AgentDetail =
-  | { readonly kind: 'ok'; readonly agent: Agent; readonly inboxes: AgentsResult<{ inboxes: Inbox[]; nextPageToken: string }>; readonly operations: boolean; readonly openable: Openable }
+  | {
+      readonly kind: 'ok';
+      readonly agent: Agent;
+      readonly inboxes: AgentsResult<{ inboxes: Inbox[]; nextPageToken: string }>;
+      readonly operations: boolean;
+      readonly openable: Openable;
+      /** The page offers Bind inbox. Cosmetic only: mayI() fails open, and the host decides. */
+      readonly canBind: boolean;
+    }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'error'; readonly error: PaigasusError };
@@ -49,6 +58,13 @@ async function openableInboxes(orgId: string, agentPrnValue: string): Promise<Op
   return { all: admin, prns: rows.map((row) => row.inboxPrn) };
 }
 
+/** Bind inbox needs no `agents.authoring`, so an older host can bind too. An archived agent gets no inbox. */
+async function offersBind(orgId: string, agent: Agent): Promise<boolean> {
+  if (agent.archiveTime !== undefined) return false;
+  const may = await mayI();
+  return may('ManageAgents', organizationPrn(orgId));
+}
+
 export async function loadAgent(input: { orgId: string; agentId: string; pageToken: string }): Promise<AgentDetail> {
   const caps = await agentsCapabilities();
   if (!caps.reachable || !caps.registry) return { kind: 'unavailable' };
@@ -61,8 +77,11 @@ export async function loadAgent(input: { orgId: string; agentId: string; pageTok
   // The answer must be the agent of the URL. A host that names another agent gives no text on this page.
   const named = parseAgentPrn(agent.agentPrn);
   if (named === null || named.orgId.toLowerCase() !== input.orgId || named.agentId.toLowerCase() !== input.agentId) return { kind: 'not-found' };
-  const listed = await callAgents('ListInboxes', () => client.listInboxes({ agentPrn: prn, pageSize: PAGE_SIZE, pageToken: input.pageToken }));
-  if (!listed.ok) return { kind: 'ok', agent, inboxes: listed, operations: caps.operations, openable: NOTHING };
+  const [listed, canBind] = await Promise.all([
+    callAgents('ListInboxes', () => client.listInboxes({ agentPrn: prn, pageSize: PAGE_SIZE, pageToken: input.pageToken })),
+    offersBind(input.orgId, agent),
+  ]);
+  if (!listed.ok) return { kind: 'ok', agent, inboxes: listed, operations: caps.operations, openable: NOTHING, canBind };
   const openable = caps.operations && listed.value.inboxes.length > 0 ? await openableInboxes(input.orgId, prn) : NOTHING;
-  return { kind: 'ok', agent, inboxes: { ok: true, value: { inboxes: listed.value.inboxes, nextPageToken: listed.value.nextPageToken } }, operations: caps.operations, openable };
+  return { kind: 'ok', agent, inboxes: { ok: true, value: { inboxes: listed.value.inboxes, nextPageToken: listed.value.nextPageToken } }, operations: caps.operations, openable, canBind };
 }

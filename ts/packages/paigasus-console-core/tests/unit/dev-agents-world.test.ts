@@ -4,12 +4,47 @@
 // has no automated run, so this test holds the data that its agents console shows.
 import { Code, ConnectError } from '@connectrpc/connect';
 import { describe, expect, it } from 'vitest';
-import { DEV_AGENTS_DESCRIPTOR, devAgentsWorld } from '../../testing/index';
+import { DEV_AGENTS_DESCRIPTOR, devAgentsWorld, devWorld } from '../../testing/index';
 
 const ORG_PRN = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
 const request = { orgPrn: ORG_PRN, includeArchived: false, pageSize: 50, pageToken: '' };
 
+describe('devWorld', () => {
+  it('gives the organization one active service account and one disabled one', () => {
+    const answer = devWorld()['serviceAccounts.listServiceAccounts']?.({ ownerPrn: ORG_PRN, limit: 200, offset: 0n } as never, {} as never) as {
+      serviceAccounts: { name: string; status: string }[];
+    };
+    expect(answer.serviceAccounts.map((account) => [account.name, account.status])).toEqual([
+      ['build-bot', 'active'],
+      ['retired-bot', 'disabled'],
+    ]);
+  });
+});
+
+describe('devWorld, one service account', () => {
+  const get = (prn: string): unknown => devWorld()['serviceAccounts.getServiceAccount']?.({ prn } as never, {} as never);
+
+  it('gives the account of a PRN with its owner, and no account for an unknown PRN', () => {
+    expect(get('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301')).toMatchObject({ serviceAccount: { name: 'build-bot', ownerPrn: ORG_PRN, status: 'active' } });
+    expect(() => get('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000ffff')).toThrow();
+  });
+});
+
 describe('devAgentsWorld', () => {
+  it('opens a new inbox as an empty inbox, and keeps an unknown one forbidden', () => {
+    const handlers = devAgentsWorld();
+    const agentPrn = (handlers.listAgents?.(request as never) as { agents: { agentPrn: string }[] }).agents[0]?.agentPrn ?? '';
+    const bound = handlers.createInbox?.({ agentPrn, principalPrn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301' } as never) as { inbox: { inboxPrn: string } };
+    const inboxPrn = bound.inbox.inboxPrn;
+    expect(handlers.getOperatedInbox?.({ inboxPrn } as never)).toMatchObject({ inbox: { inboxPrn, agentName: 'sample-active', deadEvents: 0n, openApprovals: 0n } });
+    expect(handlers.listInboxEvents?.({ inboxPrn, status: 0 } as never)).toMatchObject({ events: [] });
+    expect(handlers.listRuns?.({ scope: { case: 'inboxPrn', value: inboxPrn } } as never)).toEqual({ runs: [] });
+    expect(handlers.listPendingApprovals?.({ orgPrn: ORG_PRN, inboxPrn } as never)).toEqual({ approvals: [] });
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ files: [] });
+    expect(handlers.listOperatedInboxes?.({ orgPrn: ORG_PRN, needsAttention: false, agentPrn } as never)).toMatchObject({ inboxes: [{ inboxPrn }] });
+    expect(() => handlers.getOperatedInbox?.({ inboxPrn: `${inboxPrn}0` } as never)).toThrow();
+  });
+
   it('lists the two active agents, and all three with includeArchived', () => {
     const handlers = devAgentsWorld();
     const active = handlers.listAgents?.(request as never) as { agents: { name: string }[] };
@@ -53,7 +88,11 @@ describe('devAgentsWorld', () => {
   });
 
   it('reports the five capabilities', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers'] });
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({
+      service: 'agents',
+      version: '0.0.0-dev',
+      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
+    });
   });
 
   it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
@@ -331,5 +370,157 @@ describe('devAgentsWorld: timers', () => {
     expect((devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers).toHaveLength(2);
     expect(() => world.listTimers?.({ inboxPrn: INBOX_PRN.replace('b001', 'ffff'), filter: 1 } as never)).toThrow();
     expect(() => devAgentsWorld({ archived: true }).pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never)).toThrow();
+  });
+});
+
+// SMA-1001: the setup of an agent in the console.
+describe('devAgentsWorld: agent setup', () => {
+  const OTHER_ORG = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000ffff';
+  const PRINCIPAL = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+  const create = { orgPrn: ORG_PRN, name: 'triage', model: 'claude-opus-5-5', instructions: 'Sort the tickets.', tools: ['memory'], egressDomains: { domains: ['a.example.com'] } };
+  type Created = { agent: { agentPrn: string } };
+  const names = (handlers: ReturnType<typeof devAgentsWorld>): string[] => (handlers.listAgents?.(request as never) as { agents: { name: string }[] }).agents.map((agent) => agent.name);
+
+  it('offers two sorted models, the tools of a host with a sandbox, one egress pattern and a free gateway', () => {
+    expect(devAgentsWorld().getAgentOptions?.({ orgPrn: ORG_PRN } as never)).toEqual({
+      models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+      tools: ['memory', 'send_message', 'Bash', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'],
+      egressAllowDomains: ['*.example.com'],
+      gatewayOrgTaken: false,
+    });
+  });
+
+  it('shows a created agent in the list and on its own read, in this world only', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    expect(agent).toMatchObject({ orgPrn: ORG_PRN, name: 'triage', model: 'claude-opus-5-5', instructions: 'Sort the tickets.', tools: ['memory'], egressDomains: ['a.example.com'], version: 1n });
+    expect(names(handlers)).toEqual(['sample-active', 'sample-inbox', 'triage']);
+    expect(handlers.getAgent?.({ agentPrn: agent.agentPrn } as never)).toEqual({ agent });
+    expect(handlers.listInboxes?.({ agentPrn: agent.agentPrn } as never)).toEqual({ inboxes: [] });
+    expect(names(devAgentsWorld())).toEqual(['sample-active', 'sample-inbox']);
+  });
+
+  it('shows a bound inbox on its agent', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    const { inbox } = handlers.createInbox?.({ agentPrn: agent.agentPrn, principalPrn: PRINCIPAL } as never) as { inbox: { inboxPrn: string } };
+    expect(inbox).toMatchObject({ agentPrn: agent.agentPrn, principalPrn: PRINCIPAL });
+    expect(inbox.inboxPrn).toMatch(/^prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox\/[0-9a-f-]{36}$/);
+    expect(handlers.listInboxes?.({ agentPrn: agent.agentPrn } as never)).toEqual({ inboxes: [inbox] });
+  });
+
+  it('answers forbidden for another organization and for an unknown agent', () => {
+    const handlers = devAgentsWorld();
+    expect(() => handlers.getAgentOptions?.({ orgPrn: OTHER_ORG } as never)).toThrow(ConnectError);
+    expect(() => handlers.createAgent?.({ ...create, orgPrn: OTHER_ORG } as never)).toThrow(ConnectError);
+    expect(() => handlers.createInbox?.({ agentPrn: 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:agent/0190a1f0-0000-7000-8000-00000000ffff', principalPrn: PRINCIPAL } as never)).toThrow(
+      ConnectError,
+    );
+  });
+
+  const refusalOf = (call: () => unknown): { code: Code; reason: string | undefined } => {
+    try {
+      call();
+    } catch (error) {
+      const refused = ConnectError.from(error);
+      return { code: refused.code, reason: (refused.details[0] as { value?: { reason: string } } | undefined)?.value?.reason };
+    }
+    throw new Error('expected a refusal');
+  };
+
+  it('refuses a second active agent with the same name, as the host does', () => {
+    const handlers = devAgentsWorld();
+    handlers.createAgent?.(create as never);
+    expect(refusalOf(() => handlers.createAgent?.(create as never))).toEqual({ code: Code.AlreadyExists, reason: 'agent-name-taken' });
+    expect(refusalOf(() => handlers.createAgent?.({ ...create, name: 'sample-active' } as never))).toEqual({ code: Code.AlreadyExists, reason: 'agent-name-taken' });
+    // The name of an archived agent is free.
+    expect(() => handlers.createAgent?.({ ...create, name: 'sample-archived' } as never)).not.toThrow();
+  });
+
+  it('refuses a timer tool that creates with no list and cancel tools, as the host does', () => {
+    const handlers = devAgentsWorld();
+    for (const tools of [['schedule_follow_up'], ['create_schedule', 'list_timers'], ['create_schedule', 'cancel_timer']]) {
+      expect(refusalOf(() => handlers.createAgent?.({ ...create, tools } as never))).toEqual({ code: Code.InvalidArgument, reason: 'invalid-agent-field' });
+    }
+    expect(() => handlers.createAgent?.({ ...create, tools: ['schedule_follow_up', 'list_timers', 'cancel_timer'] } as never)).not.toThrow();
+  });
+
+  it('refuses a second inbox for the same agent and principal, and allows another principal', () => {
+    const handlers = devAgentsWorld();
+    const { agent } = handlers.createAgent?.(create as never) as Created;
+    const bind = (principalPrn: string): unknown => handlers.createInbox?.({ agentPrn: agent.agentPrn, principalPrn } as never);
+    bind(PRINCIPAL);
+    expect(refusalOf(() => bind(PRINCIPAL))).toEqual({ code: Code.AlreadyExists, reason: 'inbox-exists' });
+    expect(() => bind('prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302')).not.toThrow();
+  });
+
+  it('refuses a bind to an archived agent', () => {
+    const handlers = devAgentsWorld();
+    const all = handlers.listAgents?.({ ...request, includeArchived: true } as never) as { agents: { agentPrn: string; name: string }[] };
+    const archivedPrn = all.agents.find((agent) => agent.name === 'sample-archived')?.agentPrn ?? '';
+    expect(refusalOf(() => handlers.createInbox?.({ agentPrn: archivedPrn, principalPrn: PRINCIPAL } as never))).toEqual({ code: Code.FailedPrecondition, reason: 'agent-archived' });
+    // With the archived option, the agent of the sample inbox is archived too.
+    const archived = devAgentsWorld({ archived: true });
+    const inboxAgent = all.agents.find((agent) => agent.name === 'sample-inbox')?.agentPrn ?? '';
+    expect(refusalOf(() => archived.createInbox?.({ agentPrn: inboxAgent, principalPrn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302' } as never))).toEqual({
+      code: Code.FailedPrecondition,
+      reason: 'agent-archived',
+    });
+  });
+});
+
+// Each inbox has its own access. The rules are the rules of the host.
+describe('devAgentsWorld: the access of each inbox', () => {
+  const ME = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+  const BUILD_BOT = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301';
+  const PERSON = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d999';
+  const [OWNER, ADMIN, ADMIN_SERVICE_ACCOUNT] = [1, 2, 3];
+
+  const bind = (admin: boolean, principalPrn: string) => {
+    const handlers = devAgentsWorld({ admin });
+    const agents = (handlers.listAgents?.(request as never) as { agents: { agentPrn: string }[] }).agents;
+    const { inbox } = handlers.createInbox?.({ agentPrn: agents[0]?.agentPrn, principalPrn } as never) as { inbox: { inboxPrn: string } };
+    return { handlers, inboxPrn: inbox.inboxPrn };
+  };
+
+  it.each([
+    ['the dev user', true, ME, OWNER],
+    ['the dev user', false, ME, OWNER],
+    ['a service account', true, BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+    ['a service account', false, BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+    ['another person', true, PERSON, ADMIN],
+    ['another person', false, PERSON, ADMIN],
+  ])('answers each read of an inbox of %s (admin: %s) with one access', (_label, admin, principalPrn, access) => {
+    const { handlers, inboxPrn } = bind(admin, principalPrn);
+    expect(handlers.getOperatedInbox?.({ inboxPrn } as never)).toMatchObject({ inbox: { access } });
+    const listed = (handlers.listOperatedInboxes?.({ orgPrn: ORG_PRN, needsAttention: false } as never) as { inboxes: { inboxPrn: string; access: number }[] }).inboxes;
+    expect(listed.find((inbox) => inbox.inboxPrn === inboxPrn)?.access).toBe(access);
+    expect(handlers.listInboxEvents?.({ inboxPrn, status: 0 } as never)).toMatchObject({ access });
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ access });
+  });
+
+  const write = (inboxPrn: string): never => ({ inboxPrn, path: '/n.md', content: 'one', expected: { case: 'mustNotExist', value: true } }) as never;
+
+  it.each([
+    ['the dev user', ME, OWNER],
+    ['a service account', BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+  ])('lets an admin read and write the memory of an inbox of %s', (_label, principalPrn, access) => {
+    const { handlers, inboxPrn } = bind(true, principalPrn);
+    handlers.putMemoryFile?.(write(inboxPrn));
+    const file = handlers.getMemoryFile?.({ inboxPrn, path: '/n.md' } as never) as { content: string; version: string; access: number };
+    expect(file).toMatchObject({ content: 'one', access });
+    handlers.deleteMemoryFile?.({ inboxPrn, path: '/n.md', version: file.version } as never);
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ files: [] });
+  });
+
+  it('gives an admin no private read and no write of the inbox of another person', () => {
+    const { handlers, inboxPrn } = bind(true, PERSON);
+    for (const call of [
+      () => handlers.getMemoryFile?.({ inboxPrn, path: '/n.md' } as never),
+      () => handlers.putMemoryFile?.(write(inboxPrn)),
+      () => handlers.deleteMemoryFile?.({ inboxPrn, path: '/n.md', version: '1' } as never),
+    ]) {
+      expect(call).toThrow(expect.objectContaining({ code: Code.PermissionDenied }));
+    }
   });
 });

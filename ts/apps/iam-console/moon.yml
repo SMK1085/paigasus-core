@@ -390,6 +390,10 @@ tasks:
       # task that reaches the kernel keys on the binding's runtime files (spec D6, R2).
       - '/rs/crates/bindings/paigasus-node-bindings/index.js'
       - '/rs/crates/bindings/paigasus-node-bindings/package.json'
+      # SMA-1001. tests/unit/role-table.test.ts reads the role catalog of IAM as TEXT. Without this
+      # input, a changed role selects no iam-console task, and Moon serves a cached PASS on exactly
+      # the PR that breaks the role table.
+      - '/rs/crates/libs/paigasus-iam-core/src/authz/roles.rs'
     options:
       merge: replace
 

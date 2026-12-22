@@ -14,7 +14,8 @@ import { TimerListFilter, type OperatorServiceClient } from '@paigasus/sdk/agent
 import { callAgents } from '../../../../../../lib/agents';
 import { toTimerListView, toTimerView } from '../../../../../../lib/operator-view';
 import { PAGE_SIZE, parsePageToken } from '../../../../../../lib/page-token';
-import { inboxField, resultUnknown, uuidField } from './commands';
+import { resultUnknown } from '@paigasus/console-core';
+import { inboxField, uuidField } from './commands';
 import type { TimerChange, TimerChangeResult, TimerFailure, TimerListResult } from './timer-state';
 
 type Deps = { readonly operator: OperatorServiceClient };

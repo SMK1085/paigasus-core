@@ -92,7 +92,7 @@ vi.mock('../../lib/console', () => ({
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction, renewLinkAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, createOrganizationAction, editRolesAction, inviteMemberAction, removeMemberAction, renewLinkAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -182,10 +182,10 @@ describe('every Server Action revalidates /orgs with the layout scope', () => {
 const MEMBER_FIELDS = { principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN };
 const MEMBERSHIP_ID = '0190a1d4-0000-7000-8000-0000000000c1';
 
-describe('the three member actions', () => {
+describe('the member actions', () => {
   it('the member actions revalidate the tenancy layout on success', async () => {
     expect(await addMemberAction(null, form({ ...MEMBER_FIELDS, role: 'member' }))).toEqual({ ok: true });
-    expect(await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'admin' }))).toEqual({ ok: true });
+    expect(await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'mcp_user' }))).toEqual({ ok: true });
     expect(await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }))).toEqual({ ok: true });
     expect(revalidatedPaths).toEqual([...LAYOUT_REFRESH, ...LAYOUT_REFRESH, ...LAYOUT_REFRESH]);
   });
@@ -248,7 +248,7 @@ describe('the three member actions', () => {
     for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
     const results = [
       await addMemberAction(null, form({ ...MEMBER_FIELDS, nodePrn: '', role: 'member' })),
-      await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'owner' })),
+      await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'x'.repeat(65) })),
       await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: '', membershipId: '' })),
     ];
 
@@ -273,6 +273,65 @@ describe('the three member actions', () => {
     expect(detach).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
     detach.mockRestore();
+  });
+});
+
+// SMA-1001. The role lists are repeated form fields, so the action must read every value of them.
+describe('editRolesAction', () => {
+  const roles = (base: readonly string[], selected: readonly string[], fields: Record<string, string> = MEMBER_FIELDS): FormData => {
+    const data = form(fields);
+    for (const role of base) data.append('base', role);
+    for (const role of selected) data.append('selected', role);
+    return data;
+  };
+
+  it('grants_every_selected_role_and_revalidates_the_tenancy_layout', async () => {
+    authz.grantRole.mockClear();
+
+    expect(await editRolesAction(null, roles([], ['org_member', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(authz.grantRole.mock.calls.map(([request]) => (request as { roleKey: string }).roleKey)).toEqual(['org_member', 'mcp_user']);
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('reads_every_base_value_so_a_kept_role_is_not_granted_again', async () => {
+    authz.grantRole.mockClear();
+    // The command refuses a save with no change when IAM holds other roles, so IAM holds these two.
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
+
+    expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(authz.grantRole).not.toHaveBeenCalled();
+  });
+
+  it('reads_every_base_value_so_a_cleared_role_is_revoked', async () => {
+    authz.revokeRole.mockClear();
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
+
+    expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member']))).toEqual({ ok: true });
+
+    expect(authz.revokeRole.mock.calls.map(([request]) => request)).toEqual([{ id: 'g-mcp_user' }]);
+  });
+
+  it('also_revalidates_after_a_failed_write', async () => {
+    authz.grantRole.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    expect(await editRolesAction(null, roles([], ['mcp_user']))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('refuses_a_bad_form_and_calls_no_IAM', async () => {
+    for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
+
+    const result = await editRolesAction(null, roles([], ['mcp_user'], { ...MEMBER_FIELDS, principalPrn: '' }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(authz.listRoleGrants).not.toHaveBeenCalled();
+    expect(authz.grantRole).not.toHaveBeenCalled();
+    expect(authz.revokeRole).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual([]);
   });
 });
 

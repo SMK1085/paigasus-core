@@ -49,6 +49,8 @@ __all__ = (
     "DeliverySettingsServiceStub",
     "EgressDomains",
     "EventDeadReason",
+    "GetAgentOptionsRequest",
+    "GetAgentOptionsResponse",
     "GetAgentRequest",
     "GetAgentResponse",
     "GetApprovalRequest",
@@ -1515,6 +1517,56 @@ class EgressDomains(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "EgressDomains", EgressDomains
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetAgentOptionsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    Canonical PRN of the organization of the new agent.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetAgentOptionsRequest", GetAgentOptionsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetAgentOptionsResponse(betterproto2.Message):
+    models: "list[str]" = betterproto2.field(1, betterproto2.TYPE_STRING, repeated=True)
+    """
+    The models that a new agent can use, sorted. CreateAgent accepts each one for this
+    organization. A model that CreateAgent refuses is not in the list, and a model with no room
+    for the default context policy is not in the list. The list is empty when the host has no
+    model for this organization. Before the host has its first model list, the call fails with
+    UNAVAILABLE and the reason `model-registry-unavailable`.
+    """
+
+    tools: "list[str]" = betterproto2.field(2, betterproto2.TYPE_STRING, repeated=True)
+    """
+    The tool names that CreateAgent accepts on this host. `Bash` is absent when the host has no
+    sandbox config. The sandbox probe at boot has no effect on this list.
+    """
+
+    egress_allow_domains: "list[str]" = betterproto2.field(
+        3, betterproto2.TYPE_STRING, repeated=True
+    )
+    """
+    The egress domain patterns that the host permits, without a port and without repeats. This
+    limit is for the whole host. Empty when the host has no egress config.
+    """
+
+    gateway_org_taken: "bool" = betterproto2.field(4, betterproto2.TYPE_BOOL)
+    """
+    True when an active agent of another organization uses a gateway model. The write rule stays,
+    because the state can change after this call.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetAgentOptionsResponse", GetAgentOptionsResponse
 )
 
 
@@ -3392,6 +3444,28 @@ class AgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.AgentService/ListInboxes",
             message,
             ListInboxesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_agent_options(
+        self,
+        message: "GetAgentOptionsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetAgentOptionsResponse":
+        """
+        The models, tools and egress domains that a new agent can use. The caller needs
+        `ManageAgents` on the organization, as for CreateAgent (SMA-1001).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.AgentService/GetAgentOptions",
+            message,
+            GetAgentOptionsResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

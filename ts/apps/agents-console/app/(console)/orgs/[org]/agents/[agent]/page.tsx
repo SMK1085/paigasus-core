@@ -10,16 +10,19 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
+import { toSessionView } from '@paigasus/auth/server';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
 import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { AgentDefinition } from '../../../../../_components/agent-definition';
+import { BindInbox } from '../../../../../_components/bind-inbox';
 import { InboxTable } from '../../../../../_components/inbox-table';
 import { PageError } from '../../../../../_components/page-error';
 import { SectionError } from '../../../../../_components/section-error';
 import { AGENTS_BASE_PATH } from '../../../../../../lib/nav';
-import { myScopes } from '../../../../../../lib/console';
+import { currentSession, myScopes } from '../../../../../../lib/console';
 import { nextHref, parsePageToken } from '../../../../../../lib/page-token';
+import { bindInboxAction, listBindableServiceAccountsAction } from '../actions';
 import { loadAgent } from './load';
 
 type Props = {
@@ -49,6 +52,8 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
   }
 
   const inboxes = data.inboxes;
+  // The name in the choice "Me". The action reads the PRN itself.
+  const caller = data.canBind ? toSessionView(await currentSession()) : null;
   return (
     <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: data.agent.name }]} className="gap-6" data-testid="agent-detail">
       <h1 className="break-words text-2xl font-semibold">{data.agent.name}</h1>
@@ -57,6 +62,20 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
         <h2 id="agent-inboxes-title" className="text-lg font-semibold">
           Inboxes
         </h2>
+        {/* Before the list, at a fixed place: the message of a bind stays through router.refresh(). */}
+        {caller === null ? null : (
+          <BindInbox
+            key={data.agent.agentPrn}
+            action={bindInboxAction}
+            listAction={listBindableServiceAccountsAction}
+            orgId={orgId}
+            orgHref={orgPath}
+            agentPrn={data.agent.agentPrn}
+            agentName={data.agent.name}
+            callerName={caller.displayName ?? caller.email}
+            returnTo={path}
+          />
+        )}
         {inboxes.ok ? (
           <>
             {inboxes.value.inboxes.length === 0 ? (

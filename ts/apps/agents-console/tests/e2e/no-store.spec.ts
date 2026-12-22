@@ -74,6 +74,12 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   expectNoStore((await timerAction).headers()['cache-control'], 'the timer Server Action POST');
   await expect(page.getByTestId('timer-notice')).toContainText('The timer is paused.');
 
+  // The create page of an agent (SMA-1001).
+  const createPage = await page.goto(harness.url(`${ORG_PATH}/agents/new`));
+  expect(createPage?.status()).toBe(200);
+  await expect(page.getByTestId('create-agent-form')).toBeVisible();
+  expectNoStore(createPage?.headers()['cache-control'], 'the create page');
+
   // The 403 (an unknown agent) and the 404 (a path that is no UUID).
   const forbidden = await page.goto(harness.url(`${ORG_PATH}/agents/0190a1f0-0000-7000-8000-00000000ffff`));
   expect(forbidden?.status()).toBe(403);

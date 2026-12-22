@@ -85,6 +85,8 @@ export const IAM_ACTIONS = [
   // SMA-917: the Tools tab and the key Tools panel ask ReadToolGrants at the subject and ManageToolGrants at the parent.
   'ManageToolGrants',
   'ReadToolGrants',
+  // SMA-1001: the agents console asks it at the organization, for Create agent and Bind inbox.
+  'ManageAgents',
 ] as const;
 
 export type IamAction = (typeof IAM_ACTIONS)[number];

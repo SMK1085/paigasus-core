@@ -6,7 +6,8 @@
 //
 // The walk covers the operator pages too (inbox, event, approvals), by client navigation and by document
 // load. The fake host holds private text there for the owner, and the page shows it, so these pages are the
-// ones where a token could end up next to agent text.
+// ones where a token could end up next to agent text. It also covers the setup of an agent (SMA-1001): the
+// create page, the Bind inbox dialog and their three actions.
 //
 // The second test is the positive control. It walks the same pages with the same needles, and the fake
 // host puts the needles into the instructions of an agent. The scan must find them in the HTML document
@@ -19,13 +20,14 @@ import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paig
 import { expect, test, type Harness } from './support/harness';
 import { INBOX_A_AGENT_NAME } from './support/ops-world';
 import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, TIMERS_TAB_PATH } from './support/ops-page';
-import { AGENT_COUNT, agentId, agentName, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
+import { AGENT_COUNT, agentId, agentName, NEW_AGENT_ID, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
 /** One open approval to decide, and a replay that ends after one read. */
 const OPS = { existingApproval: true, pendingReads: 1 } as const;
 
 const AGENT_PATH = `${ORG_PATH}/agents/${agentId(AGENT_COUNT)}`;
+const NEW_PATH = `${ORG_PATH}/agents/new`;
 
 /** The two addresses of the fake agent host as `<host>:<port>`, so a needle also matches with no scheme. */
 function hostAddresses(harness: Harness): string[] {
@@ -93,8 +95,24 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByTestId('replay-button').click();
   await page.getByTestId('replay-confirm').click();
   await expect(page.getByTestId('replay-progress')).toHaveAttribute('data-kind', 'done', { timeout: 30_000 });
+  // The setup of an agent: the create page by client navigation, the create action, then the list and the
+  // bind actions of the dialog on the new agent.
+  await page.goto(harness.url(ORG_PATH));
+  await waitForHydration(page);
+  await page.getByRole('link', { name: 'Create agent' }).click();
+  await page.waitForURL(harness.url(NEW_PATH));
+  await page.getByLabel('Name').fill('Leak scan agent');
+  await page.getByLabel('Instructions').fill('Answer.');
+  await page.getByRole('button', { name: 'Create agent' }).click();
+  await page.waitForURL(harness.url(`${ORG_PATH}/agents/${NEW_AGENT_ID}`));
+  await page.getByTestId('bind-inbox').click();
+  await expect(page.getByRole('combobox', { name: 'Service account' })).toBeVisible();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByTestId('bind-inbox-confirm').getByRole('button', { name: 'Bind inbox' }).click();
+  await expect(page.getByTestId('bind-inbox-message')).toContainText('The inbox is bound.');
+  expect(harness.agents.registryCalls.filter((call) => call.method === 'CreateAgent' || call.method === 'CreateInbox').map((call) => call.method)).toEqual(['CreateAgent', 'CreateInbox']);
   // Document navigations: the same pages as HTML, and the 403 view.
-  for (const path of [ORG_PATH, AGENT_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, TIMERS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, TIMERS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }
@@ -106,7 +124,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   const tokens = [...harness.idp.issued.slice(issuedBefore).flatMap((issued) => [issued.accessToken, issued.refreshToken]), ...harness.idp.idTokens.slice(idTokensBefore)];
   expect(tokens).toContain(accessToken);
   // The answers of the Server Actions are in the scan, with a body each.
-  expect(seen.filter((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)).length, 'no Server Action answer was scanned').toBeGreaterThanOrEqual(3);
+  expect(seen.filter((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)).length, 'no Server Action answer was scanned').toBeGreaterThanOrEqual(6);
   expect(tokens.length).toBeGreaterThanOrEqual(3);
   for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(16);
 
@@ -117,7 +135,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
     seen.some((response) => isHtml(response) && scanned(response)),
     'the scan read no HTML document with a body',
   ).toBe(true);
-  for (const path of [ORG_PATH, AGENT_PATH, INBOX_A_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, INBOX_A_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     const flight = seen.filter((response) => isFlight(response) && new URL(response.url).pathname === path);
     expect(
       flight.some((response) => response.buffered && scanned(response)),

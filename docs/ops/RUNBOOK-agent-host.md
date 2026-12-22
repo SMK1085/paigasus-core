@@ -1075,7 +1075,8 @@ m0015. Do the upgrade in this order:
 4. Do not list a timer tool in an agent definition before the console with the Timers tab is
    deployed. Until then, the four timer RPCs are the only operator control. A run gets a timer tool
    only when the definition lists it. A definition that lists `schedule_follow_up` or
-   `create_schedule` must also list `list_timers` and `cancel_timer`.
+   `create_schedule` must also list `list_timers` and `cancel_timer`. The **Create agent** page of
+   the agents console does not offer the four timer tools until the console has the Timers tab.
 5. Run the check A1 (below) before the upgrade and after it.
 
 **Check A1.** The query lists each live agent whose definition lists a timer tool:
@@ -1263,6 +1264,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.approvals` | 12 | `grpc_addr`, `[iam]` and `[approvals]` are set. The approval desk exists. |
 | `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
+| `agents.authoring` | 17 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. The Timers tab needs `agents.timers`. Without
@@ -1278,7 +1280,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
 The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
-`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory"]`. Read
+`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.timers","agents.authoring"]`. Read
 another answer as follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
@@ -1289,6 +1291,8 @@ another answer as follows:
 - No `agents.memory`: `memory.backend` is `s3`, or the host is too old. The inbox page has no
   Memory tab. The memory RPCs still answer on an `s3` host, but a run reads only the Postgres
   store, so the console does not offer the editor.
+- No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`. The console hides
+  **Create agent**. **Bind inbox** still works.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
