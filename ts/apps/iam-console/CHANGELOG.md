@@ -26,6 +26,10 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ### Changed
 
+- `Edit roles` replaces `Change role` in the member list (SMA-1001, #693). The dialog has a multi-select with
+  a search field. A save grants and revokes only the difference to the roles that the dialog showed, and it
+  revokes the admin role last. A save that stops after a write shows as partial. The role cell shows at most
+  two roles and then the number of the other roles.
 - The invite moved from `Add a member` to the `Invite` button. `Add a member` adds an existing user only.
 - The invite controls and the accept page need an IAM with the capability `iam.invitation.links` (IAM 0.8.0).
   Upgrade IAM before the console. An older IAM shows no `Invite` button, and the accept page says that invites
