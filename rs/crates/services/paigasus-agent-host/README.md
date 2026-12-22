@@ -702,7 +702,8 @@ organization of the agent. Two IAM actions apply:
 - `ReadAgents` allows get and list.
 
 The role template `agent_admin` holds both actions at an organization. The role `org_admin` holds
-`ReadAgents` only. An `org_admin` grants `agent_admin` through the IAM call `GrantRole`, with the
+`ReadAgents` only. An `org_admin` grants `agent_admin` with **Edit roles** on the Members page of
+the organization in the IAM console. The IAM call `GrantRole` does the same, with the
 `principal_prn`, the `role_key` `agent_admin` and the `scope_prn` of the organization. IAM audits
 the grant. An API key must have the scope Root or the organization of the agent. An unknown id, an
 id of another organization, a key of another organization and a missing right all give the same

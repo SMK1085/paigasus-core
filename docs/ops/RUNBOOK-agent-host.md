@@ -1249,7 +1249,8 @@ another answer as follows:
 - No `agents.memory`: `memory.backend` is `s3`, or the host is too old. The inbox page has no
   Memory tab. The memory RPCs still answer on an `s3` host, but a run reads only the Postgres
   store, so the console does not offer the editor.
-- No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`.
+- No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`. The console hides
+  **Create agent**. **Bind inbox** still works.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
