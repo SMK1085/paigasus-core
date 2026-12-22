@@ -71,13 +71,17 @@ describe('loadInvitePage', () => {
     expect(calls('invitations.previewInvitation')).toHaveLength(0);
   });
 
-  it.each([
-    ['no links capability', WITHOUT_LINKS],
-    ['a degraded IAM', DEGRADED],
-  ])('answers unavailable with %s and makes no call', async (_label, state) => {
+  it('answers unavailable with no links capability and makes no call', async () => {
     const calls = callsSince(iam);
 
-    expect(await loadInvitePage(deps(state), TOKEN)).toEqual({ kind: 'unavailable' });
+    expect(await loadInvitePage(deps(WITHOUT_LINKS), TOKEN)).toEqual({ kind: 'unavailable' });
+    expect(calls('invitations.previewInvitation')).toHaveLength(0);
+  });
+
+  it('answers degraded, not unavailable, with a degraded IAM and makes no call', async () => {
+    const calls = callsSince(iam);
+
+    expect(await loadInvitePage(deps(DEGRADED), TOKEN)).toEqual({ kind: 'degraded' });
     expect(calls('invitations.previewInvitation')).toHaveLength(0);
   });
 

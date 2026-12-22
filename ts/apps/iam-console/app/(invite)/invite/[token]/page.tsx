@@ -4,6 +4,7 @@
 // - a token of the wrong shape shows the "does not work" text and makes no IAM call (Review Focus 1);
 // - no session: requireSession() sends the person to the login, and the login keeps `returnTo` in its own
 //   session store, not at the identity provider (plan, "Finding");
+// - a degraded IAM: the degraded text, not "not available", because the feature may exist;
 // - no `iam.invitation.links`: "Invites are not available." (plan D10);
 // - else PreviewInvitation, with the token in the body only.
 // proxy.ts sets Referrer-Policy and Cache-Control for the path, and writes the request path without the token.

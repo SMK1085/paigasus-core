@@ -31,6 +31,7 @@ export type InvitePreviewView = {
 
 export type InvitePageState =
   | { readonly kind: 'unavailable' }
+  | { readonly kind: 'degraded' }
   | { readonly kind: 'failure'; readonly reason: InviteFailureReason }
   | { readonly kind: 'error'; readonly error: PaigasusError }
   | { readonly kind: 'preview'; readonly preview: InvitePreviewView; readonly signedInAs: string | null };
@@ -53,6 +54,8 @@ export async function loadInvitePage(
   token: string,
 ): Promise<InvitePageState> {
   if (!isInviteTokenShape(token)) return { kind: 'failure', reason: 'invitation-invalid' };
+  // A degraded IAM may still have the feature: the page says that IAM does not answer, not that invites are off.
+  if (deps.iam.state === 'degraded') return { kind: 'degraded' };
   if (!linksCapabilityOf(deps.iam)) return { kind: 'unavailable' };
   const previewed = await callIam(() => deps.invitations.previewInvitation({ linkToken: token }));
   if (!previewed.ok) {

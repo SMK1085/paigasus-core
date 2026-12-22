@@ -31,7 +31,7 @@ describe('AcceptForm', () => {
     let finish: (state: AcceptState) => void = () => undefined;
     const action = vi.fn(() => new Promise<AcceptState>((resolve) => (finish = resolve)));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -46,7 +46,7 @@ describe('AcceptForm', () => {
   it('a_second_accept_shows_the_invalid_text', async () => {
     const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: false, reason: 'invitation-invalid' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -56,10 +56,23 @@ describe('AcceptForm', () => {
     expect(browser.assign).not.toHaveBeenCalled();
   });
 
+  it('a_refused_mismatch_shows_the_log_out_form_and_no_accept', async () => {
+    const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: false, reason: 'invitation-email-mismatch' }));
+    const user = userEvent.setup();
+    const { container } = render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
+
+    await user.click(accept());
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Log out and log in with the invited email.');
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
+    expect(container.querySelector('form[method="post"][action="/iam/auth/logout"]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull();
+  });
+
   it('uses the org name in the org membership text', async () => {
     const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: false, reason: 'invitation-org-membership-required' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -69,7 +82,7 @@ describe('AcceptForm', () => {
   it('a_missing_session_reloads_the_page', async () => {
     const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: false, reason: 'relogin' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -81,7 +94,7 @@ describe('AcceptForm', () => {
   it('success_navigates_to_the_node_page', async () => {
     const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: true, href: '/iam/orgs/0190a100-0000-7000-8000-00000000000a' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName={null} />);
+    render(<AcceptForm action={action} orgName={null} logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -94,7 +107,7 @@ describe('AcceptForm', () => {
   it('keeps Accept for an error that a retry can fix', async () => {
     const action = vi.fn((): Promise<AcceptState> => Promise.resolve({ ok: false, reason: 'generic' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 
@@ -105,7 +118,7 @@ describe('AcceptForm', () => {
   it('sends no field with the form', async () => {
     const action = vi.fn<(previous: AcceptState, form: FormData) => Promise<AcceptState>>(() => Promise.resolve({ ok: false, reason: 'generic' }));
     const user = userEvent.setup();
-    render(<AcceptForm action={action} orgName="Acme" />);
+    render(<AcceptForm action={action} orgName="Acme" logOutAction="/iam/auth/logout" />);
 
     await user.click(accept());
 

@@ -136,6 +136,33 @@ describe('the accept page (SMA-974 spec § 9.3)', () => {
     expect(mocks.preview).not.toHaveBeenCalled();
   });
 
+  it('a_degraded_iam_shows_the_degraded_text_not_invites_are_not_available', async () => {
+    mocks.getServiceState.mockResolvedValue({ state: 'degraded', service: 'iam', reason: 'unreachable', descriptor: null });
+
+    const { html } = await visit();
+
+    expect(text(html)).toContain('IAM is not available');
+    expect(text(html)).toContain('IAM did not answer in time. Try again in a moment.');
+    expect(text(html)).not.toContain('Invites are not available.');
+    expect(mocks.preview).not.toHaveBeenCalled();
+  });
+
+  it('a_session_that_iam_refuses_shows_sign_in_again_and_a_log_out_form', async () => {
+    mocks.preview.mockRejectedValue(denial({ code: Code.Unauthenticated, reason: 'unauthenticated' }));
+
+    const { html } = await visit();
+
+    expect(text(html)).toContain('Sign in again to continue.');
+    expect(html).toMatch(/<form[^>]*action="\/iam\/auth\/logout"/);
+    expect(text(html)).toContain('Log out');
+  });
+
+  it('renders_accept_disabled_before_hydration', async () => {
+    const { html } = await visit();
+
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Accept<\/button>/);
+  });
+
   it('shows the preview of an organization invite and the Accept form', async () => {
     const { tree, html } = await visit();
 
