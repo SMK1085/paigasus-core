@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "affected-graph"))
 
-from ci_targets import MoonOutputError, _eligibility, moon_payload  # noqa: E402
+from ci_targets import MoonOutputError, _eligibility, moon_payload
 
 # Job order is the order of this table. `rest` is computed: all CI tasks of no other shard.
 SHARDS: dict[str, tuple[str, ...]] = {
@@ -156,7 +156,7 @@ def write_plan(path: str, shard: str, args: list[str]) -> None:
     plan = render_plan(jobs, shard)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    for name, tasks in zip(SHARDS, jobs):
+    for name, tasks in zip(SHARDS, jobs, strict=True):
         print(f"{name}: {len(tasks)} tasks")
 
 
