@@ -38,7 +38,7 @@ export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e'
 export const AGENTS_DESCRIPTOR: Descriptor = {
   service: 'agents',
   version: '0.0.0-e2e',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
 };
 
 /** What a new agent can use on the fake host (SMA-1001). */

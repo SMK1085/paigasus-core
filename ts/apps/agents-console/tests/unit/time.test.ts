@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// lib/time.ts: zonedTimeOf writes a time in the zone of a schedule and never throws.
+import { describe, expect, it } from 'vitest';
+import { zonedTimeOf } from '../../lib/time';
+
+describe('zonedTimeOf', () => {
+  it('formats a winter time in the zone of the schedule', () => {
+    expect(zonedTimeOf({ seconds: 1797926400n }, 'Europe/Berlin')).toEqual({
+      iso: '2026-12-22T08:00:00Z',
+      text: '2026-12-22 09:00 Europe/Berlin',
+      zone: 'own',
+    });
+  });
+
+  it('formats a summer time with the DST offset', () => {
+    expect(zonedTimeOf({ seconds: 1782889200n }, 'Europe/Berlin')?.text).toBe('2026-07-01 09:00 Europe/Berlin');
+  });
+
+  it('uses UTC with no zone', () => {
+    expect(zonedTimeOf({ seconds: 1797926400n }, null)).toEqual({ iso: '2026-12-22T08:00:00Z', text: '2026-12-22 08:00 UTC', zone: 'utc' });
+  });
+
+  it('falls back to UTC for a zone that Intl does not know', () => {
+    expect(zonedTimeOf({ seconds: 1797926400n }, 'Mars/Base')).toEqual({
+      iso: '2026-12-22T08:00:00Z',
+      text: '2026-12-22 08:00 UTC',
+      zone: 'utc-fallback',
+    });
+  });
+
+  it('gives null for an unset or out-of-range time', () => {
+    expect(zonedTimeOf(undefined, 'Europe/Berlin')).toBeNull();
+    expect(zonedTimeOf({ seconds: 999_999_999_999_999n }, null)).toBeNull();
+  });
+});

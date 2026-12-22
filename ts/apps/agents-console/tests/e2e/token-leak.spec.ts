@@ -19,7 +19,7 @@ import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
 import { INBOX_A_AGENT_NAME } from './support/ops-world';
-import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH } from './support/ops-page';
+import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { AGENT_COUNT, agentId, agentName, NEW_AGENT_ID, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
@@ -72,6 +72,9 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByRole('link', { name: 'Back to the inbox' }).click();
   await page.getByTestId('tab-approvals').click();
   await expect(page.getByTestId('pending-approval')).toHaveCount(1);
+  // The Timers tab by a click.
+  await page.getByTestId('tab-timers').click();
+  await expect(page.getByTestId('timer-row').first()).toBeVisible();
   // The Memory tab by a click, and one memory action: the open of a file.
   await page.getByTestId('tab-memory').click();
   await expect(page.getByTestId('memory-file').first()).toBeVisible();
@@ -109,7 +112,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('bind-inbox-message')).toContainText('The inbox is bound.');
   expect(harness.agents.registryCalls.filter((call) => call.method === 'CreateAgent' || call.method === 'CreateInbox').map((call) => call.method)).toEqual(['CreateAgent', 'CreateInbox']);
   // Document navigations: the same pages as HTML, and the 403 view.
-  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, TIMERS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }

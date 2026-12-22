@@ -87,8 +87,12 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the five capabilities', () => {
-    expect(DEV_AGENTS_DESCRIPTOR).toEqual({ service: 'agents', version: '0.0.0-dev', capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.authoring'] });
+  it('reports the six capabilities', () => {
+    expect(DEV_AGENTS_DESCRIPTOR).toEqual({
+      service: 'agents',
+      version: '0.0.0-dev',
+      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
+    });
   });
 
   it('has one inbox that needs attention: one dead event and one open approval, owned by the dev user', () => {
@@ -325,6 +329,92 @@ describe('devAgentsWorld: memory', () => {
     expect(code(() => world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: first.version } as never))).toEqual({ code: Code.Aborted, reason: 'memory-conflict' });
     world.deleteMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md', version: second.version } as never);
     expect(code(() => world.getMemoryFile?.({ inboxPrn: INBOX_PRN, path: '/new.md' } as never))).toEqual({ code: Code.NotFound, reason: 'not-found' });
+  });
+});
+
+describe('devAgentsWorld: timers', () => {
+  const INBOX_PRN = 'prn:pgs:agents::0190a100-0000-7000-8000-00000000d002:inbox/0190a1f1-0000-7000-8000-00000000b001';
+  type Listed = { timers: { timerId: string; note?: string; failure?: string }[]; access: number };
+
+  it('holds agents.timers and lists two timers of the dev inbox, with the note for the owner', () => {
+    expect(DEV_AGENTS_DESCRIPTOR.capabilities).toContain('agents.timers');
+    const listed = devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    expect(listed.timers).toHaveLength(2);
+    expect(listed.timers.every((timer) => typeof timer.note === 'string')).toBe(true);
+  });
+
+  it('gives an admin no note and no failure text, also in a change answer', () => {
+    const admin = devAgentsWorld({ admin: true });
+    const listed = admin.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    expect(listed.access).toBe(2);
+    expect(listed.timers).toHaveLength(2);
+    for (const timer of listed.timers) expect('note' in timer || 'failure' in timer).toBe(false);
+    const paused = admin.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never) as { timer: { status: number; note?: string } };
+    expect(paused.timer.status).toBe(2);
+    expect('note' in paused.timer).toBe(false);
+  });
+
+  it('uses UUID ids, so a pause of a dev timer through the handlers works', () => {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const listed = devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed;
+    for (const timer of listed.timers) expect(timer.timerId).toMatch(UUID);
+    const world = devAgentsWorld();
+    const paused = world.pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: listed.timers[0]?.timerId } as never) as { timer: { status: number } };
+    expect(paused.timer.status).toBe(2);
+  });
+
+  it('lists no timer for a new inbox, with its access, and answers not-found for a timer id on it', () => {
+    const world = devAgentsWorld();
+    const principalPrn = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+    const { agent } = world.createAgent?.({ orgPrn: ORG_PRN, name: 'timers-new', model: 'claude-opus-5-5', instructions: 'x', tools: [], egressDomains: { domains: [] } } as never) as {
+      agent: { agentPrn: string };
+    };
+    const { inbox } = world.createInbox?.({ agentPrn: agent.agentPrn, principalPrn } as never) as { inbox: { inboxPrn: string } };
+    const listed = world.listTimers?.({ inboxPrn: inbox.inboxPrn, filter: 1 } as never) as Listed;
+    expect(listed.timers).toEqual([]);
+    expect(listed.access).toBe(1);
+    const reason = (call: () => unknown): unknown => {
+      try {
+        call();
+      } catch (error) {
+        return ConnectError.from(error).code;
+      }
+      return undefined;
+    };
+    for (const method of ['pauseTimer', 'resumeTimer', 'cancelTimer'] as const) {
+      expect(reason(() => world[method]?.({ inboxPrn: inbox.inboxPrn, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never))).toBe(Code.NotFound);
+    }
+    expect(() => world.listTimers?.({ inboxPrn: INBOX_PRN.replace('b001', 'ffff'), filter: 1 } as never)).toThrow();
+  });
+
+  it('gives not-found, not agent-archived, for an unknown timer on a new inbox in an archived world', () => {
+    const world = devAgentsWorld({ archived: true });
+    const principalPrn = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+    const { agent } = world.createAgent?.({ orgPrn: ORG_PRN, name: 'timers-arch', model: 'claude-opus-5-5', instructions: 'x', tools: [], egressDomains: { domains: [] } } as never) as {
+      agent: { agentPrn: string };
+    };
+    const { inbox } = world.createInbox?.({ agentPrn: agent.agentPrn, principalPrn } as never) as { inbox: { inboxPrn: string } };
+    const reason = (call: () => unknown): unknown => {
+      try {
+        call();
+      } catch (error) {
+        return ConnectError.from(error).code;
+      }
+      return undefined;
+    };
+    for (const method of ['pauseTimer', 'resumeTimer', 'cancelTimer'] as const) {
+      expect(reason(() => world[method]?.({ inboxPrn: inbox.inboxPrn, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never))).toBe(Code.NotFound);
+      expect(reason(() => world[method]?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never))).toBe(Code.FailedPrecondition);
+    }
+  });
+
+  it('keeps the change in one world, refuses an unknown inbox and an archived agent', () => {
+    const world = devAgentsWorld();
+    world.cancelTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f002' } as never);
+    expect((world.listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers.map((timer) => timer.timerId)).toEqual(['0190a1f4-0000-7000-8000-00000000f001']);
+    expect((devAgentsWorld().listTimers?.({ inboxPrn: INBOX_PRN, filter: 1 } as never) as Listed).timers).toHaveLength(2);
+    expect(() => world.listTimers?.({ inboxPrn: INBOX_PRN.replace('b001', 'ffff'), filter: 1 } as never)).toThrow();
+    expect(() => devAgentsWorld({ archived: true }).pauseTimer?.({ inboxPrn: INBOX_PRN, timerId: '0190a1f4-0000-7000-8000-00000000f001' } as never)).toThrow();
   });
 });
 
