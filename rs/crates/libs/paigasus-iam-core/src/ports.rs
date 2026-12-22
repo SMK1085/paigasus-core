@@ -736,8 +736,9 @@ pub trait InvitationStore: Send + Sync {
     async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError>;
     /// The row with FOR UPDATE. `None` when it is gone.
     async fn lock_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
-    /// Writes the link, `expires_at` and `failure = NULL`. `false` when no row has the id.
-    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError>;
+    /// Writes the link, `expires_at`, `invited_by` and `failure = NULL`. `false` when no row has the id.
+    /// A renew passes the renewing admin as `invited_by`.
+    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError>;
     /// Whether the principal has a membership of exactly this node. Reads the pool.
     async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
     /// `is_member` on the caller's transaction.

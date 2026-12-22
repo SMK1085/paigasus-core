@@ -723,13 +723,13 @@ async fn find_by_link_hash_finds_only_the_current_hash() {
     let row = invitation("a@x.io", &tree.org, "org_member", now);
     put(&db, &store, std::slice::from_ref(&row)).await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.set_link_in(&*tx, row.id, &link(1, now), row.expires_at).await.unwrap());
+    assert!(store.set_link_in(&*tx, row.id, &link(1, now), row.expires_at, &inviter()).await.unwrap());
     tx.commit().await.unwrap();
     let found = store.find_by_link_hash(&link(1, now).hash).await.unwrap().expect("the first hash finds the row");
     assert_eq!(found.id, row.id);
     assert_eq!(found.link, Some(link(1, now)));
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(store.set_link_in(&*tx, row.id, &link(2, now), row.expires_at).await.unwrap());
+    assert!(store.set_link_in(&*tx, row.id, &link(2, now), row.expires_at, &inviter()).await.unwrap());
     tx.commit().await.unwrap();
     assert!(store.find_by_link_hash(&link(1, now).hash).await.unwrap().is_none());
     assert_eq!(store.find_by_link_hash(&link(2, now).hash).await.unwrap().map(|i| i.id), Some(row.id));
@@ -752,7 +752,7 @@ async fn a_second_row_with_the_same_link_hash_is_refused() {
 async fn set_link_in_reports_false_for_a_missing_row() {
     let Some((_node, db, store, _tree)) = setup().await else { return };
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
-    assert!(!store.set_link_in(&*tx, Uuid::from_u128(42), &link(1, Utc::now()), Utc::now()).await.unwrap());
+    assert!(!store.set_link_in(&*tx, Uuid::from_u128(42), &link(1, Utc::now()), Utc::now(), &inviter()).await.unwrap());
 }
 
 #[tokio::test]
@@ -764,12 +764,28 @@ async fn set_link_in_moves_expires_at_and_clears_the_old_failure_key() {
     set_failure(&db, row.id, "internal").await;
     let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
     let later = now + TimeDelta::days(30);
-    assert!(store.set_link_in(&*tx, row.id, &link(3, now), later).await.unwrap());
+    assert!(store.set_link_in(&*tx, row.id, &link(3, now), later, &inviter()).await.unwrap());
     tx.commit().await.unwrap();
     let got = store.find(row.id).await.unwrap().unwrap();
     assert_eq!(text(&db, "SELECT failure AS v FROM invitation").await, None);
     assert_eq!(got.expires_at.timestamp_micros(), later.timestamp_micros());
     assert_eq!(got.link.map(|l| l.hash), Some(link(3, now).hash));
+}
+
+#[tokio::test]
+async fn set_link_in_changes_the_stored_inviter() {
+    let Some((_node, db, store, tree)) = setup().await else { return };
+    let now = Utc::now();
+    let row = invitation("a@x.io", &tree.org, "org_member", now);
+    put(&db, &store, std::slice::from_ref(&row)).await;
+    let renewer = PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(78)).unwrap());
+    assert_ne!(renewer.canonical(), row.invited_by.canonical());
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    assert!(store.set_link_in(&*tx, row.id, &link(4, now), row.expires_at, &renewer).await.unwrap());
+    tx.commit().await.unwrap();
+    let got = store.find(row.id).await.unwrap().unwrap();
+    assert_eq!(got.invited_by.canonical(), renewer.canonical());
+    assert_eq!(text(&db, "SELECT invited_by AS v FROM invitation").await, Some(renewer.canonical()));
 }
 
 #[tokio::test]

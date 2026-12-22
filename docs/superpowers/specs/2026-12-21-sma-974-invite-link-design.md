@@ -142,7 +142,8 @@ give it, and the email checks. The changes:
 - Write a new `link_hash`, `link_created_at = now`, `expires_at = now + 14 days` and `failure = null`
   (a 0.7.0 replica can have set it). This also makes an
   expired invite pending again, and gives a 0.7.0 invite its first link.
-- Audit action `RenewInvitationLink`.
+- Renew records the admin who renews as the inviter.
+- Audit action `RenewInvitationLink`. The actor of the record is the new inviter.
 - If the update finds no row (an accept or cancel was faster): `not-found`, no audit record.
 
 ### 8.3 `PreviewInvitation`

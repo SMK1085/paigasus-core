@@ -8474,7 +8474,7 @@ pub mod invitation_service_client {
             self.inner.unary(req, path, codec).await
         }
         /** POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
- ends the old one (SMA-974).
+ ends the old one (SMA-974). The caller becomes the inviter of the invite.
 */
         pub async fn renew_invitation_link(
             &mut self,
@@ -8612,7 +8612,7 @@ pub mod invitation_service_server {
             tonic::Status,
         >;
         /** POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
- ends the old one (SMA-974).
+ ends the old one (SMA-974). The caller becomes the inviter of the invite.
 */
         async fn renew_invitation_link(
             &self,

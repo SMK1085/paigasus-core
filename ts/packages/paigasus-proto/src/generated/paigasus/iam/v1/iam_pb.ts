@@ -7778,7 +7778,7 @@ export const InvitationService: GenService<{
   },
   /**
    * POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
-   * ends the old one (SMA-974).
+   * ends the old one (SMA-974). The caller becomes the inviter of the invite.
    *
    * @generated from rpc paigasus.iam.v1.InvitationService.RenewInvitationLink
    */

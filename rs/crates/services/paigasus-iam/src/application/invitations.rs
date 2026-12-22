@@ -23,7 +23,9 @@
 //! an account: the person accepts the invite when they sign in.
 //!
 //! `renew` finds the invite, checks steps 1 and 2 for its stored node and role, then writes a new
-//! link and a new expiry in one transaction. The old token finds nothing after that.
+//! link and a new expiry in one transaction. The old token finds nothing after that. Renew records
+//! the admin who renews as the inviter (`invited_by`), so the accept check of the inviter (step 5
+//! there) runs for that admin.
 //!
 //! The audit `detail` holds the email, which is personal data. It never holds a token or a hash.
 //! No log line and no error text of this service holds the email.
@@ -203,7 +205,7 @@ impl InvitationService {
     }
 
     /// Gives an invite a new link and a new expiry. The caller needs the rights of a create for
-    /// the stored node and role of the invite. When the update finds no row, another admin was
+    /// the stored node and role of the invite. The caller becomes the inviter of the invite. When the update finds no row, another admin was
     /// faster: `NotFound`, and no audit record.
     pub async fn renew(&self, actor: &Prn, id: Uuid) -> Result<IssuedLink, TenancyError> {
         let found = self.invitations.find(id).await?.ok_or(TenancyError::NotFound)?;
@@ -213,12 +215,14 @@ impl InvitationService {
         let (token, hash) = self.links.issue();
         let link = InvitationLink { hash, created_at: now };
         let expires_at = now + TimeDelta::days(INVITATION_TTL_DAYS);
-        if !self.invitations.set_link_in(&*tx, id, &link, expires_at).await? {
+        let invited_by = PrincipalId::from_prn(actor.clone());
+        if !self.invitations.set_link_in(&*tx, id, &link, expires_at, &invited_by).await? {
             return Err(TenancyError::NotFound);
         }
         let invitation = Invitation {
             link: Some(link),
             expires_at,
+            invited_by,
             ..found
         };
         let entry = self.audit_entry(actor, RENEW_AUDIT_ACTION, &stored, &invitation);
@@ -568,6 +572,20 @@ mod tests {
         assert_eq!(entries[0].resource_prn, Some(f.org.canonical()));
         assert_eq!(entries[0].detail, serde_json::json!({"invitation_id": row.id, "email": "anna@x.io", "role_key": "org_member"}));
         assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn renew_records_the_renewing_admin_as_the_inviter() {
+        let f = fixture();
+        f.allow_org();
+        let (row, _) = f.linked_row(now() - TimeDelta::days(3));
+        assert_ne!(row.invited_by.canonical(), actor().canonical());
+        f.invites.seed(row.clone());
+        let issued = f.svc.renew(&actor(), row.id).await.unwrap();
+        assert_eq!(issued.invitation.invited_by.canonical(), actor().canonical());
+        assert_eq!(f.invites.all()[0].invited_by.canonical(), actor().canonical());
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries[0].actor_prn, Some(actor().canonical()));
     }
 
     #[tokio::test]

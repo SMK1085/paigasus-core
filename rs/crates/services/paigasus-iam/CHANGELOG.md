@@ -16,7 +16,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   `PreviewInvitation` and `AcceptInvitation`. `CreateInvitation` and `RenewInvitationLink` return
   a one-time link token of 43 characters. IAM stores only an HMAC hash of it, made with the
   pepper of the API keys and the prefix `invitation-link:`. A renew sets a new expiry of 14 days
-  and makes the old link stop working. The migration `m0023` adds `link_hash` and
+  and makes the old link stop working. A renew records the admin who renews as the inviter. The migration `m0023` adds `link_hash` and
   `link_created_at` to the table `invitation`.
 - `PreviewInvitation` and `AcceptInvitation` accept only an authenticated human user. A service
   account or an API key gets `forbidden`. A disabled user is refused in authentication

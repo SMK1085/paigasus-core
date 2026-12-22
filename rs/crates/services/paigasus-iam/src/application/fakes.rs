@@ -2040,7 +2040,7 @@ impl InvitationStore for InMemoryInvitations {
         Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
     }
 
-    async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError> {
+    async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError> {
         self.record("set_link_in");
         let mut rows = self.rows.lock().unwrap();
         if self.lose_next_set_link.swap(false, Ordering::SeqCst) {
@@ -2050,6 +2050,7 @@ impl InvitationStore for InMemoryInvitations {
         let Some(row) = rows.iter_mut().find(|i| i.id == id) else { return Ok(false) };
         row.link = Some(link.clone());
         row.expires_at = expires_at;
+        row.invited_by = invited_by.clone();
         Ok(true)
     }
 

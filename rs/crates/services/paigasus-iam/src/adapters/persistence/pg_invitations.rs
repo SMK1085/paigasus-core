@@ -279,13 +279,19 @@ impl InvitationStore for PgInvitationStore {
         row.map(InvitationRow::into_invitation).transpose()
     }
 
-    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>) -> Result<bool, RepositoryError> {
+    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError> {
         let txn = recover_txn(tx)?;
         let res = txn
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Postgres,
-                "UPDATE invitation SET link_hash = $2, link_created_at = $3, expires_at = $4, failure = NULL WHERE id = $1",
-                [id.into(), link.hash.as_bytes().to_vec().into(), link.created_at.into(), expires_at.into()],
+                "UPDATE invitation SET link_hash = $2, link_created_at = $3, expires_at = $4, invited_by = $5, failure = NULL WHERE id = $1",
+                [
+                    id.into(),
+                    link.hash.as_bytes().to_vec().into(),
+                    link.created_at.into(),
+                    expires_at.into(),
+                    invited_by.canonical().into(),
+                ],
             ))
             .await
             .map_err(map_err)?;

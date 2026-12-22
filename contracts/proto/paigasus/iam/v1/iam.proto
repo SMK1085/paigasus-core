@@ -1855,7 +1855,7 @@ service InvitationService {
   // DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
   rpc CancelInvitation(CancelInvitationRequest) returns (CancelInvitationResponse);
   // POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
-  // ends the old one (SMA-974).
+  // ends the old one (SMA-974). The caller becomes the inviter of the invite.
   rpc RenewInvitationLink(RenewInvitationLinkRequest) returns (RenewInvitationLinkResponse);
   // POST /v1/invitations/preview. Any signed-in user. The token is the proof (SMA-974).
   rpc PreviewInvitation(PreviewInvitationRequest) returns (PreviewInvitationResponse);

@@ -1123,6 +1123,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_renew_by_another_admin_lets_the_accept_pass_when_the_inviter_lost_the_rights() {
+        use crate::application::invitations::{InvitationDeps, InvitationService};
+        let f = fixture();
+        seed_user(&f.store, 8, "bea@x.io", "Bea Admin");
+        f.invite(f.org_node(), "org_member");
+        f.allow_rights(&f.org_node(), "org_member");
+        // Inviter A is gone: the accept refuses the old link.
+        f.store.principals.lock().unwrap().remove(&inviter().uuid());
+        assert_eq!(f.svc.accept(&f.anna(), token().as_str()).await.unwrap_err(), TenancyError::InvitationInviterNotPermitted);
+        // Admin B renews. The renew passes the create rights check for B.
+        let renewals = InvitationService::new(InvitationDeps {
+            authorize: Authorize::new(Arc::new(f.authz.clone())),
+            nodes: tenancy_nodes(&f.store),
+            invitations: Arc::new(f.invites.clone()),
+            uow: Arc::new(f.uow.clone()),
+            audit: Arc::new(f.audit.clone()),
+            ids: Arc::new(SeqIds::default()),
+            clock: Arc::new(f.clock.clone()),
+            links: f.issuer.clone(),
+        });
+        let admin_b = pid(8);
+        let issued = renewals.renew(admin_b.prn(), Uuid::from_u128(900)).await.unwrap();
+        assert_eq!(f.invites.all()[0].invited_by.canonical(), admin_b.canonical());
+        f.svc.accept(&f.anna(), issued.token.as_str()).await.unwrap();
+        assert_eq!(f.membership_nodes(), vec![f.org_node()]);
+    }
+
+    #[tokio::test]
     async fn a_hash_that_changed_before_the_lock_is_invalid() {
         let f = fixture();
         let row = f.invite(f.org_node(), "org_member");
