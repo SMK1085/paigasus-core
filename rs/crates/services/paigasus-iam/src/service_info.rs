@@ -39,6 +39,9 @@ pub struct Capabilities {
     /// probe found a working compiler. `from_config` leaves it false: the probe runs later, and
     /// `AppState::with_tool_policies` sets it.
     pub tool_policies: bool,
+    /// `iam.models` (SMA-986). True only when `model_credentials.recipient_public_key_file` is
+    /// set. `from_config` leaves it false, and `AppState::with_models` sets it.
+    pub models: bool,
 }
 
 impl Capabilities {
@@ -49,6 +52,7 @@ impl Capabilities {
             apikeys_management: cfg.api_keys.management_enabled,
             audit_query: cfg.audit.query_enabled,
             tool_policies: false,
+            models: false,
         }
     }
 
@@ -75,6 +79,9 @@ impl Capabilities {
         }
         if self.tool_policies {
             caps.push(Capability::IamToolPolicies);
+        }
+        if self.models {
+            caps.push(Capability::IamModels);
         }
         // SMA-974: unconditional. The invite calls no longer depend on an issuer setting, so a
         // `Capabilities` field that is always `true` would be a false degree of freedom.
@@ -105,12 +112,13 @@ mod tests {
     use paigasus_proto::paigasus::common::v1::Capability;
     use std::collections::HashSet;
 
-    fn caps(authz_admin: bool, apikeys_management: bool, audit_query: bool, tool_policies: bool) -> HashSet<Capability> {
+    fn caps(authz_admin: bool, apikeys_management: bool, audit_query: bool, tool_policies: bool, models: bool) -> HashSet<Capability> {
         Capabilities {
             authz_admin,
             apikeys_management,
             audit_query,
             tool_policies,
+            models,
         }
         .enabled()
         .into_iter()
@@ -120,7 +128,7 @@ mod tests {
     #[test]
     fn all_enabled_advertises_every_iam_capability() {
         assert_eq!(
-            caps(true, true, true, true),
+            caps(true, true, true, true, true),
             HashSet::from([
                 Capability::IamAuthzCedar,
                 Capability::IamApikeys,
@@ -128,6 +136,7 @@ mod tests {
                 Capability::IamToolPolicies,
                 Capability::IamInvitations,
                 Capability::IamInvitationLinks,
+                Capability::IamModels,
                 Capability::IamDeadletters,
                 Capability::IamAuthnGrants
             ])
@@ -139,18 +148,18 @@ mod tests {
     #[test]
     fn all_flags_off_advertises_only_the_unconditional_keys() {
         assert_eq!(
-            caps(false, false, false, false),
+            caps(false, false, false, false, false),
             HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants])
         );
     }
 
     /// SMA-974: the link, the preview and the accept have no config switch, so every combination
-    /// of the four flags advertises `iam.invitation.links`.
+    /// of the five flags advertises `iam.invitation.links`.
     #[test]
     fn iam_invitation_links_is_always_advertised() {
-        for bits in 0..16u8 {
-            let set = caps(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-            assert!(set.contains(&Capability::IamInvitationLinks), "flags {bits:04b}");
+        for bits in 0..32u8 {
+            let set = caps(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0);
+            assert!(set.contains(&Capability::IamInvitationLinks), "flags {bits:05b}");
         }
     }
 
@@ -159,12 +168,13 @@ mod tests {
     /// siblings survive. Each case compares the full key set.
     #[test]
     fn disabling_one_flag_removes_exactly_its_key() {
-        let all = caps(true, true, true, true);
+        let all = caps(true, true, true, true, true);
         for (off, key) in [
-            (caps(false, true, true, true), Capability::IamAuthzCedar),
-            (caps(true, false, true, true), Capability::IamApikeys),
-            (caps(true, true, false, true), Capability::IamAudit),
-            (caps(true, true, true, false), Capability::IamToolPolicies),
+            (caps(false, true, true, true, true), Capability::IamAuthzCedar),
+            (caps(true, false, true, true, true), Capability::IamApikeys),
+            (caps(true, true, false, true, true), Capability::IamAudit),
+            (caps(true, true, true, false, true), Capability::IamToolPolicies),
+            (caps(true, true, true, true, false), Capability::IamModels),
         ] {
             let mut expected = all.clone();
             assert!(expected.remove(&key));
@@ -172,7 +182,7 @@ mod tests {
         }
     }
 
-    /// R3: the real risk surface is combinations, not single flags. All 16 are cheap here
+    /// R3: the real risk surface is combinations, not single flags. All 32 are cheap here
     /// because this is a pure function. The unconditional keys are in EVERY combination.
     #[test]
     fn every_combination_advertises_exactly_its_enabled_keys() {
@@ -180,19 +190,22 @@ mod tests {
             for apikeys in [false, true] {
                 for audit in [false, true] {
                     for tool_policies in [false, true] {
-                        let got = caps(authz, apikeys, audit, tool_policies);
-                        let mut expected = HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants]);
-                        for (flag, key) in [
-                            (authz, Capability::IamAuthzCedar),
-                            (apikeys, Capability::IamApikeys),
-                            (audit, Capability::IamAudit),
-                            (tool_policies, Capability::IamToolPolicies),
-                        ] {
-                            if flag {
-                                expected.insert(key);
+                        for models in [false, true] {
+                            let got = caps(authz, apikeys, audit, tool_policies, models);
+                            let mut expected = HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants]);
+                            for (flag, key) in [
+                                (authz, Capability::IamAuthzCedar),
+                                (apikeys, Capability::IamApikeys),
+                                (audit, Capability::IamAudit),
+                                (tool_policies, Capability::IamToolPolicies),
+                                (models, Capability::IamModels),
+                            ] {
+                                if flag {
+                                    expected.insert(key);
+                                }
                             }
+                            assert_eq!(got, expected, "({authz}, {apikeys}, {audit}, {tool_policies}, {models})");
                         }
-                        assert_eq!(got, expected, "({authz}, {apikeys}, {audit}, {tool_policies})");
                     }
                 }
             }
@@ -249,6 +262,8 @@ mod tests {
             metrics: MetricsConfig::default(),
             migration: MigrationConfig::default(),
             health: crate::config::HealthConfig::default(),
+            model_credentials: crate::config::ModelCredentialsConfig::default(),
+            models: crate::config::ModelsConfig::default(),
         }
     }
 
@@ -275,6 +290,7 @@ mod tests {
                 apikeys_management: true,
                 audit_query: false,
                 tool_policies: false,
+                models: false,
             }
         );
     }
@@ -286,6 +302,7 @@ mod tests {
             apikeys_management: true,
             audit_query: true,
             tool_policies: true,
+            models: true,
         }
         .descriptor();
         assert_eq!(info.service, "iam");
@@ -318,6 +335,7 @@ mod tests {
             apikeys_management: true,
             audit_query: true,
             tool_policies: true,
+            models: true,
         }
         .descriptor();
         for key in &info.capabilities {

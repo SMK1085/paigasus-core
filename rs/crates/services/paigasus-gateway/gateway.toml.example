@@ -33,9 +33,10 @@
 # [iam]
 # grpc_addr = "https://127.0.0.1:9090"   # default shown
 # SMA-775: the file that holds the gateway service credential, an IAM API key with the
-# tool_policy_reader role. Required when tool_policy.source is kind = "iam". The gateway sends it
-# on the two policy fetch calls only, and reads the file again on every fetch, so a rotation needs
-# no restart. A trailing newline in the file is ignored. The value is never logged.
+# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on three IAM calls
+# only: GetModelRoutes (always), and GetCompiledFloorPolicies and GetCompiledToolPolicies (with
+# tool_policy.source kind = "iam"). It reads the file again on every fetch, so a rotation needs no
+# restart. A trailing newline in the file is ignored. The value is never logged.
 # service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
 # The time limit of one IAM call of the authentication and authorization path, in milliseconds.
 # Range 100 to 30000. One timer covers the whole call. A call that exceeds it gives a 503
@@ -62,33 +63,35 @@
 # [iam.tls]
 # mode = "loopback_insecure"
 
-# --- OpenAI upstream (G6 forwards chat-completions requests here) ---
+# --- OpenAI upstream (the default base URL and the client settings of the OpenAI family) ---
+#
+# SMA-986: the gateway has NO operator key. Each call uses the vendor key of the caller's org,
+# from the sealed model routes of IAM (docs/ops/RUNBOOK-model-credentials.md). The settings
+# upstream.openai.api_key and upstream.anthropic.api_key are removed, and so are the variables
+# GATEWAY_UPSTREAM__OPENAI__API_KEY and GATEWAY_UPSTREAM__ANTHROPIC__API_KEY. When one of them is
+# still set, the gateway logs a warning and ignores it. Remove them.
 
 # [upstream.openai]
-# base_url = "https://api.openai.com"    # default shown
-#
-# REQUIRED — no valid default (the empty-string default fails `GatewayConfig::validate`, not
-# figment extraction — an unset key loads fine but boot refuses to start). NEVER put this in
-# gateway.toml; source it from the environment so it never lands in a config file or VCS:
-# GATEWAY_UPSTREAM__OPENAI__API_KEY=sk-...
+# base_url = "https://api.openai.com"    # default shown. The base URL of a model credential with the
+#                                        # provider "openai" and no base_url of its own.
 #
 # Extra trust anchors for the upstream calls — a path to a PEM bundle, for a self-hosted
 # vLLM/LiteLLM endpoint behind a corporate CA. ADDS to the trust store; the OPPOSITE of
 # [iam.tls] ca_cert_path, which PINS. ROOTS ONLY: every certificate here becomes an unconstrained
 # trust anchor for every request the upstream egress client makes, to any host it reaches — not
-# for the whole process. Read once at boot. A bare self-signed leaf
+# for the whole process. SMA-986: the openai and the openai_compatible model credentials use this
+# bundle. Read once at boot. A bare self-signed leaf
 # also works when this bundle holds that leaf's own PEM, though a private CA is tidier once
 # more than one host is involved.
 # extra_ca_bundle_path = "/etc/paigasus/corp-ca.pem"
 
-# --- Anthropic upstream (SMA-750: POST /v1/messages forwards here) ---
-# Required only when [messages] enabled = true.
+# --- Anthropic upstream (SMA-750: the default base URL and the client settings of /v1/messages) ---
+# Required only when [messages] enabled = true. It holds no key (SMA-986, see above).
 
 # [upstream.anthropic]
-# base_url                = "https://api.anthropic.com"  # default shown; env GATEWAY_UPSTREAM__ANTHROPIC__BASE_URL
-#
-# REQUIRED when the table is present. Source it from the environment only, never from this file:
-# GATEWAY_UPSTREAM__ANTHROPIC__API_KEY=sk-ant-...
+# base_url                = "https://api.anthropic.com"  # default shown; env GATEWAY_UPSTREAM__ANTHROPIC__BASE_URL.
+#                                                         # The base URL of an anthropic model credential
+#                                                         # with no base_url of its own.
 #
 # extra_ca_bundle_path    = "/etc/paigasus/corp-ca.pem"  # env GATEWAY_UPSTREAM__ANTHROPIC__EXTRA_CA_BUNDLE_PATH;
 #                                                         # ADDS to the trust store, never replaces it
@@ -222,21 +225,23 @@
 #   # 6. Rollback: set "enabled" = false. The route then answers 404.
 
 # SMA-750: the Anthropic Messages route, POST /v1/messages. Off by default; with
-# enabled = false the route answers 404. It needs [upstream.anthropic] above.
+# enabled = false the route answers 404, and the gateway builds no Anthropic client. Without
+# [upstream.anthropic] above, the route uses the defaults of that table (SMA-986).
 # Operator notes (docs/ops/RUNBOOK-anthropic-messages.md):
-# - The routes are POST /v1/messages, POST /v1/messages/count_tokens and GET /v1/models.
+# - The routes are POST /v1/messages and POST /v1/messages/count_tokens.
 # - x-api-key is read as a Bearer token. If both headers exist, x-api-key wins.
 # - Server tools and the MCP connector are not enforceable by the tool policy.
-# - GET /v1/models lists every model of the operator account. It needs the anthropic-version
-#   header. Without that header the route answers 404.
-# - To roll back, set enabled = false and restart. The routes then answer 404.
+# - SMA-986: GET /v1/models is always mounted. It lists the active models of the caller's org,
+#   team or project from IAM, and makes no upstream call. With an anthropic-version header the
+#   answer has the Anthropic format; without it, the OpenAI format.
+# - To roll back, set enabled = false and restart. The two routes then answer 404.
 #
 # [messages]
 # enabled           = false      # env GATEWAY_MESSAGES__ENABLED
 # max_request_bytes = 33554432   # env GATEWAY_MESSAGES__MAX_REQUEST_BYTES; over this is a 413
 # max_record_bytes  = 8388608    # env GATEWAY_MESSAGES__MAX_RECORD_BYTES; one SSE record
 # max_held_bytes    = 33554432   # env GATEWAY_MESSAGES__MAX_HELD_BYTES; all held bytes of one stream.
-#                                # Also caps the non-stream upstream read (and count_tokens, models), with interception on or off; over it is a 502.
+#                                # Also caps the non-stream upstream read (and count_tokens), with interception on or off; over it is a 502.
 # max_hold_secs     = 600        # env GATEWAY_MESSAGES__MAX_HOLD_SECS; longest hold of one tool call, at most 86400
 #
 # SMA-752: Cedar tool-call decisions (spec 6.4). Off by default; with enabled = false the
@@ -249,6 +254,28 @@
 # A blocked computer_call_output has no field for the notice. An enforced block refuses the
 # request with a 400 tool-result-unreplaceable. A floor block of "computer" does this in every
 # mode. See rs/crates/libs/paigasus-gateway-core/tests/fixtures/request_rewrite/README.md.
+#
+# SMA-986: the HPKE private keys that open the sealed model credentials of IAM. REQUIRED.
+# Each file holds one raw 32-byte X25519 private key (an absolute path). The gateway loads the files
+# at boot and logs the key ids. It never logs the key bytes. During a rotation, list the new key and
+# keep the old key until no sealed credential uses it. IAM cannot seal an old credential again, and
+# the re-seal command of the gateway is a follow-up. Until it exists, keep the old key for an
+# unlimited time, or ask the organization admins to enter each vendor key again
+# (ReplaceModelCredentialSecret). See docs/ops/RUNBOOK-model-credentials.md section 5.
+# [model_credentials]
+# private_key_files = ["/run/secrets/model-key-1"]   # env GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/a","/b"]'
+#
+# SMA-986: the NATS subscription for the events of IAM (policy and model route invalidation).
+# [iam_events.nats]                  # optional
+# url        = "tls://nats:4222"     # never written to logs or dumps
+# creds_file = "/etc/nats/creds"
+# ca_file    = "/etc/nats/ca.pem"     # needs a tls:// url
+#
+# SMA-986: the private address ranges that one org may reach with a model base_url. TOML only.
+# A model base_url from IAM is the origin and an optional path prefix, with no /v1: the gateway adds /v1/....
+# [[models.private_target]]
+# org   = "0190a100-0000-7000-8000-0000000000a1"
+# cidrs = ["10.20.0.0/16"]
 #
 # [tool_policy]
 # enabled               = false      # env GATEWAY_TOOL_POLICY__ENABLED
@@ -264,7 +291,7 @@
 #   # entries are refused with it, because IAM holds the mode and the fail mode of each org.
 #   # The floor is always enforced when enabled (D33). There is no floor_mode.
 #
-# [tool_policy.nats]                 # optional: policy invalidation events
+# [tool_policy.nats]                 # DEPRECATED (SMA-986): use [iam_events.nats]. Setting both is a boot error.
 # url        = "nats://nats:4222"    # never written to logs or dumps
 # creds_file = "/etc/nats/creds"
 # ca_file    = "/etc/nats/ca.pem"
@@ -307,7 +334,7 @@
 #   must not exceed tool_interception.decide_timeout_secs * 1000. An org opts in with judge = true (file source) or in IAM.
 # No default model ships (SMA-857 D20): the operator sets model and base_url. See docs/evals/2026-11-29-sma-857-judge-bench.md.
 # [tool_policy.detectors.judge]
-# base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; https, or http for a loopback host
+# base_url             = "https://router.huggingface.co/v1"           # OpenAI-compatible; the judge adds only /chat/completions, so keep /v1 here. https, or http for a loopback host
 # model                = "<the model that you choose>"                # the model id, for example "name:provider"
 # api_key_env          = "JUDGE_API_KEY"                              # the variable that holds the key; not GATEWAY_*
 # timeout_ms           = 1250                                         # the budget of the whole judge stage of one decision

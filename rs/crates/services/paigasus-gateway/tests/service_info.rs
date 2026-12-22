@@ -23,7 +23,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use secrecy::SecretString;
 use serde_json::Value;
 use tonic::Status;
 use tonic_types::{ErrorDetails, StatusExt};
@@ -31,7 +30,7 @@ use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
@@ -158,13 +157,21 @@ impl Iam for FakeIam {
 
 /// An `OpenAiClient` pointed nowhere in particular — the discovery route never calls the
 /// upstream, so it is only there to satisfy [`AppState`].
-fn unused_openai() -> OpenAiClient {
+fn unused_openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
-    OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+    ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(1),
+            first_byte: Duration::from_secs(1),
+            stream_idle: Duration::from_secs(1),
+        },
+    )
+    .expect("clients build")
 }
 
 fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
@@ -172,9 +179,11 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: None,
+        secrets: None,
         agent_screen: None,
         iam: Arc::new(fake),
-        openai: Arc::new(unused_openai()),
+        clients: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: paigasus_gateway::service_info::Capabilities {
@@ -186,7 +195,6 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     };
     router(state)

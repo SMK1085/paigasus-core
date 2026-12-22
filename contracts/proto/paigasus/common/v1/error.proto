@@ -341,6 +341,32 @@ enum ErrorReason {
   // "invitation-org-membership-required" — a team or project invite needs an organization
   // membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
   ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED = 85;
+  // "model-name-invalid" — the name of a model or a vendor key breaks the name rules, or is the reserved name `scripted`. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_NAME_INVALID = 86;
+  // "model-limit-exceeded" — the owner scope already holds the maximum number of models. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_MODEL_LIMIT_EXCEEDED = 87;
+  // "model-credential-limit-exceeded" — the owner scope already holds the maximum number of vendor keys. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED = 88;
+  // "model-duplicate-name" — a name that differs only in letter case from an existing name is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
+  ERROR_REASON_MODEL_DUPLICATE_NAME = 89;
+  // "model-credential-in-use" — a model still uses the vendor key, so the delete is refused. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_MODEL_CREDENTIAL_IN_USE = 90;
+  // "model-credential-not-found" — the vendor key does not exist in the scope. gRPC NOT_FOUND, HTTP 404.
+  ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND = 91;
+  // "model-base-url-invalid" — the base URL of a vendor key breaks the URL rules. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_BASE_URL_INVALID = 92;
+  // "model-credential-source-unsupported" — the secret source is not supported. Only a sealed value is supported. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 93;
+  // "model-secret-too-large" — the secret is longer than 8192 bytes. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_SECRET_TOO_LARGE = 94;
+  // "model-grant-invalid" — the grantee of a model grant is not valid for the model. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_GRANT_INVALID = 95;
+  // "model-grant-limit-exceeded" — the organization already holds the maximum number of model grants. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED = 96;
+  // "model-credential-scope-mismatch" — the vendor key is not in the scope of the model. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH = 97;
+  // "model-field-invalid" — a field of a model or a vendor key is not valid. Metadata `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
+  ERROR_REASON_MODEL_FIELD_INVALID = 98;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and
@@ -423,6 +449,16 @@ enum ErrorReason {
   ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED = 328;
   // "mcp-protocol-unsupported" — the MCP request uses a protocol version or an era that the gateway does not support (SMA-756). HTTP 400.
   ERROR_REASON_MCP_PROTOCOL_UNSUPPORTED = 329;
+  // "model-scope-invalid" — the model route names a scope that the caller cannot use. HTTP 403.
+  ERROR_REASON_MODEL_SCOPE_INVALID = 330;
+  // "model-not-configured" — no model with this name exists for the caller. HTTP 404.
+  ERROR_REASON_MODEL_NOT_CONFIGURED = 331;
+  // "model-protocol-mismatch" — the protocol of the request does not match the provider of the model. HTTP 400.
+  ERROR_REASON_MODEL_PROTOCOL_MISMATCH = 332;
+  // "model-credential-disabled" — the vendor key of the model is disabled. HTTP 403.
+  ERROR_REASON_MODEL_CREDENTIAL_DISABLED = 333;
+  // "model-credential-unavailable" — the gateway cannot use the vendor key of the model. HTTP 503.
+  ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE = 334;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.
@@ -586,4 +622,8 @@ enum ErrorReason {
   // "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
   // FAILED_PRECONDITION. No metadata. Not retryable.
   ERROR_REASON_TIMER_NOT_ACTIVE = 936;
+  // "model-registry-unavailable" — the model registry cannot answer. Emitted by the gateway and the agent host. HTTP 503, gRPC UNAVAILABLE.
+  ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE = 937;
+  // "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
+  ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED = 938;
 }

@@ -101,7 +101,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
 - This repo now has **twelve** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
-  `upstream.openai.extra_ca_bundle_path` (SMA-558), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
+  `upstream.openai.extra_ca_bundle_path` (SMA-558; since SMA-986 it also serves the `openai_compatible` model credentials), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
   and the agent host's `outbox.webhook.extra_ca_bundle_path` **ADD** to the trust store — reqwest 0.13 (SMA-809)
   verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to the OS store, there is
   no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.

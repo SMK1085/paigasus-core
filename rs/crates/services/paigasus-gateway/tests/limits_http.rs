@@ -193,14 +193,16 @@ async fn a_refused_body_or_stream_does_not_use_quota() {
     assert_eq!(send(&app, NON_STREAM_BODY).await.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// D2/Q11: a scope with no org and a budget configured is `500 internal`, with no upstream call.
+/// D2/Q11, SMA-986: a scope with no org and a budget configured is refused, with no upstream call.
 #[tokio::test]
-async fn an_unscoped_request_with_a_budget_is_500_internal() {
+async fn an_unscoped_request_with_a_budget_is_403_model_scope_invalid() {
+    // SMA-986: a key with no org scope can call no model, so the route refuses it before the
+    // limits.
     let mock = MockOpenAi::spawn_json(StatusCode::OK, USAGE_BODY).await;
     let app = app(ScopedIam::arc(PRINCIPAL_1, UNSCOPED), &mock.base_url, Some(limits(rules(None, None, Some(10)), memory())));
     let refused = send(&app, NON_STREAM_BODY).await;
-    assert_eq!(refused.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(refused.json()["error"]["code"], "internal");
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.json()["error"]["code"], "model-scope-invalid");
     assert_eq!(mock.request_count(), 0);
 }
 

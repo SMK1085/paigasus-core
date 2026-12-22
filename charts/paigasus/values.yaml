@@ -105,8 +105,7 @@ zones:
         request: 10m
     backend:
       # NOT deployed by this chart (SMA-513 Task 11b). Measured in the tree:
-      # GatewayConfig::validate hard-fails boot on an empty upstream.openai.api_key
-      # (rs/crates/services/paigasus-gateway/src/config.rs:278), and iam.grpc_addr accepts
+      # iam.grpc_addr accepts
       # LoopbackInsecure only for a loopback host (:209-222) — so an in-cluster gateway->IAM
       # link needs a TLS design that is out of scope here. Supply the address of an existing
       # gateway backend instead, the same way postgres.existingSecret and oidc.existingSecret do.
@@ -280,6 +279,14 @@ oidc:
 
 redis: {}                # the URL lives in oidc.existingSecret, since it may carry a password
 
+# IAM settings that are not part of a zone (SMA-986).
+iam:
+  modelCredentials:
+    # Existing Secret with key `public-key` (32 raw bytes, the gateway's X25519 public key).
+    # Empty: IAM does not offer `iam.models`.
+    recipientPublicKeySecret: ""
+    secretVersion: ""
+
 postgres:
   # NOT required. Bump after rotating existingSecret IN PLACE, so the IAM pod rolls. The
   # chart cannot observe an external Secret's contents, so without this a revoked DSN
@@ -314,7 +321,9 @@ agentHost:
                            # rolls. The agent host reads every secret once at boot.
   configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.
                            # It holds [approvals] (the key file paths and link_base_url) and
-                           # [timers] enabled = true. The chart does not parse it.
+                           # [timers] enabled = true. The chart parses it only to refuse some keys.
+                           # It must not hold [[models]]: the agent host reads its models from IAM
+                           # (ModelService). [gateway] needs [iam].
                            # [approvals] needs approver_clients, for example
                            # [{ issuer = "https://idp.example.com/realms/paigasus",
                            #    client_id = "paigasus-console" }].

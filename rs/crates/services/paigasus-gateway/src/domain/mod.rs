@@ -9,6 +9,7 @@ pub mod detectors;
 pub mod judge;
 pub mod limits;
 pub mod mcp;
+pub mod model_routes;
 pub mod tool_history;
 pub mod tool_policy;
 pub mod webhook_protocol;

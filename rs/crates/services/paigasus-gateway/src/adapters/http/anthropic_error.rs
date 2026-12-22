@@ -41,9 +41,9 @@ struct Inner<'a> {
 pub fn anthropic_type(err: GatewayError) -> &'static str {
     match err {
         GatewayError::MissingBearer | GatewayError::InvalidCredential | GatewayError::InvalidDpopProof | GatewayError::DecisionExportDpopUnsupported => "authentication_error",
-        GatewayError::AuthzDenied | GatewayError::DecisionExportKeyScope => "permission_error",
+        GatewayError::AuthzDenied | GatewayError::DecisionExportKeyScope | GatewayError::ModelScopeInvalid | GatewayError::ModelCredentialDisabled => "permission_error",
         GatewayError::RequestTooLarge | GatewayError::DecisionExportTooLarge { .. } => "request_too_large",
-        GatewayError::McpServerNotFound => "not_found_error",
+        GatewayError::McpServerNotFound | GatewayError::ModelNotConfigured { .. } => "not_found_error",
         GatewayError::RateLimited { .. } => "rate_limit_error",
         GatewayError::BudgetExhausted { .. } => "billing_error",
         GatewayError::UpstreamTimeout => "timeout_error",
@@ -53,6 +53,8 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::McpRegistryUnavailable
         | GatewayError::McpUpstreamUnavailable
         | GatewayError::McpUpstreamUnauthorized
+        | GatewayError::ModelRegistryUnavailable
+        | GatewayError::ModelCredentialUnavailable
         | GatewayError::Internal
         | GatewayError::UpstreamUnavailable
         | GatewayError::UpstreamRedirected
@@ -67,7 +69,8 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::ToolResultUnreplaceable
         | GatewayError::DecisionRangeInvalid { .. }
         | GatewayError::DecisionExportRootKey
-        | GatewayError::McpProtocolUnsupported => "invalid_request_error",
+        | GatewayError::McpProtocolUnsupported
+        | GatewayError::ModelProtocolMismatch => "invalid_request_error",
     }
 }
 

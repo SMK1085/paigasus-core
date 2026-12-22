@@ -23,6 +23,7 @@ pub mod invitations;
 pub(crate) mod key_issue_guard;
 pub(crate) mod log_rate_limit;
 pub mod memberships;
+pub mod models;
 pub mod organizations;
 pub mod pagination;
 pub mod policies;

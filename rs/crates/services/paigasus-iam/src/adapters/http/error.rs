@@ -38,7 +38,13 @@ impl IntoResponse for ApiError {
             self.0.to_string()
         };
 
-        let mut response = (status, Json(json!({ "error": { "code": self.0.code(), "message": message } }))).into_response();
+        let mut error = json!({ "code": self.0.code(), "message": message });
+        // SMA-986: the model names of a vendor key that models still use ride in the error
+        // object as a list, as the gRPC metadata carries them. The message never holds them.
+        if let (TenancyError::ModelCredentialInUse { models }, Some(object)) = (&self.0, error.as_object_mut()) {
+            object.insert("models".to_owned(), json!(models));
+        }
+        let mut response = (status, Json(json!({ "error": error }))).into_response();
         response.headers_mut().insert(
             paigasus_observability::correlation::RETRYABLE_HEADER,
             axum::http::HeaderValue::from_static(crate::adapters::retryable::tenancy_retryable(self.0.class()).as_wire()),

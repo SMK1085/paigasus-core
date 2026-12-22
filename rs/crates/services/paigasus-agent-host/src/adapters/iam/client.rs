@@ -16,18 +16,23 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_kernel::resource_name::Prn;
+use paigasus_proto::paigasus::iam::v1::ModelProvider as pb_provider;
 use paigasus_proto::paigasus::iam::v1::PrincipalKind as pb_kind;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
+use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
     CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, GetCompiledAgentPoliciesRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest,
-    IntrospectResponse, IsAuthorizedRequest, WhoAmIRequest,
+    IntrospectResponse, IsAuthorizedRequest, ListAvailableModelsRequest, WhoAmIRequest,
 };
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
+use uuid::Uuid;
 
+use crate::application::auth::{IAM_SERVICE, ORGANIZATION};
 use crate::config::{IamClientConfig, IamTlsConfig};
 
 /// An error of the IAM adapter.
@@ -44,6 +49,11 @@ pub enum IamError {
 
     #[error("IAM gRPC call failed: {0}")]
     Rpc(#[from] tonic::Status),
+
+    /// IAM answered a call with a value that this host does not accept. The text names the field,
+    /// never a value.
+    #[error("IAM sent an answer that this host does not accept: {0}")]
+    BadAnswer(&'static str),
 }
 
 /// The credential that the self-query presents to IAM. Both forms send
@@ -77,6 +87,58 @@ pub struct CompiledAgentSet {
     pub schema_revision: u32,
 }
 
+/// The vendor of a model that IAM lists for the host (SMA-986 ruling F9). This is a separate type
+/// from `config::ModelProvider`. It has the three values of the proto `ModelProvider` that name a
+/// vendor. An unspecified or unknown proto value is [`IamError::BadAnswer`], so it fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AvailableProvider {
+    Anthropic,
+    OpenAi,
+    OpenAiCompatible,
+}
+
+impl AvailableProvider {
+    /// The name of the provider, as the proto value names it in lower case.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::OpenAiCompatible => "openai_compatible",
+        }
+    }
+
+    fn from_wire(value: i32) -> Result<Self, IamError> {
+        match pb_provider::try_from(value) {
+            Ok(pb_provider::Anthropic) => Ok(Self::Anthropic),
+            Ok(pb_provider::Openai) => Ok(Self::OpenAi),
+            Ok(pb_provider::OpenaiCompatible) => Ok(Self::OpenAiCompatible),
+            Ok(pb_provider::Unspecified) | Err(_) => Err(IamError::BadAnswer("a model has no known provider")),
+        }
+    }
+}
+
+/// A model that IAM lists for the key of the host (`ListAvailableModels`). IAM filters the list to
+/// the active models of the org of the key, so the host does not filter it again. The answer
+/// carries no model state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailableModel {
+    pub name: String,
+    pub provider: AvailableProvider,
+    pub max_output_tokens: u32,
+    pub context_window_tokens: u32,
+}
+
+/// The organization of the scope of a host API key, or `None` when the scope is not exactly one
+/// organization (a Root scope, a team or a project).
+pub fn host_org(resp: &IntrospectApiKeyResponse) -> Option<Uuid> {
+    let prn = Prn::parse(&resp.scope_prn).ok()?;
+    if prn.service() != IAM_SERVICE || !prn.region().is_empty() || prn.org().is_some() || prn.resource_type() != ORGANIZATION {
+        return None;
+    }
+    Some(prn.resource_id())
+}
+
 /// The IAM calls of the ingress. The port is a trait object (`dyn Iam`), so it uses
 /// `#[async_trait]`. The unit tests of `http::auth` use a fake.
 #[async_trait]
@@ -107,6 +169,11 @@ pub trait Iam: Send + Sync {
     /// that the caller has no email, as for a service account. The email is private data: do not
     /// log it.
     async fn caller_email(&self, caller: &CallerCredential) -> Result<String, IamError>;
+
+    /// The models that IAM lists for the caller (`ListAvailableModels`). The caller's own
+    /// credential is the `authorization` metadata. An API key uses its own scope, so the request
+    /// carries no scope PRN. An unknown provider in the answer is [`IamError::BadAnswer`].
+    async fn list_available_models(&self, caller: &CallerCredential) -> Result<Vec<AvailableModel>, IamError>;
 }
 
 /// The real IAM adapter. One lazy `tonic` channel serves both generated clients.
@@ -115,6 +182,7 @@ pub struct IamClient {
     authn: AuthnServiceClient<Channel>,
     authz: AuthorizationServiceClient<Channel>,
     policies: ToolPolicyServiceClient<Channel>,
+    models: ModelServiceClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
 }
@@ -132,7 +200,8 @@ impl IamClient {
         Ok(IamClient {
             authn: AuthnServiceClient::new(channel.clone()),
             authz: AuthorizationServiceClient::new(channel.clone()),
-            policies: ToolPolicyServiceClient::new(channel),
+            policies: ToolPolicyServiceClient::new(channel.clone()),
+            models: ModelServiceClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }
@@ -199,6 +268,23 @@ impl Iam for IamClient {
         let req = caller_request(caller, WhoAmIRequest {})?;
         let mut authn = self.authn.clone();
         Ok(bounded(self.call_timeout, authn.who_am_i(req)).await?.into_inner().email)
+    }
+
+    async fn list_available_models(&self, caller: &CallerCredential) -> Result<Vec<AvailableModel>, IamError> {
+        let req = caller_request(caller, ListAvailableModelsRequest { scope_prn: String::new() })?;
+        let mut models = self.models.clone();
+        let resp = bounded(self.call_timeout, models.list_available_models(req)).await?.into_inner();
+        resp.models
+            .into_iter()
+            .map(|m| {
+                Ok(AvailableModel {
+                    name: m.name,
+                    provider: AvailableProvider::from_wire(m.provider)?,
+                    max_output_tokens: m.max_output_tokens,
+                    context_window_tokens: m.context_window_tokens,
+                })
+            })
+            .collect()
     }
 }
 
@@ -690,5 +776,185 @@ mod tests {
             }
             other => panic!("expected IamError::Rpc, got {other:?}"),
         }
+    }
+
+    // ---- ListAvailableModels (SMA-986) ------------------------------------------------------
+
+    use std::sync::{Arc, Mutex};
+
+    use paigasus_proto::paigasus::iam::v1 as pb;
+    use paigasus_proto::paigasus::iam::v1::model_service_server::{ModelService, ModelServiceServer};
+
+    /// The `authorization` metadata and the `scope_prn` of one call.
+    type SeenCall = (Option<String>, String);
+
+    /// A fake `ModelService` that serves `ListAvailableModels` only.
+    #[derive(Clone)]
+    struct FakeModels {
+        answer: Arc<Mutex<Option<pb::ListAvailableModelsResponse>>>,
+        seen: Arc<Mutex<Vec<SeenCall>>>,
+        hang: bool,
+    }
+
+    fn unimplemented_call<T>() -> Result<tonic::Response<T>, tonic::Status> {
+        Err(tonic::Status::unimplemented("not served by this fake"))
+    }
+
+    #[tonic::async_trait]
+    impl ModelService for FakeModels {
+        async fn list_available_models(&self, request: Request<pb::ListAvailableModelsRequest>) -> Result<tonic::Response<pb::ListAvailableModelsResponse>, tonic::Status> {
+            let bearer = request.metadata().get("authorization").map(|v| v.to_str().expect("ascii").to_owned());
+            self.seen.lock().unwrap().push((bearer, request.get_ref().scope_prn.clone()));
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            Ok(tonic::Response::new(self.answer.lock().unwrap().clone().unwrap_or_default()))
+        }
+        async fn put_model_credential(&self, _: Request<pb::PutModelCredentialRequest>) -> Result<tonic::Response<pb::PutModelCredentialResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn replace_model_credential_secret(&self, _: Request<pb::ReplaceModelCredentialSecretRequest>) -> Result<tonic::Response<pb::ReplaceModelCredentialSecretResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn delete_model_credential(&self, _: Request<pb::DeleteModelCredentialRequest>) -> Result<tonic::Response<pb::DeleteModelCredentialResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn list_model_credentials(&self, _: Request<pb::ListModelCredentialsRequest>) -> Result<tonic::Response<pb::ListModelCredentialsResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn put_model(&self, _: Request<pb::PutModelRequest>) -> Result<tonic::Response<pb::PutModelResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn delete_model(&self, _: Request<pb::DeleteModelRequest>) -> Result<tonic::Response<pb::DeleteModelResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn list_models(&self, _: Request<pb::ListModelsRequest>) -> Result<tonic::Response<pb::ListModelsResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn put_model_grant(&self, _: Request<pb::PutModelGrantRequest>) -> Result<tonic::Response<pb::PutModelGrantResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn delete_model_grant(&self, _: Request<pb::DeleteModelGrantRequest>) -> Result<tonic::Response<pb::DeleteModelGrantResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn list_model_grants(&self, _: Request<pb::ListModelGrantsRequest>) -> Result<tonic::Response<pb::ListModelGrantsResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn get_model_routes(&self, _: Request<pb::GetModelRoutesRequest>) -> Result<tonic::Response<pb::GetModelRoutesResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+    }
+
+    /// Serve the fake on a loopback port and connect a real `IamClient` to it.
+    async fn models_client(answer: Option<pb::ListAvailableModelsResponse>, hang: bool) -> (IamClient, FakeModels) {
+        let fake = FakeModels {
+            answer: Arc::new(Mutex::new(answer)),
+            seen: Arc::default(),
+            hang,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let service = ModelServiceServer::new(fake.clone());
+        tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(service)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await;
+        });
+        let mut config = cfg(&format!("http://{addr}"), IamTlsConfig::LoopbackInsecure);
+        config.call_timeout_ms = SHORT_MS;
+        (IamClient::connect(&config).expect("lazy connect"), fake)
+    }
+
+    fn wire_model(name: &str, provider: i32) -> pb::AvailableModel {
+        pb::AvailableModel {
+            name: name.to_owned(),
+            provider,
+            max_output_tokens: 4096,
+            context_window_tokens: 200_000,
+            owner_scope_prn: "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_available_models_sends_the_gateway_key_as_bearer() {
+        let answer = pb::ListAvailableModelsResponse {
+            models: vec![
+                wire_model("claude-a", pb::ModelProvider::Anthropic as i32),
+                wire_model("gpt-b", pb::ModelProvider::Openai as i32),
+                wire_model("local-c", pb::ModelProvider::OpenaiCompatible as i32),
+            ],
+        };
+        let (client, fake) = models_client(Some(answer), false).await;
+        let models = client.list_available_models(&CallerCredential::ApiKey("host-key".into())).await.expect("the list");
+        assert_eq!(
+            models,
+            vec![
+                AvailableModel {
+                    name: "claude-a".into(),
+                    provider: AvailableProvider::Anthropic,
+                    max_output_tokens: 4096,
+                    context_window_tokens: 200_000
+                },
+                AvailableModel {
+                    name: "gpt-b".into(),
+                    provider: AvailableProvider::OpenAi,
+                    max_output_tokens: 4096,
+                    context_window_tokens: 200_000
+                },
+                AvailableModel {
+                    name: "local-c".into(),
+                    provider: AvailableProvider::OpenAiCompatible,
+                    max_output_tokens: 4096,
+                    context_window_tokens: 200_000
+                },
+            ]
+        );
+        // The key is the `authorization` metadata. The request names no scope: an API key uses its own.
+        assert_eq!(*fake.seen.lock().unwrap(), vec![(Some("Bearer host-key".to_owned()), String::new())]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_an_empty_list() {
+        let (client, _fake) = models_client(None, false).await;
+        assert_eq!(client.list_available_models(&CallerCredential::ApiKey("k".into())).await.expect("the list"), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_unspecified_or_unknown_provider_fails_the_whole_call() {
+        for value in [pb::ModelProvider::Unspecified as i32, 99] {
+            let answer = pb::ListAvailableModelsResponse {
+                models: vec![wire_model("ok", pb::ModelProvider::Anthropic as i32), wire_model("bad", value)],
+            };
+            let (client, _fake) = models_client(Some(answer), false).await;
+            let err = client.list_available_models(&CallerCredential::ApiKey("k".into())).await.expect_err("a bad provider is an error");
+            assert!(matches!(err, IamError::BadAnswer(_)), "{value}: {err:?}");
+            assert!(!err.to_string().contains("bad"), "the error names no model: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn list_available_models_is_bounded_by_the_call_timeout() {
+        let (client, _fake) = models_client(None, true).await;
+        let outcome = tokio::time::timeout(BUDGET, client.list_available_models(&CallerCredential::ApiKey("k".into())))
+            .await
+            .expect("the call ends within the budget");
+        match outcome {
+            Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded),
+            other => panic!("expected DeadlineExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn host_org_is_the_org_of_an_org_scoped_key_only() {
+        let org = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
+        let key = |scope: &str| IntrospectApiKeyResponse {
+            scope_prn: scope.to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(host_org(&key(&format!("prn:pgs:iam:::organization/{org}"))), Some(org));
+        assert_eq!(host_org(&key(&format!("prn:pgs:iam:{org}:team/{}", Uuid::from_u128(5)))), None, "a team scope is not an org");
+        assert_eq!(host_org(&key("prn:pgs:iam:::root/root")), None);
+        assert_eq!(host_org(&key("")), None);
     }
 }

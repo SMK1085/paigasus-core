@@ -29,9 +29,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `gateway.ca_file` | `AGENT_HOST_GATEWAY__CA_FILE` | none | PEM file of trust anchors. The file REPLACES the platform roots. It must hold every root that the gateway chain needs. |
 | `gateway.connect_timeout_ms` | `AGENT_HOST_GATEWAY__CONNECT_TIMEOUT_MS` | `5000` | Time limit to make the connection. Range 100 to 60000. It counts in the run budget rule of `gateway.read_timeout_ms`. |
 | `gateway.read_timeout_ms` | `AGENT_HOST_GATEWAY__READ_TIMEOUT_MS` | `60000` | Time limit of each read. Range 1000 to 600000. Three times the sum of `gateway.connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than `run.timeout_secs` in milliseconds. This check is a lower bound, not a guarantee. See Known limit. |
-| `models` | none (TOML only) | none | List of `[[models]]` tables. See the Model gateway section. Each table has `name`, `provider`, `model`, `max_output_tokens` and `context_window_tokens`. |
-| `models.max_output_tokens` | none (TOML only) | none (required) | Most output tokens of one model call. Range 1 to 128000. |
-| `models.context_window_tokens` | none (TOML only) | none (required) | The context window of the model, in tokens. It must be at least `models.max_output_tokens` plus 2 and at most 2000000. If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value also closes the thread. A last call with no recorded finish, or with an unknown (`Other`) finish, also closes the thread when its usage reaches this value. This applies to a run and a flush only (see Known limits). |
+| `models` | none | none | Removed. The host refuses to start when the file has a `[[models]]` key. The models come from IAM. See the Model gateway section. |
 | `lease.ttl_secs` | `AGENT_HOST_LEASE__TTL_SECS` | `30` | Time to live of an inbox lease. Range 3 to 600, and at least 3 times `lease.heartbeat_interval_secs`. |
 | `lease.heartbeat_interval_secs` | `AGENT_HOST_LEASE__HEARTBEAT_INTERVAL_SECS` | `10` | Seconds between two lease heartbeats. Range 1 to 200. |
 | `claim.batch_limit` | `AGENT_HOST_CLAIM__BATCH_LIMIT` | `20` | Maximum number of events in one claim. Range 1 to 500. |
@@ -199,16 +197,16 @@ The `[iam]`, `[nats]` and `[timers]` sections are optional. A nested value that 
 ## Model gateway
 
 The agent host calls Claude only through the gateway route `POST /v1/messages`. It never calls
-`api.anthropic.com`. An agent uses a gateway model when its `model` names a `[[models]]` entry.
-The `[gateway]` section and the `[[models]]` list go together. The service refuses one without the other.
+`api.anthropic.com`. An agent uses a gateway model when its `model` names a model that IAM lists for the gateway key.
 
-Each `[[models]]` table has these keys:
+The models come from the IAM `ModelService`. They do not come from the configuration file. The host needs the `[gateway]` and `[iam]` sections for this.
+The key `[[models]]` is no longer read. The host refuses to start when the file has it. Make the models in IAM, and remove `[[models]]` from `agent-host.toml`.
 
-- `name`: the model name that an agent uses. It is unique and not empty. The name `scripted` is reserved.
-- `provider`: the only value is `anthropic`.
-- `model`: the model id that the gateway gets. It is not empty.
-- `max_output_tokens`: required. Range 1 to 128000.
-- `context_window_tokens`: required. It must be at least `max_output_tokens` plus 2 and at most 2000000.
+The host reads the models of its gateway key once at boot. Then it reads them every 30 seconds.
+It serves the models with the provider `anthropic`. A model with limits out of range is not served, and the host logs a warning.
+The name `scripted` is reserved. A read that fails keeps the old list, and the host logs a warning.
+An IAM model has a name, a provider, `max_output_tokens` (range 1 to 128000) and `context_window_tokens`.
+`context_window_tokens` is at least `max_output_tokens` plus 2 and at most 2000000.
   If it is lower than the real window of the provider, a `max_tokens` stop whose input and output reach this value fails a run as `deterministic`, and a flush ends `context_exceeded`. Both close the thread. A normal end of the turn does not close the thread.
   A last call with no recorded finish, or with an unknown (`Other`) finish, whose usage reaches this value also closes the thread. This applies to a run and a flush only.
 
@@ -227,19 +225,15 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 - Streaming on.
 - A service-account API key with the `gateway_user` role on the target scope.
 
-**The organization rule.** Every active agent on a gateway model has the same organization. The key must have the scope of that organization or a project in it.
-The agents live in the `agent` table (SMA-852). The boot reads the active agents after the migration.
-When two active agents on a gateway model have different organizations, the boot stops with the error `GatewayAgentsOrgMismatch`.
-The boot also stops when it cannot read the agents.
+**The organization rule.** The gateway key has the scope of one organization. The host serves the agents of that organization only.
+The host finds the organization with one `IntrospectApiKey` call. While the organization is not known, the host takes no work.
+At boot, the host logs an error for each active agent of another organization. A run of such an agent is denied.
 The agent API also checks this rule on each create and each update (SMA-851).
-When the new model of the agent is a gateway model, and an active agent of another organization is on a gateway model, the API refuses the write.
+When the new model of the agent is a model of the catalog, and an active agent of another organization is on a catalog model, the API refuses the write.
 The HTTP API answers 409 with the code `gateway-org-taken`. The gRPC API answers `FAILED_PRECONDITION`. In both cases the API writes nothing.
 The answer does not name the other organization.
-An agent on a model that is not in `[[models]]` is not checked. When `[[models]]` is empty, the API does not check the rule.
 A transaction-scoped advisory lock serializes these writes, so two concurrent writes in two organizations cannot both pass.
-The boot check stays. It finds rows that were written outside the API.
-Every agent host that shares one agent database must use the same `[[models]]` list and the same `[gateway]`.
-The write check and the boot check count only the agents on the models in the host's own list, so a host with a different list can miss an agent of another organization.
+Every agent host that shares one agent database must use a gateway key of the same organization.
 
 **The link.** The HTTP client of the gateway follows these rules.
 
@@ -407,7 +401,7 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
   An unknown stop value (the provider maps it to `Other`) is handled like no finish. `MalformedOutput` and `ContentFilter` are normal ends.
   A summary with no finish reason and a tool-call turn with no `Length` finish do not use this fallback. For them the window rule does not apply.
   If `context_window_tokens` is lower than the real window of the provider, a `max_tokens` stop whose sum of input and output tokens reaches the configured value also closes the thread.
-  The host does not apply this rule to a model that has no `[[models]]` limits.
+  The host does not apply this rule to a model that has no limits.
 - A tool-call turn that the model cuts with `Length` fails as `deterministic`. When the sum of the
   input tokens and the output tokens of that call is at least `context_window_tokens`, the thread
   closes, as for the stop above.
@@ -1137,6 +1131,10 @@ to the table `agent`, and the column `cache_creation_input_tokens` to the table 
 **Upgrade order.** Add `context_window_tokens` to every `[[models]]` table BEFORE you start the new
 image. The new binary does not start without it. The old binary ignores the key, so this order is
 safe. Then start the new image.
+
+> **Note (SMA-986):** `[[models]]` is now removed. This upgrade note is history. The host refuses to
+> start when the file has `[[models]]`. Make the models in IAM (`ModelService`), and set
+> `max_output_tokens` and `context_window_tokens` there. See the Model gateway section.
 
 During a rollout with only m0007, an old pod that already runs continues to work. This is not true for m0008: see the upgrade rule of m0008. The new columns of `agent` have
 defaults, the new column of `run` is nullable, and the old statements name their columns. An old

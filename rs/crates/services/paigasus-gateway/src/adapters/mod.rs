@@ -10,13 +10,17 @@
 pub mod anthropic;
 pub mod decision_log;
 pub mod detectors;
+pub mod egress_guard;
 pub mod history;
 pub mod http;
 pub mod iam;
 pub mod judge;
+pub mod key_scrub;
 pub mod limits;
 pub mod mcp;
+pub mod model_source;
 pub mod nats;
 pub mod openai;
 pub mod policy_source;
 pub mod upstream;
+pub mod upstream_pool;

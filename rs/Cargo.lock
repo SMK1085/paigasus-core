@@ -3811,6 +3811,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-net-guard",
  "paigasus-observability",
@@ -3844,6 +3845,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4001,6 +4003,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-observability",
  "paigasus-proto",
@@ -4038,6 +4041,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4091,6 +4095,18 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "paigasus-model-seal"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
