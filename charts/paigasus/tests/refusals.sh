@@ -465,7 +465,7 @@ MC_OUT="$(render --set iam.modelCredentials.recipientPublicKeySecret=k --set iam
 for want in "IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE" "/run/secrets/paigasus/model-recipient/public-key" "mountPath: /run/secrets/paigasus/model-recipient" "secretName: \"k\"" "checksum/model-recipient-secret"; do
   if grep -qF -- "$want" < <(printf '%s' "$MC_OUT"); then echo "  ok [model recipient key]: renders $want"; else echo "FAIL [model recipient key]: no $want"; ec=1; fi
 done
-MC_OFF="$(render)" || MC_OFF=""
+MC_OFF="$(render)" || { echo "FAIL [model recipient key off]: expected a successful default render"; printf '%s\n' "$MC_OFF"; ec=1; MC_OFF=""; }
 if grep -qF -- "model-recipient" < <(printf '%s' "$MC_OFF"); then echo "FAIL [model recipient key off]: the default render holds model-recipient"; ec=1; else echo "  ok [model recipient key off]: the default render has no mount"; fi
 expect_render "R6 apiKeySecret with the golden config" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k
 expect_fail "R7 grace equal to the floor" "agentHost.terminationGracePeriodSeconds is 42: it must be more than outbox.send_timeout_secs + 12 (42 s)" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=42
