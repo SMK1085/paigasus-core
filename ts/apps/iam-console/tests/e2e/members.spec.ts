@@ -12,14 +12,21 @@ import { expect, test } from './support/harness';
 const NEW_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e9';
 
 /** The role grants of the signed-in user on the organization, kept between calls. `failNextRevoke` makes one revoke fail. */
-function statefulGrants(faults: { failNextRevoke: boolean }): FakeIamHandlers {
-  let grants = [{ id: 'grant-admin', principalPrn: PRINCIPAL_PRN, roleKey: 'org_admin', scopePrn: ORG_PRN }];
+function statefulGrants(faults: { failNextRevoke: boolean; failRevokeOf: string }): FakeIamHandlers {
+  // The second principal keeps a choice "MCP user" in the role filter after the first one loses it.
+  let grants = [
+    { id: 'grant-admin', principalPrn: PRINCIPAL_PRN, roleKey: 'org_admin', scopePrn: ORG_PRN },
+    { id: 'grant-other', principalPrn: NEW_PRINCIPAL_PRN, roleKey: 'mcp_user', scopePrn: ORG_PRN },
+  ];
   return {
     'authz.listRoleGrants': (req) => ({
       // The e2e principal is a user: a service-account read finds none of its grants.
       grants: grants.filter(
         (grant) =>
-          req.principalKind !== PrincipalKind.SERVICE_ACCOUNT && ((req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) && ((req.roleKey ?? '') === '' || grant.roleKey === req.roleKey),
+          req.principalKind !== PrincipalKind.SERVICE_ACCOUNT &&
+          ((req.principalPrn ?? '') === '' || grant.principalPrn === req.principalPrn) &&
+          ((req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) &&
+          ((req.roleKey ?? '') === '' || grant.roleKey === req.roleKey),
       ),
     }),
     'authz.grantRole': (req) => {
@@ -28,7 +35,7 @@ function statefulGrants(faults: { failNextRevoke: boolean }): FakeIamHandlers {
       return { grant };
     },
     'authz.revokeRole': (req) => {
-      if (faults.failNextRevoke) {
+      if (faults.failNextRevoke || req.id === faults.failRevokeOf) {
         faults.failNextRevoke = false;
         throw denial();
       }
@@ -84,7 +91,7 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   expect(attachIndex).toBeLessThan(grantIndex);
 
   // Step 5: Edit roles gives one role (SMA-1001). The handlers keep the grants, so the page shows the change.
-  const faults = { failNextRevoke: false };
+  const faults = { failNextRevoke: false, failRevokeOf: '' };
   harness.iam.setHandlers(worldHandlers({ overrides: statefulGrants(faults) }));
   await page.reload();
   await waitForHydration(page);
@@ -140,4 +147,22 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   const reversed = harness.iam.callsTo('authz.revokeRole').slice(revokesBeforeReverse);
   expect(reversed).toHaveLength(1);
   expect(reversed[0]?.request).toMatchObject({ id: 'grant-gateway_user' });
+
+  // Step 8: the save removes its own row from a filtered list. The error stays above the list.
+  await openDialog();
+  await role('Gateway user').check();
+  await dialog.getByRole('button', { name: 'Save roles' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.goto(harness.url(`/iam/orgs/${ORG_ID}/members?role=mcp_user`));
+  await waitForHydration(page);
+  await openDialog();
+  await role('MCP user').uncheck();
+  await role('Gateway user').uncheck();
+  faults.failRevokeOf = 'grant-gateway_user';
+  await dialog.getByRole('button', { name: 'Save roles' }).click();
+  await expect(row).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  const failure = page.getByTestId('form-error');
+  await expect(failure).toHaveCount(1);
+  await expect(failure).toContainText('The save of the roles of E2E User failed. Some roles were changed.');
 });

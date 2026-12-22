@@ -100,6 +100,8 @@ export const MEMBERS_COPY = {
   noAccess: 'The member keeps the membership but has no access from this node.',
   rowDisappears: 'This row disappears from the list.',
   partlyChanged: 'Some roles were changed.',
+  saveFailedFor: (name: string, reason: string): string => `The save of the roles of ${name} failed. ${reason}`,
+  closeDialog: 'The roles are not available. Close this dialog.',
   moreRoles: (labels: readonly string[]): string => `+${String(labels.length)} more ${labels.length === 1 ? 'role' : 'roles'}: ${labels.join(', ')}`,
   removeConfirm: (name: string, nodeName: string, level: NodeLevel): string =>
     `Remove ${name} from ${nodeName}? This removes the membership and the roles at this ${level}. Roles on teams or projects below stay.`,

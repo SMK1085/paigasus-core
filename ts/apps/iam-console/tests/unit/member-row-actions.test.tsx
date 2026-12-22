@@ -177,6 +177,17 @@ describe('Edit roles', () => {
     expect(posted(editRoles.mock.calls[0]?.[1], 'selected')).toEqual(['gateway_user', 'team_admin']);
   });
 
+  it('keeps_the_locks_of_the_opening_when_a_refresh_brings_a_lock', async () => {
+    const user = userEvent.setup();
+    const editRoles = stub();
+    const mounted = mount(view({ grants: grantsOf('org_admin') }), editRoles, NOOP, ORG_NODE);
+    await openEditRoles(user);
+    await user.click(box('Org admin'));
+    mounted.refresh(view({ grants: grantsOf('org_admin'), actions: { adminLocked: true, hostRoleLocked: true } }));
+    expect(box('Org admin').disabled).toBe(false);
+    expect(box('Agent host').disabled).toBe(false);
+  });
+
   it('locks_agent_host_for_a_caller_who_is_not_a_platform_admin_and_keeps_a_held_one', async () => {
     const user = userEvent.setup();
     const editRoles = stub();
@@ -318,11 +329,14 @@ describe('Edit roles', () => {
       expect(saveButton().disabled).toBe(false);
     });
 
-    it('allows_no_save_when_the_refreshed_page_cannot_read_the_roles', async () => {
+    it('says_why_no_save_is_possible_when_the_refreshed_page_gives_no_edit_roles_action', async () => {
       const user = userEvent.setup();
       const mounted = await stopHalfWay(user, () => Promise.resolve({ ok: false, error: failed() }));
-      // The load gives no roles then, and no Edit roles action.
-      mounted.refresh(view({ grants: [], actions: { editRoles: false } }));
+      // Not during a normal refresh: that one ends by itself.
+      expect(screen.getByRole('dialog').textContent).not.toContain(MEMBERS_COPY.closeDialog);
+      // The dialog stays only while the row has another action.
+      mounted.refresh(view({ grants: [], actions: { editRoles: false, remove: true } }));
+      expect(screen.getByRole('dialog').textContent).toContain('The roles are not available. Close this dialog.');
       expect(saveButton().disabled).toBe(true);
       expect(baseInputs()).toEqual(['org_member']);
       expect(checkedRoles()).toEqual(['Agent admin']);

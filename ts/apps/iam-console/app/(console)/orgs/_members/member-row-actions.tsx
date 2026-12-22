@@ -19,6 +19,7 @@ import type { ActionState, FormAction } from '@paigasus/console-core';
 import { FormError } from '../../../_components/form-error';
 import { EditRolesDialog } from './edit-roles-dialog';
 import type { MemberRowView } from './load';
+import { useRoleSaves } from './role-save-failures';
 import { MEMBERS_COPY, consoleRuleMessage, displayName, roleLabel, type NodeLevel } from './roles';
 import { useCloseOnSuccess } from './use-close-on-success';
 
@@ -75,8 +76,19 @@ function RemoveDialog({ row, node, action, onClose }: { row: MemberRowView; node
  */
 export function MemberRowActions({ row, node, editRoles, remove }: { readonly row: MemberRowView; readonly node: Node; readonly editRoles: FormAction; readonly remove: FormAction }): ReactElement {
   const [open, setOpen] = useState<'edit-roles' | 'remove' | null>(null);
+  const [opening, setOpening] = useState<object>(() => ({}));
+  const saves = useRoleSaves();
   const name = displayName(row);
   const close = (): void => setOpen(null);
+  // The user or a success closes the dialog. A refresh that unmounts it does not come here.
+  const closeEditRoles = (): void => {
+    saves?.dismiss(opening);
+    close();
+  };
+  const openEditRoles = (): void => {
+    setOpening({});
+    setOpen('edit-roles');
+  };
   return (
     <>
       <DropdownMenu>
@@ -84,7 +96,7 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
           <span aria-hidden="true">...</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {row.actions.editRoles ? <DropdownMenuItem onSelect={() => setOpen('edit-roles')}>Edit roles</DropdownMenuItem> : null}
+          {row.actions.editRoles ? <DropdownMenuItem onSelect={openEditRoles}>Edit roles</DropdownMenuItem> : null}
           {row.actions.remove ? (
             <DropdownMenuItem disabled={row.actions.removeBlocked} onSelect={() => setOpen('remove')} className="flex-col items-start">
               <span>Remove</span>
@@ -93,9 +105,9 @@ export function MemberRowActions({ row, node, editRoles, remove }: { readonly ro
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog open={open === 'edit-roles'} onOpenChange={(next) => (next ? setOpen('edit-roles') : close())}>
+      <Dialog open={open === 'edit-roles'} onOpenChange={(next) => (next ? setOpen('edit-roles') : closeEditRoles())}>
         {/* Rendered only while open: Radix Root keeps its children mounted, and each open must start fresh. */}
-        {open === 'edit-roles' ? <EditRolesDialog row={row} node={node} action={editRoles} onClose={close} /> : null}
+        {open === 'edit-roles' ? <EditRolesDialog opening={opening} row={row} node={node} action={editRoles} onClose={closeEditRoles} /> : null}
       </Dialog>
       <Dialog open={open === 'remove'} onOpenChange={(next) => (next ? setOpen('remove') : close())}>
         {open === 'remove' ? <RemoveDialog row={row} node={node} action={remove} onClose={close} /> : null}

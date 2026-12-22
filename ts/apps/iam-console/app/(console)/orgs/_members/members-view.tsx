@@ -11,6 +11,7 @@ import { AddMemberDialog } from './add-member-dialog';
 import { InvitedSection } from './invited-section';
 import { MemberRowActions } from './member-row-actions';
 import { RoleBadges } from './role-badges';
+import { RoleSaveFailures } from './role-save-failures';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
 
 // The value `parseRoleFilter` reads as "no role". A `__none__` value is refused by the parser (role keys start with a letter).
@@ -96,42 +97,45 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
       </div>
       {/* Always mounted when IAM has the capability: its cancel state must outlive the row that the refresh removes. */}
       <InvitedSection invites={view.invites} cancel={cancelInviteAction} />
-      {view.rows.length === 0 ? (
-        <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Email</TableHead>
-              {rolesKnown ? <TableHead>Role</TableHead> : null}
-              <TableHead>
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {view.rows.map((row) => (
-              <TableRow key={row.principalPrn}>
-                <TableCell>
-                  <NameCell row={row} />
-                </TableCell>
-                <TableCell>{emailCell(row)}</TableCell>
-                {rolesKnown ? (
-                  <TableCell>
-                    <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
-                  </TableCell>
-                ) : null}
-                <TableCell>
-                  {row.actions.editRoles || row.actions.remove ? (
-                    <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
-                  ) : null}
-                </TableCell>
+      {/* Outside the rows and always mounted: the error of a save must outlive its row. */}
+      <RoleSaveFailures>
+        {view.rows.length === 0 ? (
+          <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Email</TableHead>
+                {rolesKnown ? <TableHead>Role</TableHead> : null}
+                <TableHead>
+                  <span className="sr-only">Actions</span>
+                </TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+            </TableHeader>
+            <TableBody>
+              {view.rows.map((row) => (
+                <TableRow key={row.principalPrn}>
+                  <TableCell>
+                    <NameCell row={row} />
+                  </TableCell>
+                  <TableCell>{emailCell(row)}</TableCell>
+                  {rolesKnown ? (
+                    <TableCell>
+                      <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
+                    </TableCell>
+                  ) : null}
+                  <TableCell>
+                    {row.actions.editRoles || row.actions.remove ? (
+                      <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </RoleSaveFailures>
       <Pager label="Member pages" previousHref={previousHref} nextHref={nextHref} />
     </section>
   );
