@@ -176,6 +176,12 @@ describe('focusTarget', () => {
 });
 
 describe('outcomeAfterChange', () => {
+  it('keeps the name while a create runs, so a late name-taken error is about the shown name', () => {
+    const name = new RegExp(`<input[^>]*id="${FIELD_IDS.name}"[^>]*>`);
+    expect(view({ busy: true }).match(name)?.[0]).toContain('readOnly=""');
+    expect(view().match(name)?.[0]).not.toContain('readOnly');
+  });
+
   it('drops the name-taken error when the user changes the name, and only then', () => {
     expect(outcomeAfterChange(failure('name-taken'), { name: 'Other' })).toBeNull();
     expect(outcomeAfterChange(failure('name-taken'), { instructions: 'x' })).toEqual(failure('name-taken'));

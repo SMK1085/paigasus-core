@@ -105,6 +105,8 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <Input
           value={values.name}
           autoComplete="off"
+          // The answer can say that this name is taken, so the name stays as it was sent.
+          readOnly={props.busy}
           aria-required="true"
           onChange={(event) => {
             props.onChange({ name: event.currentTarget.value });

@@ -75,16 +75,16 @@ export function RoleSaveFailures({ children }: { readonly children: ReactNode })
     }),
     [forget],
   );
-  const wrapper = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
   // The focused button goes away, so the focus moves first: the next button, the previous one, or the wrapper.
   const moveFocus = (button: HTMLButtonElement): void => {
-    const all = [...(wrapper.current?.querySelectorAll<HTMLButtonElement>('button[data-dismiss]') ?? [])];
+    const all = [...(wrapperRef.current?.querySelectorAll<HTMLButtonElement>('button[data-dismiss]') ?? [])];
     const at = all.indexOf(button);
-    (all[at + 1] ?? all[at - 1] ?? wrapper.current)?.focus();
+    (all[at + 1] ?? all[at - 1] ?? wrapperRef.current)?.focus();
   };
   return (
     <RoleSavesContext value={saves}>
-      <div ref={wrapper} tabIndex={-1} data-testid="role-saves" className="flex flex-col gap-3">
+      <div ref={wrapperRef} tabIndex={-1} data-testid="role-saves" className="flex flex-col gap-3">
         {/* Not while its dialog is on the screen: the dialog shows the same error. */}
         {[...failures.values()].map((failure) =>
           shown.has(failure.dialog) ? null : (
