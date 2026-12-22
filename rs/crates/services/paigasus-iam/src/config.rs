@@ -986,12 +986,18 @@ impl Default for ModelCredentialsConfig {
     }
 }
 
+// The three ceilings keep the route set of one org (`GetModelRoutes`) at 3 MiB or less, a margin
+// of 25% under the 4 MiB gRPC decode limit of the gateway and the agent host. At the largest
+// accepted field sizes, one credential with its sealed blob encodes to about 10.5 kB, one model to
+// about 660 bytes, and one grant with its project parent to about 210 bytes. The test
+// `the_largest_route_set_fits_the_client_decode_limit` (adapters/grpc/models.rs) holds this.
+// The credential and the model limits count per owner scope, so the bound is for one scope only.
 /// The highest `models.max_model_credentials`.
-pub const MAX_MODEL_CREDENTIALS_CEILING: usize = 1000;
+pub const MAX_MODEL_CREDENTIALS_CEILING: usize = 100;
 /// The highest `models.max_models`.
-pub const MAX_MODELS_CEILING: usize = 5000;
+pub const MAX_MODELS_CEILING: usize = 1000;
 /// The highest `models.max_model_grants`.
-pub const MAX_MODEL_GRANTS_CEILING: usize = 100_000;
+pub const MAX_MODEL_GRANTS_CEILING: usize = 6000;
 
 /// `[models]` (SMA-986, spec section 5.1): the limits of the model registry. Every field has a
 /// default (env `IAM_MODELS__MAX_MODEL_CREDENTIALS`, `IAM_MODELS__MAX_MODELS`,
@@ -999,11 +1005,11 @@ pub const MAX_MODEL_GRANTS_CEILING: usize = 100_000;
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ModelsConfig {
-    /// The most vendor keys of one owner scope (an org, a team or a project). 1 to 1000.
+    /// The most vendor keys of one owner scope (an org, a team or a project). 1 to 100.
     pub max_model_credentials: usize,
-    /// The most models of one owner scope. 1 to 5000.
+    /// The most models of one owner scope. 1 to 1000.
     pub max_models: usize,
-    /// The most model grants of one organization. 1 to 100000.
+    /// The most model grants of one organization. 1 to 6000.
     pub max_model_grants: usize,
 }
 
@@ -3917,7 +3923,7 @@ mod tests {
 
     #[test]
     fn validate_refuses_each_model_limit_out_of_range_and_accepts_the_bounds() {
-        for (key, ceiling) in [("max_model_credentials", 1000), ("max_models", 5000), ("max_model_grants", 100_000)] {
+        for (key, ceiling) in [("max_model_credentials", 100), ("max_models", 1000), ("max_model_grants", 6000)] {
             for bad in [0, ceiling + 1] {
                 let err = validate_err(&format!("[models]\n{key} = {bad}\n"));
                 assert!(err.contains(&format!("models.{key} ({bad}) must be from 1 to {ceiling}")), "{key} = {bad}: {err}");

@@ -21,8 +21,10 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   `iam.modelCredentials.recipientPublicKeySecret`. Without the key, IAM does not offer the
   capability `iam.models`, and the gRPC and HTTP model transports answer every call with
   `capability-disabled`. A seal that fails while the capability is on fails with `internal`.
-- `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
-  `max_model_grants` (default 1000).
+- `[models]` limits: `max_model_credentials` (default 50, 1 to 100), `max_models` (default 200,
+  1 to 1000) and `max_model_grants` (default 1000, 1 to 6000). The ceilings keep the
+  `GetModelRoutes` answer of one org at 3 MiB or less, under the 4 MiB gRPC decode limit of the
+  gateway and the agent host.
 - The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
   starter policy revision 15. The gateway service role (`tool_policy_reader`) gets
   `ReadModelRoutes`.

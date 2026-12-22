@@ -488,7 +488,7 @@ pub struct GrantRow { pub id: Uuid, pub org: Uuid, pub model_id: Uuid, pub grant
 pub struct ModelCredentialsConfig { pub recipient_public_key_file: Option<PathBuf>, pub allowed_source_kinds: Vec<String> }   // default None, ["sealed"]
 pub struct ModelsConfig { pub max_model_credentials: usize, pub max_models: usize, pub max_model_grants: usize }            // 50, 200, 1000
 // env: IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE, IAM_MODELS__MAX_MODELS, …
-// validate: the path is absolute; allowed_source_kinds is not empty and each entry is "sealed"; 1..=1000, 1..=5000, 1..=100000.
+// validate: the path is absolute; allowed_source_kinds is not empty and each entry is "sealed"; 1..=100, 1..=1000, 1..=6000 (the route set of one org fits 3 MiB).
 
 // sealer.rs
 #[async_trait] pub trait CredentialSealer: Send + Sync { async fn seal(&self, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError>; }
