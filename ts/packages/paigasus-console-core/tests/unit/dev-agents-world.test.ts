@@ -423,3 +423,59 @@ describe('devAgentsWorld: agent setup', () => {
     });
   });
 });
+
+// Each inbox has its own access. The rules are the rules of the host.
+describe('devAgentsWorld: the access of each inbox', () => {
+  const ME = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+  const BUILD_BOT = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301';
+  const PERSON = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d999';
+  const [OWNER, ADMIN, ADMIN_SERVICE_ACCOUNT] = [1, 2, 3];
+
+  const bind = (admin: boolean, principalPrn: string) => {
+    const handlers = devAgentsWorld({ admin });
+    const agents = (handlers.listAgents?.(request as never) as { agents: { agentPrn: string }[] }).agents;
+    const { inbox } = handlers.createInbox?.({ agentPrn: agents[0]?.agentPrn, principalPrn } as never) as { inbox: { inboxPrn: string } };
+    return { handlers, inboxPrn: inbox.inboxPrn };
+  };
+
+  it.each([
+    ['the dev user', true, ME, OWNER],
+    ['the dev user', false, ME, OWNER],
+    ['a service account', true, BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+    ['a service account', false, BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+    ['another person', true, PERSON, ADMIN],
+    ['another person', false, PERSON, ADMIN],
+  ])('answers each read of an inbox of %s (admin: %s) with one access', (_label, admin, principalPrn, access) => {
+    const { handlers, inboxPrn } = bind(admin, principalPrn);
+    expect(handlers.getOperatedInbox?.({ inboxPrn } as never)).toMatchObject({ inbox: { access } });
+    const listed = (handlers.listOperatedInboxes?.({ orgPrn: ORG_PRN, needsAttention: false } as never) as { inboxes: { inboxPrn: string; access: number }[] }).inboxes;
+    expect(listed.find((inbox) => inbox.inboxPrn === inboxPrn)?.access).toBe(access);
+    expect(handlers.listInboxEvents?.({ inboxPrn, status: 0 } as never)).toMatchObject({ access });
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ access });
+  });
+
+  const write = (inboxPrn: string): never => ({ inboxPrn, path: '/n.md', content: 'one', expected: { case: 'mustNotExist', value: true } }) as never;
+
+  it.each([
+    ['the dev user', ME, OWNER],
+    ['a service account', BUILD_BOT, ADMIN_SERVICE_ACCOUNT],
+  ])('lets an admin read and write the memory of an inbox of %s', (_label, principalPrn, access) => {
+    const { handlers, inboxPrn } = bind(true, principalPrn);
+    handlers.putMemoryFile?.(write(inboxPrn));
+    const file = handlers.getMemoryFile?.({ inboxPrn, path: '/n.md' } as never) as { content: string; version: string; access: number };
+    expect(file).toMatchObject({ content: 'one', access });
+    handlers.deleteMemoryFile?.({ inboxPrn, path: '/n.md', version: file.version } as never);
+    expect(handlers.listMemoryFiles?.({ inboxPrn } as never)).toMatchObject({ files: [] });
+  });
+
+  it('gives an admin no private read and no write of the inbox of another person', () => {
+    const { handlers, inboxPrn } = bind(true, PERSON);
+    for (const call of [
+      () => handlers.getMemoryFile?.({ inboxPrn, path: '/n.md' } as never),
+      () => handlers.putMemoryFile?.(write(inboxPrn)),
+      () => handlers.deleteMemoryFile?.({ inboxPrn, path: '/n.md', version: '1' } as never),
+    ]) {
+      expect(call).toThrow(expect.objectContaining({ code: Code.PermissionDenied }));
+    }
+  });
+});

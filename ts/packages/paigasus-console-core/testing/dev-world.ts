@@ -603,11 +603,6 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     deadEvents: state.status === InboxEventStatus.DEAD ? 1n : 0n,
     openApprovals: approvalOpen() ? 1n : 0n,
   });
-  // An administrator gets no private field of a run.
-  const runView = (run: Record<string, unknown>): Record<string, unknown> => {
-    if (owner) return { ...run, access };
-    return { ...run, finalOutput: undefined, error: undefined, access };
-  };
   const pendingRow = (): Record<string, unknown> => {
     if (owner) return DEV_APPROVAL;
     return { ...DEV_APPROVAL, approval: undefined, access, hidden: PendingApprovalHidden.NOT_OWNER };
@@ -619,24 +614,41 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     ['/notes/todo.md', 'Check the open tickets.\n'],
     ['/profile.md', 'The customer prefers email.\n'],
   ]);
-  // The dev user is the owner or a plain admin. Only the owner sees private fields.
-  const sees = (): boolean => owner;
   // Copies, so a created agent or a bound inbox lives in this world only.
   const agents = [...SAMPLE_AGENTS];
   const inboxes = [...SAMPLE_INBOXES];
   const find = (agentPrn: string): Record<string, unknown> | undefined => agents.find((agent) => agent['agentPrn'] === agentPrn);
   // An inbox that a person bound in this session. It has no event, no run and no approval.
   const isNewInbox = (inboxPrn: string): boolean => inboxPrn !== INBOX_PRN && inboxes.some((inbox) => inbox['inboxPrn'] === inboxPrn);
+  // The access of the dev user to one inbox, as the host computes it. `seesPrivate` is the permission for
+  // the private reads and for the memory writes. The sample inbox follows the `admin` option. Another inbox
+  // follows its principal: the principal is the owner, an admin of the inbox of a service account has the
+  // rights of the owner, and an admin of the inbox of a person has no private field.
+  const accessOf = (inboxPrn: string): { access: InboxAccess; seesPrivate: boolean } => {
+    const principalPrn = inboxes.find((inbox) => inbox['inboxPrn'] === inboxPrn)?.['principalPrn'];
+    let granted: InboxAccess;
+    if (inboxPrn === INBOX_PRN) granted = owner ? InboxAccess.OWNER : InboxAccess.ADMIN;
+    else if (principalPrn === PRINCIPAL_PRN) granted = InboxAccess.OWNER;
+    else if (DEV_SERVICE_ACCOUNTS.some((account) => account.prn === principalPrn)) granted = InboxAccess.ADMIN_SERVICE_ACCOUNT;
+    else granted = InboxAccess.ADMIN;
+    return { access: granted, seesPrivate: granted !== InboxAccess.ADMIN };
+  };
   const newOperated = (inbox: Record<string, unknown>): Record<string, unknown> => ({
     inboxPrn: inbox['inboxPrn'],
     agentPrn: inbox['agentPrn'],
     agentName: find(inbox['agentPrn'] as string)?.['name'],
     principalPrn: inbox['principalPrn'],
-    access: inbox['principalPrn'] === PRINCIPAL_PRN ? access : InboxAccess.ADMIN_SERVICE_ACCOUNT,
+    access: accessOf(inbox['inboxPrn'] as string).access,
     deadEvents: 0n,
     openApprovals: 0n,
     agentArchived: false,
   });
+  // A run of the sample inbox. An administrator gets no private field of it.
+  const runView = (run: Record<string, unknown>): Record<string, unknown> => {
+    const view = accessOf(INBOX_PRN);
+    if (view.seesPrivate) return { ...run, access: view.access };
+    return { ...run, finalOutput: undefined, error: undefined, access: view.access };
+  };
   const newMemories = new Map<string, ReturnType<typeof createFakeMemory>>();
   const memoryInbox = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
     if (inboxPrn === INBOX_PRN) return memory;
@@ -647,7 +659,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
   };
   const memoryWrite = (inboxPrn: string): ReturnType<typeof createFakeMemory> => {
     const files = memoryInbox(inboxPrn);
-    if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
+    if (!accessOf(inboxPrn).seesPrivate) throw agentsError(Code.PermissionDenied, 'forbidden');
     // Only the agent of the sample inbox can be archived.
     if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
     return files;
@@ -730,7 +742,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       return { inbox: operated() };
     },
     listInboxEvents: (req) => {
-      if (isNewInbox(req.inboxPrn)) return { events: [], access };
+      if (isNewInbox(req.inboxPrn)) return { events: [], access: accessOf(req.inboxPrn).access };
       if (req.inboxPrn !== INBOX_PRN) throw agentsError(Code.PermissionDenied, 'forbidden');
       const wanted = req.status === InboxEventStatus.UNSPECIFIED || req.status === state.status;
       return { events: wanted ? [eventNow()] : [], access };
@@ -763,12 +775,13 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     }),
     listMemoryFiles: (req) => {
       const files = memoryInbox(req.inboxPrn);
-      return { files: files.list(), access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
+      return { files: files.list(), access: accessOf(req.inboxPrn).access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     getMemoryFile: (req) => {
       const files = memoryInbox(req.inboxPrn);
-      if (!sees()) throw agentsError(Code.PermissionDenied, 'forbidden');
-      return { ...files.get(req.path), access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
+      const view = accessOf(req.inboxPrn);
+      if (!view.seesPrivate) throw agentsError(Code.PermissionDenied, 'forbidden');
+      return { ...files.get(req.path), access: view.access, runActive: false, maxFileBytes: BigInt(files.limits.maxFileBytes) };
     },
     putMemoryFile: (req) => {
       memoryWrite(req.inboxPrn).put(req.path, req.content, req.expected);
