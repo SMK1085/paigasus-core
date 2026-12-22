@@ -10,7 +10,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { editRolesAction } from '../../app/(console)/orgs/actions';
+import { editRolesAction, removeMemberAction } from '../../app/(console)/orgs/actions';
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
@@ -401,6 +401,49 @@ describe('MembersView, a failed role save', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0]).toContain('The save of the roles of Bob Ray failed.');
+  });
+
+  it('removes_the_message_when_the_user_dismisses_it_and_keeps_the_others', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    await saveRolesOf(user, 'Bob Ray');
+    await waitFor(() => expect(editRolesAction).toHaveBeenCalledTimes(2));
+    rerender(element(page({ rows: [], total: 2 })));
+    await waitFor(() => expect(alerts()).toHaveLength(2));
+    await user.click(screen.getByRole('button', { name: 'Dismiss the error of Ann Lee' }));
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).toContain('Bob Ray');
+    expect(screen.queryByRole('button', { name: 'Dismiss the error of Ann Lee' })).toBeNull();
+  });
+
+  async function removeAnn(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+  }
+
+  it('removes_the_message_when_the_member_is_removed', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    vi.mocked(removeMemberAction)
+      .mockClear()
+      .mockImplementation(() => Promise.resolve({ ok: true }));
+    await removeAnn(user);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(alerts()).toEqual([]);
+  });
+
+  it('keeps_the_message_when_the_removal_fails', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(element(WITH_ANN));
+    await failTheSaveOfAnn(user, rerender);
+    vi.mocked(removeMemberAction).mockClear().mockImplementation(failed);
+    await removeAnn(user);
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
+    await user.keyboard('{Escape}');
+    await waitFor(expectTheErrorOfAnn);
   });
 
   it('keeps_the_message_of_one_member_when_the_user_closes_the_dialog_of_another_member', async () => {
