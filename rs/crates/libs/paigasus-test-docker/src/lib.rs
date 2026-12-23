@@ -8,8 +8,16 @@
 //! fails if a suite in IAM or the gateway reads `CI` or imports `AsyncRunner` itself instead of
 //! calling [`start_or_skip`].
 //!
+//! With the feature `postgres` the crate also holds the Postgres server that the tests of one crate
+//! share ([`postgres`]) and the scan that keeps their SQL apart ([`server_wide_sql`]).
+//!
 //! Each crate that uses it keeps its own canary (`tests/docker_preflight.rs`), because a skip is
 //! silent: nextest discards a passing test's stderr, and Moon discards a passing task's output.
+
+#[cfg(feature = "postgres")]
+pub mod postgres;
+#[cfg(feature = "postgres")]
+pub mod server_wide_sql;
 
 use std::ffi::OsStr;
 use std::io::ErrorKind;

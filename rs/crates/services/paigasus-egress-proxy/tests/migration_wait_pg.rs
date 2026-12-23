@@ -22,7 +22,7 @@ async fn create_table(db: &DatabaseConnection) {
 
 #[tokio::test]
 async fn the_wait_ends_when_the_migration_row_exists() {
-    let Some((_node, db)) = support::start_postgres().await else { return };
+    let Some((_node, db)) = support::empty_postgres().await else { return };
     create_table(&db).await;
     exec(&db, "INSERT INTO agent_host_migrations VALUES ('m0011_older', 0)").await;
     let waiter = db.clone();
@@ -36,7 +36,7 @@ async fn the_wait_ends_when_the_migration_row_exists() {
 
 #[tokio::test]
 async fn a_missing_table_does_not_end_the_wait() {
-    let Some((_node, db)) = support::start_postgres().await else { return };
+    let Some((_node, db)) = support::empty_postgres().await else { return };
     let waiter = db.clone();
     let wait = tokio::spawn(async move { wait_for_migrations(&waiter, POLL).await });
     tokio::time::sleep(Duration::from_millis(300)).await;

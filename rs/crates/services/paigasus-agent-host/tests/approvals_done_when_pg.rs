@@ -212,7 +212,7 @@ impl Pool {
 /// An inbox of an agent with the test tool. The inbox principal is [`OWNER`] of the fake IAM, and
 /// it has a delivery channel. `app` is the HTTP router with `ApprovalDesk`.
 struct Rig {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     url: String,
     db: DatabaseConnection,

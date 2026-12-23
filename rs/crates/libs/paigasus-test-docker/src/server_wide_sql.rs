@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finds SQL in the test sources that reads or changes the whole Postgres server. The tests share
-//! one server (`support/shared_pg.rs`), so such SQL can see or break another test.
+//! one server ([`crate::postgres`]), so such SQL can see or break another test.
 //!
 //! The scan reads every string literal of every `.rs` file. It skips comments. It splits a literal
 //! at `;`, and each part with a server-wide item must contain `current_database()`. SQL that is
-//! built from several literals is judged for each literal alone. This file names no crate, so
-//! another crate can use it with its own directory and its own list of exceptions.
+//! built from several literals is judged for each literal alone. Each crate
+//! scans its own `tests` directory with its own list of exceptions.
 
 use std::path::{Path, PathBuf};
 
-/// SQL that is about the whole server, in lower case.
-const SERVER_WIDE: [&str; 19] = [
+/// Names that are about the whole server. The case does not matter.
+const NAMES: [&str; 7] = [
     "pg_stat_activity",
     "pg_locks",
     "pg_stat_database",
@@ -19,18 +19,23 @@ const SERVER_WIDE: [&str; 19] = [
     "pg_terminate_backend",
     "pg_cancel_backend",
     "pg_reload_conf",
-    "alter system",
-    "create role",
-    "alter role",
-    "drop role",
-    "create user",
-    "alter user",
-    "drop user",
-    "create database",
-    "alter database",
-    "drop database",
-    "create tablespace",
-    "to program",
+];
+
+/// Statements that are about the whole server. Only upper case counts: in lower case the words are
+/// also normal text, for example a message "create user". So SQL in lower case is not found.
+const STATEMENTS: [&str; 12] = [
+    "ALTER SYSTEM",
+    "CREATE ROLE",
+    "ALTER ROLE",
+    "DROP ROLE",
+    "CREATE USER",
+    "ALTER USER",
+    "DROP USER",
+    "CREATE DATABASE",
+    "ALTER DATABASE",
+    "DROP DATABASE",
+    "CREATE TABLESPACE",
+    "TO PROGRAM",
 ];
 
 /// SQL that may be server-wide without a filter.
@@ -54,6 +59,22 @@ pub struct Scan {
     pub unused: Vec<String>,
 }
 
+impl Scan {
+    /// Panics on a violation, on an unused exception, and when fewer than `floor` statements have
+    /// the filter. A low number means that the scan is broken or reads the wrong directory.
+    pub fn assert_clean(&self, floor: usize) {
+        assert!(
+            self.violations.is_empty(),
+            "SQL about the whole Postgres server without `current_database()`. The tests share one server. Add the \
+             filter, or give the test its own server and add an exception with a reason. The scan also finds a \
+             message that names such a view, for example \"read pg_locks\": use other words there.\n{}",
+            self.violations.join("\n")
+        );
+        assert!(self.unused.is_empty(), "exceptions that match nothing, remove them:\n{}", self.unused.join("\n"));
+        assert!(self.filtered >= floor, "the scan found {} filtered statements, expected at least {floor}", self.filtered);
+    }
+}
+
 /// Scans every `.rs` file below `dir`.
 pub fn scan(dir: &Path, exceptions: &[Exception]) -> Scan {
     let mut files = Vec::new();
@@ -67,7 +88,7 @@ pub fn scan(dir: &Path, exceptions: &[Exception]) -> Scan {
         for (line, statement) in server_wide_statements(&source) {
             if let Some(i) = exceptions.iter().position(|e| e.file == file && statement.contains(e.contains)) {
                 used[i] = true;
-            } else if statement.contains("current_database()") {
+            } else if statement.to_ascii_lowercase().contains("current_database()") {
                 result.filtered += 1;
             } else {
                 result.violations.push(format!("{file}:{line}: {statement}"));
@@ -98,7 +119,7 @@ pub fn server_wide_statements(source: &str) -> Vec<(usize, String)> {
         for part in literal.split(';') {
             let statement = part.split_whitespace().collect::<Vec<_>>().join(" ");
             let lower = statement.to_ascii_lowercase();
-            if SERVER_WIDE.iter().any(|item| lower.contains(item)) {
+            if NAMES.iter().any(|name| lower.contains(name)) || STATEMENTS.iter().any(|words| statement.contains(words)) {
                 found.push((line, statement));
             }
         }

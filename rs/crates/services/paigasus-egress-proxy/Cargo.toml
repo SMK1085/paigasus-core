@@ -88,7 +88,7 @@ tokio = { workspace = true, features = ["test-util"] }
 # figment's `Jail` test helper is feature-gated. It is a dev-dependency only.
 figment = { workspace = true, features = ["test"] }
 # The Postgres tests. `paigasus-test-docker` owns the Docker-skip policy.
-paigasus-test-docker = { workspace = true }
+paigasus-test-docker = { workspace = true, features = ["postgres"] }
 # No default features: the defaults turn on bollard's `ssl`, which pulls `ring` (banned, ADR-0029).
 # `paigasus-test-docker` turns on the `aws-lc-rs` feature for the whole graph.
 testcontainers = { version = "0.27", default-features = false }

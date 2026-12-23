@@ -206,7 +206,7 @@ struct Cred {
 }
 
 struct Harness {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     stack: support::permissions::PermissionsStack,
@@ -252,7 +252,7 @@ impl Harness {
     async fn start(what: &str) -> Option<Harness> {
         let sidecar_bin = env_path("PAIGASUS_SANDBOX_E2E_SIDECAR");
         let rootfs = env_path("PAIGASUS_SANDBOX_E2E_ROOTFS");
-        let (node, url, db) = support::inbox::migrated_postgres().await?;
+        let (node, url, db) = support::inbox::own_migrated_postgres().await?;
         let stack = support::permissions::PermissionsStack::start(what, &db).await?;
         let owner = Uuid::new_v4();
         let iam_fake = FakeIam::new(TOKEN, owner);

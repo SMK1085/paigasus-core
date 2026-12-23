@@ -562,7 +562,7 @@ fn pending_label(a: &pb::PendingApproval) -> String {
 }
 
 struct Fixture {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     fake: Arc<FakeIam>,
     db: DatabaseConnection,

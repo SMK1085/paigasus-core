@@ -60,7 +60,7 @@ struct Ids {
 /// One test: a migrated database, one inbox, a claimed run that the run commit finished (two
 /// session rows, sequences 0 and 1), and a committer.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     handle: LeaseHandle,
     ids: Ids,

@@ -40,8 +40,6 @@ use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TE
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
 use support::session::{KEY, register_on};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -59,7 +57,7 @@ struct Rig {
     f: Fixture,
     fake: FakeGateway,
     models: ModelRegistry,
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: tempfile::TempDir,
 }
 

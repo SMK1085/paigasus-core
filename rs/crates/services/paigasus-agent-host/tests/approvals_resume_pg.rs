@@ -127,7 +127,7 @@ impl FaultPoint for ShutdownAt {
 
 /// One inbox of an agent with the test tool, whose principal has a delivery channel.
 struct Rig {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     org: Uuid,
     inbox: Uuid,

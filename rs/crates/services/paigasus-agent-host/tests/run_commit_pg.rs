@@ -48,7 +48,7 @@ fn cfg() -> ClaimConfig {
 
 /// One test: a migrated database, one inbox, two claimed events and a committer.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     handle: LeaseHandle,
     claim: Claim,
@@ -826,7 +826,7 @@ async fn a_stale_worker_changes_no_attempt_of_the_new_holder() {
 
 /// One test: a migrated database, one inbox with no event, its lease, its scope and a committer.
 struct Bare {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     store: PgLeaseStore,
     handle: LeaseHandle,
