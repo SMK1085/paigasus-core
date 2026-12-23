@@ -124,6 +124,14 @@ describe('the timer notices with a correlation id', () => {
     const html = renderToStaticMarkup(<NoticeBody notice={{ kind: 'reload-failed', correlationId: 'corr-123' }} returnTo="/r" firstPage="/f" canLoad onLoad={() => undefined} />);
     expect(html).toContain('<code data-testid="correlation-id">corr-123</code>');
   });
+
+  it('gives a failed reload the Load the list button, and disables it when it cannot load', () => {
+    const html = (canLoad: boolean): string =>
+      renderToStaticMarkup(<NoticeBody notice={{ kind: 'reload-failed', correlationId: null }} returnTo="/r" firstPage="/f" canLoad={canLoad} onLoad={() => undefined} />);
+    expect(html(true)).toMatch(/<button[^>]*data-testid="timer-reload"[^>]*>Load the list<\/button>/);
+    expect(html(true)).not.toMatch(/<button[^>]*disabled=""/);
+    expect(html(false)).toMatch(/<button[^>]*disabled=""[^>]*data-testid="timer-reload"/);
+  });
 });
 
 describe('the cancel dialog text', () => {

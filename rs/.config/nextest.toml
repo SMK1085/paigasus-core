@@ -12,7 +12,7 @@ nextest-version = { required = "0.9.136" }
 #
 # Floored at 4 on purpose: CI (`ubuntu-latest`, 4 vCPU on this public repo) already runs only
 # ~4-way, so a cap >= 4 is provably a no-op there and cannot serialize the graph into ci.yml's
-# 30-minute job timeout. The win is local, where a bare `cargo nextest` otherwise fires 18
+# job timeout. The win is local, where a bare `cargo nextest` otherwise fires 18
 # concurrent container startups at an 8-CPU Docker VM.
 #
 # NOTE this cap is per nextest PROCESS, not global: `moon ci` runs `paigasus-iam-rs:test` and
