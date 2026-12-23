@@ -187,4 +187,46 @@ Each of these must raise `PlanError`, and the message must name the item: an unk
 - [ ] **Step 4: Measure** one full run without a Rust cache on the scratch PR: wall time, time of each shard, disk use, Moon cache sizes. Put the numbers in the PR body, also when they are worse than the estimate. Close the scratch PR and delete its branch.
 - [ ] **Step 5: After the merge:** measure the first `sharded` Rust entry, the next warm run, and the compile time of the heavy shards (risk R2). Then propose the final timeout.
 
+### Task 6: Filter the plan and check the run (spec section 8)
+
+Do this task before Task 5.
+
+**Files:** Modify `ci/ci-shards/shards.py`, `ci/ci-shards/README.md`, `.github/workflows/ci.yml`,
+`ci/affected-graph/ci_targets.py`, `ci/affected-graph/run.sh`, `ci/actionlint/run.sh`,
+`ci/actionlint/README.md`, `ci/CLAUDE.md`, `CLAUDE.md`, `contracts/moon.yml`.
+
+**Interfaces:** Produces `--write-plan FILE --shard NAME [--base REV] TARGETS...` and
+`--check-run PLAN REPORT`. The Moon step after `T=(...)`:
+
+```bash
+P=.moon/cache/ci-plan.json R=.moon/cache/runReport.json
+rm -f .moon/cache/ciReport.json "$R" "$P"
+if [ "$EVENT" = "pull_request" ]; then
+  python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"
+elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+  python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"
+else
+  python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"
+fi
+rc=0
+moon exec --plan "$P" --on-failure continue --ci || rc=$?
+python3 ci/ci-shards/shards.py --check-run "$P" "$R" || rc=1
+exit "$rc"
+```
+
+Keep the present condition of the push path if it differs. An empty job must not start Moon: the
+implementer selects the form, and the checks must prove that a job with tasks cannot use it.
+
+- [ ] **Step 1: Filter.** Fixtures first: a filtered job, an empty job, an empty base, a query
+  error, an answer without `tasks`, and full-table rules that run before the filter.
+- [ ] **Step 2: Run control.** Expected set: the job list plus its dependencies, from the Moon task
+  JSON. Actual set: the `RunTask` rows of the report. Fixtures: equal, one extra task, one missing
+  task, a missing report with a non-empty job, a report with skipped tasks.
+- [ ] **Step 3: `ci.yml`**, with the diagnostics upload and its comments.
+- [ ] **Step 4: Pins.** Checks 8b and 8d, `MOON_CI_BRANCH_BLOCK`, `ci-include-relations`.
+- [ ] **Step 5: Content pins** for the mode call and the exit code lines of
+  `ci/ci-shards/run.sh`, and for the exit lines of `shards.py`, in `repo:actionlint`.
+- [ ] **Step 6: Documentation**, the report name in the diagnosis procedure included.
+- [ ] **Step 7: Mutation proof and commit** `ci(repo): run exactly the affected plan of each job (SMA-1018)`.
+
 <!-- moon-diagnosis:ok -->

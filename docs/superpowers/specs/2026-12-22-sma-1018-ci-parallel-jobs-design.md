@@ -1,6 +1,6 @@
 # SMA-1018: split the `moon ci` job into parallel jobs
 
-Status: approved by Sven on 2026-12-22. Amendment 1 (section 8, 2026-12-23) waits for approval.
+Status: approved by Sven on 2026-12-22. Amendment 1 (section 8) approved by Sven on 2026-12-23.
 Date: 2026-12-22. Depends on PR 696 (SMA-1016).
 
 ## 1. Intent
