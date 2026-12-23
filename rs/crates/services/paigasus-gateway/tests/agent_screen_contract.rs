@@ -122,6 +122,7 @@ async fn the_screen_route_answers_the_contract_request() {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: Some(screen),
         iam: Arc::new(FakeIam),
         clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(10)),

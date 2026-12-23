@@ -263,6 +263,7 @@ fn build(
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        credential_test: None,
         agent_screen: None,
         iam,
         clients: clients(base_url, first_byte),

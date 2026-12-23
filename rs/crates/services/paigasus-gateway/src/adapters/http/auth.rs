@@ -59,6 +59,7 @@ use tonic_types::StatusExt;
 
 use super::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
 use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -139,8 +140,9 @@ pub fn dpop_challenge(dpop_enabled: bool, scheme: SchemeUsed, err: &GatewayError
     if !dpop_enabled || err.status() != StatusCode::UNAUTHORIZED {
         return None;
     }
-    // The export route takes Bearer only: telling a DPoP client to use DPoP would be wrong.
-    if matches!(err, GatewayError::DecisionExportDpopUnsupported) {
+    // The export route and the vendor key test take Bearer only: telling a DPoP client to use
+    // DPoP would be wrong.
+    if matches!(err, GatewayError::DecisionExportDpopUnsupported | GatewayError::CredentialTestDpopUnsupported) {
         return None;
     }
     let value = match (scheme, err) {
@@ -337,6 +339,36 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
     Ok(ExportCaller {
         principal_prn: user.principal_prn,
         org,
+        credential: CallerCredential::Bearer(token),
+    })
+}
+
+/// Authenticate the caller of the vendor key test (SMA-995): a signed-in person with a Bearer
+/// OIDC token, and no `InvokeModel` ask. DPoP is refused (401, no IAM call). An API key is refused
+/// (403): an `x-api-key` header names one with no IAM call, and a Bearer value takes the API-key
+/// leg first, as on every route, because only IAM can tell an API key from a token.
+///
+/// # Errors
+///
+/// The [`GatewayError`] of the first failed step.
+pub async fn authenticate_person(iam: &dyn Iam, headers: &HeaderMap, dpop_enabled: bool) -> Result<Person, GatewayError> {
+    if headers.contains_key(X_API_KEY_HEADER) {
+        return Err(GatewayError::CredentialTestCallerUnsupported);
+    }
+    let token = match credentials(headers, dpop_enabled, false) {
+        None => return Err(GatewayError::MissingBearer),
+        Some(Credentials::Dpop { .. }) => return Err(GatewayError::CredentialTestDpopUnsupported),
+        Some(Credentials::Bearer(token)) => token,
+    };
+    let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+    if key.is_some() {
+        return Err(GatewayError::CredentialTestCallerUnsupported);
+    }
+    // IAM's introspect names no principal kind. An identity of an issuer belongs to a user
+    // principal in IAM, so an active token is a person for IAM.
+    let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
+    Ok(Person {
+        principal_prn: user.principal_prn,
         credential: CallerCredential::Bearer(token),
     })
 }

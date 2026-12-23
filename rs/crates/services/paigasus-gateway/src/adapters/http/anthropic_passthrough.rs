@@ -305,6 +305,7 @@ mod tests {
             mcp: None,
             model_routes: None,
             secrets: None,
+            credential_test: None,
             agent_screen: None,
             iam: Arc::new(UnusedIam),
             clients: Arc::new(

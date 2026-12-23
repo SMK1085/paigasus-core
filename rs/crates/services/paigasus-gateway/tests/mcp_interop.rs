@@ -197,6 +197,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(OneCaller),

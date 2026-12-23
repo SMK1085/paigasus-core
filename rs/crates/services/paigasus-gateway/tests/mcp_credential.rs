@@ -277,6 +277,7 @@ async fn harness() -> Harness {
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(TwoOrgs),

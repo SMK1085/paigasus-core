@@ -185,6 +185,7 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         mcp: None,
         model_routes: None,
         secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(fake),
         clients: Arc::new(unused_openai()),
@@ -274,7 +275,7 @@ async fn valid_api_key_returns_200_with_the_full_descriptor() {
     assert!(body["version"].as_str().is_some_and(|v| !v.is_empty()), "version must be a non-empty string: {body}");
     assert_eq!(
         capability_set(&body),
-        HashSet::from(["gateway.chat.stream".to_string()]),
+        HashSet::from(["gateway.chat.stream".to_string(), "gateway.credential.test".to_string()]),
         "capability list must be compared as a set: {body}"
     );
 }
@@ -320,10 +321,10 @@ async fn validated_but_unprovisioned_identity_is_200_on_discovery_and_401_on_cha
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "the same credential must not gain chat access");
 }
 
-// ---- 5: stream_enabled = false -> 200 with capabilities emitted as [] -------------------------
+// ---- 5: stream_enabled = false -> 200 with only the credential test key -----------------------
 
 #[tokio::test]
-async fn streaming_disabled_serves_an_empty_capability_array() {
+async fn streaming_disabled_serves_only_the_credential_test() {
     let fake = FakeIam {
         api_key: ApiKeyOutcome::Active,
         token: TokenOutcome::Unreachable,
@@ -334,7 +335,7 @@ async fn streaming_disabled_serves_an_empty_capability_array() {
     assert_eq!(resp.status(), StatusCode::OK);
 
     let body = body_json(resp).await;
-    assert_eq!(body["capabilities"], serde_json::json!([]), "capabilities must be emitted as [], never omitted: {body}");
+    assert_eq!(body["capabilities"], serde_json::json!(["gateway.credential.test"]), "{body}");
 }
 
 // ---- 6: IAM unreachable on both legs -> 503, metric increases by exactly 1 --------------------

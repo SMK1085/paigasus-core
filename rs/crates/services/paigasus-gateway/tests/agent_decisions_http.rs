@@ -175,6 +175,7 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         mcp: None,
         model_routes: None,
         secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: iam.clone(),
         clients: Arc::new(openai()),

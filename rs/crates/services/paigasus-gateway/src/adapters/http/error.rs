@@ -1228,6 +1228,7 @@ mod tests {
         assert_eq!(body["error"]["param"], "until");
         assert_eq!(body["error"]["message"], "The range is longer than 30 days. Export at most 30 days at a time.");
         assert!(crate::adapters::http::auth::dpop_challenge(true, crate::adapters::http::auth::SchemeUsed::Dpop, &GatewayError::DecisionExportDpopUnsupported).is_none());
+        assert!(crate::adapters::http::auth::dpop_challenge(true, crate::adapters::http::auth::SchemeUsed::Dpop, &GatewayError::CredentialTestDpopUnsupported).is_none());
     }
 
     #[test]

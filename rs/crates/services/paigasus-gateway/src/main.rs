@@ -212,13 +212,18 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
-    let model_routes = runtime::build_model_routes(&config, Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>)?;
+    // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
+    // test (SMA-995), which does not use the cache.
+    let model_source = runtime::build_model_source(&config)?;
+    let model_routes = runtime::build_model_routes(Arc::clone(&model_source), Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>);
+    let credential_test = runtime::build_credential_test(Arc::clone(&iam), model_source, Arc::clone(&secrets), Arc::clone(&clients));
     let state = AppState {
         decision_trace,
         agent_export,
         mcp,
         model_routes: Some(Arc::clone(&model_routes)),
         secrets: Some(secrets as Arc<dyn SecretResolver>),
+        credential_test: Some(credential_test),
         agent_screen: Some(agent_screen),
         iam,
         clients,
