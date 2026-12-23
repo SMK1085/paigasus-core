@@ -122,7 +122,8 @@ impl Iam for TwoCallers {
 struct Source {
     floor: String,
     floor_fails: AtomicBool,
-    tenant: String,
+    /// The tenant policy text and its version. A test can change them.
+    tenant: Mutex<(String, u32)>,
     catalog: Vec<String>,
     settings: Option<TenantSettings>,
     routes: Vec<McpRoute>,
@@ -143,10 +144,11 @@ impl PolicySource for Source {
     }
 
     async fn tenant(&self, _org: Uuid) -> Result<TenantPolicies, SourceError> {
+        let (text, version) = self.tenant.lock().unwrap().clone();
         Ok(TenantPolicies {
-            text: self.tenant.clone(),
+            text,
             catalog: self.catalog.clone(),
-            version: "v1".to_owned(),
+            version: format!("v{version}"),
             settings: self.settings.clone(),
             conditions: Vec::new(),
             max_window_ms: 86_400_000,
@@ -217,6 +219,10 @@ struct Opts {
     tripwire: Option<Arc<AtomicBool>>,
     /// The history store fails every `reserve`, and its `append` waits this long first.
     slow_append: Option<Duration>,
+    /// The label of the one MCP route.
+    label: &'static str,
+    /// The tool catalog of the org.
+    catalog: &'static [&'static str],
 }
 
 impl Default for Opts {
@@ -234,6 +240,8 @@ impl Default for Opts {
             max_scan_bytes: 1 << 20,
             tripwire: None,
             slow_append: None,
+            label: "github",
+            catalog: &["github.search", "github.read", "github.rm"],
         }
     }
 }
@@ -274,6 +282,9 @@ struct Harness {
     records: Arc<Records>,
     store: Arc<MemorySessionStore>,
     history: Arc<ToolHistory>,
+    source: Arc<Source>,
+    cache: Arc<PolicyCache>,
+    label: &'static str,
 }
 
 /// The server answers `tools/list` with `tools` and `tools/call` with a text result.
@@ -293,8 +304,8 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let source = Arc::new(Source {
         floor: opts.floor.to_owned(),
         floor_fails: AtomicBool::new(opts.floor_fails),
-        tenant: opts.tenant.to_owned(),
-        catalog: ["github.search", "github.read", "github.rm"].map(str::to_owned).to_vec(),
+        tenant: Mutex::new((opts.tenant.to_owned(), 1)),
+        catalog: opts.catalog.iter().map(|t| (*t).to_owned()).collect(),
         settings: opts.mode.map(|mode| TenantSettings {
             mode,
             on_unavailable: opts.tenant_fail,
@@ -302,8 +313,8 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             judge: opts.tripwire.is_some(),
         }),
         routes: vec![McpRoute {
-            label: "github".to_owned(),
-            label_key: "github".to_owned(),
+            label: opts.label.to_owned(),
+            label_key: opts.label.to_owned(),
             url: reqwest::Url::parse(&mock.url()).unwrap(),
         }],
     });
@@ -319,7 +330,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let clients = McpClients::build(&cfg, Vec::new(), Arc::new(paigasus_net_guard::SystemLookup)).expect("the MCP clients build");
     let digester = Arc::new(HmacHistoryDigester::new(Some(HistoryKey::new(SecretString::from(HISTORY_KEY.to_owned())).unwrap()), None).unwrap());
     let cache = PolicyCache::new(
-        source,
+        source.clone(),
         CacheSettings {
             refresh: Duration::from_secs(60),
             max_stale: Duration::from_secs(300),
@@ -376,7 +387,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         export_max_pages: 20,
         export_max_bytes: 4_194_304,
     };
-    let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, opts.streams), settings, policy);
+    let proxy = McpProxy::new(clients, cache.clone(), StreamCounter::new(cfg.max_streams_per_org, opts.streams), settings, policy);
     let app = router(AppState {
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
@@ -400,7 +411,16 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         responses: None,
         messages: None,
     });
-    Harness { app, mock, records, store, history }
+    Harness {
+        app,
+        mock,
+        records,
+        store,
+        history,
+        source,
+        cache,
+        label: opts.label,
+    }
 }
 
 impl Harness {
@@ -409,7 +429,7 @@ impl Harness {
     async fn post_as(&self, key: &str, session: Option<&str>, body: &str) -> Sent {
         let mut builder = Request::builder()
             .method("POST")
-            .uri("/mcp/github")
+            .uri(format!("/mcp/{}", self.label))
             .header("authorization", format!("Bearer {key}"))
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
@@ -417,7 +437,11 @@ impl Harness {
         if let Some(s) = session {
             builder = builder.header("mcp-session-id", s);
         }
-        let resp = self.app.clone().oneshot(builder.body(Body::from(body.to_owned())).unwrap()).await.expect("the router answers");
+        self.send(builder.body(Body::from(body.to_owned())).unwrap()).await
+    }
+
+    async fn send(&self, req: Request<Body>) -> Sent {
+        let resp = self.app.clone().oneshot(req).await.expect("the router answers");
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("the body reads");
@@ -430,6 +454,29 @@ impl Harness {
 
     async fn post(&self, body: &str) -> Sent {
         self.post_as(ALICE_KEY, Some("s-1"), body).await
+    }
+
+    /// One 2026-07-28 `POST` of `ALICE_KEY` with these `Mcp-Method` and `Mcp-Name` values.
+    async fn post_modern(&self, method: &str, name: Option<&str>, body: &str) -> Sent {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(format!("/mcp/{}", self.label))
+            .header("authorization", format!("Bearer {ALICE_KEY}"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", MODERN)
+            .header("mcp-method", method);
+        if let Some(name) = name {
+            builder = builder.header("mcp-name", name);
+        }
+        self.send(builder.body(Body::from(body.to_owned())).unwrap()).await
+    }
+
+    /// A new tenant policy. The next request loads it.
+    fn set_tenant(&self, text: &str) {
+        let mut tenant = self.source.tenant.lock().unwrap();
+        *tenant = (text.to_owned(), tenant.1 + 1);
+        self.cache.invalidate_all();
     }
 
     /// The `tools/call` requests that reached the server.
@@ -1616,5 +1663,150 @@ async fn webhooks_and_the_judge_are_never_called_on_the_mcp_path() {
         .await;
         assert_result_notice(&message(transport, &h.post(&call("search")).await));
         assert!(!flag.load(Ordering::SeqCst), "{transport:?}: a webhook or the judge ran");
+    }
+}
+
+// --- MCP 2026-07-28: the policy anti-goals (SMA-934 § 2, § 5.3, § 5.5, § 5.8) ------------------
+
+const MODERN: &str = "2026-07-28";
+
+/// A 2026-07-28 request body. `params` gets the required `_meta`.
+fn modern_body(method: &str, params: Value) -> String {
+    let mut params = params;
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {}});
+    json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}).to_string()
+}
+
+fn modern_call(name: &str) -> String {
+    modern_body("tools/call", json!({"name": name, "arguments": {"q": "x"}}))
+}
+
+/// D2: the decision reads the body name. A header that names an allowed tool is refused.
+#[tokio::test]
+async fn a_header_that_names_an_allowed_tool_cannot_carry_a_denied_call() {
+    let h = harness(
+        Opts {
+            catalog: &["github.search"],
+            ..Opts::default()
+        },
+        server(tools(&[])),
+    )
+    .await;
+    let sent = h.post_modern("tools/call", Some("search"), &modern_call("delete")).await;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{}", sent.text());
+    assert_eq!(sent.json()["error"]["code"], -32020, "{}", sent.text());
+    assert_eq!(h.mock.count(), 0, "nothing reached the server");
+    assert!(h.records.all().is_empty(), "no decision record: {:?}", h.records.all());
+    // The store holds no key of the org, so no history event exists.
+    assert!(h.store.ttls_ms(ORG_A, 0).is_empty(), "no history event");
+    // Controls: the policy denies `delete`, and an allowed call reaches the server and the store.
+    assert_notice(&h.post_modern("tools/call", Some("delete"), &modern_call("delete")).await, "github.delete", "policy");
+    assert_eq!(h.mock.count(), 0);
+    assert_forwarded(&h.post_modern("tools/call", Some("search"), &modern_call("search")).await);
+    assert_eq!(h.calls_sent(), 1);
+    assert!(!h.store.ttls_ms(ORG_A, 0).is_empty(), "the store check can see an event");
+}
+
+/// A tool name that starts with the label is not stripped: the action is `{label}.{name}`.
+#[tokio::test]
+async fn a_prefixed_name_is_decided_with_the_label() {
+    const FORBID_PREFIXED: &str = r#"@id("all") permit(principal, action, resource);
+@id("no") forbid(principal, action == Pgs::Gateway::Action::"gh.gh.delete", resource);"#;
+    let opts = |tenant| Opts {
+        label: "gh",
+        catalog: &["gh.gh.delete"],
+        tenant,
+        ..Opts::default()
+    };
+
+    let h = harness(opts(FORBID_PREFIXED), server(tools(&[]))).await;
+    assert_notice(&h.post_modern("tools/call", Some("gh.delete"), &modern_call("gh.delete")).await, "gh.gh.delete", "policy");
+    assert_eq!(h.calls_sent(), 0);
+
+    let h = harness(opts(PERMIT_CATALOG), server(tools(&[]))).await;
+    assert_forwarded(&h.post_modern("tools/call", Some("gh.delete"), &modern_call("gh.delete")).await);
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].json()["params"]["name"], "gh.delete");
+    assert_eq!(recorded[0].header("mcp-name"), Some("gh.delete"));
+    let records = h.records.side(Side::Response);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let tool = &records[0].tool;
+    assert_eq!((tool.action_id.as_str(), tool.namespace.as_str(), tool.name.as_str()), ("gh.gh.delete", "gh", "gh.delete"));
+}
+
+/// § 5.3, § 5.5: the server gets the checked values. The body is the rewritten value, and
+/// `Mcp-Method` and `Mcp-Name` come from the body, never from the client header bytes.
+#[tokio::test]
+async fn the_upstream_call_carries_the_checked_values_not_the_client_values() {
+    let h = harness(Opts::default(), server(tools(&[]))).await;
+    let meta = |caps: Value| json!({"io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": caps});
+    let mut client_meta = meta(json!({"sampling": {}}));
+    client_meta["io.modelcontextprotocol/logLevel"] = json!("debug");
+    let request = |meta: Value| json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search", "arguments": {"q": "x"}, "_meta": meta}});
+    // The base64 forms of `tools/call` and `search`.
+    let sent = h.post_modern("=?base64?dG9vbHMvY2FsbA==?=", Some("=?base64?c2VhcmNo?="), &request(client_meta).to_string()).await;
+    assert_forwarded(&sent);
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].header("mcp-method"), Some("tools/call"));
+    assert_eq!(recorded[0].header("mcp-name"), Some("search"));
+    assert_eq!(recorded[0].body, request(meta(json!({}))).to_string(), "not the client bytes");
+    // A header name in another case is a mismatch: it never reaches the server.
+    let sent = h.post_modern("tools/call", Some("Search"), &modern_call("search")).await;
+    assert_eq!(sent.json()["error"]["code"], -32020, "{}", sent.text());
+    assert_eq!(h.mock.count(), 1);
+}
+
+/// G4, § 5.8: a retry of a multi round-trip call is decided with the policy of that time.
+#[tokio::test]
+async fn a_retry_that_a_new_policy_denies_is_blocked() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        let id = r.json()["id"].clone();
+        Reply::json(json!({"jsonrpc": "2.0", "id": id, "result": {"resultType": "input_required", "requestState": "s-1"}}).to_string())
+    })
+    .await;
+    let first = h.post_modern("tools/call", Some("search"), &modern_call("search")).await;
+    assert_eq!(first.json()["result"]["resultType"], "input_required", "{}", first.text());
+    assert_eq!(h.calls_sent(), 1);
+    h.set_tenant(FORBID_SEARCH);
+    let state = first.json()["result"]["requestState"].clone();
+    let retry = modern_body("tools/call", json!({"name": "search", "arguments": {"q": "x"}, "requestState": state}));
+    assert_notice(&h.post_modern("tools/call", Some("search"), &retry).await, "github.search", "policy");
+    assert_eq!(h.calls_sent(), 1, "the retry did not reach the server");
+}
+
+/// The two eras give one list decision: the same tools are hidden, with the same records.
+#[tokio::test]
+async fn modern_and_legacy_get_the_same_list_decision() {
+    for mode in [TenantMode::Enforce, TenantMode::LogOnly] {
+        let mut got = Vec::new();
+        for modern in [false, true] {
+            let opts = Opts {
+                tenant: FORBID_SEARCH,
+                mode: Some(mode),
+                ..Opts::default()
+            };
+            let h = harness(opts, server(tools(&["search", "read", "unknown", "rm", "bad name"]))).await;
+            let sent = if modern {
+                h.post_modern("tools/list", None, &modern_body("tools/list", json!({}))).await
+            } else {
+                h.post(LIST).await
+            };
+            // Only the modern rewrite adds `cacheScope`, so each era took its own path.
+            assert_eq!(sent.json()["result"].get("cacheScope").is_some(), modern, "{}", sent.text());
+            let records: Vec<_> = h
+                .records
+                .side(Side::Request)
+                .into_iter()
+                .map(|r| (r.tool.namespace, r.tool.name, r.tool.action_id, r.applied, r.request_action, r.prevention))
+                .collect();
+            got.push((listed(&sent), records));
+        }
+        let hidden: &[&str] = if mode == TenantMode::Enforce { &["read"] } else { &["search", "read", "unknown"] };
+        assert_eq!(got[0].0, hidden, "{mode:?}");
+        let removed: Vec<&str> = got[0].1.iter().filter(|r| r.4 == Some(RecordedAction::RemoveDefinition)).map(|r| r.1.as_str()).collect();
+        assert_eq!(removed, ["search", "unknown", "rm"], "{mode:?}");
+        assert_eq!(got[0], got[1], "{mode:?}");
     }
 }
