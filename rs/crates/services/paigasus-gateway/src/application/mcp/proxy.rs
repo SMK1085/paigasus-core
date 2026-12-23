@@ -26,7 +26,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, call_request, check_version_header, classify, error_response, filter_list, parse_message,
+    Class, Direction, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, Route, call_request, check_version_header, classify, error_response, filter_list, parse_message,
     parse_null_id_error, rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
@@ -491,12 +491,12 @@ impl McpProxy {
             // A session id that the client sent and the server repeats is the client's: never close it.
             .filter(|session| sent_class == Class::Initialize && headers.session.as_ref() != Some(session))
             .map(|session| {
-                // The version of the client when it is supported, else `NEWEST_VERSION`.
+                // The version of the client when it is supported, else `NEWEST_LEGACY_VERSION`.
                 let version = headers
                     .version
                     .clone()
-                    .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
-                    .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
+                    .filter(|v| v.to_str().is_ok_and(|v| LEGACY_VERSIONS.contains(&v)))
+                    .unwrap_or_else(|| HeaderValue::from_static(NEWEST_LEGACY_VERSION));
                 SessionGuard {
                     clients: Arc::clone(&self.clients),
                     org: call.org,

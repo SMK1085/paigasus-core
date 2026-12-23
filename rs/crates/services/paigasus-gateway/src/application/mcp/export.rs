@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use metrics::counter;
-use paigasus_gateway_core::mcp::{Kind, NEWEST_VERSION, SUPPORTED_VERSIONS, parse_message};
+use paigasus_gateway_core::mcp::{Kind, LEGACY_VERSIONS, NEWEST_LEGACY_VERSION, parse_message};
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
 use reqwest::Method;
@@ -95,7 +95,7 @@ async fn close_session(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, c
         accept: None,
         content_type: None,
         session: Some(session),
-        version: version.or_else(|| Some(HeaderValue::from_static(NEWEST_VERSION))),
+        version: version.or_else(|| Some(HeaderValue::from_static(NEWEST_LEGACY_VERSION))),
         authorization: credential,
         request_id: request_id(),
     };
@@ -155,7 +155,7 @@ impl McpProxy {
             "id": 1,
             "method": "initialize",
             "params": {
-                "protocolVersion": NEWEST_VERSION,
+                "protocolVersion": NEWEST_LEGACY_VERSION,
                 "capabilities": {},
                 "clientInfo": {"name": "paigasus-gateway", "version": env!("CARGO_PKG_VERSION")},
             },
@@ -164,7 +164,7 @@ impl McpProxy {
         let (reply, _, _) = self.call(up, &init, &Value::from(1)).await?;
         let version = reply["result"]["protocolVersion"]
             .as_str()
-            .filter(|v| SUPPORTED_VERSIONS.contains(v))
+            .filter(|v| LEGACY_VERSIONS.contains(v))
             .ok_or(GatewayError::McpUpstreamUnavailable)?;
         up.version = Some(HeaderValue::from_str(version).map_err(|_| GatewayError::McpUpstreamUnavailable)?);
 

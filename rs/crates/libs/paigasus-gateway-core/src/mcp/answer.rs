@@ -32,6 +32,12 @@ impl JsonRpcError {
         message: "upstream unavailable",
         reason: Some("mcp-upstream-unavailable"),
     };
+    /// The `MCP-Protocol-Version` header and the body name different versions.
+    pub const HEADER_MISMATCH: Self = Self {
+        code: -32020,
+        message: "header mismatch",
+        reason: None,
+    };
     pub const PROTOCOL_UNSUPPORTED: Self = Self {
         code: -32603,
         message: "protocol version unsupported",
@@ -81,6 +87,7 @@ mod tests {
             JsonRpcError::INVALID_PARAMS,
             JsonRpcError::UPSTREAM_UNAVAILABLE,
             JsonRpcError::PROTOCOL_UNSUPPORTED,
+            JsonRpcError::HEADER_MISMATCH,
         ];
         let reasons: Vec<&str> = all.iter().filter_map(|e| e.reason).collect();
         assert_eq!(reasons.len(), 2, "the loop must cover the reasons: {reasons:?}");
