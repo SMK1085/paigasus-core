@@ -1816,7 +1816,7 @@ With `modern_enabled = true`, the gateway first sends the first `tools/list` pag
 `2026-07-28` request, with no session. If the answer is a valid list, it reads the other pages the
 same way. A failure after the first page fails the export. On any other first answer, the gateway
 runs the legacy sequence below. A slow or silent first request adds up to `json_timeout_ms` before
-that sequence starts. For an SSE answer, it adds almost two times that value.
+that sequence starts. This limit is the same for a JSON answer and for an SSE answer.
 
 In the legacy sequence, the gateway opens its own session with the server and reads every
 `tools/list` page. It sends `DELETE` for the session at the end, also after a failure.

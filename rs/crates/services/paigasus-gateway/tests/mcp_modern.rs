@@ -171,6 +171,7 @@ struct Opts {
     tenant: &'static str,
     catalog: &'static [&'static str],
     mode: Option<TenantMode>,
+    json_timeout_ms: u64,
 }
 
 impl Default for Opts {
@@ -180,6 +181,7 @@ impl Default for Opts {
             tenant: PERMIT_ALL,
             catalog: &[],
             mode: None,
+            json_timeout_ms: 5_000,
         }
     }
 }
@@ -206,7 +208,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let cfg = McpConfig {
         enabled: true,
         connect_timeout_ms: 1_000,
-        json_timeout_ms: 5_000,
+        json_timeout_ms: opts.json_timeout_ms,
         private_target: vec![PrivateTarget {
             org: ORG_A,
             cidrs: vec!["::1/128".to_owned()],
@@ -685,6 +687,45 @@ async fn a_public_discover_is_rewritten_on_sse() {
 }
 
 /// A tool outside the catalog is hidden in enforce mode, with one `REMOVE_DEFINITION` record.
+/// The headers and the end of the body each come inside `json_timeout_ms`, but the whole answer
+/// does not. A single-answer SSE read ends at the deadline of the request.
+fn late_sse(r: &McpRecorded, answer: fn(&Value) -> Value) -> Reply {
+    let answer = answer(&r.json()["id"]);
+    Reply::sse("").delayed(Duration::from_millis(1_400)).then(Duration::from_millis(1_400), format!("data: {answer}\n\n"))
+}
+
+fn short_json_timeout() -> Opts {
+    Opts {
+        modern: ModernSettings {
+            enabled: true,
+            ..ModernSettings::default()
+        },
+        json_timeout_ms: 2_000,
+        ..Opts::default()
+    }
+}
+
+#[tokio::test]
+async fn an_sse_discover_answer_ends_at_the_request_deadline() {
+    let h = harness(short_json_timeout(), |r| late_sse(r, |id| public_discover(id, &["2025-11-25", MODERN]))).await;
+    let sent = send(&h.app, discover_request()).await;
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-upstream-unavailable", "{}", sent.text());
+}
+
+#[tokio::test]
+async fn an_sse_initialize_answer_ends_at_the_request_deadline() {
+    let h = harness(short_json_timeout(), |r| {
+        late_sse(
+            r,
+            |id| json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": {"name": "s", "version": "1"}}}),
+        )
+    })
+    .await;
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}}});
+    let sent = send(&h.app, request("POST", &[], &init.to_string())).await;
+    assert_eq!(sent.json()["error"]["data"]["reason"], "mcp-upstream-unavailable", "{}", sent.text());
+}
+
 #[tokio::test]
 async fn a_hidden_tool_is_removed_from_a_modern_list() {
     for sse in [false, true] {

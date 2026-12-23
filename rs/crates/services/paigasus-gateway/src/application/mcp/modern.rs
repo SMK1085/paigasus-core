@@ -422,9 +422,9 @@ impl McpProxy {
                 if method == ModernMethod::Discover {
                     // A `server/discover` result can be a legacy signal (§ 5.10), and its answer is
                     // the 400 envelope (D16). So the SSE answer is read up to its response and
-                    // answered as JSON, as phase 1 does for `initialize`. The JSON time limit
-                    // bounds the read. A progress event on this stream is dropped (controller ruling).
-                    ctx.max_stream = self.clients.json_timeout();
+                    // answered as JSON, as phase 1 does for `initialize`. The read ends at the
+                    // `json_timeout_ms` deadline of the request. A progress event on this stream is dropped (controller ruling).
+                    ctx.max_stream = response.time_left();
                     return match first_response(response.into_stream(), id.clone(), ctx).await {
                         Some(bytes) => self.listing_bytes(method, &id, &bytes, None),
                         None => Ok(unavailable(&id)),

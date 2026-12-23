@@ -151,6 +151,7 @@ struct Opts {
     max_bytes: usize,
     /// `modern_enabled`. Off by default, so the phase 1 tests see only the phase 1 sequence.
     modern: bool,
+    json_timeout_ms: u64,
 }
 
 impl Default for Opts {
@@ -161,6 +162,7 @@ impl Default for Opts {
             max_pages: 20,
             max_bytes: 4_194_304,
             modern: false,
+            json_timeout_ms: 5_000,
         }
     }
 }
@@ -183,7 +185,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let cfg = McpConfig {
         enabled: true,
         connect_timeout_ms: 1_000,
-        json_timeout_ms: 5_000,
+        json_timeout_ms: opts.json_timeout_ms,
         export_max_pages: opts.max_pages,
         export_max_bytes: opts.max_bytes,
         private_target: vec![PrivateTarget {
@@ -427,6 +429,28 @@ async fn an_upstream_401_gives_the_unauthorized_reason() {
     let sent = export(&h).await;
     assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&sent), "mcp-upstream-unauthorized");
+}
+
+/// The headers and the end of the body each come inside `json_timeout_ms`, but the whole answer
+/// does not. A single-answer SSE read ends at the deadline of the request.
+#[tokio::test]
+async fn an_sse_answer_ends_at_the_request_deadline() {
+    let opts = Opts {
+        json_timeout_ms: 2_000,
+        ..Opts::default()
+    };
+    let h = harness(opts, |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("tools/list") {
+            let id = r.json()["id"].clone();
+            let msg = json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [tool("late")]}});
+            return Reply::sse("").delayed(Duration::from_millis(1_400)).then(Duration::from_millis(1_400), format!("data: {msg}\n\n"));
+        }
+        three_pages(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert_eq!(code(&sent), "mcp-upstream-unavailable");
 }
 
 #[tokio::test]

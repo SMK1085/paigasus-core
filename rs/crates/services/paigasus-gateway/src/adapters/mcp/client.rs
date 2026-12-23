@@ -158,6 +158,13 @@ impl std::fmt::Debug for UpstreamResponse {
 }
 
 impl UpstreamResponse {
+    /// The time left until the deadline of the send. An SSE answer that holds one response ends
+    /// there, as a JSON answer does in [`UpstreamResponse::read_capped`].
+    #[must_use]
+    pub fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     /// Read a JSON answer. The cap applies while the body is read (SMA-759): a declared
     /// `Content-Length` over `max_bytes` stops before the first chunk, and the read stops at the
     /// chunk that passes the cap. The `json_timeout_ms` deadline of the send also covers the read.
@@ -223,7 +230,8 @@ impl McpClients {
     }
 
     /// Send `req` to `url` for `org`. The `json_timeout_ms` limit applies until the response
-    /// headers arrive; [`UpstreamResponse::read_capped`] keeps the same deadline.
+    /// headers arrive; [`UpstreamResponse::read_capped`] and [`UpstreamResponse::time_left`] keep the
+    /// same deadline.
     ///
     /// # Errors
     /// A [`Refusal`]. Each one with a metric reason adds 1 to `gateway_mcp_upstream_refusals_total`.
@@ -242,12 +250,6 @@ impl McpClients {
             counted(*refusal);
         }
         result
-    }
-
-    /// `[mcp] json_timeout_ms`.
-    #[must_use]
-    pub fn json_timeout(&self) -> Duration {
-        self.json_timeout
     }
 
     /// The address policy that the client for `org` and `scheme` gives its resolver and its

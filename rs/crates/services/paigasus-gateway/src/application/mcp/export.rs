@@ -364,8 +364,9 @@ impl McpProxy {
                 },
                 authorization: up.credential.clone(),
                 idle_timeout: self.settings.sse_idle_timeout,
-                // The SSE answer is one response, so the JSON time limit bounds it.
-                max_stream: self.clients.json_timeout(),
+                // The SSE answer is one response, so it ends at the `json_timeout_ms` deadline of
+                // the request.
+                max_stream: response.time_left(),
                 max_event_bytes: self.settings.max_event_bytes,
                 era,
                 _guard: None,

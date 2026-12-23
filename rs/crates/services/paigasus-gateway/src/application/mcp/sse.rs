@@ -379,7 +379,7 @@ where
 /// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
 /// (`initialize`, and a 2026-07-28 `server/discover`). Server requests are answered as in a relay; every other message is dropped, as
 /// there is no client stream. `None` when the stream ends first. The caller sets
-/// `ctx.max_stream` to its own bound (`json_timeout_ms`).
+/// `ctx.max_stream` to the time left until the `json_timeout_ms` deadline of the request.
 pub(crate) async fn first_response<S>(upstream: S, id: Value, ctx: RelayCtx) -> Option<Bytes>
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,

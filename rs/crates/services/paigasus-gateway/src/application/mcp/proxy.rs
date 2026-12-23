@@ -647,8 +647,9 @@ impl McpProxy {
             let version = if is_initialize { None } else { headers.version.clone() };
             let mut ctx = self.relay_ctx(call, headers, session.clone().or_else(|| headers.session.clone()), version, slot);
             if is_initialize {
-                // The answer is JSON to the client, so the JSON time limit bounds the read.
-                ctx.max_stream = self.clients.json_timeout();
+                // The answer is JSON to the client, so the read ends at the `json_timeout_ms`
+                // deadline of the request.
+                ctx.max_stream = response.time_left();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
                     Some(bytes) => self.json_answer(sent_class, expected, session, None, bytes, None).await,
                     None => {
