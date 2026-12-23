@@ -26,7 +26,7 @@
 //! start its own container.
 
 use crate::{StartFailure, start_or_skip, start_with_retry, try_mapped_port};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbErr, RuntimeErr, SqlxError};
+use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, RuntimeErr, SqlxError, Statement};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
@@ -176,6 +176,12 @@ impl Suite {
         Some(self.database_of_run(&run, &self.run_dir()).await)
     }
 
+    /// As [`Self::database`], but the database is empty: no migration ran in it.
+    pub async fn empty_database(&self) -> Option<Option<TestPostgres>> {
+        let run = run_id()?;
+        Some(self.new_database(&run, &self.run_dir(), true).await)
+    }
+
     /// [`Self::database`] and a pool on it. If the server goes away between the copy and the
     /// connect, the test gets a new database, so a test without a retry also survives this.
     pub async fn connected(&self) -> Option<Option<(TestPostgres, DatabaseConnection)>> {
@@ -194,22 +200,26 @@ impl Suite {
     /// [`Self::database`] for the run `run`, with the run files in `dir`. The tests of this module
     /// call it with a run of their own.
     pub async fn database_of_run(&self, run: &str, dir: &Path) -> Option<TestPostgres> {
+        self.new_database(run, dir, false).await
+    }
+
+    async fn new_database(&self, run: &str, dir: &Path, empty: bool) -> Option<TestPostgres> {
         std::fs::create_dir_all(dir).expect("create the directory of the shared Postgres");
         let url_file = dir.join(format!("{run}.url"));
         let template = self.template_name(run);
 
         // The fast path takes no lock.
-        if let Some(pg) = copy(&url_file, &template, FIRST_LIMIT).await {
+        if let Some(pg) = create(&url_file, &template, empty, FIRST_LIMIT).await {
             return Some(pg);
         }
         let _lock = lock(dir.join(format!("{run}.lock"))).await;
         // Another test can have started the server while this one waited for the lock.
-        if let Some(pg) = copy(&url_file, &template, ADMIN_LIMIT).await {
+        if let Some(pg) = create(&url_file, &template, empty, ADMIN_LIMIT).await {
             return Some(pg);
         }
         remove_old_files(dir);
         start_server(&url_file, &template, self.migrate).await?;
-        Some(copy(&url_file, &template, ADMIN_LIMIT).await.expect("the shared Postgres stopped right after its start"))
+        Some(create(&url_file, &template, empty, ADMIN_LIMIT).await.expect("the shared Postgres stopped right after its start"))
     }
 
     /// The directory of the run files. The user name keeps two users of one host apart.
@@ -253,9 +263,10 @@ fn remove_old_files(dir: &Path) {
     }
 }
 
-/// Copies the template on the server that `url_file` names. `None` means that a new server is
-/// needed: there is no URL, the server is gone, or another server answers on its port.
-async fn copy(url_file: &Path, template: &str, limit: Duration) -> Option<TestPostgres> {
+/// Makes a database on the server that `url_file` names: a copy of the template, or an empty one.
+/// `None` means that a new server is needed: there is no URL, the server is gone, or another server
+/// answers on its port.
+async fn create(url_file: &Path, template: &str, empty: bool, limit: Duration) -> Option<TestPostgres> {
     let admin_url = std::fs::read_to_string(url_file).ok()?;
     let admin = match admin(&admin_url, limit).await {
         Ok(admin) => admin,
@@ -267,15 +278,30 @@ async fn copy(url_file: &Path, template: &str, limit: Duration) -> Option<TestPo
     // The process id alone is not unique: the system uses an id again.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock").as_nanos();
     let database = format!("t_{}_{nanos}", std::process::id());
-    let create = format!("CREATE DATABASE {database} TEMPLATE {template}");
-    let Ok(created) = tokio::time::timeout(CREATE_LIMIT, admin.execute_unprepared(&create)).await else {
-        eprintln!("the shared Postgres made no copy of the template in {CREATE_LIMIT:?}");
+    // An empty database has no template to miss, so a separate query finds a server of another run.
+    let source = if empty { "template0" } else { template };
+    let create = async {
+        let known = Statement::from_string(DbBackend::Postgres, format!("SELECT 1 FROM pg_database WHERE datname = '{template}'"));
+        if empty && admin.query_one_raw(known).await?.is_none() {
+            return Ok(false);
+        }
+        admin.execute_unprepared(&format!("CREATE DATABASE {database} TEMPLATE {source}")).await.map(|_| true)
+    };
+    let Ok(created) = tokio::time::timeout(CREATE_LIMIT, create).await else {
+        eprintln!("the shared Postgres made no database in {CREATE_LIMIT:?}");
         return None;
     };
-    if let Err(e) = created {
-        assert!(needs_new_server(&e), "copy the template database: {e}");
-        eprintln!("the shared Postgres is not usable: {e}");
-        return None;
+    match created {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("the shared Postgres is the server of another run");
+            return None;
+        }
+        Err(e) => {
+            assert!(needs_new_server(&e), "create the test database: {e}");
+            eprintln!("the shared Postgres is not usable: {e}");
+            return None;
+        }
     }
     Some(TestPostgres {
         url: database_url(&admin_url, &database),

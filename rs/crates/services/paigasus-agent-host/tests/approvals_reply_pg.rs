@@ -38,7 +38,7 @@ const APPROVE: &str = r#"{"decision":"approve"}"#;
 const DENY: &str = r#"{"decision":"deny"}"#;
 
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     fake: Arc<support::fake_iam::FakeIam>,
     db: DatabaseConnection,
@@ -274,7 +274,13 @@ async fn two_concurrent_replies_make_one_event() {
         .expect("lock the row");
     let driver = async {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        while scalar_i64(&s.db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await < 2 {
+        while scalar_i64(
+            &s.db,
+            "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .await
+            < 2
+        {
             assert!(tokio::time::Instant::now() < deadline, "fewer than two replies wait on the row lock");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

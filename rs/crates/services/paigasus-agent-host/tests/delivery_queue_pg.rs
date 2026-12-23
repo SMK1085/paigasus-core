@@ -61,7 +61,7 @@ fn tz() -> Arc<dyn TzResolver> {
 }
 
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     queue: PgDeliveryQueue,
@@ -1498,7 +1498,7 @@ async fn a_digest_release_and_a_channel_delete_do_not_deadlock() {
     // Wait until the delete waits for a row lock.
     let mut waits = false;
     for _ in 0..500 {
-        if scalar_i64(&s.db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await > 0 {
+        if scalar_i64(&s.db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await > 0 {
             waits = true;
             break;
         }

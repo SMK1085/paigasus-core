@@ -39,7 +39,7 @@ fn u(n: u128) -> Uuid {
 
 /// One test: a migrated database, one inbox, one claimed event and a committer.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     handle: LeaseHandle,
     claim: Claim,

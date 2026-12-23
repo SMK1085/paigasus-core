@@ -32,8 +32,6 @@ use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
 use support::wire::{message_spans, other_members, without_cache_control};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -52,7 +50,7 @@ struct Rig {
     fx: Fixture,
     fake: FakeGateway,
     models: Arc<ModelRegistry>,
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: tempfile::TempDir,
 }
 

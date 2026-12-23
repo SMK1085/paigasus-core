@@ -12,8 +12,6 @@ use paigasus_agent_host_core::ids::AgentId;
 use paigasus_egress_core::{CredentialRecord, CredentialState, CredentialVault, DisplayColumns, HostPattern, NewCredentialRow, ReplaceCredentialRow, SealedBlob, StateChange, VaultError};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::inbox::{insert_inbox, migrated_postgres};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 const LIMIT: u32 = 32;
@@ -88,7 +86,7 @@ async fn token_rows(db: &DatabaseConnection, id: Uuid) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*) AS n FROM credential_token WHERE credential_id = '{id}'")).await
 }
 
-async fn store() -> Option<(ContainerAsync<Postgres>, DatabaseConnection, PgCredentialStore)> {
+async fn store() -> Option<(support::TestPostgres, DatabaseConnection, PgCredentialStore)> {
     let (node, _url, db) = migrated_postgres().await?;
     let vault = PgCredentialStore::new(db.clone());
     Some((node, db, vault))

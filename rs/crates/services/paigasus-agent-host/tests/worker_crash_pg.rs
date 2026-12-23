@@ -51,8 +51,6 @@ use serde_json::json;
 use support::commit::{committer, inbox_scope};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::{counter, expire, expires_us, insert_pending_event, snapshot};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -122,7 +120,7 @@ impl FaultPoint for StageDouble {
 
 /// One migrated Postgres with one inbox of one agent and two pending events.
 struct World {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     org: Uuid,
