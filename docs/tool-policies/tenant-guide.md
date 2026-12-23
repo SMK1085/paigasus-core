@@ -713,9 +713,9 @@ such a tool, the client gets that error with the reason `mcp-capability-removed`
 
 **Calls with several round trips.** A server can answer a `tools/call` with `resultType`
 `input_required` and a `requestState`. The gateway passes such a result to the client. It refuses a
-result that asks for input (`inputRequests`), and a result with other members or another
-`resultType`. A request with a non-empty `inputResponses` gets 400 and `-32602`. The gateway
-decides each retry again, as a new call, with a new decision record.
+result that asks for input (`inputRequests`). It also refuses an `input_required` result with other
+members, and a result with another `resultType`. A request with a non-empty `inputResponses` gets
+400 and `-32602`. The gateway decides each retry again, as a new call, with a new decision record.
 
 **Warning: the gateway cannot read `requestState`.** Some servers take the effective input of a
 retry from `requestState`, for example the first arguments. Your policy does not see that input.
@@ -727,8 +727,8 @@ act on a header value that your policy did not decide.
 
 **List caching.** The gateway sets `cacheScope` to `"private"` in each `tools/list` and
 `server/discover` result. It also limits `ttlMs` to a maximum that the platform operator sets. The
-default maximum is 60000 milliseconds. A missing or invalid `ttlMs` becomes 0. So a client can
-show a tool for that time after a new policy hides it. The gateway still decides each call.
+default maximum is 60000 milliseconds. So a client can show a tool for that time after a new
+policy hides it. A missing or invalid `ttlMs` becomes 0. The gateway still decides each call.
 
 **Sessions.** Each modern request has its own random history session. The gateway ignores
 `Mcp-Session-Id` on a modern request. So a call and its retry are in two sessions, and a session
@@ -765,10 +765,12 @@ OIDC user, or an API key with the organization as its scope. A key with a team o
 gets 403 `insufficient-permissions` from the gateway. Reason: IAM does not apply the scope of an
 API key to this check, so the gateway refuses a narrower key itself.
 
-The gateway first asks for the list with a `2026-07-28` request. When the server does not answer
-with a valid list, the gateway opens its own legacy session with the server, and it closes the
-session at the end. The export has limits: at most 20 pages and at most 4 MiB. Over a limit, the answer is
-502 `mcp-upstream-unavailable`. The export writes no decision record and no history.
+When the modern era is on, the gateway first asks for the list with a `2026-07-28` request. A
+failure after the first page fails the export. If the first answer is not a valid list, the gateway
+opens its own legacy session with the server. It also does this when the modern era is off. It
+closes the session at the end. The export has limits: at most 20 pages and at most 4 MiB. Over a
+limit, the answer is 502 `mcp-upstream-unavailable`. The export writes no decision record and no
+history.
 
 ### Tool names
 

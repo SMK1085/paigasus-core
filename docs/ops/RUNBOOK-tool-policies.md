@@ -1695,7 +1695,7 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `enabled` | `false` | `GATEWAY_MCP__ENABLED` | Mounts the MCP routes. |
 | `max_request_bytes` | `1048576` | `GATEWAY_MCP__MAX_REQUEST_BYTES` | The cap of one client request body. |
 | `connect_timeout_ms` | `5000` | `GATEWAY_MCP__CONNECT_TIMEOUT_MS` | The time limit to open a connection to a server. |
-| `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize` or to an export request. |
+| `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize`, to `server/discover` or to an export request. |
 | `sse_idle_timeout_ms` | `60000` | `GATEWAY_MCP__SSE_IDLE_TIMEOUT_MS` | The longest time between two events of an SSE answer. |
 | `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive. A tool result that arrives just before this time still goes through the screen. The answer can then reach the client after this time, by up to the detector timeout. |
 | `max_response_bytes` | `4194304` | `GATEWAY_MCP__MAX_RESPONSE_BYTES` | The cap of a JSON answer. It applies while the gateway reads the body. |
@@ -1709,12 +1709,12 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `list_ttl_max_ms` | `60000` | `GATEWAY_MCP__LIST_TTL_MAX_MS` | The highest `ttlMs` of a modern `tools/list` and `server/discover` answer. The range is `0` to `86400000`. |
 | `[[mcp.private_target]]` | none | none (TOML only) | The private address ranges of one organization. |
 
-Every number must be at least 1, except `list_ttl_max_ms`. `extra_ca_bundle_path` must not be empty and must not have
-leading or trailing white space. An organization can have only one `[[mcp.private_target]]`
-entry. Put all of its CIDRs in that entry. Each CIDR must have no host bit set, for example
-`10.20.0.0/16`. The gateway checks the `[mcp]` table also when `enabled = false`, so a wrong CIDR
-stops the boot at once. The environment provider cannot express an array of tables, so
-`private_target` is TOML only.
+Every number must be at least 1, except `list_ttl_max_ms`. `extra_ca_bundle_path` must not be empty
+and must not have leading or trailing white space. An organization can have only one
+`[[mcp.private_target]]` entry. Put all of its CIDRs in that entry. Each CIDR must have no host bit
+set, for example `10.20.0.0/16`. The gateway checks the `[mcp]` table also when `enabled = false`,
+so a wrong CIDR stops the boot at once. The environment provider cannot express an array of tables,
+so `private_target` is TOML only.
 
 The `extra_ca_bundle_path` knob has the ADD semantics of the other `extra_` knobs. Anything in the
 bundle becomes an unconstrained trust anchor, so put roots only in it. See the CA knob list in
@@ -1813,8 +1813,11 @@ runs the legacy sequence below. A slow or silent first request adds up to `json_
 that sequence starts. For an SSE answer, it adds almost two times that value.
 
 In the legacy sequence, the gateway opens its own session with the server and reads every
-`tools/list` page. It sends `DELETE` for the session at the end, also after a failure. The table
-below applies to this sequence.
+`tools/list` page. It sends `DELETE` for the session at the end, also after a failure.
+
+In the table below, the `initialize` row applies only to the legacy sequence. The page and byte
+limits apply to both reads. The status rows also apply to both reads. In the `2026-07-28` read,
+they apply only after the first page.
 
 | Server answer | To the client |
 |---|---|
@@ -1873,10 +1876,10 @@ the legacy sequence. To change the value, set `GATEWAY_MCP__MODERN_ENABLED` or t
 restart the gateway. You do not need a new build.
 
 **When to turn it off.** An `auto` client used to fall back to `initialize` for every server. Now
-its first request goes to the server. A legacy server can answer that request with 401, 403, a
-3xx, a 202 or a 5xx. These answers do not show an era, so the gateway gives its usual error. The
-client then does not fall back, and a setup that worked before stops. Turn off `modern_enabled` in
-that case.
+its first request goes to the server. A legacy server can answer that request with 401, 403, a 3xx,
+a 202 or a 5xx. These answers do not show an era. The gateway passes a 202 with no body, and it
+gives its usual error for the others. The client then does not fall back, and a setup that worked
+before stops. Turn off `modern_enabled` in that case.
 
 **A legacy server.** A legacy server can also answer with 400, 404 or 405 and no modern error. A
 `server/discover` answer without `2026-07-28` also shows a legacy server. The client then gets 400
@@ -1891,8 +1894,9 @@ client not to cache.
 `modern`. SMA-934 adds these values:
 
 - the class `discover` for `server/discover`;
-- the class `modern_refused` for a modern request that the gateway refuses, for example a method
-  outside the modern list or a later unknown version;
+- the class `modern_refused` for a method outside the modern list, a body that is not one request,
+  or a later unknown version. A refused `server/discover`, `tools/list` or `tools/call` keeps its
+  class and has the outcome `refused`;
 - the class `server_request_on_modern_stream` for a server request on a modern stream;
 - the outcome `legacy_upstream` for the 400 answer to a modern request on a legacy server.
 
