@@ -111,13 +111,8 @@ fn stored_from_response(scope: ScopeKey, id: Uuid, r: pb::GetRouteCredentialResp
     if uuid(&found.id, "a credential id")? != id {
         return Err(decode("the answer is for another credential id"));
     }
-    let own = match scope.caller {
-        CallerScope::Org => OwnerScope::Org,
-        CallerScope::Team(t) => OwnerScope::Team(t),
-        CallerScope::Project(p) => OwnerScope::Project(p),
-    };
     let owner = owner_of(scope.org, &found.scope_prn)?;
-    if owner != own {
+    if owner != scope.owner() {
         return Err(decode("the answer is for another owner"));
     }
     let (credential, sealed) = credential_of(id, owner, found)?;

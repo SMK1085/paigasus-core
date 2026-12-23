@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use metrics::counter;
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential};
+use paigasus_iam_core::model_registry::{ModelProvider, RecordState, RouteCredential};
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
 use tonic::Code;
@@ -212,7 +212,6 @@ impl Drop for Slot {
 struct Scope {
     prn: String,
     key: ScopeKey,
-    owner: OwnerScope,
 }
 
 impl Scope {
@@ -225,12 +224,7 @@ impl Scope {
         }
         let prn = parsed.canonical();
         let key = caller_scope_of(&prn)?;
-        let owner = match key.caller {
-            CallerScope::Org => OwnerScope::Org,
-            CallerScope::Team(team) => OwnerScope::Team(team),
-            CallerScope::Project(project) => OwnerScope::Project(project),
-        };
-        Some(Self { prn, key, owner })
+        Some(Self { prn, key })
     }
 }
 
@@ -378,7 +372,7 @@ impl CredentialTest {
             Err(_) => return Err(unavailable(facts, "load_timeout")),
         };
         // A key that is not as listed changed in this moment: the person tries again.
-        let Some(StoredCredential { credential, sealed }) = stored.filter(|s| s.credential.id == credential_id && s.credential.owner == scope.owner) else {
+        let Some(StoredCredential { credential, sealed }) = stored.filter(|s| s.credential.id == credential_id && s.credential.owner == scope.key.owner()) else {
             return Err(unavailable(facts, "key_absent"));
         };
         facts.provider = Some(credential.provider);

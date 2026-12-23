@@ -508,14 +508,6 @@ async fn a_key_that_was_disabled_between_the_list_and_the_load_is_refused() {
     assert_eq!(fakes.counts(), (1, 0, 0));
 }
 
-/// The use case reads the credential itself, so no model is necessary. The adapter test
-/// `a_credential_that_no_model_uses_is_found` proves the read.
-#[tokio::test]
-async fn a_key_that_no_model_uses_is_tested() {
-    let fakes = Fakes::new();
-    assert_eq!(run(&fakes.service()).await.expect("a report").outcome, Outcome::Answered);
-}
-
 #[tokio::test]
 async fn an_organization_and_a_project_key_are_tested() {
     for (scope, owner) in [(org_prn(ORG), OwnerScope::Org), (format!("prn:pgs:iam::{ORG}:project/{PROJECT}"), OwnerScope::Project(PROJECT))] {
@@ -762,6 +754,34 @@ async fn the_cause_of_a_failed_load_names_the_kind() {
     for (line, cause) in lines.iter().zip(["load_unavailable", "load_decode", "load_timeout", "load_unsupported"]) {
         // The key was listed, so its generation is known with no load.
         assert_fields(line, &[&format!("cause=\"{cause}\""), "generation=3"]);
+    }
+}
+
+/// Each way in which the loaded key stops the run has its own word in the log.
+#[tokio::test]
+async fn a_loaded_key_that_cannot_be_tested_has_a_fixed_cause_in_the_log() {
+    let (logs, _guard) = capture_logs();
+    // The load, the listed generation and the word.
+    let cases = [
+        (Load::Serve(Vec::new()), 3, "key_absent"),
+        (Load::Serve(vec![credential()]), 4, "lower_generation"),
+        (Load::NoBlob(vec![credential()]), 3, "no_sealed_key"),
+        (Load::Unsupported, 3, "load_unsupported"),
+    ];
+    let mut causes = Vec::new();
+    for (load, listed, cause) in cases {
+        let fakes = Fakes::new();
+        *fakes.iam.listed.lock().unwrap() = Ok(vec![summary(RecordState::Active, listed)]);
+        *fakes.source.load.lock().unwrap() = load;
+        assert_err(run(&fakes.service()).await, GatewayError::ModelRegistryUnavailable);
+        assert_eq!(fakes.counts(), (1, 0, 0), "{cause}");
+        causes.push(cause);
+    }
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), causes.len(), "{text}");
+    for (line, cause) in lines.iter().zip(causes) {
+        assert_fields(line, &["outcome=\"model-registry-unavailable\"", &format!("cause=\"{cause}\"")]);
     }
 }
 

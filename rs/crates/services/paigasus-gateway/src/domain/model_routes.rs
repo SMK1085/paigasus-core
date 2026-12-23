@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::{CallerScope, RouteCredential, RouteModel};
+use paigasus_iam_core::model_registry::{CallerScope, OwnerScope, RouteCredential, RouteModel};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -55,6 +55,16 @@ impl ScopeKey {
             CallerScope::Org => format!("prn:pgs:iam:::organization/{org}"),
             CallerScope::Team(t) => format!("prn:pgs:iam::{org}:team/{}", t.hyphenated()),
             CallerScope::Project(p) => format!("prn:pgs:iam::{org}:project/{}", p.hyphenated()),
+        }
+    }
+
+    /// The level of the scope as the owner of a record.
+    #[must_use]
+    pub fn owner(&self) -> OwnerScope {
+        match self.caller {
+            CallerScope::Org => OwnerScope::Org,
+            CallerScope::Team(t) => OwnerScope::Team(t),
+            CallerScope::Project(p) => OwnerScope::Project(p),
         }
     }
 
