@@ -93,6 +93,10 @@ impl Iam for FakeIam {
         self.introspects.fetch_add(1, Ordering::SeqCst);
         Err(IamError::Rpc(Status::unauthenticated("no")))
     }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _c: &CallerCredential, principal: &str, action: &str, resource: &str, _d: &BTreeMap<String, String>) -> Result<bool, IamError> {
         self.audited.lock().unwrap().push((principal.to_owned(), action.to_owned(), resource.to_owned()));
         (self.audit)()
@@ -171,6 +175,7 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         mcp: None,
         model_routes: None,
         secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: iam.clone(),
         clients: Arc::new(openai()),

@@ -309,6 +309,9 @@ mod tests {
         "model-protocol-mismatch",
         "model-credential-disabled",
         "model-credential-unavailable",
+        // Gateway vendor key test
+        "model-credential-test-not-found",
+        "model-credential-test-caller-unsupported",
         // Shared
         "internal",
         "invalid-request-body",
@@ -360,7 +363,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 172, "the registry should hold 172 reasons");
+        assert_eq!(actual.len(), 174, "the registry should hold 174 reasons");
     }
 
     #[test]
@@ -581,6 +584,19 @@ mod tests {
             ("invitation-org-membership-required", ErrorReason::InvitationOrgMembershipRequired, 85),
         ] {
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason as i32, n);
+        }
+    }
+
+    /// The vendor key test reasons resolve both ways, and pin their numbers.
+    #[test]
+    fn the_credential_test_reasons_resolve_both_ways() {
+        for (code, reason, n) in [
+            ("model-credential-test-not-found", ErrorReason::ModelCredentialTestNotFound, 335),
+            ("model-credential-test-caller-unsupported", ErrorReason::ModelCredentialTestCallerUnsupported, 336),
+        ] {
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason.as_wire_reason().as_deref(), Some(code));
             assert_eq!(reason as i32, n);
         }
     }

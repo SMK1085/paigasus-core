@@ -37,14 +37,15 @@ use std::time::Duration;
 
 use paigasus_iam_core::model_registry::ModelProvider;
 use paigasus_net_guard::{Lookup, literal_ip};
-use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::{StatusCode, Url};
 use uuid::Uuid;
 
 use crate::adapters::anthropic::{AnthropicClient, Forward};
 use crate::adapters::egress_guard::{EgressGuard, GuardedClients, SchemeRefused};
 use crate::adapters::openai::OpenAiClient;
 use crate::adapters::upstream::{Provider, UpstreamError, build_client, build_configured_client};
+use crate::application::model_routes::UpstreamKey;
 use crate::config::{AnthropicConfig, GatewayConfig, OpenAiConfig, PrivateTarget};
 
 /// The most clients the pool holds.
@@ -76,6 +77,27 @@ pub enum ProviderClient {
     /// `openai` and `openai_compatible`.
     OpenAi(OpenAiClient),
     Anthropic(AnthropicClient),
+}
+
+impl ProviderClient {
+    /// The status of the model list request with `key` (SMA-995).
+    ///
+    /// # Errors
+    /// As the `probe_models` of the client.
+    pub async fn probe_models(&self, key: &UpstreamKey, timeout: Duration) -> Result<StatusCode, UpstreamError> {
+        match self {
+            ProviderClient::OpenAi(c) => c.probe_models(key, timeout).await,
+            ProviderClient::Anthropic(c) => c.probe_models(key, timeout).await,
+        }
+    }
+
+    /// The base URL of the client. It can hold user info: do not log it.
+    pub fn base_url(&self) -> &str {
+        match self {
+            ProviderClient::OpenAi(c) => c.base_url(),
+            ProviderClient::Anthropic(c) => c.base_url(),
+        }
+    }
 }
 
 /// Why [`ModelClients::client_for`] gives no client. The pipeline answers 503

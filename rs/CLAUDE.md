@@ -180,7 +180,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   the corpus and is labelled forward cover in the code; arm 2 reports one, at
   `ci/release-parity/ecosystems/release-plz.sh:156`, waived because it runs against a
   `mktemp -d` fixture outside the repo. What is still true: A4 covers each
-  crate's `lint`/`fmt`, A5 the three derived FFI tasks, and `repo:input-liveness` proves
+  crate's `lint`/`test`/`fmt`, A5 the three derived FFI tasks, and `repo:input-liveness` proves
   DECLARED inputs are live, never that NEEDED ones are declared. A future `repo:*` task can omit
   some OTHER input it reads and nothing reds — check by hand when adding a cargo-invoking gate.
 - An **unlocked cargo invocation repairs a truncated `rs/Cargo.lock` in place, mid-run**, and that

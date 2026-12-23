@@ -459,6 +459,10 @@ enum ErrorReason {
   ERROR_REASON_MODEL_CREDENTIAL_DISABLED = 333;
   // "model-credential-unavailable" — the gateway cannot use the vendor key of the model. HTTP 503.
   ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE = 334;
+  // "model-credential-test-not-found" — the vendor key does not exist in the scope of the test. HTTP 404.
+  ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND = 335;
+  // "model-credential-test-caller-unsupported" — only a signed-in person with a Bearer token can test a vendor key. HTTP 401 for DPoP, 403 for an API key.
+  ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED = 336;
 
   // ---- Shared (900-999) ----------------------------------------------------
   // Any domain may emit these; `domain` is what distinguishes them.
