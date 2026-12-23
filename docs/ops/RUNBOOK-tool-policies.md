@@ -164,6 +164,12 @@ A denied call counts in the history. The gateway keeps the event of a blocked ca
 `denied`. So a rule such as `count_within(...) >= N` or a `sum_within` counts the blocked calls too.
 A client that retries a blocked call raises its own count each time.
 
+Where history rules are on, a session-scoped history rule does not count across MCP `2026-07-28`
+requests. Each modern request has its own random history session, so a call and its retry fall into
+two history sessions. SMA-1025 tracks a fix. With `modern_enabled = false`, the gateway refuses the
+modern era (section 10), and an `auto` client uses the legacy era. There, `Mcp-Session-Id` keys the history session, where the
+server issues one.
+
 A call whose arguments are free text, or whose value has the wrong type, makes a dependent slot
 missing. The same is true for arguments that the gateway cannot parse. This lasts for up to 24
 hours, in the histories of that call. A missing slot fails closed. Only the session, the principal

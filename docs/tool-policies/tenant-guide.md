@@ -734,6 +734,10 @@ policy hides it. A missing or invalid `ttlMs` becomes 0. The gateway still decid
 `Mcp-Session-Id` on a modern request. So a call and its retry are in two sessions, and a session
 rule never sees an earlier call.
 
+This is a known limit. Where history rules are on, a session-scoped history rule does not count
+across modern requests. A modern call and its retry fall into two history sessions. SMA-1025 tracks
+a fix.
+
 **When the server is legacy.** The gateway sends a modern request to the server without knowing
 its era. When the answer shows a legacy server, the client gets 400 with the gateway envelope and
 the reason `mcp-protocol-unsupported`. A TypeScript SDK client in the `auto` mode and an rmcp
