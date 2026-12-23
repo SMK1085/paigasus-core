@@ -84,8 +84,8 @@ const MCP_CLASSIFIER_KEYS: &[&str] = &[
 /// MCP keys whose value is application data: tool arguments, schemas, structured results and `_meta`.
 const MCP_DATA_KEYS: &[&str] = &["arguments", "inputSchema", "outputSchema", "structuredContent", "_meta"];
 
-/// The classifier keys of MCP 2026-07-28: `MCP_CLASSIFIER_KEYS` and the new result keys. The legacy
-/// set does not change. A test holds this list to the legacy list.
+/// The classifier keys of MCP 2026-07-28: `MCP_CLASSIFIER_KEYS` and the new keys. `inputRequests` and
+/// `inputResponses` are data keys too: a case variant of them must not pass. The legacy set does not change. A test holds this list to the legacy list.
 const MCP_MODERN_CLASSIFIER_KEYS: &[&str] = &[
     "jsonrpc",
     "id",
@@ -110,6 +110,8 @@ const MCP_MODERN_CLASSIFIER_KEYS: &[&str] = &[
     "supportedVersions",
     "ttlMs",
     "cacheScope",
+    "inputRequests",
+    "inputResponses",
 ];
 
 /// `MCP_DATA_KEYS` and the multi round-trip members of MCP 2026-07-28.
@@ -611,7 +613,11 @@ mod tests {
     fn the_modern_key_sets_extend_the_legacy_sets() {
         assert_eq!(
             MCP_MODERN_CLASSIFIER_KEYS,
-            [MCP_CLASSIFIER_KEYS, &["resultType", "requestState", "supportedVersions", "ttlMs", "cacheScope"]].concat()
+            [
+                MCP_CLASSIFIER_KEYS,
+                &["resultType", "requestState", "supportedVersions", "ttlMs", "cacheScope", "inputRequests", "inputResponses"]
+            ]
+            .concat()
         );
         assert_eq!(MCP_MODERN_DATA_KEYS, [MCP_DATA_KEYS, &["inputRequests", "inputResponses"]].concat());
     }

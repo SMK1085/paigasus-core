@@ -262,6 +262,9 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"result":{"RequestState":"s"}}"#,
             r#"{"jsonrpc":"2.0","id":1,"result":{"SupportedVersions":[]}}"#,
             r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[],"TTLms":5}}"#,
+            // A case-insensitive upstream server reads these as tool input that Cedar does not see.
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","InputResponses":{"a":1}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"InputRequests":{"a":1}}}"#,
         ] {
             assert_eq!(parse_modern_message(raw.as_bytes()), Err(MalformedMcp::Json("json")), "{raw}");
             assert!(parse_message(raw.as_bytes()).is_ok(), "{raw}");
