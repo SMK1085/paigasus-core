@@ -2,8 +2,8 @@
 //
 // The ONE function that gives the tabs of an organization, a team or a project (SMA-1019 spec
 // § 5.1). A new tab is one entry here. The hrefs are FULL paths, as the ingress sees them.
-import 'server-only';
-import { GATEWAY_BASE_PATH } from './nav';
+// No 'server-only': these are pure functions over ids.
+import { GATEWAY_BASE_PATH } from './base-path';
 
 export type NodeRef =
   | { readonly kind: 'organization'; readonly orgId: string }

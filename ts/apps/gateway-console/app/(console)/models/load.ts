@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The loader of the Models tab (SMA-1019 spec § 5.2). One loader serves the three levels. With no
+// iam.models, or with a degraded IAM, it makes no ModelService call. Else it reads in parallel:
+//
+//   - the vendor keys of the scope, ONLY for a person with ManageModels (C10);
+//   - the models of the scope;
+//   - the grants of the models of the scope (owner_scope_prn), except for a project, which owns none;
+//   - the grants to the scope (grantee_prn), except for an organization, which gets none;
+//   - the models that the scope can use.
+//
+// No ModelService list has pages: each answer is the whole list (models.proto has no page field).
+//
+// Each section fails by itself. mayI is cosmetic: IAM is the gate. Nothing here writes a log, so no
+// key name, key hint or base URL gets into one.
+import 'server-only';
+import type { ServiceState } from '@paigasus/discovery/types';
+import type { PaigasusError } from '@paigasus/sdk/errors/types';
+import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { callIam, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import { gatewayView } from '../../_components/gateway-state';
+import {
+  notUsableReason,
+  ownNotUsableReason,
+  type AvailableName,
+  type AvailableRow,
+  type GrantedRow,
+  type KeyRow,
+  type ModelRowView,
+  type ModelScope,
+  type ModelsView,
+  type ProviderName,
+  type Section,
+} from './view';
+
+/** The IAM capability of the whole tab. */
+export const MODELS_CAPABILITY = 'iam.models';
+
+type Models = IamClients['models'];
+
+export type ModelsDeps = {
+  readonly models: Pick<Models, 'listModelCredentials' | 'listModels' | 'listModelGrants' | 'listAvailableModels'>;
+  readonly mayI: MayI;
+  readonly iam: ServiceState;
+  readonly gateway: ServiceState;
+  /** The names of the nodes that the page knows, by PRN. They name the owner of a model. */
+  readonly ownerNames: Readonly<Record<string, string>>;
+};
+
+function providerName(provider: ModelProvider): ProviderName {
+  if (provider === ModelProvider.ANTHROPIC) return 'anthropic';
+  if (provider === ModelProvider.OPENAI) return 'openai';
+  if (provider === ModelProvider.OPENAI_COMPATIBLE) return 'openai-compatible';
+  return 'unknown';
+}
+
+function ownerLabel(ownerPrn: string, scope: ModelScope, names: Readonly<Record<string, string>>): string {
+  if (ownerPrn === scope.prn) return 'own';
+  const name = names[ownerPrn];
+  if (name !== undefined) return `from ${name}`;
+  if (ownerPrn.includes(':organization/')) return 'from the organization';
+  return ownerPrn.includes(':team/') ? 'from a team' : 'from another level';
+}
+
+const denied = (error: PaigasusError): boolean => error.presentation === 'forbidden';
+
+function section<T, R>(result: IamResult<T>, rows: (value: T) => readonly R[]): Section<R> {
+  if (result.ok) return { kind: 'ok', rows: rows(result.value) };
+  return denied(result.error) ? { kind: 'denied' } : { kind: 'error', error: result.error };
+}
+
+export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<ModelsView> {
+  // A degraded IAM may still carry the capabilities of its last good probe. It is not "off".
+  if (deps.iam.state !== 'available') return { kind: 'degraded' };
+  if (!deps.iam.capabilities.includes(MODELS_CAPABILITY)) return { kind: 'off' };
+
+  const { models: client } = deps;
+  const scopePrn = scope.prn;
+  const isOrganization = scope.kind === 'organization';
+  const isProject = scope.kind === 'project';
+
+  const mayManage = deps.mayI('ManageModels', scopePrn);
+  const [manages, grants, keyList, modelList, ownGrants, granted, available] = await Promise.all([
+    mayManage,
+    isProject || !scope.writable ? Promise.resolve(false) : deps.mayI('ManageModelGrants', scopePrn),
+    mayManage.then((may) => (may ? callIam(() => client.listModelCredentials({ scopePrn })) : null)),
+    callIam(() => client.listModels({ scopePrn })),
+    isProject ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'ownerScopePrn', value: scopePrn } })),
+    isOrganization ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'granteePrn', value: scopePrn } })),
+    callIam(() => client.listAvailableModels({ scopePrn })),
+  ]);
+
+  const availableNames: readonly AvailableName[] | null = available.ok ? available.value.models : null;
+  const credentials = keyList?.ok === true ? keyList.value.credentials : [];
+  const ownModels = modelList.ok ? modelList.value.models : [];
+
+  const keys =
+    keyList === null
+      ? null
+      : section(keyList, (value) =>
+          value.credentials.map((key): KeyRow => ({
+            id: key.id,
+            name: key.name,
+            provider: providerName(key.provider),
+            baseUrl: key.baseUrl ?? null,
+            hint: key.secretHint,
+            active: key.state === ModelState.ACTIVE,
+            generation: String(key.generation),
+            usedBy: ownModels.filter((model) => model.credentialId === key.id).map((model) => model.name),
+          })),
+        );
+
+  const modelSection = section(modelList, (value) =>
+    value.models.map((model): ModelRowView => {
+      const key = credentials.find((entry) => entry.id === model.credentialId);
+      // A Model message has no provider. The key has one, and so has the available entry of the model.
+      const usable = available.ok ? available.value.models.find((entry) => entry.name === model.name && entry.ownerScopePrn === scopePrn) : undefined;
+      const provider = key?.provider ?? usable?.provider;
+      return {
+        id: model.id,
+        name: model.name,
+        provider: provider === undefined ? null : providerName(provider),
+        vendorModel: model.vendorModel,
+        keyId: model.credentialId,
+        keyName: key?.name ?? null,
+        active: model.state === ModelState.ACTIVE,
+        notUsable: ownNotUsableReason(
+          { name: model.name, ownerScopePrn: scopePrn, disabled: model.state === ModelState.DISABLED },
+          key === undefined ? null : { name: key.name, disabled: key.state === ModelState.DISABLED },
+          availableNames,
+        ),
+        maxOutputTokens: model.maxOutputTokens,
+        contextWindowTokens: model.contextWindowTokens,
+        prices: {
+          input: model.prices?.input ?? null,
+          output: model.prices?.output ?? null,
+          cacheRead: model.prices?.cacheRead ?? null,
+          cacheWrite: model.prices?.cacheWrite ?? null,
+        },
+        grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
+      };
+    }),
+  );
+
+  const grantedSection =
+    granted === null
+      ? null
+      : section(granted, (value) =>
+          value.grants
+            .map((grant): GrantedRow => {
+              const model = value.models.find((entry) => entry.id === grant.modelId);
+              // An old IAM sends no `models` list, and a model can go away between the reads of IAM.
+              if (model === undefined) return { modelId: grant.modelId, name: grant.modelId, provider: null, ownerLabel: '', notUsable: null, statusKnown: false };
+              const reason = notUsableReason(
+                { name: model.name, ownerScopePrn: model.ownerScopePrn, disabled: model.state === ModelState.DISABLED, keyDisabled: model.credentialState === ModelState.DISABLED },
+                availableNames,
+              );
+              return {
+                modelId: grant.modelId,
+                name: model.name,
+                provider: providerName(model.provider),
+                ownerLabel: ownerLabel(model.ownerScopePrn, scope, deps.ownerNames),
+                notUsable: reason,
+                statusKnown: reason !== null || availableNames !== null,
+              };
+            })
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+        );
+
+  const availableSection = section(available, (value) =>
+    value.models.map((model): AvailableRow => ({
+      name: model.name,
+      provider: providerName(model.provider),
+      ownerLabel: ownerLabel(model.ownerScopePrn, scope, deps.ownerNames),
+      maxOutputTokens: model.maxOutputTokens,
+      contextWindowTokens: model.contextWindowTokens,
+    })),
+  );
+
+  const shown = [keys, modelSection, grantedSection, availableSection].filter((entry) => entry !== null);
+  if (shown.every((entry) => entry.kind === 'denied')) return { kind: 'denied' };
+
+  const canManage = scope.writable && manages;
+  return {
+    kind: 'ok',
+    canManage,
+    canGrant: scope.writable && !isProject && grants,
+    testable: canManage && gatewayView(deps.gateway).credentialTest,
+    keys,
+    models: modelSection,
+    granted: grantedSection,
+    available: availableSection,
+  };
+}

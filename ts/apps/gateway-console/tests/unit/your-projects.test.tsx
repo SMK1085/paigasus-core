@@ -53,14 +53,14 @@ const SCOPES_WITH_DENIED: IamResult<MyScopes> = {
 function render(scopes: IamResult<MyScopes>): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      <YourProjects scopes={scopes} basePath="/gateway" />
+      <YourProjects scopes={scopes} />
     </ZoneProvider>,
   );
 }
 
 describe('Your projects', () => {
   it('keeps the team and project entries only, and links a team and a project to their pages', () => {
-    expect(yourProjectRows(SCOPES, '/gateway')).toEqual([
+    expect(yourProjectRows(SCOPES)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${TEAM}`, kind: 'team', label: 'Platform Team', href: `/gateway/orgs/${ORG}/teams/${TEAM}` },
       { key: `prn:pgs:iam::${ORG}:project/${PROJECT}`, kind: 'project', label: PROJECT, href: `/gateway/orgs/${ORG}/projects/${PROJECT}` },
     ]);
@@ -83,7 +83,7 @@ describe('Your projects', () => {
   });
 
   it('does not link a denied team or project: the link would only lead to a 403', () => {
-    expect(yourProjectRows(SCOPES_WITH_DENIED, '/gateway')).toEqual([
+    expect(yourProjectRows(SCOPES_WITH_DENIED)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${DENIED_TEAM}`, kind: 'team', label: 'No access to details', href: null },
       { key: `prn:pgs:iam::${ORG}:project/${DENIED_PROJECT}`, kind: 'project', label: 'No access to details', href: null },
     ]);

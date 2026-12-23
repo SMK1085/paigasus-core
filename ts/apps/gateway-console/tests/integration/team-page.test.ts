@@ -174,6 +174,17 @@ describe('the team page', () => {
     expect(html).not.toContain('data-testid="more-projects"');
   });
 
+  it('shows the section error for a failed ListProjects, and the page stays usable', async () => {
+    env.iam.setHandlers(world({ 'tenancy.listProjects': fail(denial()) }));
+
+    const html = render(await page());
+
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).toContain('data-testid="team-page"');
+    expect(html).toContain('Platform Team');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}/models">Models</a>`);
+  });
+
   it('shows the organization UUID in the breadcrumbs when GetOrganization is denied', async () => {
     env.iam.setHandlers(world({ 'tenancy.getOrganization': fail(denial()) }));
     expect(render(await page())).toContain(`<a href="/orgs/${IDS.orgA}">${IDS.orgA}</a>`);

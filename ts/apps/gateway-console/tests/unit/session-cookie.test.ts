@@ -40,6 +40,7 @@ describe('no zone hand-rolls the session cookie name', () => {
       [
         'lib/agents.ts',
         'lib/auth.ts',
+        'lib/base-path.ts',
         'lib/chat-route.ts',
         'lib/chat-stream.ts',
         'lib/concurrency.ts',

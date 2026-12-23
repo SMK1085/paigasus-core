@@ -9,15 +9,9 @@
 import 'server-only';
 import { navStateOf, type NavEntry, type ZoneMap } from '@paigasus/app-shell';
 import type { ServiceState } from '@paigasus/discovery/types';
+import { GATEWAY_BASE_PATH } from './base-path';
 
-/**
- * This image IS the gateway zone (next.config.ts's `basePath: '/gateway'`), so this app's own
- * prefix is compiled in, not read from the zone map: it can never be anything else, and
- * @paigasus/next-config/runtime already fails closed at first request if the deployment's zone map
- * disagrees. Only a genuinely cross-zone base path (`iam`, below) needs a runtime lookup. This
- * mirrors iam-console/lib/nav.ts and departs from spec § 7.1's literal wording (plan D17).
- */
-export const GATEWAY_BASE_PATH = '/gateway';
+export { GATEWAY_BASE_PATH };
 
 export function buildNavEntries(input: { gateway: ServiceState }): NavEntry[] {
   // Since SMA-783 the Primary nav lists this console's pages only; IAM is reached through the

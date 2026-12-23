@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The rows of the Models tab (SMA-1019 spec § 5.2). The tab is read only here: no control.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../app/_components/model-sections';
+import type { KeyRow, ModelRowView } from '../../app/(console)/models/view';
+
+const KEY: KeyRow = { id: 'k1', name: 'anthropic-main', provider: 'anthropic', baseUrl: null, hint: 'x4Qz', active: true, generation: '1', usedBy: ['a', 'b'] };
+
+const MODEL: ModelRowView = {
+  id: 'm1',
+  name: 'claude-main',
+  provider: 'anthropic',
+  vendorModel: 'claude-sonnet-5-5',
+  keyId: 'k1',
+  keyName: 'anthropic-main',
+  active: true,
+  notUsable: null,
+  maxOutputTokens: 64000,
+  contextWindowTokens: 200000,
+  prices: { input: '3', output: null, cacheRead: null, cacheWrite: null },
+  grantCount: 2,
+};
+
+describe('KeysSection', () => {
+  it('shows the name, the provider, the hint, the state and the number of models', () => {
+    const html = renderToStaticMarkup(<KeysSection rows={[KEY]} showUsedBy />);
+    for (const text of ['anthropic-main', 'Anthropic', 'ends in x4Qz', 'Active', 'Used by 2 models']) expect(html).toContain(text);
+    expect(html).not.toContain('<button');
+  });
+
+  it('shows no hint for a short key and no count when the models are not loaded', () => {
+    const html = renderToStaticMarkup(<KeysSection rows={[{ ...KEY, hint: '', active: false }]} showUsedBy={false} />);
+    expect(html).not.toContain('ends in');
+    expect(html).not.toContain('Used by');
+    expect(html).toContain('Disabled');
+  });
+});
+
+describe('ModelsSection', () => {
+  it('shows a missing price as "no price", never as $0', () => {
+    const html = renderToStaticMarkup(<ModelsSection rows={[MODEL]} />);
+    expect(html).toContain('$3 in · no price out per 1M tokens');
+    expect(html).not.toContain('$0');
+    expect(html).toContain('max output 64,000');
+    expect(html).toContain('context 200,000');
+    expect(html).toContain('key: anthropic-main');
+    expect(html).toContain('2 grants');
+    expect(html).not.toContain('<button');
+  });
+
+  it('shows the reason and no key name and no grant count when they are not known', () => {
+    const html = renderToStaticMarkup(<ModelsSection rows={[{ ...MODEL, provider: null, keyName: null, grantCount: null, notUsable: 'Not usable now.' }]} />);
+    expect(html).toContain('Not usable now.');
+    expect(html).not.toContain('key:');
+    expect(html).not.toContain('grant');
+  });
+});
+
+describe('GrantedSection', () => {
+  const row = { modelId: 'm9', name: 'gpt-main', provider: 'openai', ownerLabel: 'from Acme', notUsable: null, statusKnown: true } as const;
+
+  it('shows a usable model', () => {
+    const html = renderToStaticMarkup(<GrantedSection rows={[row]} kind="team" />);
+    for (const text of ['gpt-main', 'OpenAI', 'from Acme', 'Usable']) expect(html).toContain(text);
+  });
+
+  it('claims no status when the status is not known', () => {
+    const html = renderToStaticMarkup(<GrantedSection rows={[{ ...row, name: 'm9', provider: null, ownerLabel: '', statusKnown: false }]} kind="team" />);
+    expect(html).toContain('m9');
+    expect(html).not.toMatch(/usable/i);
+  });
+});
+
+describe('AvailableSection', () => {
+  it('says that agents can use only Anthropic models', () => {
+    const rows = [{ name: 'claude-main', provider: 'anthropic', ownerLabel: 'own', maxOutputTokens: 1, contextWindowTokens: 3 }] as const;
+    expect(renderToStaticMarkup(<AvailableSection rows={rows} kind="team" />)).toContain('Agents can use only Anthropic models today.');
+    expect(renderToStaticMarkup(<AvailableSection rows={[]} kind="team" />)).toContain('Agents can use only Anthropic models today.');
+  });
+});

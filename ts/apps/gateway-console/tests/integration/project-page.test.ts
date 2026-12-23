@@ -112,6 +112,15 @@ describe('the project settings page', () => {
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">${IDS.teamA1}</a>`);
   });
 
+  it('has no team crumb for a project with no team id', async () => {
+    env.iam.setHandlers(world({ 'tenancy.getProject': (req) => ({ project: { prn: req.prn, teamPrn: '', orgPrn: ORG_A, slug: 'gw', name: 'Inference Gateway', ...ACTIVE } }) }));
+
+    const html = render(await page());
+
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    expect(html).not.toContain(`/orgs/${IDS.orgA}/teams/`);
+  });
+
   it('returns the page error for a denied project', async () => {
     env.iam.setHandlers(
       world({
