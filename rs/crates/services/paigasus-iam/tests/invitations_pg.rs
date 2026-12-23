@@ -128,7 +128,7 @@ async fn seed_user(db: &DatabaseConnection, email: &str) {
     .unwrap();
 }
 
-async fn setup() -> Option<(testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>, DatabaseConnection, PgInvitationStore, Tree)> {
+async fn setup() -> Option<(support::TestPostgres, DatabaseConnection, PgInvitationStore, Tree)> {
     let (node, db) = support::start_migrated_postgres().await?;
     for role in ["org_admin", "org_member", "team_member", "project_member"] {
         seed_role(&db, role).await;
@@ -902,7 +902,7 @@ mod accept {
     const ROUNDS: u32 = 5;
 
     struct Harness {
-        _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+        _node: support::TestPostgres,
         db: DatabaseConnection,
         state: AppState,
         idp: MockIdp,

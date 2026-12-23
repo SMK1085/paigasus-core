@@ -35,8 +35,6 @@ use paigasus_proto::paigasus::iam::v1::{
 };
 use support::{MockIdp, accepted_result, fake_compiler_script, set_compiler_result};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -48,7 +46,7 @@ const TENANT: &str = "@id(\"allow-all\")\npermit(principal, action, resource);\n
 const LOCK_PREFIX: &str = "select live_version, next_revision%";
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     dir: TempDir,
     state: AppState,
     idp: MockIdp,
