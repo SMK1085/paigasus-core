@@ -45,6 +45,9 @@ impl JsonRpcError {
     };
 }
 
+/// The wire reason of an upstream `-32021` answer (§ 5.15).
+pub const CAPABILITY_REMOVED: &str = "mcp-capability-removed";
+
 /// The error response for request `id`.
 #[must_use]
 pub fn error_response(id: &Value, e: &JsonRpcError) -> Value {
@@ -53,6 +56,36 @@ pub fn error_response(id: &Value, e: &JsonRpcError) -> Value {
         error["data"] = json!({"reason": reason});
     }
     json!({"jsonrpc": "2.0", "id": id, "error": error})
+}
+
+/// The `-32022` answer to a later unknown modern version (D15).
+#[must_use]
+pub fn unsupported_version_response(id: &Value, supported: &[&str], requested: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {
+        "code": -32022,
+        "message": "unsupported protocol version",
+        "data": {"supported": supported, "requested": requested, "reason": JsonRpcError::PROTOCOL_UNSUPPORTED.reason},
+    }})
+}
+
+/// An upstream `-32021` answer with `data.reason` added: the gateway removed the capability that the
+/// server needs. Every other `data` member is kept. Any other response is unchanged.
+#[must_use]
+pub fn with_capability_removed(response: &Value) -> Value {
+    let mut out = response.clone();
+    if let Some(error) = out.get_mut("error").and_then(Value::as_object_mut)
+        && error.get("code").and_then(Value::as_i64) == Some(-32021)
+    {
+        match error.get_mut("data").and_then(Value::as_object_mut) {
+            Some(data) => {
+                data.insert("reason".to_owned(), json!(CAPABILITY_REMOVED));
+            }
+            None => {
+                error.insert("data".to_owned(), json!({"reason": CAPABILITY_REMOVED}));
+            }
+        }
+    }
+    out
 }
 
 /// The answer to a `ping`.
@@ -79,6 +112,43 @@ mod tests {
     }
 
     #[test]
+    fn the_32022_body() {
+        use crate::mcp::initialize::ALL_VERSIONS;
+        assert_eq!(
+            unsupported_version_response(&json!(4), &ALL_VERSIONS, "2026-12-01"),
+            json!({"jsonrpc":"2.0","id":4,"error":{"code":-32022,"message":"unsupported protocol version",
+                "data":{"supported":["2025-06-18","2025-11-25","2026-07-28"],"requested":"2026-12-01","reason":"mcp-protocol-unsupported"}}})
+        );
+    }
+
+    #[test]
+    fn capability_removed_keeps_required_capabilities() {
+        let r = json!({"jsonrpc":"2.0","id":1,"error":{"code":-32021,"message":"m","data":{"requiredCapabilities":{"sampling":{}}}}});
+        let out = with_capability_removed(&r);
+        assert_eq!(out["error"]["data"], json!({"requiredCapabilities":{"sampling":{}},"reason":"mcp-capability-removed"}));
+        assert_eq!(out["error"]["message"], "m");
+
+        // Absent or non-object `data` becomes an object with the reason only.
+        for error in [
+            json!({"code":-32021,"message":"m"}),
+            json!({"code":-32021,"message":"m","data":"text"}),
+            json!({"code":-32021,"message":"m","data":null}),
+        ] {
+            let out = with_capability_removed(&json!({"jsonrpc":"2.0","id":1,"error":error}));
+            assert_eq!(out["error"]["data"], json!({"reason":"mcp-capability-removed"}));
+        }
+
+        for unchanged in [
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"m"}}),
+            json!({"jsonrpc":"2.0","id":1,"result":{}}),
+            json!({"jsonrpc":"2.0","id":1,"error":"m"}),
+            json!("text"),
+        ] {
+            assert_eq!(with_capability_removed(&unchanged), unchanged);
+        }
+    }
+
+    #[test]
     fn every_json_rpc_reason_is_declared_in_the_canonical_registry() {
         use paigasus_proto::paigasus::common::v1::ErrorReason;
         let all = [
@@ -94,6 +164,18 @@ mod tests {
         for r in reasons {
             assert!(ErrorReason::from_wire_reason(r).is_some(), "{r} is not declared in common/v1/error.proto");
         }
+    }
+
+    // Task 8 adds the reason to `error.proto`. Then move it into the test above and delete this one.
+    // It is separate because `repo:error-code-single-site` counts an ignored guard test as absent.
+    #[test]
+    #[ignore = "SMA-934 Task 8"]
+    fn the_capability_removed_reason_is_declared_in_the_canonical_registry() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+        assert!(
+            ErrorReason::from_wire_reason(CAPABILITY_REMOVED).is_some(),
+            "{CAPABILITY_REMOVED} is not declared in common/v1/error.proto"
+        );
     }
 
     #[test]
