@@ -30,8 +30,9 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.team.lifecycle);
+  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
   const ownerNames = { [head.teamPrn]: head.team.name, ...(head.organizationName !== null && { [organizationPrn(head.orgId)]: head.organizationName }) };
-  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'team', prn: head.teamPrn, orgId: head.orgId, writable: lifecycle === 'active' });
+  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'team', prn: head.teamPrn, orgId: head.orgId, writable: lifecycle === 'active', archived });
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'team', orgId: head.orgId, teamId: head.teamId });
   return (
     <ConsolePage
@@ -45,7 +46,7 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
     >
       <SettingsHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />
       <NodeTabs node={{ kind: 'team', orgId: head.orgId, teamId: head.teamId }} current="models" />
-      {await modelsBlock({ view, kind: 'team', archived: lifecycle === 'archived' || lifecycle === 'archived-parent' })}
+      {await modelsBlock({ view, kind: 'team', archived })}
     </ConsolePage>
   );
 }

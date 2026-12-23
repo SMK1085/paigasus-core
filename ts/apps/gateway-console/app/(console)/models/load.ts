@@ -3,7 +3,8 @@
 // The loader of the Models tab (SMA-1019 spec § 5.2). One loader serves the three levels. With no
 // iam.models, or with a degraded IAM, it makes no ModelService call. Else it reads in parallel:
 //
-//   - the vendor keys of the scope, ONLY for a person with ManageModels (C10);
+//   - the vendor keys of the scope, ONLY for a person with ManageModels (C10), or, on an archived
+//     node, with the restore action of its level (see RESTORE_ACTION);
 //   - the models of the scope;
 //   - the grants of the models of the scope (owner_scope_prn), except for a project, which owns none;
 //   - the grants to the scope (grantee_prn), except for an organization, which gets none;
@@ -17,7 +18,7 @@ import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
-import { callIam, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import { callIam, type IamAction, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
 import { gatewayView } from '../../_components/gateway-state';
 import {
   notUsableReason,
@@ -37,6 +38,15 @@ import {
 export const MODELS_CAPABILITY = 'iam.models';
 
 type Models = IamClients['models'];
+
+/**
+ * On an archived node IAM's `forbid-archived-writes` answers false to ManageModels for each person,
+ * but ListModelCredentials needs only ReadModels. The restore actions are exempt from that policy,
+ * and the admin role of each level holds the restore action of its level. So on an archived node this
+ * action shows who administers it. It is a PROXY for "can manage models": a custom policy can
+ * separate the two permissions. It decides only which list to read, never which control to show.
+ */
+const RESTORE_ACTION: Readonly<Record<ModelScope['kind'], IamAction>> = { organization: 'RestoreOrganization', team: 'RestoreTeam', project: 'RestoreProject' };
 
 export type ModelsDeps = {
   readonly models: Pick<Models, 'listModelCredentials' | 'listModels' | 'listModelGrants' | 'listAvailableModels'>;
@@ -80,10 +90,11 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
   const isProject = scope.kind === 'project';
 
   const mayManage = deps.mayI('ManageModels', scopePrn);
+  const mayReadKeys = mayManage.then((may) => (may || !scope.archived ? may : deps.mayI(RESTORE_ACTION[scope.kind], scopePrn)));
   const [manages, grants, keyList, modelList, ownGrants, granted, available] = await Promise.all([
     mayManage,
     isProject || !scope.writable ? Promise.resolve(false) : deps.mayI('ManageModelGrants', scopePrn),
-    mayManage.then((may) => (may ? callIam(() => client.listModelCredentials({ scopePrn })) : null)),
+    mayReadKeys.then((may) => (may ? callIam(() => client.listModelCredentials({ scopePrn })) : null)),
     callIam(() => client.listModels({ scopePrn })),
     isProject ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'ownerScopePrn', value: scopePrn } })),
     isOrganization ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'granteePrn', value: scopePrn } })),
@@ -93,6 +104,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
   const availableNames: readonly AvailableName[] | null = available.ok ? available.value.models : null;
   const credentials = keyList?.ok === true ? keyList.value.credentials : [];
   const ownModels = modelList.ok ? modelList.value.models : [];
+  const ownNames = modelList.ok && !scope.archived ? new Set(ownModels.map((model) => model.name)) : null;
 
   const keys =
     keyList === null
@@ -154,6 +166,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
               const reason = notUsableReason(
                 { name: model.name, ownerScopePrn: model.ownerScopePrn, disabled: model.state === ModelState.DISABLED, keyDisabled: model.credentialState === ModelState.DISABLED },
                 availableNames,
+                ownNames,
               );
               return {
                 modelId: grant.modelId,

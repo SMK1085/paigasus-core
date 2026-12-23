@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The shared prelude of the organization and project settings pages (SMA-636 spec § 4.1, § 4.2;
-// controller F6): the IAM clients, mayI(), and both services' discovery state — IAM (the settings
-// pages' own gRPC calls) and the gateway (the compact state line). Both pages need the same three
-// things before their own loader runs. One copy keeps the two pages from drifting apart by accident.
+// The shared prelude of the pages of a node: the settings pages and the Models pages (SMA-636 spec
+// § 4.1, § 4.2; controller F6; SMA-1019). It gives the IAM clients, mayI(), and both services'
+// discovery state: IAM (the pages' own gRPC calls) and the gateway (the compact state line, and the
+// key test). Each of these pages needs them before its own loader runs. One copy keeps the pages
+// from drifting apart by accident.
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { IamClients, MayI } from '@paigasus/console-core';

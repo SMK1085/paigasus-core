@@ -29,9 +29,10 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.organization.lifecycle);
+  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
   const view = await loadModels(
     { models: clients.models, mayI: may, iam, gateway, ownerNames: { [head.orgPrn]: head.organization.name } },
-    { kind: 'organization', prn: head.orgPrn, orgId: head.orgId, writable: lifecycle === 'active' },
+    { kind: 'organization', prn: head.orgPrn, orgId: head.orgId, writable: lifecycle === 'active', archived },
   );
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: head.orgId });
   return (
@@ -41,7 +42,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
     >
       <SettingsHeader name={head.organization.name} status={statusColumnLabel(head.organization.lifecycle)} slug={head.organization.slug} manage={manage} />
       <NodeTabs node={{ kind: 'organization', orgId: head.orgId }} current="models" />
-      {await modelsBlock({ view, kind: 'organization', archived: lifecycle === 'archived' || lifecycle === 'archived-parent' })}
+      {await modelsBlock({ view, kind: 'organization', archived })}
     </ConsolePage>
   );
 }

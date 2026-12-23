@@ -30,12 +30,16 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.project.lifecycle);
+  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
   const ownerNames = {
     [head.projectPrn]: head.project.name,
     ...(head.team.name !== null && { [head.teamPrn]: head.team.name }),
     ...(head.organizationName !== null && { [head.orgPrn]: head.organizationName }),
   };
-  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'project', prn: head.projectPrn, orgId: head.orgId, writable: lifecycle === 'active' });
+  const view = await loadModels(
+    { models: clients.models, mayI: may, iam, gateway, ownerNames },
+    { kind: 'project', prn: head.projectPrn, orgId: head.orgId, writable: lifecycle === 'active', archived },
+  );
   const teamCrumbs = head.team.id === null ? [] : [{ label: head.team.name ?? head.team.id, href: nodePath({ kind: 'team', orgId: head.orgId, teamId: head.team.id }) }];
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: head.orgId, teamId: head.team.id, projectId: head.projectId });
   return (
@@ -51,7 +55,7 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
     >
       <SettingsHeader name={head.project.name} status={statusColumnLabel(head.project.lifecycle)} slug={head.project.slug} manage={manage} />
       <NodeTabs node={{ kind: 'project', orgId: head.orgId, projectId: head.projectId }} current="models" />
-      {await modelsBlock({ view, kind: 'project', archived: lifecycle === 'archived' || lifecycle === 'archived-parent' })}
+      {await modelsBlock({ view, kind: 'project', archived })}
     </ConsolePage>
   );
 }

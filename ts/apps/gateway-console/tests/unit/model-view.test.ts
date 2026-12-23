@@ -43,6 +43,14 @@ describe('notUsableReason of a granted model', () => {
     expect(notUsableReason(GRANTED, [])).toBe('Not usable now.');
   });
 
+  it('says that another model takes its place when the scope has a model with this name', () => {
+    expect(notUsableReason(GRANTED, [], new Set(['claude-main']))).toBe('Another model with this name takes its place here.');
+    expect(notUsableReason(GRANTED, null, new Set(['claude-main']))).toBe('Another model with this name takes its place here.');
+    expect(notUsableReason(GRANTED, [], new Set(['other']))).toBe('Not usable now.');
+    expect(notUsableReason({ ...GRANTED, disabled: true }, [], new Set(['claude-main']))).toBe('The model is disabled.');
+    expect(notUsableReason(GRANTED, [{ name: 'claude-main', ownerScopePrn: ORG }], new Set(['claude-main']))).toBeNull();
+  });
+
   it('gives a disabled state also without the list of available models, and else nothing', () => {
     expect(notUsableReason({ ...GRANTED, disabled: true }, null)).toBe('The model is disabled.');
     expect(notUsableReason(GRANTED, null)).toBeNull();
@@ -66,6 +74,10 @@ describe('ownNotUsableReason', () => {
 
   it('claims no cause when the key is active', () => {
     expect(ownNotUsableReason(OWN, { name: 'openai', disabled: false }, [])).toBe('Not usable now.');
+  });
+
+  it('never says that another model takes its place: in IAM the model of the scope wins', () => {
+    expect(ownNotUsableReason(OWN, { name: 'openai', disabled: false }, [{ name: 'claude-main', ownerScopePrn: ORG }])).toBe('Not usable now.');
   });
 
   it('gives the disabled model first', () => {

@@ -13,6 +13,8 @@ export type ModelScope = {
   readonly orgId: string;
   /** False on a node that is not active, or below one: IAM refuses each change there. */
   readonly writable: boolean;
+  /** True only for an archived effective status: the node, or a level above it, is archived. */
+  readonly archived: boolean;
 };
 
 /** 'unknown' is a provider that this build does not know. */
@@ -88,7 +90,7 @@ export type ModelsView =
       readonly canManage: boolean;
       readonly canGrant: boolean;
       readonly testable: boolean;
-      /** null when the person cannot manage models. */
+      /** null when the person cannot manage models. On an archived node: cannot restore it. */
       readonly keys: Section<KeyRow> | null;
       readonly models: Section<ModelRowView>;
       /** null for an organization. */
@@ -114,18 +116,31 @@ const isAvailable = (model: AvailableName, available: readonly AvailableName[]):
 
 /** The cause that the list of available models shows. null for a usable model, and when the list did not load. */
 function causeFromAvailable(model: AvailableName, available: readonly AvailableName[] | null): string | null {
-  if (available === null || isAvailable(model, available)) return null;
-  return available.some((entry) => entry.name === model.name) ? NOT_USABLE.replaced : NOT_USABLE.unknown;
+  return available === null || isAvailable(model, available) ? null : NOT_USABLE.unknown;
 }
 
-/** The one reason of a granted model (spec § 5.2), the first match. `available` is null when that list did not load. */
-export function notUsableReason(granted: AvailableName & { readonly disabled: boolean; readonly keyDisabled: boolean }, available: readonly AvailableName[] | null): string | null {
+/**
+ * The one reason of a granted model (spec § 5.2), the first match. `available` is null when that list
+ * did not load. `ownNames` holds the names of the models of the scope itself. It is null when they
+ * did not load, and on an archived scope, whose models take no name. A model of the scope takes its
+ * name also when it is disabled (IAM's model_registry/resolve.rs).
+ */
+export function notUsableReason(
+  granted: AvailableName & { readonly disabled: boolean; readonly keyDisabled: boolean },
+  available: readonly AvailableName[] | null,
+  ownNames: ReadonlySet<string> | null = null,
+): string | null {
   if (granted.disabled) return NOT_USABLE.modelDisabled;
   if (granted.keyDisabled) return NOT_USABLE.keyDisabled;
+  if (available !== null && isAvailable(granted, available)) return null;
+  if (ownNames?.has(granted.name) === true || available?.some((entry) => entry.name === granted.name) === true) return NOT_USABLE.replaced;
   return causeFromAvailable(granted, available);
 }
 
-/** The same for a model of the scope itself. `key` is null when the page did not load the keys. */
+/**
+ * The same for a model of the scope itself. `key` is null when the page did not load the keys. No
+ * other model takes its name: in IAM the model of the scope itself always wins.
+ */
 export function ownNotUsableReason(
   model: AvailableName & { readonly disabled: boolean },
   key: { readonly name: string; readonly disabled: boolean } | null,

@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Code } from '@connectrpc/connect';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
+import type { IamAction } from '@paigasus/console-core';
 import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeIamMethod, type ModelWorldSeed } from '@paigasus/console-core/testing';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { ModelProvider, ModelState, NodeStatus } from '@paigasus/sdk/iam/types';
@@ -93,7 +94,7 @@ function available(service: string, capabilities: readonly string[]): ServiceSta
 const IAM = available('iam', ['iam.models']);
 const GATEWAY = available('gateway', ['gateway.credential.test']);
 
-function deps(over: Partial<ModelsDeps> = {}, allowed = { ManageModels: true, ManageModelGrants: true }): ModelsDeps {
+function deps(over: Partial<ModelsDeps> = {}, allowed: Partial<Record<IamAction, boolean>> = { ManageModels: true, ManageModelGrants: true }): ModelsDeps {
   return {
     models: clientsFor(env.iam).models,
     mayI: scriptedMayI(allowed),
@@ -104,9 +105,9 @@ function deps(over: Partial<ModelsDeps> = {}, allowed = { ManageModels: true, Ma
   };
 }
 
-const ORG_SCOPE: ModelScope = { kind: 'organization', prn: ORG, orgId: IDS.orgA, writable: true };
-const TEAM_SCOPE: ModelScope = { kind: 'team', prn: TEAM, orgId: IDS.orgA, writable: true };
-const PROJECT_SCOPE: ModelScope = { kind: 'project', prn: PROJECT, orgId: IDS.orgA, writable: true };
+const ORG_SCOPE: ModelScope = { kind: 'organization', prn: ORG, orgId: IDS.orgA, writable: true, archived: false };
+const TEAM_SCOPE: ModelScope = { kind: 'team', prn: TEAM, orgId: IDS.orgA, writable: true, archived: false };
+const PROJECT_SCOPE: ModelScope = { kind: 'project', prn: PROJECT, orgId: IDS.orgA, writable: true, archived: false };
 
 function ok(view: ModelsView): Extract<ModelsView, { kind: 'ok' }> {
   if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);
@@ -224,6 +225,30 @@ describe('loadModels: the views', () => {
     expect(rows(ok(await loadModels(deps({}, { ManageModels: false, ManageModelGrants: false }), TEAM_SCOPE)).models)[0]).toMatchObject({ notUsable: 'Not usable now.', keyName: null });
   });
 
+  it.each([
+    ['The model is disabled.', { ...SEED, models: SEED.models!.map((m) => (m.id === ORG_MODEL ? { ...m, state: ModelState.DISABLED } : m)) }],
+    ['The key of this model is disabled.', { ...SEED, credentials: SEED.credentials!.map((c) => (c.id === ORG_KEY ? { ...c, state: ModelState.DISABLED } : c)) }],
+  ] as const)('gives a granted model the reason "%s"', async (reason, seed) => {
+    env.iam.setHandlers(world({}, seed));
+    const view = ok(await loadModels(deps(), TEAM_SCOPE));
+    expect(rows(view.granted)[0]).toMatchObject({ name: 'claude-main', notUsable: reason, statusKnown: true });
+  });
+
+  it('says that a disabled own model is disabled, and that it takes the name of a granted model', async () => {
+    const seed: ModelWorldSeed = { ...SEED, models: SEED.models!.map((m) => (m.id === TEAM_MODEL ? { ...m, state: ModelState.DISABLED } : m)) };
+    env.iam.setHandlers(world({}, seed));
+    const view = ok(await loadModels(deps(), TEAM_SCOPE));
+    expect(rows(view.models)[0]).toMatchObject({ name: 'gpt-main', active: false, notUsable: 'The model is disabled.' });
+    expect(rows(view.granted)[1]).toMatchObject({ name: 'gpt-main', notUsable: 'Another model with this name takes its place here.' });
+  });
+
+  it('claims no replaced name for a granted model when the own models did not load', async () => {
+    const seed: ModelWorldSeed = { ...SEED, models: SEED.models!.map((m) => (m.id === TEAM_MODEL ? { ...m, state: ModelState.DISABLED } : m)) };
+    env.iam.setHandlers(world({ 'models.listModels': fail(denial()) }, seed));
+    const view = ok(await loadModels(deps(), TEAM_SCOPE));
+    expect(rows(view.granted)[1]).toMatchObject({ name: 'gpt-main', notUsable: 'Not usable now.' });
+  });
+
   it('shows the model id when IAM sends no models list with the grants', async () => {
     const stateful = modelWorldHandlers(SEED);
     env.iam.setHandlers({
@@ -237,7 +262,7 @@ describe('loadModels: the views', () => {
 
   it('gives no controls on a scope that is not writable, and keeps the lists', async () => {
     env.iam.setHandlers(world());
-    const view = ok(await loadModels(deps(), { ...ORG_SCOPE, writable: false }));
+    const view = ok(await loadModels(deps(), { ...ORG_SCOPE, writable: false, archived: true }));
 
     expect(view).toMatchObject({ canManage: false, canGrant: false, testable: false });
     expect(rows(view.models)).toHaveLength(2);
@@ -248,6 +273,86 @@ describe('loadModels: the views', () => {
     expect(ok(await loadModels(deps({ gateway: available('gateway', []) }), ORG_SCOPE)).testable).toBe(false);
     const degraded: ServiceState = { ...GATEWAY, state: 'degraded', reason: 'timeout' } as ServiceState;
     expect(ok(await loadModels(deps({ gateway: degraded }), ORG_SCOPE)).testable).toBe(false);
+  });
+});
+
+const LEVELS = [
+  [ORG_SCOPE, 'RestoreOrganization'],
+  [TEAM_SCOPE, 'RestoreTeam'],
+  [PROJECT_SCOPE, 'RestoreProject'],
+] as const;
+
+const archivedScope = (scope: ModelScope): ModelScope => ({ ...scope, writable: false, archived: true });
+
+/** The actions that the loader asked about. */
+const asked = (mayI: ReturnType<typeof scriptedMayI>): readonly string[] => mayI.asked.map(([action]) => action);
+
+// On an archived node IAM answers false to ManageModels for each person (forbid-archived-writes). The
+// restore actions are exempt from that policy, so they show who administers the node.
+describe('loadModels: the keys of an archived level', () => {
+  it.each(LEVELS)('shows them, with no controls, to a person who can restore: %o', async (scope, restore) => {
+    env.iam.setHandlers(world());
+    const mayI = scriptedMayI({ [restore]: true });
+    const view = ok(await loadModels(deps({ mayI }), archivedScope(scope)));
+
+    expect(mayI.asked).toContainEqual([restore, scope.prn]);
+    expect(view.keys?.kind).toBe('ok');
+    expect(view).toMatchObject({ canManage: false, canGrant: false, testable: false });
+  });
+
+  it.each(LEVELS)('makes no key call for a person who cannot restore: %o', async (scope, restore) => {
+    env.iam.setHandlers(world());
+    const mayI = scriptedMayI({});
+    const since = callsSince(env.iam);
+    const view = ok(await loadModels(deps({ mayI }), archivedScope(scope)));
+
+    expect(asked(mayI)).toContain(restore);
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+    expect(view.keys).toBeNull();
+  });
+
+  it.each([
+    ['an active node', TEAM_SCOPE],
+    ['a node with an unknown status', { ...TEAM_SCOPE, writable: false }],
+  ] as const)('asks no restore question for %s', async (_, scope) => {
+    env.iam.setHandlers(world());
+    const mayI = scriptedMayI({ RestoreTeam: true });
+    const since = callsSince(env.iam);
+    await loadModels(deps({ mayI }), scope);
+
+    expect(asked(mayI)).not.toContain('RestoreTeam');
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+  });
+});
+
+describe('loadModels: parallel reads', () => {
+  it('has each list call in flight before one of them answers', async () => {
+    const stateful = modelWorldHandlers(SEED);
+    let arrived = 0;
+    let release: () => void = () => undefined;
+    const all = new Promise<void>((resolve) => (release = resolve));
+    // A call that waits alone for 1 s fails, so a sequential loader gives section errors.
+    const gate = async (): Promise<void> => {
+      arrived += 1;
+      if (arrived === 5) release();
+      await Promise.race([all, new Promise((_, reject) => setTimeout(() => reject(denial({ code: Code.Internal, reason: 'internal' })), 1000))]);
+    };
+    env.iam.setHandlers(
+      Object.fromEntries(
+        METHODS.map((method) => [
+          method,
+          async (request: never, context: never) => {
+            await gate();
+            return (stateful[method] as (req: never, ctx: never) => unknown)(request, context);
+          },
+        ]),
+      ),
+    );
+
+    const view = ok(await loadModels(deps(), TEAM_SCOPE));
+
+    expect(arrived).toBe(5);
+    for (const section of ['keys', 'models', 'granted', 'available'] as const) expect(view[section]?.kind).toBe('ok');
   });
 });
 
@@ -366,11 +471,49 @@ describe('the Models pages', () => {
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Search team</a>`);
   });
 
-  it.each(['organization', 'team', 'project'] as const)('says why an archived %s has no controls', async (level) => {
+  const PROJECT_KEY = id(3);
+  const ARCHIVED_SEED: ModelWorldSeed = {
+    ...SEED,
+    nodes: { organizations: [{ prn: ORG, archived: true }], teams: [{ prn: TEAM }], projects: [{ prn: PROJECT, teamPrn: TEAM }] },
+    credentials: [...SEED.credentials!, { id: PROJECT_KEY, scopePrn: PROJECT, name: 'project-key', provider: ModelProvider.ANTHROPIC }],
+    models: [...SEED.models!, { id: id(14), scopePrn: PROJECT, name: 'project-model', credentialId: PROJECT_KEY, vendorModel: 'vendor-c' }],
+  };
+  // What the real IAM answers to an administrator on an archived node: forbid-archived-writes refuses
+  // each write action, and a restore and a read stay permitted.
+  const archivedWorld = (restore: boolean): FakeIamHandlers => ({
+    ...pageWorld(ARCHIVED_PARENT),
+    ...modelWorldHandlers(ARCHIVED_SEED),
+    'authz.isAuthorized': (req) => ({ allowed: req.action.startsWith('Restore') && restore, determiningPolicies: [], reason: '' }),
+  });
+  const LISTS = {
+    organization: { key: 'anthropic-main', model: 'claude-main', granted: 0 },
+    team: { key: 'openai', model: 'gpt-main', granted: 2 },
+    project: { key: 'project-key', model: 'project-model', granted: 2 },
+  };
+  const count = (html: string, testId: string): number => html.split(`data-testid="${testId}"`).length - 1;
+
+  it.each(['organization', 'team', 'project'] as const)('shows the lists of an archived %s to its administrator, with no controls', async (level) => {
     iamWithModels();
-    env.iam.setHandlers(pageWorld(ARCHIVED_PARENT));
+    env.iam.setHandlers(archivedWorld(true));
+
     const html = render(await PAGES[level]());
+
     expect(html).toContain(`This ${level} is archived, or a level above it is. IAM refuses changes to its models.`);
+    expect(html).toContain('data-testid="model-keys"');
+    expect(html).toContain(LISTS[level].key);
+    expect(html).toContain(LISTS[level].model);
+    expect(count(html, 'model-key-row')).toBe(1);
+    expect(count(html, 'granted-row')).toBe(LISTS[level].granted);
+    expect(count(html, 'model-row')).toBeGreaterThan(0);
+    expect(html).not.toContain('<button');
+  });
+
+  it('shows no keys of an archived team to a person who cannot restore it', async () => {
+    iamWithModels();
+    env.iam.setHandlers(archivedWorld(false));
+    const html = render(await PAGES.team());
+    expect(html).not.toContain('data-testid="model-keys"');
+    expect(html).toContain('data-testid="models"');
   });
 
   it('shows only the off text for an IAM without iam.models', async () => {
