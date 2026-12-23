@@ -290,8 +290,8 @@ pub enum GatewayError {
     /// SMA-986: the key scope cannot call a model (a root key, or a PRN of another service) → 403.
     /// Not retryable.
     ModelScopeInvalid,
-    /// SMA-986: the gateway could not read the model routes of the org, and no entry is young
-    /// enough to serve → 503. Retryable.
+    /// SMA-986: the gateway could not read the model routes of the caller scope, and no entry is
+    /// young enough to serve → 503. Retryable.
     ModelRegistryUnavailable,
     /// SMA-986: the caller has no active model with this name → 404. The message names the model,
     /// never the list. Not retryable.

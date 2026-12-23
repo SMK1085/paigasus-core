@@ -208,6 +208,9 @@ async fn an_old_iam_logs_unsupported() {
 async fn an_answer_larger_than_4_mib_decodes() {
     const BLOB: usize = 8 * 1024 * 1024;
     const _: () = assert!(BLOB < MODEL_ROUTES_DECODE_LIMIT);
+    // The IAM size test relies on this value: it holds a copy of 64 MiB and proves that the largest
+    // answer fits in it. A lower limit here fails the build of this test.
+    const _: () = assert!(MODEL_ROUTES_DECODE_LIMIT >= 64 * 1024 * 1024);
     let iam = FakeModelIam::start().await;
     let blob = vec![0x5a; BLOB];
     let mut r = records();

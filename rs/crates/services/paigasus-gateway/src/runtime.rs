@@ -80,8 +80,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// SMA-995: the test of a stored vendor key, with the default limits. `source` is the IAM source
 /// itself and never the route cache: a test reads the key as it is now, also a key that no model
-/// uses. `secrets` and `clients`
-/// are those of the model routes.
+/// uses. `secrets` and `clients` are those of the model routes.
 #[must_use]
 pub fn build_credential_test(
     iam: Arc<dyn crate::adapters::iam::Iam>,

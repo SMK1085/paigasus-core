@@ -78,7 +78,7 @@ fn reachable(msgs: &Messages<'_>, root: &str, out: &mut HashSet<String>) -> Resu
     Ok(())
 }
 
-/// The A1 rules for one response type. `allow_sealed` is true for the two route RPCs only.
+/// The A1 rules for one response type. `allow_sealed` is true for the three route RPCs only.
 fn check_response(msgs: &Messages<'_>, method: &str, output: &str, allow_sealed: bool) -> Result<HashSet<String>, String> {
     let mut reach = HashSet::new();
     reachable(msgs, output, &mut reach)?;
@@ -326,6 +326,17 @@ async fn the_capability_is_off_without_the_key_file_and_the_rpcs_say_capability_
     assert_eq!(details.error_info().and_then(|i| i.metadata.get("capability")).map(String::as_str), Some("iam.models"));
     let status = c.list_models(authed(pb::ListModelsRequest { scope_prn: env.org_prn.clone() }, &env.admin)).await.unwrap_err();
     assert_eq!(status.code(), Code::Unimplemented);
+    // The gateway log kind `unsupported` depends on this code.
+    for status in [
+        c.get_scope_model_routes(authed(pb::GetScopeModelRoutesRequest { scope_prn: env.org_prn.clone() }, &env.admin))
+            .await
+            .unwrap_err(),
+        c.get_route_credential(authed(route_credential_request(&env.org_prn, &uuid::Uuid::from_u128(1).to_string()), &env.admin))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_status(&status, Code::Unimplemented, &support::wire(paigasus_proto::paigasus::common::v1::ErrorReason::CapabilityDisabled));
+    }
 
     // The service exists, with a sealer that always fails: a write of a secret fails closed and
     // stores nothing.

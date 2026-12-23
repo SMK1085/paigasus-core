@@ -742,11 +742,7 @@ impl RoutesBuilder {
     /// The `GetRouteCredential` answer for the scope of `caller`, as IAM builds it: the credential
     /// `id` that the scope itself owns.
     pub fn stored(&self, caller: CallerScope, id: Uuid) -> Option<pb::GetRouteCredentialResponse> {
-        let own = match caller {
-            CallerScope::Org => OwnerScope::Org,
-            CallerScope::Team(t) => OwnerScope::Team(t),
-            CallerScope::Project(p) => OwnerScope::Project(p),
-        };
+        let own = ScopeKey { org: self.org, caller }.owner();
         let found = self.set.credentials.iter().find(|c| c.id == id && c.owner == own)?;
         Some(pb::GetRouteCredentialResponse {
             credential: Some(self.credential_pb(found)),
