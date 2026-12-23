@@ -356,6 +356,68 @@ async fn each_failure_of_the_list_call_stops_before_the_load() {
     }
 }
 
+#[tokio::test]
+async fn a_failed_list_call_has_a_fixed_cause_in_the_log() {
+    let (logs, _guard) = capture_logs();
+    let cases = [
+        (Code::PermissionDenied, "insufficient-permissions", "list_refused"),
+        (Code::InvalidArgument, "insufficient-permissions", "list_refused"),
+        (Code::NotFound, "insufficient-permissions", "list_refused"),
+        (Code::Unimplemented, "model-registry-unavailable", "iam_no_model_registry"),
+        (Code::Unavailable, "iam-unavailable", "-"),
+    ];
+    for (code, _, _) in cases {
+        let fakes = Fakes::new();
+        *fakes.iam.listed.lock().unwrap() = Err(code);
+        run(&fakes.service()).await.expect_err("no test ran");
+    }
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), cases.len(), "{text}");
+    for (line, (_, outcome, cause)) in lines.iter().zip(cases) {
+        assert_fields(line, &[&format!("outcome=\"{outcome}\""), &format!("cause=\"{cause}\"")]);
+    }
+}
+
+/// The `(operation, result)` series of `gateway_iam_calls_total`.
+fn iam_calls(recorder: &DebuggingRecorder) -> BTreeMap<(String, String), u64> {
+    let mut out = BTreeMap::new();
+    for (key, _, _, value) in recorder.snapshotter().snapshot().into_vec() {
+        let key = key.key();
+        if key.name() != "gateway_iam_calls_total" {
+            continue;
+        }
+        let labels: BTreeMap<&str, &str> = key.labels().map(|l| (l.key(), l.value())).collect();
+        let DebugValue::Counter(n) = value else { panic!("not a counter: {value:?}") };
+        out.insert((labels["operation"].to_owned(), labels["result"].to_owned()), n);
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_list_call_is_counted_as_an_iam_call() {
+    let cases = [
+        (None, "ok"),
+        (Some(Code::PermissionDenied), "error"),
+        (Some(Code::Unauthenticated), "denied"),
+        (Some(Code::Unavailable), "unavailable"),
+    ];
+    for (code, result) in cases {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let fakes = Fakes::new();
+        if let Some(code) = code {
+            *fakes.iam.listed.lock().unwrap() = Err(code);
+        }
+        let _ = run(&fakes.service()).await;
+        let want: BTreeMap<(String, String), u64> = [("authorize", "ok"), ("list_model_credentials", result)]
+            .iter()
+            .map(|(operation, result)| (((*operation).to_owned(), (*result).to_owned()), 1))
+            .collect();
+        assert_eq!(iam_calls(&recorder), want, "{code:?}");
+    }
+}
+
 /// IAM allows `ManageModels` on a PRN that names the organization of another tenant. The list call
 /// refuses it. No slot is taken: with the two slots of that organization in use, the answer is
 /// still the denial, not the limit.

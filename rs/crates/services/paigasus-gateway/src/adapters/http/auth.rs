@@ -58,6 +58,7 @@ use tonic::{Code, Status};
 use tonic_types::StatusExt;
 
 use super::error::GatewayError;
+use crate::adapters::iam::client::CredentialSummary;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
 use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
@@ -141,7 +142,8 @@ pub fn dpop_challenge(dpop_enabled: bool, scheme: SchemeUsed, err: &GatewayError
         return None;
     }
     // The export route and the vendor key test take Bearer only: telling a DPoP client to use
-    // DPoP would be wrong.
+    // DPoP would be wrong. The vendor key test renders its refusals with no call of this function
+    // (`post_credential_test` uses `into_response`). Its arm is a defence for a later caller.
     if matches!(err, GatewayError::DecisionExportDpopUnsupported | GatewayError::CredentialTestDpopUnsupported) {
         return None;
     }
@@ -706,10 +708,19 @@ fn preserve_outage(api_key_inconclusive: bool, mapped: GatewayError) -> GatewayE
     }
 }
 
+/// The list of the vendor keys of `scope_prn` with the caller's own credential (SMA-995), with the
+/// IAM call metric.
+pub(crate) async fn list_model_credentials_for(iam: &dyn Iam, caller: &CallerCredential, scope_prn: &str) -> Result<Vec<CredentialSummary>, IamError> {
+    let started = Instant::now();
+    let listed = iam.list_model_credentials(caller, scope_prn).await;
+    record_iam_call("list_model_credentials", listed.as_ref().map_or_else(iam_result, |_| "ok"), started);
+    listed
+}
+
 /// Record an outbound IAM call's outcome for `gateway_iam_calls_total`/`_duration_seconds`.
-/// `operation` is `"introspect"` (the API-key leg, both middlewares), `"introspect_token"` (the
-/// OIDC leg, both middlewares since SMA-635), or `"authorize"` (the self-query,
-/// [`require_iam_auth`] only); `result` is the bounded label [`iam_result`]/the call sites above
+/// `operation` is `"introspect"` (the API-key leg), `"introspect_token"` (the OIDC leg),
+/// `"authorize"` (the self-query of [`authorize_self_for`]), or `"list_model_credentials"` (the
+/// vendor key test, [`list_model_credentials_for`]); `result` is the bounded label [`iam_result`]/the call sites above
 /// produce (`"ok"`/`"denied"`/`"unavailable"`/`"error"`) — never a raw gRPC status string.
 fn record_iam_call(operation: &'static str, result: &'static str, started: Instant) {
     counter!(names::GATEWAY_IAM_CALLS_TOTAL, "operation" => operation, "result" => result).increment(1);

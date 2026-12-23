@@ -18,6 +18,7 @@ use paigasus_gateway::adapters::iam::client::CredentialSummary;
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::model_source::iam::IamModelRouteSource;
 use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
+use paigasus_gateway::application::credential_test::CredentialTest;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteObserver, ModelRouteSettings, SealedResolver, SecretResolver};
 use paigasus_gateway::config::{OpenAiConfig, PrivateTarget};
 use paigasus_gateway::domain::limits::SystemClock;
@@ -30,6 +31,9 @@ use reqwest::{Method, StatusCode};
 use serde_json::Value;
 use support::MockOpenAi;
 use support::model_iam::{FakeModelIam, RoutesBuilder, org_prn, team_prn, test_key_ring};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -124,7 +128,9 @@ impl Iam for CallerIam {
 struct Gateway {
     model_iam: FakeModelIam,
     iam: Arc<CallerIam>,
+    addr: SocketAddr,
     url: String,
+    use_case: Arc<CredentialTest>,
     http: reqwest::Client,
     _credential_dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
@@ -169,7 +175,7 @@ impl Gateway {
         let secrets: Arc<dyn SecretResolver> = resolver;
 
         let app = router(AppState {
-            credential_test: Some(test),
+            credential_test: Some(Arc::clone(&test)),
             decision_trace: None,
             agent_export: None,
             mcp: None,
@@ -199,7 +205,9 @@ impl Gateway {
         Self {
             model_iam,
             iam,
+            addr,
             url: format!("http://{addr}"),
+            use_case: test,
             http: reqwest::Client::new(),
             _credential_dir: dir,
             server,
@@ -477,4 +485,60 @@ async fn a_rotated_key_is_tested_with_an_old_route_cache() {
     assert_eq!(gw.model_iam.call_count(), 2);
     let sent: Vec<String> = mock.all_recorded().iter().map(|r| r.header("authorization").unwrap_or_default().to_owned()).collect();
     assert_eq!(sent, [format!("Bearer {SK}"), format!("Bearer {SK_ROTATED}"), format!("Bearer {SK}")]);
+}
+
+/// A vendor that reads one request and sends no answer. The first signal fires when the request
+/// is there. The second signal fires when the gateway closes the connection.
+async fn silent_vendor() -> (String, oneshot::Receiver<()>, oneshot::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let (asked_tx, asked_rx) = oneshot::channel();
+    let (closed_tx, closed_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut chunk).await.expect("a request");
+            assert_ne!(n, 0, "closed before the request");
+            request.extend_from_slice(&chunk[..n]);
+        }
+        asked_tx.send(()).expect("the test waits");
+        while matches!(stream.read(&mut chunk).await, Ok(n) if n > 0) {}
+        closed_tx.send(()).expect("the test waits");
+    });
+    (url, asked_rx, closed_rx)
+}
+
+/// Shorter than the 10 s limit of the probe, so that limit cannot end the run first.
+const SIGNAL_WAIT: Duration = Duration::from_secs(5);
+
+/// The caller closes the HTTP connection while the vendor does not answer. The server drops the
+/// run: the slot is free and the log has one `cancelled` line.
+#[tokio::test]
+async fn a_closed_connection_frees_the_slot_and_logs_cancelled() {
+    let (logs, _guard) = capture_logs();
+    let (url, asked, closed) = silent_vendor().await;
+    let gw = Gateway::start(&url, false).await;
+    let (_, id) = gw.add_team_key(Some(&url));
+
+    let body = body(id);
+    let request = format!(
+        "POST {PATH} HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer {PERSON_TOKEN}\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut caller = TcpStream::connect(gw.addr).await.expect("connect");
+    caller.write_all(request.as_bytes()).await.expect("send");
+    tokio::time::timeout(SIGNAL_WAIT, asked).await.expect("the probe starts").expect("the vendor lives");
+    assert_eq!(gw.use_case.orgs_in_flight(), 1, "the probe holds a slot");
+    assert!(!logs.text().contains("model credential test finished"));
+
+    drop(caller);
+    // The vendor connection closes only after the server dropped the run.
+    tokio::time::timeout(SIGNAL_WAIT, closed).await.expect("the probe stops").expect("the vendor lives");
+    assert_eq!(gw.use_case.orgs_in_flight(), 0, "the slot is free");
+    let text = logs.text();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("model credential test finished")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("outcome=\"cancelled\""), "{}", lines[0]);
 }

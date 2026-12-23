@@ -24,7 +24,7 @@ use tonic::Code;
 use tracing::info;
 use uuid::Uuid;
 
-use crate::adapters::http::auth::{authorize_self_for, authz_error};
+use crate::adapters::http::auth::{authorize_self_for, authz_error, list_model_credentials_for};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::model_routes::{ResolveError, UpstreamKey};
@@ -352,7 +352,11 @@ impl CredentialTest {
 
         // This also proves that the organization of the PRN is the one of the scope, which the
         // self-query does not check.
-        let listed = self.iam.list_model_credentials(&person.credential, &scope.prn).await.map_err(list_error)?;
+        let listed = list_model_credentials_for(self.iam.as_ref(), &person.credential, &scope.prn).await.map_err(|error| {
+            let (refusal, cause) = list_error(error);
+            facts.cause = cause;
+            refusal
+        })?;
         let listed = listed.into_iter().find(|c| c.id == credential_id).ok_or(GatewayError::CredentialTestNotFound)?;
         facts.generation = listed.generation;
         if listed.state != RecordState::Active {
@@ -372,7 +376,7 @@ impl CredentialTest {
             Err(_) => return Err(unavailable(facts, "load_timeout")),
         };
         // A key that is not as listed changed in this moment: the person tries again.
-        let Some(credential) = routes.set.credentials.iter().find(|c| c.id == credential_id && c.owner == scope.owner) else {
+        let Some(credential) = routes.set.credentials.iter().find(|c| c.id == credential_id && c.owner == scope.owner).cloned() else {
             return Err(unavailable(facts, "key_absent"));
         };
         facts.provider = Some(credential.provider);
@@ -388,7 +392,11 @@ impl CredentialTest {
             return Err(unavailable(facts, "no_sealed_key"));
         };
 
-        let (outcome, vendor_status) = match self.opener.open_once(scope.org, credential, sealed) {
+        let opened = self.opener.open_once(scope.org, &credential, sealed);
+        // The route set holds all models, grants and sealed keys of the organization, up to
+        // 64 MiB. Free it before the vendor call, which can take 10 s.
+        drop(routes);
+        let (outcome, vendor_status) = match opened {
             Ok(key) => {
                 let result = self.probe.probe(scope.org, credential.provider, credential.base_url.as_deref(), &key).await;
                 match result {
@@ -422,18 +430,20 @@ impl CredentialTest {
     }
 }
 
-/// The error of the list call. IAM refuses a scope with these three codes, and each one is a
-/// denial for the caller.
-fn list_error(error: IamError) -> GatewayError {
-    match &error {
+/// The error of the list call, and its fixed cause for the log. IAM refuses a scope with these
+/// three codes, and each one is a denial for the caller.
+fn list_error(error: IamError) -> (GatewayError, &'static str) {
+    let refusal = match &error {
         IamError::Rpc(status) => match status.code() {
             Code::PermissionDenied | Code::InvalidArgument | Code::NotFound => GatewayError::AuthzDenied,
             // An IAM with no model registry.
-            Code::Unimplemented => GatewayError::ModelRegistryUnavailable,
+            Code::Unimplemented => return (GatewayError::ModelRegistryUnavailable, "iam_no_model_registry"),
             _ => authz_error(error),
         },
         IamError::Connect(_) => authz_error(error),
-    }
+    };
+    let cause = if refusal == GatewayError::AuthzDenied { "list_refused" } else { "-" };
+    (refusal, cause)
 }
 
 /// The outcome and the vendor status of a probe.
