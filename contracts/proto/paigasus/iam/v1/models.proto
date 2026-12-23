@@ -206,11 +206,25 @@ message ListModelGrantsRequest {
   oneof subject {
     string model_id = 1;
     string grantee_prn = 2;
+    // Every grant of the models that this scope owns.
+    string owner_scope_prn = 3;
   }
+}
+
+// What a reader of a grant can know about the model.
+message GrantedModel {
+  string id = 1;
+  string name = 2;
+  ModelProvider provider = 3;
+  string owner_scope_prn = 4;
+  ModelState state = 5;
+  ModelState credential_state = 6;
 }
 
 message ListModelGrantsResponse {
   repeated ModelGrant grants = 1;
+  // One entry for each different model in `grants`.
+  repeated GrantedModel models = 2;
 }
 
 // OIDC caller only. An API key uses its own scope.

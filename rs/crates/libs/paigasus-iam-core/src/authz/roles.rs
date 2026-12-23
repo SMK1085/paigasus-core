@@ -195,7 +195,8 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
-/// of each node — no membership rosters, no grant management, and no `InvokeModel`.
+/// of each node — no membership rosters, no grant management, and no `InvokeModel`. `ReadModels`
+/// also covers the metadata of the vendor keys, never a key, and the list of model grants.
 const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::GetOrganization,
     Action::GetTeam,

@@ -17,7 +17,7 @@
 
 use std::time::Instant;
 
-use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, Grantee, ModelProvider, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
 use paigasus_iam_core::{OrganizationId, ProjectId, TeamId};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
@@ -205,6 +205,17 @@ pub(crate) fn grant_to_pb(g: &GrantRow) -> pb::ModelGrant {
         model_id: g.model_id.to_string(),
         grantee_prn: grantee_prn(g.org, g.grantee),
         created_at: Some(convert::ts(g.created_at)),
+    }
+}
+
+pub(crate) fn granted_model_to_pb(m: &GrantedModelRow) -> pb::GrantedModel {
+    pb::GrantedModel {
+        id: m.id.to_string(),
+        name: m.name.clone(),
+        provider: provider_to_pb(m.provider),
+        owner_scope_prn: owner_prn(m.org, m.owner),
+        state: state_to_pb(m.state),
+        credential_state: state_to_pb(m.credential_state),
     }
 }
 
@@ -459,10 +470,12 @@ impl ModelService for ModelGrpc {
                 None => return Err(invalid(TenancyError::MissingRequiredField("subject"))),
                 Some(pb::list_model_grants_request::Subject::ModelId(id)) => GrantSubject::Model(uuid_from_wire(&id, "model_id")?),
                 Some(pb::list_model_grants_request::Subject::GranteePrn(prn)) => GrantSubject::Grantee(prn_from_wire(&prn, "grantee_prn")?),
+                Some(pb::list_model_grants_request::Subject::OwnerScopePrn(prn)) => GrantSubject::Owner(prn_from_wire(&prn, "owner_scope_prn")?),
             };
-            let rows = svc.list_grants(&actor, subject).await.map_err(invalid)?;
+            let list = svc.list_grants(&actor, subject).await.map_err(invalid)?;
             Ok(Response::new(pb::ListModelGrantsResponse {
-                grants: rows.iter().map(grant_to_pb).collect(),
+                grants: list.grants.iter().map(grant_to_pb).collect(),
+                models: list.models.iter().map(granted_model_to_pb).collect(),
             }))
         }
         .await;

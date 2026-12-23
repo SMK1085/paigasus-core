@@ -10,15 +10,16 @@
 //! The service loads the model by id, builds the PRN of its owner scope, and `owner_of` loads the
 //! stored node and authorizes at the stored PRN.
 //!
-//! **A2.** `model_by_id`, `grants_of_model` and `grants_to` take no org. So the service checks
-//! the org and the owner of every row it reads before it uses the row. A put reads the model
+//! **A2.** `model_by_id` and `grants_with_models` do not limit their rows to the org of the
+//! caller. So the service checks the org and the owner of every row it reads before it uses the
+//! row. A put reads the model
 //! again in its transaction, after `lock_org`.
 //!
 //! **A grantee.** The grantee is loaded from storage. A grantee that does not exist, has another
 //! org or another team than the rules allow, or has a PRN that differs from the stored PRN, is
 //! `model-grant-invalid`. An organization is never a grantee.
 
-use paigasus_iam_core::model_registry::{GrantRow, Grantee, ModelRow, OwnerScope};
+use paigasus_iam_core::model_registry::{GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRow, OwnerScope};
 use paigasus_iam_core::{Action, Clock, IdGenerator, OrganizationId, ProjectId, TeamId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use serde_json::json;
@@ -34,6 +35,17 @@ pub enum GrantSubject {
     Model(Uuid),
     /// The grants that one team or project received.
     Grantee(Prn),
+    /// The grants of the models that one scope owns.
+    Owner(Prn),
+}
+
+/// The answer of `list_grants`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantList {
+    /// The grants, oldest first.
+    pub grants: Vec<GrantRow>,
+    /// Each model of `grants` one time, by name.
+    pub models: Vec<GrantedModelRow>,
 }
 
 /// A grantee, as storage holds it.
@@ -67,6 +79,15 @@ fn check_model_owner(model: &ModelRow, owner: &Owner) -> Result<(), TenancyError
 fn check_grant_org(grant: &GrantRow, owner: &Owner) -> Result<(), TenancyError> {
     if grant.org != owner.org {
         tracing::error!(grant_id = %grant.id, "a grant row is not in the organization of its model");
+        return Err(TenancyError::Internal);
+    }
+    Ok(())
+}
+
+/// A2: a listed model must belong to the org of its grant call.
+fn check_listed_model_org(model: &GrantedModelRow, owner: &Owner) -> Result<(), TenancyError> {
+    if model.org != owner.org {
+        tracing::error!(model_id = %model.id, "a granted model row is not in the organization of its grant call");
         return Err(TenancyError::Internal);
     }
     Ok(())
@@ -193,14 +214,14 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         Ok(true)
     }
 
-    /// The grants of one model, or the grants that one team or project received. Authorized as
-    /// `ReadModels` at the owner scope of the model, or at the grantee.
-    pub async fn list_grants(&self, actor: &Prn, subject: GrantSubject) -> Result<Vec<GrantRow>, TenancyError> {
-        let (owner, rows) = match subject {
+    /// The grants of one model, the grants that one team or project received, or the grants of
+    /// the models that one scope owns, with the granted models. Authorized as `ReadModels` at the
+    /// owner scope of the model, at the grantee, or at the owner scope. A project owns no grants.
+    pub async fn list_grants(&self, actor: &Prn, subject: GrantSubject) -> Result<GrantList, TenancyError> {
+        let (owner, filter) = match subject {
             GrantSubject::Model(id) => {
                 let (_, owner) = self.model_and_owner(actor, id, Action::ReadModels, "ListModelGrants").await?;
-                let rows = self.repo.grants_of_model(id).await?;
-                (owner, rows)
+                (owner, GrantFilter::Model(id))
             }
             GrantSubject::Grantee(prn) => {
                 let owner = self.owner_of(actor, &prn, Action::ReadModels, "ListModelGrants").await?;
@@ -209,14 +230,22 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     OwnerScope::Team(t) => Grantee::Team(t),
                     OwnerScope::Project(p) => Grantee::Project(p),
                 };
-                let rows = self.repo.grants_to(grantee).await?;
-                (owner, rows)
+                (owner, GrantFilter::Grantee(grantee))
+            }
+            GrantSubject::Owner(prn) => {
+                let owner = self.owner_of(actor, &prn, Action::ReadModels, "ListModelGrants").await?;
+                let filter = GrantFilter::Owner { org: owner.org, owner: owner.scope };
+                (owner, filter)
             }
         };
-        for g in &rows {
+        let (grants, models) = self.repo.grants_with_models(filter).await?;
+        for g in &grants {
             check_grant_org(g, &owner)?;
         }
-        Ok(rows)
+        for m in &models {
+            check_listed_model_org(m, &owner)?;
+        }
+        Ok(GrantList { grants, models })
     }
 }
 
@@ -230,7 +259,7 @@ mod tests {
     use crate::application::models::models::{ModelInput, PriceInput};
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CredentialRow, ModelProvider, ModelRegistryRepository, RecordState, RouteSet};
+    use paigasus_iam_core::model_registry::{CredentialRow, GrantFilter, GrantedModelRow, ModelProvider, ModelRegistryRepository, RecordState, RouteSet};
     use paigasus_iam_core::{EventType, RepositoryError, Transaction};
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -382,7 +411,7 @@ mod tests {
     }
 
     async fn grants_of(h: &H, model: Uuid) -> Vec<GrantRow> {
-        h.svc.list_grants(&h.actor, GrantSubject::Model(model)).await.unwrap()
+        h.svc.list_grants(&h.actor, GrantSubject::Model(model)).await.unwrap().grants
     }
 
     #[tokio::test]
@@ -423,7 +452,10 @@ mod tests {
         // The grants that a grantee received: authorized at the grantee.
         h.authz.allow(Action::ReadModels, h.team.prn());
         let received = h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.team.prn().clone())).await.unwrap();
-        assert_eq!(received, vec![to_team.record]);
+        assert_eq!(received.grants, vec![to_team.record]);
+        assert_eq!(received.models.iter().map(|r| (r.id, r.name.as_str())).collect::<Vec<_>>(), [(m, "m")]);
+        // Two grants of one model give one model entry.
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Model(m)).await.unwrap().models.len(), 1);
     }
 
     #[tokio::test]
@@ -484,7 +516,7 @@ mod tests {
         allow_grants_at(&h, h.org_b.prn());
         assert_eq!(h.svc.put_grant(&h.actor, model_a, h.team_b.prn()).await, Err(TenancyError::Forbidden));
         assert_eq!(h.svc.delete_grant(&h.actor, model_a, h.team_b.prn()).await, Err(TenancyError::Forbidden));
-        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Model(model_a)).await.map(|v| v.len()), Ok(0));
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Model(model_a)).await.map(|v| (v.grants.len(), v.models.len())), Ok((0, 0)));
         assert!(h.authz.checks().contains(&(Action::ManageModelGrants, h.org.canonical())));
         // A caller who may manage grants in both orgs still cannot cross: the grantee of org B
         // is not in org A, and a model of org B does not take a grantee of org A.
@@ -633,14 +665,86 @@ mod tests {
         h.svc.put_grant(&h.actor, m, h.project.prn()).await.unwrap();
         assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.project.prn().clone())).await, Err(TenancyError::Forbidden));
         h.authz.allow(Action::ReadModels, h.project.prn());
-        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.project.prn().clone())).await.unwrap().len(), 1);
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.project.prn().clone())).await.unwrap().grants.len(), 1);
         // An organization has no received grants.
         assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.org_prn())).await, Err(TenancyError::ModelGrantInvalid));
     }
 
+    #[tokio::test]
+    async fn list_by_owner_authorizes_read_models_at_the_owner() {
+        let h = harness();
+        let org_m = org_model(&h).await;
+        let team_m = team_model(&h).await;
+        allow_grants_at(&h, &h.org_prn());
+        allow_grants_at(&h, h.team.prn());
+        let org_grant = h.svc.put_grant(&h.actor, org_m, h.team2.prn()).await.unwrap().record;
+        let team_grant = h.svc.put_grant(&h.actor, team_m, h.project.prn()).await.unwrap().record;
+
+        let by_org = h.svc.list_grants(&h.actor, GrantSubject::Owner(h.org_prn())).await.unwrap();
+        assert_eq!(by_org.grants, vec![org_grant]);
+        assert_eq!(by_org.models.iter().map(|m| (m.id, m.owner)).collect::<Vec<_>>(), [(org_m, OwnerScope::Org)]);
+        let by_team = h.svc.list_grants(&h.actor, GrantSubject::Owner(h.team.prn().clone())).await.unwrap();
+        assert_eq!(by_team.grants, vec![team_grant]);
+        assert_eq!(by_team.models.iter().map(|m| (m.id, m.owner)).collect::<Vec<_>>(), [(team_m, OwnerScope::Team(h.team.uuid()))]);
+        assert!(h.authz.checks().contains(&(Action::ReadModels, h.team.canonical())));
+
+        // No ReadModels at the other team, or in the other org.
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Owner(h.team2.prn().clone())).await, Err(TenancyError::Forbidden));
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Owner(h.org_b.prn().clone())).await, Err(TenancyError::Forbidden));
+    }
+
+    #[tokio::test]
+    async fn list_by_owner_of_a_project_is_empty() {
+        let h = harness();
+        let m = org_model(&h).await;
+        allow_grants_at(&h, &h.org_prn());
+        h.svc.put_grant(&h.actor, m, h.project.prn()).await.unwrap();
+        // The authorization check is first: a project owns no grants, but a denied caller learns nothing.
+        assert_eq!(h.svc.list_grants(&h.actor, GrantSubject::Owner(h.project.prn().clone())).await, Err(TenancyError::Forbidden));
+        h.authz.allow(Action::ReadModels, h.project.prn());
+        let got = h.svc.list_grants(&h.actor, GrantSubject::Owner(h.project.prn().clone())).await;
+        assert_eq!(got, Ok(GrantList { grants: vec![], models: vec![] }));
+    }
+
+    #[tokio::test]
+    async fn a_grantee_reader_sees_a_disabled_model_by_name() {
+        let h = harness();
+        let m = model_in(&h, &h.org_prn(), "off", RecordState::Disabled).await;
+        allow_grants_at(&h, &h.org_prn());
+        h.svc.put_grant(&h.actor, m, h.team.prn()).await.unwrap();
+        // The reader of the grantee has no right at the owner scope of the model.
+        h.authz.allow(Action::ReadModels, h.team.prn());
+        let got = h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.team.prn().clone())).await.unwrap();
+        assert_eq!(
+            got.models,
+            vec![GrantedModelRow {
+                id: m,
+                org: h.org.uuid(),
+                owner: OwnerScope::Org,
+                name: "off".to_owned(),
+                provider: ModelProvider::Anthropic,
+                state: RecordState::Disabled,
+                credential_state: RecordState::Active,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listed_model_of_another_org_from_the_repository_is_refused() {
+        let (h, repo) = faulty_with(usize::MAX, false);
+        let m = org_model(&h).await;
+        allow_grants_at(&h, &h.org_prn());
+        h.authz.allow(Action::ReadModels, h.team.prn());
+        h.svc.put_grant(&h.actor, m, h.team.prn()).await.unwrap();
+        repo.wrong_listed_model_org.store(true, Ordering::SeqCst);
+        for subject in [GrantSubject::Model(m), GrantSubject::Grantee(h.team.prn().clone()), GrantSubject::Owner(h.org_prn())] {
+            assert_eq!(h.svc.list_grants(&h.actor, subject).await, Err(TenancyError::Internal));
+        }
+    }
+
     /// Delegates to the in-memory repository. `model_by_id` returns the real row on the first
-    /// call and a row of another org on later calls, and `grants_of_model` rewrites the org of
-    /// its rows: repository defects that the guards of the service must catch.
+    /// call and a row of another org on later calls, and the grant reads rewrite the org of
+    /// their rows: repository defects that the guards of the service must catch.
     struct Faulty {
         inner: InMemoryModelRegistry,
         model_calls: AtomicUsize,
@@ -650,6 +754,8 @@ mod tests {
         /// production it needs a second connection while the lock holder keeps one.
         locked: AtomicBool,
         pool_after_lock: AtomicBool,
+        /// `grants_with_models` rewrites the org of its model rows.
+        wrong_listed_model_org: AtomicBool,
     }
 
     impl Faulty {
@@ -677,14 +783,12 @@ mod tests {
             Ok(row)
         }
 
-        async fn faulted_grants(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-            let mut rows = self.inner.grants_of_model(model_id).await?;
+        fn fault_grants(&self, rows: &mut [GrantRow]) {
             if self.wrong_grant_org {
-                for r in &mut rows {
+                for r in rows {
                     r.org = Uuid::from_u128(999);
                 }
             }
-            Ok(rows)
         }
     }
 
@@ -732,22 +836,22 @@ mod tests {
         async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
             self.inner.delete_model_in(tx, id).await
         }
-        async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+        /// The same grant fault as `grants_with_models`.
+        async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+            let mut rows = self.inner.grants_of_model_in(tx, model_id).await?;
+            self.fault_grants(&mut rows);
+            Ok(rows)
+        }
+        async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError> {
             self.pool_read()?;
-            self.faulted_grants(model_id).await
-        }
-        /// The same fault as `grants_of_model`.
-        async fn grants_of_model_in(&self, _tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-            self.faulted_grants(model_id).await
-        }
-        async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
-            let mut rows = self.inner.grants_to(grantee).await?;
-            if self.wrong_grant_org {
-                for r in &mut rows {
-                    r.org = Uuid::from_u128(999);
+            let (mut grants, mut models) = self.inner.grants_with_models(filter).await?;
+            self.fault_grants(&mut grants);
+            if self.wrong_listed_model_org.load(Ordering::SeqCst) {
+                for m in &mut models {
+                    m.org = Uuid::from_u128(999);
                 }
             }
-            Ok(rows)
+            Ok((grants, models))
         }
         async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {
             self.inner.grant_count_in(tx, org).await
@@ -779,6 +883,7 @@ mod tests {
                 wrong_grant_org,
                 locked: AtomicBool::new(false),
                 pool_after_lock: AtomicBool::new(false),
+                wrong_listed_model_org: AtomicBool::new(false),
             });
             seen.set(Arc::clone(&repo)).unwrap_or_else(|_| panic!("one repository"));
             repo
@@ -815,7 +920,7 @@ mod tests {
         assert_eq!(h.uow.commits(), commits);
         h.authz.allow(Action::ReadModels, h.team.prn());
         let received = h.svc.list_grants(&h.actor, GrantSubject::Grantee(h.team.prn().clone())).await;
-        assert_eq!(received, Ok(vec![]), "no grant was stored");
+        assert_eq!(received, Ok(GrantList { grants: vec![], models: vec![] }), "no grant was stored");
     }
 
     #[tokio::test]

@@ -17,8 +17,8 @@ use super::map_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::{
-    CredentialRow, Decimal, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, SourceKind,
-    parse_price,
+    CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant,
+    RouteModel, RouteSet, SourceKind, parse_price,
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
 use sea_orm::sea_query::OnConflict;
@@ -26,7 +26,8 @@ use sea_orm::{
     AccessMode, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IsolationLevel, PaginatorTrait, QueryFilter, QueryOrder, QueryResult, QuerySelect,
     Statement, TransactionTrait, Value,
 };
-use std::collections::HashMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// Cheap to clone: `DatabaseConnection` is an `Arc`-backed pool handle.
@@ -121,6 +122,47 @@ fn to_grant(m: grant::Model) -> Result<GrantRow, RepositoryError> {
         grantee: grantee_of(m.team_id, m.project_id)?,
         created_at: m.created_at,
         created_by: m.created_by,
+    })
+}
+
+/// The `WHERE` condition of a grant filter, and its values. `g` is the grant, `m` its model.
+fn grant_filter_sql(filter: GrantFilter) -> (&'static str, Vec<Value>) {
+    match filter {
+        GrantFilter::Model(id) => ("g.model_id = $1", vec![id.into()]),
+        GrantFilter::Grantee(Grantee::Team(t)) => ("g.team_id = $1", vec![t.into()]),
+        GrantFilter::Grantee(Grantee::Project(p)) => ("g.project_id = $1", vec![p.into()]),
+        GrantFilter::Owner { org, owner } => (
+            "m.org_id = $1 AND m.team_id IS NOT DISTINCT FROM $2::uuid AND m.project_id IS NOT DISTINCT FROM $3::uuid",
+            models_by_owner_values(org, owner),
+        ),
+    }
+}
+
+/// The grant of one row of `grants_with_models`.
+fn to_joined_grant(r: &QueryResult) -> Result<GrantRow, RepositoryError> {
+    Ok(GrantRow {
+        id: r.try_get("", "id").map_err(map_err)?,
+        org: r.try_get("", "org_id").map_err(map_err)?,
+        model_id: r.try_get("", "model_id").map_err(map_err)?,
+        grantee: grantee_of(r.try_get("", "team_id").map_err(map_err)?, r.try_get("", "project_id").map_err(map_err)?)?,
+        created_at: r.try_get("", "created_at").map_err(map_err)?,
+        created_by: r.try_get("", "created_by").map_err(map_err)?,
+    })
+}
+
+/// The model of one row of `grants_with_models`.
+fn to_granted_model(r: &QueryResult, id: Uuid) -> Result<GrantedModelRow, RepositoryError> {
+    let provider: String = r.try_get("", "provider").map_err(map_err)?;
+    let state: String = r.try_get("", "state").map_err(map_err)?;
+    let credential_state: String = r.try_get("", "credential_state").map_err(map_err)?;
+    Ok(GrantedModelRow {
+        id,
+        org: r.try_get("", "model_org_id").map_err(map_err)?,
+        owner: owner_of(r.try_get("", "model_team_id").map_err(map_err)?, r.try_get("", "model_project_id").map_err(map_err)?)?,
+        name: r.try_get("", "name").map_err(map_err)?,
+        provider: ModelProvider::parse(&provider).ok_or_else(|| corrupt("provider"))?,
+        state: RecordState::parse(&state).ok_or_else(|| corrupt("model state"))?,
+        credential_state: RecordState::parse(&credential_state).ok_or_else(|| corrupt("credential state"))?,
     })
 }
 
@@ -357,15 +399,30 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         Ok(res.rows_affected() > 0)
     }
 
-    async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-        let found = grant::Entity::find()
-            .filter(grant::Column::ModelId.eq(model_id))
-            .order_by_asc(grant::Column::CreatedAt)
-            .order_by_asc(grant::Column::Id)
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
-        found.into_iter().map(to_grant).collect()
+    async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError> {
+        let (condition, values) = grant_filter_sql(filter);
+        // One statement, so one snapshot gives the grants and their models.
+        let sql = format!(
+            "SELECT g.id, g.org_id, g.model_id, g.team_id, g.project_id, g.created_at, g.created_by, \
+             m.org_id AS model_org_id, m.team_id AS model_team_id, m.project_id AS model_project_id, m.name, m.state, \
+             c.provider, c.state AS credential_state \
+             FROM model_grant g JOIN model m ON m.id = g.model_id JOIN model_credential c ON c.id = m.credential_id \
+             WHERE {condition} ORDER BY g.created_at, g.id"
+        );
+        let rows = self.db.query_all_raw(stmt(sql, values)).await.map_err(map_err)?;
+        let mut grants = Vec::with_capacity(rows.len());
+        let mut models = BTreeMap::new();
+        for r in &rows {
+            let grant = to_joined_grant(r)?;
+            if let Entry::Vacant(slot) = models.entry(grant.model_id) {
+                slot.insert(to_granted_model(r, grant.model_id)?);
+            }
+            grants.push(grant);
+        }
+        let mut models: Vec<GrantedModelRow> = models.into_values().collect();
+        // A stable sort: two models with one name stay in the order of their ids.
+        models.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((grants, models))
     }
 
     async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
@@ -377,15 +434,6 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             .all(txn)
             .await
             .map_err(map_err)?;
-        found.into_iter().map(to_grant).collect()
-    }
-
-    async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
-        let q = match grantee {
-            Grantee::Team(t) => grant::Entity::find().filter(grant::Column::TeamId.eq(t)),
-            Grantee::Project(p) => grant::Entity::find().filter(grant::Column::ProjectId.eq(p)),
-        };
-        let found = q.order_by_asc(grant::Column::CreatedAt).order_by_asc(grant::Column::Id).all(&self.db).await.map_err(map_err)?;
         found.into_iter().map(to_grant).collect()
     }
 
