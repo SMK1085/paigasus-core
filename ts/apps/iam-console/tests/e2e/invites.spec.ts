@@ -202,7 +202,9 @@ test('R23b: the org picker of the Invite dialog shows only the not-found text af
   await form.getByLabel('User').fill(EMAIL);
   await page.getByRole('option', { name: `Find ${EMAIL}` }).click();
 
-  await expect(form.getByText('No user has this email, or this organization, team or project no longer exists.')).toBeVisible();
+  await expect(
+    form.getByText('No user in this organization has this email, or this organization, team or project no longer exists. To add a person outside this organization, use Invite by email.'),
+  ).toBeVisible();
   // The old invite choice (SMA-930) must not come back inside the add form: no radio, no Invite button, no invite form.
   await expect(form.getByRole('radio')).toHaveCount(0);
   await expect(form.getByRole('button', { name: /invite/i })).toHaveCount(0);

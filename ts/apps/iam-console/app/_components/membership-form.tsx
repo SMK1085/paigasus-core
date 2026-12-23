@@ -21,6 +21,7 @@ export function AttachMembershipForm({
   canSearchAll,
   search,
   lookup,
+  inviteAvailable = false,
   roleChoice = null,
   onAdded,
 }: {
@@ -29,6 +30,8 @@ export function AttachMembershipForm({
   readonly canSearchAll: boolean;
   readonly search: UserPickerProps['search'];
   readonly lookup: UserPickerProps['lookup'];
+  /** True when the dialog offers "Invite by email" (SMA-974). It goes to the picker for the not-found text. */
+  readonly inviteAvailable?: boolean;
   /** Set: the form shows the role menu. Null or absent: no role menu (spec 7.4). */
   readonly roleChoice?: { readonly level: NodeLevel } | null;
   /** Called once per `{ ok: true }` result. */
@@ -72,7 +75,16 @@ export function AttachMembershipForm({
     <form action={formAction} aria-label="Add member" data-testid="attach-membership" className="flex max-w-md flex-col gap-3">
       <input type="hidden" name="nodePrn" value={nodePrn} />
       <Field label="User" htmlFor={`${id}-principal`} description="Search by name or email, or enter a PRN for a service account.">
-        <UserPicker nodePrn={nodePrn} canSearchAll={canSearchAll} search={search} lookup={lookup} inputId={`${id}-principal`} onReadyChange={setReady} onSelectionChange={setSelection} />
+        <UserPicker
+          nodePrn={nodePrn}
+          canSearchAll={canSearchAll}
+          search={search}
+          lookup={lookup}
+          inviteAvailable={inviteAvailable}
+          inputId={`${id}-principal`}
+          onReadyChange={setReady}
+          onSelectionChange={setSelection}
+        />
       </Field>
       {roleChoice === null ? null : (
         <Field label="Role" htmlFor={`${id}-role`}>

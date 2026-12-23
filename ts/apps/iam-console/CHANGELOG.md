@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [Unreleased]
+
+### Changed
+
+- The member picker finds a user by exact email only when the user is in the organization of the node
+  (SMA-974). For any other email, the not-found text now reads `No user in this organization has this
+email, or this organization, team or project no longer exists.` In the dialog with `Invite by email`,
+  the text also says to use `Invite by email` for a person outside the organization.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

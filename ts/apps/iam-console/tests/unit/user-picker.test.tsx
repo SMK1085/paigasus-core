@@ -53,15 +53,15 @@ function failure(presentation: PaigasusError['presentation'], reason: ErrorReaso
 type Search = (nodePrn: string, text: string, all: boolean) => Promise<IamResult<readonly PickerUser[]>>;
 type Lookup = (nodePrn: string, email: string) => Promise<IamResult<PickerUser>>;
 
-function mount(search: Search, lookup: Lookup, canSearchAll = false) {
+function mount(search: Search, lookup: Lookup, canSearchAll = false, inviteAvailable = false) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} />
+      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
     </ZoneProvider>,
   );
 }
 
-const NOT_FOUND_TEXT = 'No user has this email, or this organization, team or project no longer exists.';
+const NOT_FOUND_TEXT = 'No user in this organization has this email, or this organization, team or project no longer exists.';
 const ok = <T,>(value: T): Promise<IamResult<T>> => Promise.resolve({ ok: true, value });
 const hidden = (): string => (document.querySelector('input[type="hidden"][name="principalPrn"]') as HTMLInputElement).value;
 
@@ -210,7 +210,36 @@ describe('UserPicker', () => {
     await enter(user, 'nobody@example.com');
     await settle();
     await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
-    expect(await screen.findByText('No user has this email, or this organization, team or project no longer exists.')).toBeTruthy();
+    expect(await screen.findByText('No user in this organization has this email, or this organization, team or project no longer exists.')).toBeTruthy();
+  });
+
+  it('names Invite for a person outside the organization only when the dialog offers it (SMA-974)', async () => {
+    const hint = 'To add a person outside this organization, use Invite by email.';
+    const miss = () => vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND)));
+    const user = typer();
+    const withInvite = mount(
+      vi.fn<Search>(() => ok([])),
+      miss(),
+      false,
+      true,
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText(new RegExp(hint))).toBeTruthy();
+    withInvite.unmount();
+
+    mount(
+      vi.fn<Search>(() => ok([])),
+      miss(),
+      false,
+      false,
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
+    expect(screen.queryByText(new RegExp(hint))).toBeNull();
   });
 
   it('a denied scoped search shows no results and still offers the email lookup', async () => {
