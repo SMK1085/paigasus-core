@@ -13,6 +13,9 @@
 //!   keys of the scope whose credential id and generation are gone) and each eviction or flush
 //!   ([`ModelRouteObserver::evicted`]: drop every key of the scope), ruling F7. A load or an
 //!   eviction of one scope never touches another.
+//! - Only a load ([`SecretResolver::retain`]) creates the entry of a scope. A scope with no entry
+//!   gets its key, but the key is not kept. So a key stays in memory only for a scope that the route
+//!   cache holds, and whose removal it reports.
 //! - A failure counts `gateway_model_credential_open_failures_total{reason}` and logs the org, the
 //!   credential id and the reason class. Never the blob, never the key (A1).
 
@@ -81,10 +84,10 @@ impl ResolveError {
 #[async_trait]
 pub trait SecretResolver: Send + Sync {
     /// The key of `route` in the scope `key`. `sealed` is the blob that IAM sent for the route's
-    /// credential.
+    /// credential. The key is kept only when a load of the scope made an entry for it.
     async fn resolve(&self, key: ScopeKey, route: &ResolvedRoute, sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError>;
-    /// Drop the keys of the scope `key` whose `(credential id, generation)` is not an active
-    /// credential of `routes`.
+    /// The scope `key` was loaded with `routes`: make its entry when it has none, and drop its keys
+    /// whose `(credential id, generation)` is not an active credential of `routes`.
     fn retain(&self, key: ScopeKey, routes: &ScopeRoutes);
 }
 
@@ -106,12 +109,13 @@ struct Opened {
     key: UpstreamKey,
 }
 
-/// The opened keys of one scope, by credential id and generation.
+/// The opened keys of one scope, by credential id and generation. Only `retain` makes an entry, and
+/// `forget` removes it, so entries exist only for scopes that the route cache holds.
 struct ScopeKeys {
-    /// The cleanup epoch of the scope. `retain` advances it, and a new entry takes a new one, both
-    /// from [`SealedResolver::next_epoch`], so a value never repeats. An open that started in
-    /// another epoch, or whose entry is gone, returns its key but does not cache it, so a key that
-    /// a cleanup dropped during the open does not come back into the cache.
+    /// The cleanup epoch of the scope. `retain` advances it, and it makes each new entry with a new
+    /// one, all from [`SealedResolver::next_epoch`], so a value never repeats. A key is cached only
+    /// when the entry existed before its open and has the same epoch after it. So a key that a
+    /// cleanup dropped during the open does not come back into the cache.
     epoch: u64,
     opened: HashMap<(Uuid, i64), Opened>,
 }
@@ -196,29 +200,29 @@ impl SecretResolver for SealedResolver {
         let aad = aad_of(key.org, route);
         let aad_bytes = aad.encode();
         let slot = (cred.id, cred.generation);
-        if let Some(found) = lock(&self.opened).get(&key).and_then(|s| s.opened.get(&slot))
-            && found.aad == aad_bytes
-        {
-            return Ok(found.key.clone());
-        }
+        // One lock guard gives the cached key and the epoch. A scope with no entry gets no entry
+        // here: no eviction would ever remove it.
+        let epoch = {
+            let opened = lock(&self.opened);
+            let scope = opened.get(&key);
+            if let Some(found) = scope.and_then(|s| s.opened.get(&slot))
+                && found.aad == aad_bytes
+            {
+                return Ok(found.key.clone());
+            }
+            scope.map(|s| s.epoch)
+        };
         let Some(sealed) = sealed else {
             return Err(Self::fail(key.org, cred.id, ResolveError::Missing));
         };
-        // The entry of the scope exists before the open, so a cleanup during the open is visible.
-        let epoch = lock(&self.opened)
-            .entry(key)
-            .or_insert_with(|| ScopeKeys {
-                epoch: self.new_epoch(),
-                opened: HashMap::new(),
-            })
-            .epoch;
         // The open runs with no lock held. Two first calls may both open; both get the same key.
         match (self.open)(&self.ring, &aad, sealed.as_bytes()) {
             Ok(secret) => {
                 let upstream = UpstreamKey::new(secret);
-                // A cleanup of this scope ran during the open: the key serves this call but stays
-                // out of the cache.
-                if let Some(scope) = lock(&self.opened).get_mut(&key)
+                // The scope had no entry, or a cleanup of it ran during the open: the key serves
+                // this call but stays out of the cache.
+                if let Some(epoch) = epoch
+                    && let Some(scope) = lock(&self.opened).get_mut(&key)
                     && scope.epoch == epoch
                 {
                     scope.opened.insert(
@@ -246,10 +250,11 @@ impl SecretResolver for SealedResolver {
             .filter(|c| c.state == RecordState::Active)
             .map(|c| (c.id, c.generation))
             .collect();
-        if let Some(scope) = lock(&self.opened).get_mut(&key) {
-            scope.epoch = self.new_epoch();
-            scope.opened.retain(|slot, _| live.contains(slot));
-        }
+        let mut opened = lock(&self.opened);
+        let epoch = self.new_epoch();
+        let scope = opened.entry(key).or_insert_with(|| ScopeKeys { epoch, opened: HashMap::new() });
+        scope.epoch = epoch;
+        scope.opened.retain(|slot, _| live.contains(slot));
     }
 }
 
@@ -276,6 +281,10 @@ mod tests {
     use paigasus_model_seal::{RecipientPublicKey, seal};
 
     use super::*;
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
+    use crate::application::tool_policy::Invalidate;
+    use crate::domain::limits::SystemClock;
+    use crate::domain::model_routes::{ModelRouteSource, SourceError};
     use crate::test_support::counter;
 
     // Two X25519 key pairs from RFC 7748 section 6.1 (Alice and Bob).
@@ -391,8 +400,99 @@ mod tests {
         lock(&r.opened).values().map(|s| s.opened.len()).sum()
     }
 
+    /// The first load of `scope`: its entry exists, and it holds no key yet.
+    fn load(r: &SealedResolver, scope: ScopeKey) {
+        ModelRouteObserver::loaded(r, scope, &ScopeRoutes::default());
+    }
+
     fn holds(r: &SealedResolver, scope: ScopeKey, id: Uuid, generation: i64) -> bool {
         lock(&r.opened).get(&scope).is_some_and(|s| s.opened.contains_key(&(id, generation)))
+    }
+
+    #[tokio::test]
+    async fn a_resolve_with_no_entry_returns_the_key_and_caches_nothing() {
+        let (resolver, calls) = counting();
+        let cred = credential(CRED, 1);
+        let sealed = sealed_for(ORG, &cred, PK1, SECRET);
+        for _ in 0..2 {
+            let key = resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.expect("opens");
+            assert_eq!(key.expose(), SECRET);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "each call opens");
+        assert!(lock(&resolver.opened).is_empty(), "resolve creates no entry");
+    }
+
+    /// The routes of one model, from a source whose call waits for `release`.
+    struct GatedSource {
+        routes: ScopeRoutes,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl ModelRouteSource for GatedSource {
+        async fn routes(&self, _key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(self.routes.clone())
+        }
+    }
+
+    /// The route cache holds no entry for a first load that a flush overtook, but its waiter gets the
+    /// routes. No later flush or idle removal can drop a key of that scope, so the resolver must not
+    /// keep one.
+    #[tokio::test]
+    async fn a_first_load_that_a_flush_overtook_leaves_no_key() {
+        let cred = credential(CRED, 1);
+        let mut routes = routes_with(vec![cred.clone()]);
+        routes.sealed.insert(CRED, sealed_for(ORG, &cred, PK1, SECRET));
+        let source = Arc::new(GatedSource {
+            routes,
+            started: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let (resolver, _) = counting();
+        let resolver = Arc::new(resolver);
+        let cache = ModelRouteCache::new(source.clone(), ModelRouteSettings::default(), Arc::new(SystemClock), resolver.clone());
+        let waiter = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.scope(SCOPE).await }
+        });
+        source.started.notified().await;
+        cache.invalidate_all();
+        source.release.notify_one();
+        let routes = waiter.await.expect("join").expect("the waiter gets the routes");
+
+        let route = routes.models.values().next().expect("a model");
+        let key = resolver.resolve(SCOPE, route, routes.sealed.get(&CRED)).await.expect("opens");
+        assert_eq!(key.expose(), SECRET);
+        assert!(lock(&resolver.opened).is_empty(), "no key stays for a scope that the cache does not hold");
+    }
+
+    #[tokio::test]
+    async fn a_flushed_scope_caches_again_only_after_its_next_load() {
+        let (resolver, calls) = counting();
+        let cred = credential(CRED, 1);
+        let sealed = sealed_for(ORG, &cred, PK1, SECRET);
+        let r = route(cred.clone());
+        load(&resolver, SCOPE);
+        resolver.resolve(SCOPE, &r, Some(&sealed)).await.expect("opens");
+        assert!(holds(&resolver, SCOPE, CRED, 1));
+
+        ModelRouteObserver::evicted(&resolver, SCOPE);
+        for _ in 0..2 {
+            let key = resolver.resolve(SCOPE, &r, Some(&sealed)).await.expect("opens");
+            assert_eq!(key.expose(), SECRET);
+        }
+        assert!(lock(&resolver.opened).is_empty(), "nothing is cached before the next load");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        ModelRouteObserver::loaded(&resolver, SCOPE, &routes_with(vec![cred]));
+        for _ in 0..2 {
+            resolver.resolve(SCOPE, &r, Some(&sealed)).await.expect("opens");
+        }
+        assert!(holds(&resolver, SCOPE, CRED, 1));
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "one open after the load");
     }
 
     #[tokio::test]
@@ -401,6 +501,7 @@ mod tests {
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let r = route(cred);
+        load(&resolver, SCOPE);
         for _ in 0..5 {
             let key = resolver.resolve(SCOPE, &r, Some(&sealed)).await.expect("opens");
             assert_eq!(key.expose(), SECRET);
@@ -411,6 +512,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_generation_opens_again_and_retain_drops_the_old_entry() {
         let (resolver, calls) = counting();
+        load(&resolver, SCOPE);
         let old = credential(CRED, 1);
         let old_sealed = sealed_for(ORG, &old, PK1, "sk-old-key-000000");
         assert_eq!(resolver.resolve(SCOPE, &route(old.clone()), Some(&old_sealed)).await.unwrap().expose(), "sk-old-key-000000");
@@ -434,6 +536,8 @@ mod tests {
     #[tokio::test]
     async fn a_removed_route_is_dropped_by_retain() {
         let (resolver, _) = counting();
+        load(&resolver, SCOPE);
+        load(&resolver, FOREIGN);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.unwrap();
@@ -450,10 +554,13 @@ mod tests {
     #[tokio::test]
     async fn a_load_with_no_models_drops_the_keys_of_its_scope() {
         let (resolver, _) = counting();
+        load(&resolver, SCOPE);
+        load(&resolver, SIBLING);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.unwrap();
         resolver.resolve(SIBLING, &route(cred), Some(&sealed)).await.unwrap();
+        assert!(holds(&resolver, SCOPE, CRED, 1));
         ModelRouteObserver::loaded(&resolver, SCOPE, &ScopeRoutes::default());
         assert!(!holds(&resolver, SCOPE, CRED, 1));
         assert!(holds(&resolver, SIBLING, CRED, 1));
@@ -462,6 +569,8 @@ mod tests {
     #[tokio::test]
     async fn a_load_and_an_eviction_of_one_scope_keep_the_key_of_another() {
         let (resolver, calls) = counting();
+        load(&resolver, SCOPE);
+        load(&resolver, SIBLING);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         resolver.resolve(SIBLING, &route(cred.clone()), Some(&sealed)).await.unwrap();
@@ -478,9 +587,11 @@ mod tests {
     #[tokio::test]
     async fn retain_drops_a_disabled_credential() {
         let (resolver, _) = counting();
+        load(&resolver, SCOPE);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.unwrap();
+        assert!(holds(&resolver, SCOPE, CRED, 1));
         let disabled = RouteCredential { state: RecordState::Disabled, ..cred };
         resolver.retain(SCOPE, &routes_with(vec![disabled]));
         assert_eq!(opened_count(&resolver), 0);
@@ -489,6 +600,8 @@ mod tests {
     #[tokio::test]
     async fn evicted_drops_every_key_of_its_scope_only() {
         let (resolver, calls) = counting();
+        load(&resolver, SCOPE);
+        load(&resolver, FOREIGN);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let foreign = sealed_for(OTHER_ORG, &cred, PK1, SECRET);
@@ -523,6 +636,7 @@ mod tests {
             }),
         ));
         cell.set(Arc::clone(&resolver)).unwrap_or_else(|_| panic!("set once"));
+        load(&resolver, SCOPE);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let key = resolver.resolve(SCOPE, &route(cred), Some(&sealed)).await.expect("opens");
@@ -540,6 +654,7 @@ mod tests {
             // A new entry after an eviction never repeats the old epoch.
             ("evicted and opened again", |r| {
                 ModelRouteObserver::evicted(r, SCOPE);
+                load(r, SCOPE);
                 let cred = credential(OTHER_CRED, 1);
                 let sealed = sealed_for(ORG, &cred, PK1, SECRET);
                 futures::executor::block_on(r.resolve(SCOPE, &route(cred), Some(&sealed))).expect("opens");
@@ -549,7 +664,8 @@ mod tests {
             let (resolver, calls) = resolve_across(cleanup).await;
             assert!(!holds(&resolver, SCOPE, CRED, 1), "{name}: the key is not cached");
             let before = calls.load(Ordering::SeqCst);
-            // With no cleanup, the next call opens and caches the key.
+            // With no cleanup, the next call after a load opens and caches the key.
+            load(&resolver, SCOPE);
             let cred = credential(CRED, 1);
             let sealed = sealed_for(ORG, &cred, PK1, SECRET);
             resolver.resolve(SCOPE, &route(cred), Some(&sealed)).await.expect("opens");
@@ -573,11 +689,13 @@ mod tests {
     #[tokio::test]
     async fn loaded_retains_and_does_not_open() {
         let (resolver, calls) = counting();
+        load(&resolver, SCOPE);
         let cred = credential(CRED, 1);
         let sealed = sealed_for(ORG, &cred, PK1, SECRET);
         let mut routes = routes_with(vec![credential(CRED, 2)]);
         routes.sealed.insert(CRED, sealed_for(ORG, &credential(CRED, 2), PK1, SECRET));
         resolver.resolve(SCOPE, &route(cred), Some(&sealed)).await.unwrap();
+        assert!(holds(&resolver, SCOPE, CRED, 1));
         ModelRouteObserver::loaded(&resolver, SCOPE, &routes);
         assert_eq!(opened_count(&resolver), 0, "the old generation is gone and nothing is pre-opened");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -671,9 +789,11 @@ mod tests {
                 ResolveError::Open(OpenError::AadMismatch),
                 "cold {t:?}"
             );
-            // Warm: the true route is cached under the same (org, id, generation).
+            // Warm: the true route is cached in the same scope under the same (id, generation).
             let warm = SealedResolver::new(ring());
+            load(&warm, SCOPE);
             warm.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.expect("the true route opens");
+            assert!(holds(&warm, SCOPE, CRED, 1), "the true route is cached");
             assert_eq!(
                 warm.resolve(SCOPE, &route(t.clone()), Some(&sealed)).await.unwrap_err(),
                 ResolveError::Open(OpenError::AadMismatch),
@@ -718,8 +838,10 @@ mod tests {
     #[tokio::test]
     async fn debug_shows_no_key() {
         let resolver = SealedResolver::new(ring());
+        load(&resolver, SCOPE);
         let cred = credential(CRED, 1);
         let key = resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed_for(ORG, &cred, PK1, SECRET))).await.unwrap();
+        assert!(holds(&resolver, SCOPE, CRED, 1));
         assert_eq!(format!("{key:?}"), "<key>");
         let dbg = format!("{resolver:?}");
         assert!(!dbg.contains(SECRET), "{dbg}");

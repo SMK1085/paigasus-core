@@ -218,7 +218,9 @@ removes keys by org. With entries for each scope, a load of scope X would remove
 Its cleanup epoch is global, so a load of X would also stop the caching of a key that Y opens. The
 store becomes a map from `ScopeKey` to its own epoch and its own keys, by
 `(credential id, generation)` **[Call]**. `resolve`, `retain` and `forget` take a `ScopeKey`. A
-credential that two scopes use is opened once for each scope.
+credential that two scopes use is opened once for each scope. Only a load of a scope creates its
+entry. `resolve` does not create one. A scope with no entry gets its key, but the gateway does not keep the key. So
+the gateway keeps opened keys only for the scopes that the route cache holds.
 
 `ModelRouteObserver::loaded` and `evicted` take a `ScopeKey`. `Selected` keeps its fields.
 

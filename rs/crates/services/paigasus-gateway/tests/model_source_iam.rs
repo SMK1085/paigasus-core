@@ -5,7 +5,7 @@ mod support;
 
 use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_ROUTES_DECODE_LIMIT};
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, SourceError};
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, parse_price};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use support::model_iam::{FakeModelIam, RoutesBuilder, org_prn, project_prn, team_prn};
 use tonic::Status;
@@ -49,6 +49,12 @@ fn records() -> RoutesBuilder {
     r.grant(slow, project_prn(org(), project));
     r.parent(project, team);
     r.set.credentials[1].state = RecordState::Disabled;
+    r.set.models[0].prices = Prices {
+        input: Some(parse_price("3.50").expect("a price")),
+        output: Some(parse_price("15").expect("a price")),
+        cache_read: None,
+        cache_write: Some(parse_price("3.75").expect("a price")),
+    };
     for m in &mut r.set.models {
         if m.name == "slow" {
             m.state = RecordState::Disabled;
@@ -75,6 +81,11 @@ async fn routes_maps_the_resolved_models_and_their_credentials() {
     assert_eq!(fast.model.max_output_tokens, 4096);
     assert_eq!(fast.model.context_window_tokens, 200_000);
     assert_eq!(fast.model.created_at.timestamp(), 1_700_000_000);
+    let prices = &fast.model.prices;
+    assert_eq!(prices.input.as_ref().map(|p| p.as_str()), Some("3.5"));
+    assert_eq!(prices.output.as_ref().map(|p| p.as_str()), Some("15"));
+    assert!(prices.cache_read.is_none());
+    assert_eq!(prices.cache_write.as_ref().map(|p| p.as_str()), Some("3.75"));
     assert_eq!(fast.credential.id, id(1));
     assert_eq!(fast.credential.owner, OwnerScope::Org);
     assert_eq!(fast.credential.provider, ModelProvider::OpenAiCompatible);
@@ -89,6 +100,7 @@ async fn routes_maps_the_resolved_models_and_their_credentials() {
     // Only an active credential carries a blob.
     assert_eq!(routes.sealed.len(), 1);
     assert_eq!(routes.sealed[&id(1)].as_bytes(), [1, 2, 3]);
+    assert!(!format!("{routes:?}").contains("[1, 2, 3]"), "the Debug output shows no bytes");
 }
 
 #[tokio::test]
@@ -123,13 +135,15 @@ async fn a_malformed_answer_is_a_decode_error() {
     let iam = FakeModelIam::start().await;
     let (_dir, path) = credential_file("K");
     let source = IamModelRouteSource::new(iam.channel(), &path);
-    let cases: [fn(&mut pb::GetScopeModelRoutesResponse); 6] = [
+    let cases: [fn(&mut pb::GetScopeModelRoutesResponse); 8] = [
         |r| r.credentials[0].scope_prn = "not-a-prn".to_owned(),
         |r| r.models[0].scope_prn = org_prn(Uuid::from_u128(1)),
         |r| r.models[0].state = 99,
         |r| r.models[0].id = "x".to_owned(),
         |r| r.credentials[0].provider = 0,
         |r| r.models[0].prices.get_or_insert_default().input = Some("1e3".to_owned()),
+        |r| r.models[0].created_at = None,
+        |r| r.credentials[0].state = pb::ModelState::Unspecified as i32,
     ];
     for (i, broken) in cases.iter().enumerate() {
         let mut answer = records().answer(CallerScope::Org);
@@ -151,6 +165,7 @@ async fn a_failing_iam_is_unavailable_and_the_error_holds_no_credential() {
     let missing = path.with_file_name("no-such-file");
     let err = IamModelRouteSource::new(iam.channel(), &missing).routes(org_key()).await.expect_err("unavailable");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
+    assert_eq!(iam.call_count(), 1, "no call without a credential");
 }
 
 /// The answer of one caller scope can be larger than the tonic default of 4 MiB: the source decodes

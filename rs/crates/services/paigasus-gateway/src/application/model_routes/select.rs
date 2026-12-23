@@ -391,6 +391,10 @@ mod tests {
         assert_eq!((got.org, got.caller), (org, CallerScope::Project(project)));
         assert_eq!(got.route.model.owner, OwnerScope::Org);
         assert_eq!(got.route.credential.id, Uuid::from_u128(0xc1));
+        let prices = &got.route.model.prices;
+        assert_eq!(prices.input.as_ref().map(|p| p.as_str()), Some("3"));
+        assert_eq!(prices.output.as_ref().map(|p| p.as_str()), Some("15.5"));
+        assert_eq!((&prices.cache_read, &prices.cache_write), (&None, &None));
         assert_eq!(got.sealed.as_ref().map(SealedSecret::as_bytes), Some(&[1u8, 2, 3, 0xc1][..]));
 
         let (got, n) = counted("disabled", select_route(&cache, &caller, "off", EndpointFamily::Anthropic)).await;

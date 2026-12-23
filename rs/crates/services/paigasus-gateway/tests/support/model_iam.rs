@@ -214,7 +214,7 @@ use async_trait::async_trait;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SealedSecret, SourceError, caller_scope_of};
-use paigasus_iam_core::model_registry::{CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
+use paigasus_iam_core::model_registry::{CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
 
 /// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
 /// the body that reaches the mock upstream is the body that the test sent.
@@ -657,7 +657,7 @@ impl RoutesBuilder {
             name: m.name.clone(),
             vendor_model: m.vendor_model.clone(),
             credential_id: m.credential_id.to_string(),
-            prices: None,
+            prices: Some(prices_pb(&m.prices)),
             created_at: Some(prost_types::Timestamp {
                 seconds: m.created_at.timestamp(),
                 nanos: 0,
@@ -679,6 +679,16 @@ impl RoutesBuilder {
             generation: c.generation,
             source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.clone().into() })),
         }
+    }
+}
+
+fn prices_pb(p: &Prices) -> pb::ModelPrices {
+    let text = |d: &Option<Decimal>| d.as_ref().map(|d| d.as_str().to_owned());
+    pb::ModelPrices {
+        input: text(&p.input),
+        output: text(&p.output),
+        cache_read: text(&p.cache_read),
+        cache_write: text(&p.cache_write),
     }
 }
 
