@@ -1,0 +1,1 @@
+<bash-stdout>sven</bash-stdout><bash-stderr></bash-stderr>
