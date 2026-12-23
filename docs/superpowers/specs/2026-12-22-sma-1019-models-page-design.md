@@ -140,6 +140,8 @@ message ListModelGrantsResponse {
   of the keys through the API: name, provider, base URL and last 4 characters, but never a key. Team and
   project members can do this today. The console does not show it to them (C10). That is a choice of the
   page and not an access control.
+- **Effect.** `ReadModels` also permits `ListModelGrants`. So an organization member can see which teams and
+  projects have a grant for a model. The page needs this for its section "Granted to this ...".
 - It gives no right to call a model. That is `InvokeModel`.
 
 ### 4.2 Gateway: `POST /v1/model-credentials/test`
