@@ -2,6 +2,7 @@
 //
 // The grants of a model (SMA-1019 spec § 5.3): the loader of the choices, and the three actions of
 // the "Grants" panel against the stateful fake ModelService.
+import { Code } from '@connectrpc/connect';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { organizationPrn, projectPrn, teamPrn, type IamClients } from '@paigasus/console-core';
 import { denial, modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -33,16 +34,20 @@ type PageRequest = { limit?: number; offset?: bigint };
 /** A tenancy double that pages as IAM does, and records each call. */
 function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[], over: { listTeams?: () => Promise<never>; listProjects?: (teamPrn: string) => Promise<void> } = {}) {
   const calls: string[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   let running = 0;
   let most = 0;
   const page = <T>(rows: readonly T[], request: PageRequest): T[] => rows.slice(Number(request.offset ?? 0n), Number(request.offset ?? 0n) + (request.limit ?? 50));
   const tenancy = {
-    listTeams: (request: PageRequest) => {
+    listTeams: (request: PageRequest & { orgPrn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('listTeams');
-      return over.listTeams?.() ?? Promise.resolve({ teams: page(teams, request) });
+      signals.push(options?.signal);
+      // The teams are those of ORG, so a wrong organization gets none.
+      return over.listTeams?.() ?? Promise.resolve({ teams: page(request.orgPrn === ORG ? teams : [], request) });
     },
-    listProjects: async (request: PageRequest & { teamPrn: string }) => {
+    listProjects: async (request: PageRequest & { teamPrn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('listProjects');
+      signals.push(options?.signal);
       running += 1;
       most = Math.max(most, running);
       try {
@@ -58,12 +63,13 @@ function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[],
         running -= 1;
       }
     },
-    getTeam: (request: { prn: string }) => {
+    getTeam: (request: { prn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('getTeam');
+      signals.push(options?.signal);
       return Promise.resolve({ team: teams.find((node) => node.prn === request.prn) });
     },
   } as unknown as Pick<Tenancy, 'listTeams' | 'listProjects' | 'getTeam'>;
-  return { tenancy, calls, mostAtOnce: () => most };
+  return { tenancy, calls, signals, mostAtOnce: () => most };
 }
 
 async function loaded(tenancy: Parameters<typeof loadGrantees>[0], scope: Parameters<typeof loadGrantees>[1] = ORG_SCOPE) {
@@ -160,7 +166,7 @@ describe('loadGrantees', () => {
 
     it('gives what is loaded after 10 s, and says that the list is not complete', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const { tenancy } = tenancyOf([teamNode(1, 'Search'), teamNode(2, 'Ads')], [projectNode(1, 1, 'Atlas')], {
+      const { tenancy, signals } = tenancyOf([teamNode(1, 'Search'), teamNode(2, 'Ads')], [projectNode(1, 1, 'Atlas')], {
         listProjects: (prn) => (prn === team(2) ? new Promise<void>(() => undefined) : Promise.resolve()),
       });
       let answer: unknown = null;
@@ -169,7 +175,11 @@ describe('loadGrantees', () => {
       });
       await vi.advanceTimersByTimeAsync(9_999);
       expect(answer).toBeNull();
+      // Each call gets the signal, so a transport stops a call that is in flight.
+      expect(signals).toHaveLength(3);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([false, false, false]);
       await vi.advanceTimersByTimeAsync(1);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
       await running;
       expect(answer).toMatchObject({ ok: true, value: { complete: false } });
       expect((answer as { value: { choices: { prn: string }[] } }).value.choices.map((choice) => choice.prn)).toEqual([team(2), team(1), project(1)]);
@@ -216,8 +226,8 @@ function world(grants: readonly string[] = [], over: FakeIamHandlers = {}): void
       ],
       grants: grants.map((granteePrn) => ({ modelId: MODEL, granteePrn })),
     }),
-    'tenancy.listTeams': () => ({ teams: [TEAM_ONE] }),
-    'tenancy.listProjects': () => ({ projects: [PROJECT_ONE, ARCHIVED_PROJECT] }),
+    'tenancy.listTeams': (request: { orgPrn: string }) => ({ teams: request.orgPrn === ORG ? [TEAM_ONE] : [] }),
+    'tenancy.listProjects': (request: { teamPrn: string }) => ({ projects: request.teamPrn === TEAM_ONE.prn ? [PROJECT_ONE, ARCHIVED_PROJECT] : [] }),
     'tenancy.getTeam': () => ({ team: TEAM_ONE }),
     ...over,
   });
@@ -271,6 +281,36 @@ describe('loadGrantPanelAction', () => {
     const answer = await loadGrantPanelAction(INPUT);
     expect(answer).toMatchObject({ ok: false, error: { presentation: 'forbidden', message: 'The request failed.' } });
     expect(answer).not.toHaveProperty('granted');
+  });
+
+  it.each([
+    ['the teams of an organization', ORG, 'tenancy.listTeams'],
+    ['the projects of a team', TEAM_ONE.prn, 'tenancy.listProjects'],
+  ])('keeps the grants, by PRN, when %s do not load', async (_label, scopePrn, method) => {
+    const modelId = scopePrn === ORG ? MODEL : TEAM_MODEL;
+    world([PROJECT_ONE.prn], {
+      [method]: () => {
+        throw denial();
+      },
+    });
+    await installSession();
+    if (modelId === TEAM_MODEL) await putGrantAction(null, form({ modelId, granteePrn: PROJECT_ONE.prn }));
+    expect(await loadGrantPanelAction({ scopePrn, modelId })).toEqual({
+      ok: true,
+      complete: false,
+      choices: [],
+      granted: [{ prn: PROJECT_ONE.prn, kind: 'project', label: PROJECT_ONE.prn }],
+    });
+  });
+
+  it('gives an error when the session is refused at the list of the teams', async () => {
+    world([TEAM_ONE.prn], {
+      'tenancy.listTeams': () => {
+        throw denial({ code: Code.Unauthenticated, reason: 'invalid-token' });
+      },
+    });
+    await installSession();
+    expect(await loadGrantPanelAction(INPUT)).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
   });
 
   it.each([

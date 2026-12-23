@@ -146,6 +146,12 @@ const DEV_SERVICE_ACCOUNTS = [
 ];
 
 /** Same shape as the e2e world's `notFound()` (tests/e2e/support/world.ts): a PermissionDenied-style IAM error. */
+/** The parent PRN of a list call. */
+function parentPrn(prn: string): string {
+  if (prn === '') throw denial({ code: Code.InvalidArgument, reason: 'invalid-prn' });
+  return prn;
+}
+
 const notFound = (): Error => denial({ code: Code.NotFound, reason: 'not-found' });
 
 /** The resource id a tenancy PRN carries after its last `/` — used to keep a generated team or project PRN inside its org. */
@@ -373,8 +379,16 @@ export function devWorld(): FakeIamHandlers {
     'tenancy.getTeam': (req: { prn: string }) => ({ team: teamAt(req.prn) }),
     'tenancy.getProject': (req: { prn: string }) => ({ project: projectAt(req.prn) }),
     'tenancy.listOrganizations': () => ({ organizations: [...organizations.values()] }),
-    'tenancy.listTeams': () => ({ teams: [...teams.values()] }),
-    'tenancy.listProjects': () => ({ projects: [...projects.values()] }),
+    // As IAM, each list is that of one parent, and an empty PRN is refused (node_uuid in
+    // adapters/grpc/tenancy.rs).
+    'tenancy.listTeams': (req: { orgPrn: string }) => {
+      const orgPrn = parentPrn(req.orgPrn);
+      return { teams: [...teams.values()].filter((team) => team.orgPrn === orgPrn) };
+    },
+    'tenancy.listProjects': (req: { teamPrn: string }) => {
+      const teamPrn = parentPrn(req.teamPrn);
+      return { projects: [...projects.values()].filter((project) => project.teamPrn === teamPrn) };
+    },
     'tenancy.listMemberships': (req) => ({
       memberships:
         req.principalKind === PrincipalKind.SERVICE_ACCOUNT

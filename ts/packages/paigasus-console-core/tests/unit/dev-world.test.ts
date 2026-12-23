@@ -107,17 +107,17 @@ describe('devWorld', () => {
 
   it('marks every node ACTIVE — without a status every row reads "Status unknown"', () => {
     const handlers = devWorld();
-    const listed = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { status: number; effectiveStatus: number }[] };
+    const listed = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string; status: number; effectiveStatus: number }[] };
     expect(listed.organizations.length).toBeGreaterThan(0);
     for (const organization of listed.organizations) {
       expect(organization.status).toEqual(NodeStatus.ACTIVE);
       expect(organization.effectiveStatus).toEqual(NodeStatus.ACTIVE);
     }
-    const listedTeams = handlers['tenancy.listTeams']?.({} as never, {} as never) as { teams: { prn: string }[] };
+    const listedTeams = handlers['tenancy.listTeams']?.({ orgPrn: listed.organizations[0]?.prn } as never, {} as never) as { teams: { prn: string }[] };
     const team = handlers['tenancy.getTeam']?.({ prn: listedTeams.teams[0]?.prn } as never, {} as never) as { team: { status: number; effectiveStatus: number } };
     expect(team.team.status).toEqual(NodeStatus.ACTIVE);
     expect(team.team.effectiveStatus).toEqual(NodeStatus.ACTIVE);
-    const listedProjects = handlers['tenancy.listProjects']?.({} as never, {} as never) as { projects: { prn: string }[] };
+    const listedProjects = handlers['tenancy.listProjects']?.({ teamPrn: listedTeams.teams[0]?.prn } as never, {} as never) as { projects: { prn: string }[] };
     const project = handlers['tenancy.getProject']?.({ prn: listedProjects.projects[0]?.prn } as never, {} as never) as { project: { status: number; effectiveStatus: number } };
     expect(project.project.status).toEqual(NodeStatus.ACTIVE);
     expect(project.project.effectiveStatus).toEqual(NodeStatus.ACTIVE);
@@ -222,12 +222,38 @@ describe('devWorld', () => {
 
   it('archives a node and changes its status to archived', () => {
     const handlers = devWorld();
-    const listed = handlers['tenancy.listTeams']?.({} as never, {} as never) as { teams: { prn: string }[] };
+    const organizations = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] };
+    const listed = handlers['tenancy.listTeams']?.({ orgPrn: organizations.organizations[0]?.prn } as never, {} as never) as { teams: { prn: string }[] };
     const prn = listed.teams[0]?.prn;
     expect(prn).toBeDefined();
     const result = handlers['tenancy.archiveTeam']?.({ prn } as never, {} as never) as { team: { status: number; effectiveStatus: number } };
     expect(result.team.status).toEqual(NodeStatus.ARCHIVED);
     expect(result.team.effectiveStatus).toEqual(NodeStatus.ARCHIVED);
+  });
+
+  it('lists only the teams of the organization and the projects of the team', () => {
+    const handlers = devWorld();
+    const call = (method: 'tenancy.createOrganization' | 'tenancy.createTeam' | 'tenancy.createProject' | 'tenancy.listTeams' | 'tenancy.listProjects', request: object): unknown =>
+      handlers[method]?.(request as never, {} as never);
+    const names = (answer: unknown, key: 'teams' | 'projects'): string[] => (answer as Record<string, { name: string }[]>)[key]!.map((node) => node.name);
+    const org = (call('tenancy.createOrganization', { slug: 'acme', name: 'Acme' }) as { organization: { prn: string } }).organization.prn;
+    const team = (name: string) => (call('tenancy.createTeam', { orgPrn: org, slug: name, name }) as { team: { prn: string } }).team.prn;
+    const search = team('search');
+    const ads = team('ads');
+    call('tenancy.createProject', { teamPrn: search, slug: 'atlas', name: 'atlas' });
+    call('tenancy.createProject', { teamPrn: ads, slug: 'beta', name: 'beta' });
+    expect(names(call('tenancy.listTeams', { orgPrn: org }), 'teams')).toEqual(['search', 'ads']);
+    expect(names(call('tenancy.listProjects', { teamPrn: search }), 'projects')).toEqual(['atlas']);
+    expect(names(call('tenancy.listProjects', { teamPrn: ads }), 'projects')).toEqual(['beta']);
+  });
+
+  // IAM parses the PRN first (adapters/grpc/tenancy.rs, node_uuid), so an empty one lists nothing.
+  it.each([
+    ['tenancy.listTeams', { orgPrn: '' }],
+    ['tenancy.listProjects', { teamPrn: '' }],
+  ] as const)('refuses %s with an empty PRN', (method, request) => {
+    const handlers = devWorld();
+    expect(() => handlers[method]?.(request as never, {} as never)).toThrow(expect.objectContaining({ code: Code.InvalidArgument }));
   });
 
   it('refuses to get an unknown PRN', () => {

@@ -6,8 +6,9 @@
 // THE CHOICES: an organization gives its teams and their projects, a team only its projects. IAM
 // lists projects for one team only, so an organization needs one call or more for each team. The
 // loader has bounds on the nodes, the calls, the calls at one time and the total time, because Next
-// runs the Server Actions of a tab one at a time. Above a bound, or after a failed call that is not
-// the first one, the list is NOT complete, and the result says so.
+// runs the Server Actions of a tab one at a time. Above a bound, or after a failed call, the list
+// is NOT complete, and the result says so. The bounds are for the calls of this loader only: the one
+// ListModelGrants call of the panel is not in the counts.
 //
 // Archived nodes are not choices. A team that is archived has no active project, so its projects are
 // not listed.
@@ -131,7 +132,9 @@ export const grantPanelInput = z.object({ scopePrn: prnField, modelId: modelIdFi
 
 /**
  * The answer of the panel. A project owns no grants. The grants of the model load, or the answer is
- * an error: an incomplete list of choices must never look like "no grants".
+ * an error: an incomplete list of choices must never look like "no grants". When only the nodes do
+ * not load, the grants show by their PRNs with `complete: false`, so a person can still revoke. An
+ * ended session stays an error, because the person must sign in again.
  */
 export async function loadGrantPanel(
   deps: { readonly models: Pick<IamClients['models'], 'listModelGrants'>; readonly tenancy: GranteeTenancy },
@@ -142,12 +145,13 @@ export async function loadGrantPanel(
   if (ref === null || ref.kind === 'project') return { ok: false, error: invalidFormInput() };
   const [grants, nodes] = await Promise.all([callIam(() => deps.models.listModelGrants({ subject: { case: 'modelId', value: modelId } })), load(deps.tenancy, { kind: ref.kind, prn: scopePrn })]);
   if (!grants.ok) return { ok: false, error: failed(grants.error).error };
-  if (!nodes.ok) return { ok: false, error: failed(nodes.error).error };
+  if (!nodes.ok && nodes.error.presentation === 'relogin') return { ok: false, error: failed(nodes.error).error };
+  const found: Loaded = nodes.ok ? nodes.value : { choices: [], labels: new Map(), complete: false };
   const granted = grants.value.grants.map((grant): GranteeChoice => ({
     prn: grant.granteePrn,
     // IAM grants only to a team or a project.
     kind: parseTenancyPrn(grant.granteePrn)?.kind === 'team' ? 'team' : 'project',
-    label: nodes.value.labels.get(grant.granteePrn) ?? grant.granteePrn,
+    label: found.labels.get(grant.granteePrn) ?? grant.granteePrn,
   }));
-  return { ok: true, granted, choices: nodes.value.choices, complete: nodes.value.complete };
+  return { ok: true, granted, choices: found.choices, complete: found.complete };
 }

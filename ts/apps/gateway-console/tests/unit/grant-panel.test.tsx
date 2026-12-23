@@ -217,6 +217,74 @@ describe('the panel', () => {
     expect(document.body.textContent).not.toContain('IAM text');
   });
 
+  describe('a reload that hides the PRN field', () => {
+    const REFUSED = FORM_REASON_COPY[ErrorReason.MODEL_GRANT_INVALID]!;
+    const refuse = (): Promise<GrantChangeState> => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_GRANT_INVALID) });
+    const sendPrn = async (user: User): Promise<void> => {
+      await screen.findByText(INCOMPLETE);
+      await user.type(screen.getByLabelText('PRN'), NAMELESS.prn);
+      await grant(user);
+    };
+
+    it('keeps the error of the refusal, and does not send the hidden PRN', async () => {
+      const user = userEvent.setup();
+      const load = vi
+        .fn<GrantActions['load']>()
+        .mockResolvedValueOnce(data({ complete: false }))
+        .mockResolvedValue(data());
+      const put = vi.fn(refuse);
+      await open(user, { load, put });
+      await sendPrn(user);
+      await waitFor(() => {
+        expect(screen.queryByLabelText('PRN')).toBeNull();
+      });
+      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+      await grant(user);
+      expect(screen.getByText('Select a team or a project.')).toBeTruthy();
+      expect(put).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the error when the reload fails', async () => {
+      const user = userEvent.setup();
+      const load = vi
+        .fn<GrantActions['load']>()
+        .mockResolvedValueOnce(data({ complete: false }))
+        .mockRejectedValue(new Error('network'));
+      await open(user, { load, put: refuse });
+      await sendPrn(user);
+      await screen.findByText('The grants did not load.');
+      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+    });
+
+    it('keeps the error of the list when the reload is complete and has no choice left', async () => {
+      const user = userEvent.setup();
+      const load = vi
+        .fn<GrantActions['load']>()
+        .mockResolvedValueOnce(data())
+        .mockResolvedValue(data({ choices: [] }));
+      await open(user, { load, put: refuse });
+      await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
+      await grant(user);
+      await screen.findByText('There is no other team or project to grant this model to.');
+      expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+    });
+  });
+
+  it('revokes when the list of choices did not load', async () => {
+    const user = userEvent.setup();
+    let granted: GranteeChoice[] = [NAMELESS];
+    const remove = vi.fn<GrantActions['remove']>(() => {
+      granted = [];
+      return done();
+    });
+    await open(user, { load: () => Promise.resolve(data({ granted, choices: [], complete: false })), remove });
+    await user.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    await screen.findByText('Grant removed.');
+    await screen.findByText(NO_GRANTS);
+    expect(Object.fromEntries(remove.mock.calls[0]![1])).toEqual({ modelId: 'm1', granteePrn: NAMELESS.prn });
+  });
+
   it('loads again after it adds a grant', async () => {
     const user = userEvent.setup();
     let granted: GranteeChoice[] = [];

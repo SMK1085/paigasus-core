@@ -8,6 +8,9 @@
 // answer of the last number is kept, so an old answer cannot replace a newer one. A closed panel
 // keeps no answer. A load that failed shows its error, never "no grants".
 //
+// A RELOAD CAN CHANGE THE FORM. A typed PRN is used only while its field shows. A refused "Grant"
+// shows at its field, and in the result region when that field is not there.
+//
 // ONE WRITE AT A TIME, run as ./panel-action.tsx says. The write and the next load are one piece of
 // work, so no second write starts from a list that is old.
 'use client';
@@ -114,6 +117,11 @@ export function GrantPanel({
   const choices = answer?.choices.filter((entry) => !held.has(entry.prn)) ?? [];
   /** A reload can take the selected node out of the list. */
   const selected = choices.some((entry) => entry.prn === choice) ? choice : '';
+  /** The fields of the form that show now. */
+  const shows: Readonly<Record<Field, boolean>> = {
+    choice: answer !== null && (!answer.complete || choices.length > 0),
+    prn: answer !== null && !answer.complete,
+  };
 
   const start = (): void => {
     setResult(null);
@@ -129,7 +137,7 @@ export function GrantPanel({
 
   function add(event: FormEvent): void {
     event.preventDefault();
-    const typed = prn.trim();
+    const typed = shows.prn ? prn.trim() : '';
     const field: Field = typed === '' ? 'choice' : 'prn';
     const granteePrn = field === 'prn' ? typed : selected;
     if (granteePrn === '') {
@@ -170,20 +178,15 @@ export function GrantPanel({
 
   const errorId = `${id}-error`;
   const invalid = (field: Field): { 'aria-invalid'?: true; 'aria-describedby'?: string } => (addFailure?.field === field ? { 'aria-invalid': true, 'aria-describedby': errorId } : {});
-  const error = (field: Field): ReactElement | null => {
-    if (addFailure?.field !== field) return null;
-    return (
-      <div id={errorId}>
-        {addFailure.failure === null ? (
-          <p role="alert" className="text-destructive text-sm">
-            {addFailure.text}
-          </p>
-        ) : (
-          <FormError error={addFailure.failure.error} message={messageOf(addFailure.failure)} />
-        )}
-      </div>
+  const failureMessage = ({ failure, text }: AddFailure): ReactElement =>
+    failure === null ? (
+      <p role="alert" className="text-destructive text-sm">
+        {text}
+      </p>
+    ) : (
+      <FormError error={failure.error} message={messageOf(failure)} />
     );
-  };
+  const error = (field: Field): ReactElement | null => (addFailure?.field === field ? <div id={errorId}>{failureMessage(addFailure)}</div> : null);
 
   function body(): ReactElement {
     if (loaded === null) {
@@ -300,6 +303,7 @@ export function GrantPanel({
       <p className="text-muted-foreground text-sm">{MODELS_COPY.grantsTeamNote}</p>
       <div data-testid="grant-result" className="flex flex-col gap-2">
         <ResultMessage result={result} />
+        {addFailure === null || shows[addFailure.field] ? null : failureMessage(addFailure)}
       </div>
       {body()}
       <button type="button" className={`${SECONDARY_BUTTON_CLASS} self-start`} onClick={onClose}>
