@@ -57,8 +57,10 @@ impl Default for ModelRouteSettings {
     }
 }
 
-/// Sees the life of the entries. Both methods are called with no cache lock held, and must not
-/// block.
+/// Sees the life of the entries. The cache calls both methods while it holds the lock of its
+/// entries. So the calls have the same order as the changes of the entries, and a removal cannot
+/// come between an insert and its `loaded` call. An implementation must not block, must not await,
+/// and must not call the cache: a call into the cache can deadlock.
 pub trait ModelRouteObserver: Send + Sync + 'static {
     /// An entry was loaded: the first load, a refresh, or a reload after a flush. `routes` is the
     /// new content, so the holder can drop what it derived from the old one.
@@ -138,8 +140,9 @@ impl Inner {
                 let now = self.clock.now();
                 let routes = Arc::new(routes);
                 // The check and the insert hold one lock. A load that a flush overtook stores
-                // nothing and tells no observer: its answer may be older than the flush (G2).
-                let stored = {
+                // nothing and tells no observer: its answer may be older than the flush (G2). The
+                // observer call holds the lock too, so no removal comes before it.
+                {
                     let mut entries = lock(&self.entries);
                     if self.generation.load(Ordering::SeqCst) == generation && entries.get(&key).is_none_or(|e| e.generation <= generation) {
                         let last_read = entries.get(&key).map_or(now, |e| e.last_read);
@@ -152,13 +155,8 @@ impl Inner {
                                 generation,
                             },
                         );
-                        true
-                    } else {
-                        false
+                        self.observer.loaded(key, &routes);
                     }
-                };
-                if stored {
-                    self.observer.loaded(key, &routes);
                 }
                 Some(routes)
             }
@@ -197,12 +195,10 @@ impl Inner {
                     keep.push(*key);
                 }
             }
-            for key in &idle {
-                entries.remove(key);
+            for key in idle {
+                entries.remove(&key);
+                self.observer.evicted(key);
             }
-        }
-        for key in idle {
-            self.observer.evicted(key);
         }
         futures::stream::iter(keep)
             .for_each_concurrent(REFRESH_CONCURRENCY, |key| async move {
@@ -290,9 +286,9 @@ impl ModelRouteCache {
 impl Invalidate for ModelRouteCache {
     fn invalidate_all(&self) {
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let keys: Vec<ScopeKey> = lock(&self.inner.entries).keys().copied().collect();
-        for key in keys {
-            self.inner.observer.evicted(key);
+        let entries = lock(&self.inner.entries);
+        for key in entries.keys() {
+            self.inner.observer.evicted(*key);
         }
     }
 }
@@ -381,6 +377,30 @@ mod tests {
         }
         fn evicted(&self, key: ScopeKey) {
             self.evicted.lock().unwrap().push(key);
+        }
+    }
+
+    /// Records each observer call, and whether the caller held the `entries` lock.
+    #[derive(Default)]
+    struct LockCheck {
+        cache: std::sync::OnceLock<std::sync::Weak<Inner>>,
+        calls: Mutex<Vec<(&'static str, bool)>>,
+    }
+
+    impl LockCheck {
+        fn record(&self, call: &'static str) {
+            let inner = self.cache.get().and_then(std::sync::Weak::upgrade).expect("the cache");
+            let held = matches!(inner.entries.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+            self.calls.lock().unwrap().push((call, held));
+        }
+    }
+
+    impl ModelRouteObserver for LockCheck {
+        fn loaded(&self, _key: ScopeKey, _routes: &ScopeRoutes) {
+            self.record("loaded");
+        }
+        fn evicted(&self, _key: ScopeKey) {
+            self.record("evicted");
         }
     }
 
@@ -507,6 +527,24 @@ mod tests {
         clock.advance(Duration::from_secs(3600));
         cache.refresh_now().await;
         assert_eq!(rec.evicted.lock().unwrap().len(), 2, "idle eviction");
+    }
+
+    /// A removal on another thread must not come between an insert and its `loaded` call. The
+    /// observer then keeps data for an entry that the cache does not hold.
+    #[tokio::test]
+    async fn the_observer_is_called_while_the_entries_lock_is_held() {
+        let check = Arc::new(LockCheck::default());
+        let clock = ManualClock::new();
+        let cache = ModelRouteCache::new(FakeSource::new(), ModelRouteSettings::default(), Arc::new(clock.clone()), check.clone());
+        assert!(check.cache.set(Arc::downgrade(&cache.inner)).is_ok());
+
+        cache.scope(KEY).await.expect("load");
+        cache.invalidate_all();
+        cache.scope(KEY).await.expect("reload after the flush");
+        clock.advance(Duration::from_secs(3600));
+        cache.refresh_now().await;
+
+        assert_eq!(*check.calls.lock().unwrap(), [("loaded", true), ("evicted", true), ("loaded", true), ("evicted", true)]);
     }
 
     #[tokio::test(start_paused = true)]
