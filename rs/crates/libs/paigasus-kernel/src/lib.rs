@@ -57,3 +57,5 @@ mod tests {
         assert_eq!(sum(-4, 4), 0);
     }
 }
+
+// Scratch change to measure the parallel CI jobs. Do not merge.

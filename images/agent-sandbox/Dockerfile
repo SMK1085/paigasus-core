@@ -54,3 +54,5 @@ COPY --from=hostile-build /out/paigasus-hostile /usr/local/bin/paigasus-hostile
 
 # The default target is the release root file system.
 FROM base
+
+# Scratch change to measure the parallel CI jobs. Do not merge.
