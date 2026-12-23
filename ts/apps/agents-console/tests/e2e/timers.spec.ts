@@ -228,6 +228,8 @@ test('a Load the list read with no answer after 20 seconds shows a failure and g
   await expect(page.getByTestId('timer-reload')).toBeDisabled();
   await page.clock.fastForward(21_000);
   await expect(notice(page)).toContainText('The list could not be read again.');
+  // The failed notice offers the same action as the unknown-result notice.
+  await expect(page.getByTestId('timer-reload')).toBeEnabled();
   write.release();
   read.release();
 });

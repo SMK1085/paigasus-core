@@ -256,7 +256,7 @@ paigasus-iam-core = { path = "crates/libs/paigasus-iam-core", version = "0.0.0" 
 # `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-agent-host-core = { path = "crates/libs/paigasus-agent-host-core", version = "0.0.0" }
 # A dev-dependency of the egress-proxy sidecar only (SMA-921): its Postgres tests run the agent-host migrations.
-paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.7.0" }
+paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.8.0" }
 paigasus-cloudevents = { path = "crates/libs/paigasus-cloudevents", version = "0.0.0" }
 # paigasus-service-info — the shared `ServiceInfo` builder + HTTP DTO (SMA-505). Owns the wire
 # invariants both services must not re-derive: the UNSPECIFIED sentinel is never advertised,
@@ -359,6 +359,30 @@ async-nats = { version = "0.53", default-features = false, features = [
 # connection attempt via `ConnectOptions::with_auth_callback`, which hands us a raw nonce and
 # expects a signature back (SMA-493 D8). Version tracks what async-nats 0.53 resolves.
 nkeys = "0.6.0"
+
+# SMA-1016: the property and split-point tests of paigasus-gateway-core are CPU-bound. With no
+# optimization the suite took 7.5 to 15 minutes in CI. MEASURED on the development Mac: the test
+# `openai_p1_and_p2_hold` went from 18.8 s to 4.5 s of CPU, and
+# `every_split_point_gives_the_same_output` from 5.1 s to 2.0 s. The crate alone is not enough
+# (14.2 s and 4.8 s), because most of the work is in these dependencies. `test` inherits from
+# `dev`. Debug assertions and overflow checks stay on.
+[profile.dev.package.paigasus-gateway-core]
+opt-level = 1
+
+[profile.dev.package.bytes]
+opt-level = 1
+
+[profile.dev.package.memchr]
+opt-level = 1
+
+[profile.dev.package.proptest]
+opt-level = 1
+
+[profile.dev.package.serde]
+opt-level = 1
+
+[profile.dev.package.serde_json]
+opt-level = 1
 
 # Lint posture: rustc warnings deny in-source; clippy warns in-source and is denied in CI
 # via the Moon `lint` task's `-D warnings`.
