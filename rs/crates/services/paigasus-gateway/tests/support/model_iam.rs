@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SMA-986: the shared fake IAM `ModelService` of the gateway tests (ruling F8). It serves
 //! `GetModelRoutes` on a loopback port. A test sets the routes of an org, counts the calls, reads the
-//! `authorization` metadata of each call, and makes IAM fail or hang. Later tasks extend it with the
-//! other `ModelService` calls and with more scripted behaviour.
+//! `authorization` metadata of each call, and makes IAM fail or hang. SMA-995 adds
+//! `ListModelCredentials`, with its own scripted answer and record of calls. Later tasks extend it
+//! with the other `ModelService` calls and with more scripted behaviour.
 //!
 //! A test binary uses only part of the interface, so the dead-code lint is off for the whole file.
 #![allow(dead_code)]
@@ -40,6 +41,17 @@ pub struct RoutesCall {
     pub authorization: Option<String>,
 }
 
+/// One call that reached `ListModelCredentials`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListCredentialsCall {
+    /// The `scope_prn` of the request.
+    pub scope_prn: String,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+    /// The `paigasus-correlation-id` metadata of the request, if any.
+    pub correlation_id: Option<String>,
+}
+
 /// How the fake answers `GetModelRoutes`.
 #[derive(Clone, Debug)]
 enum Behavior {
@@ -57,6 +69,9 @@ struct State {
     blobs: Mutex<Vec<Vec<u8>>>,
     behavior: Mutex<Behavior>,
     calls: Mutex<Vec<RoutesCall>>,
+    /// The answer of `ListModelCredentials`: the rows, or the status that every call fails with.
+    credentials: Mutex<Result<Vec<pb::ModelCredential>, Status>>,
+    credential_calls: Mutex<Vec<ListCredentialsCall>>,
 }
 
 #[derive(Clone)]
@@ -92,8 +107,16 @@ impl ModelService for Fake {
     async fn delete_model_credential(&self, _: Request<pb::DeleteModelCredentialRequest>) -> Result<Response<pb::DeleteModelCredentialResponse>, Status> {
         unimplemented()
     }
-    async fn list_model_credentials(&self, _: Request<pb::ListModelCredentialsRequest>) -> Result<Response<pb::ListModelCredentialsResponse>, Status> {
-        unimplemented()
+    async fn list_model_credentials(&self, request: Request<pb::ListModelCredentialsRequest>) -> Result<Response<pb::ListModelCredentialsResponse>, Status> {
+        let header = |name: &str| request.metadata().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (authorization, correlation_id) = (header("authorization"), header("paigasus-correlation-id"));
+        self.0.credential_calls.lock().unwrap().push(ListCredentialsCall {
+            scope_prn: request.into_inner().scope_prn,
+            authorization,
+            correlation_id,
+        });
+        let credentials = self.0.credentials.lock().unwrap().clone()?;
+        Ok(Response::new(pb::ListModelCredentialsResponse { credentials }))
     }
     async fn put_model(&self, _: Request<pb::PutModelRequest>) -> Result<Response<pb::PutModelResponse>, Status> {
         unimplemented()
@@ -133,6 +156,8 @@ impl FakeModelIam {
             blobs: Mutex::default(),
             behavior: Mutex::new(Behavior::Serve),
             calls: Mutex::default(),
+            credentials: Mutex::new(Ok(Vec::new())),
+            credential_calls: Mutex::default(),
         });
         let svc = ModelServiceServer::new(Fake(Arc::clone(&state)));
         tokio::spawn(async move {
@@ -179,6 +204,16 @@ impl FakeModelIam {
     /// Serve the routes again after `fail_with` or `hang`.
     pub fn serve(&self) {
         *self.state.behavior.lock().unwrap() = Behavior::Serve;
+    }
+
+    /// Set the answer of `ListModelCredentials`: the rows of every scope, or a failure.
+    pub fn set_credentials(&self, answer: Result<Vec<pb::ModelCredential>, Status>) {
+        *self.state.credentials.lock().unwrap() = answer;
+    }
+
+    /// The `ListModelCredentials` calls so far, oldest first.
+    pub fn credential_calls(&self) -> Vec<ListCredentialsCall> {
+        self.state.credential_calls.lock().unwrap().clone()
     }
 
     /// The `GetModelRoutes` calls so far, oldest first.

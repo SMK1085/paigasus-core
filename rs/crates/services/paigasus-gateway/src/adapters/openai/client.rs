@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt;
+use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use zeroize::Zeroizing;
 
@@ -58,6 +59,10 @@ impl UpstreamRoute {
         }
     }
 }
+
+/// The path of the model list. It is not an [`UpstreamRoute`]: only the probe asks for it, with
+/// `GET`.
+const MODELS_PATH: &str = "/v1/models";
 
 /// The outbound OpenAI client: a shared `reqwest::Client` (connection-pooled; cheap to clone),
 /// the upstream base URL and the first-byte budget applied per non-stream request. It holds no
@@ -98,6 +103,31 @@ impl OpenAiClient {
     #[cfg(test)]
     pub(crate) fn http_for_tests(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// The configured base URL, with no trailing slash. It can hold user info: do not log it.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Ask for the model list with `key` and give the status only (SMA-995). The answer body is
+    /// not read, and a `3xx` is a status like each other one: the client follows no redirect.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value, or a
+    /// transport or timeout error.
+    pub async fn probe_models(&self, key: &UpstreamKey, timeout: Duration) -> Result<StatusCode, UpstreamError> {
+        let response = self
+            .http
+            .get(format!("{}{MODELS_PATH}", self.base_url))
+            .header(AUTHORIZATION, bearer(key)?)
+            .header(ACCEPT, "application/json")
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| classify(Provider::OpenAi, e))?;
+        // The drop of `response` here cancels the body.
+        Ok(response.status())
     }
 
     /// Forward a request to `route` (SMA-769 D7) with `key`. `body` is the caller's ORIGINAL raw
@@ -182,7 +212,6 @@ fn bearer(key: &UpstreamKey) -> Result<HeaderValue, UpstreamError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::StatusCode;
 
     use crate::adapters::upstream::build_client;
 

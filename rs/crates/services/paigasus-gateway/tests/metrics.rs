@@ -49,6 +49,10 @@ impl Iam for UnusedIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         unreachable!("these tests never drive the protected route")
     }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -87,6 +91,10 @@ impl Iam for AllowedIam {
             role_grants: Vec::new(),
             scope_prn: CALLER_SCOPE.to_owned(),
         })
+    }
+
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
     }
 
     async fn authorize_audited(
@@ -143,6 +151,7 @@ fn unused_state() -> AppState {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(UnusedIam),
         clients: Arc::new(unused_openai()),
@@ -219,6 +228,7 @@ async fn successful_proxied_request_records_iam_and_upstream_metrics() {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         clients: Arc::new(openai),
@@ -272,6 +282,10 @@ impl Iam for UserIam {
     async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
         Err(IamError::Rpc(Status::unauthenticated("not an API key")))
     }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -330,6 +344,7 @@ async fn an_oidc_request_records_a_denied_key_leg_and_an_ok_token_leg() {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(UserIam),
         clients: Arc::new(openai),
@@ -402,6 +417,7 @@ async fn the_upstream_counter_carries_the_endpoint() {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(AllowedIam),
         clients: Arc::new(openai),

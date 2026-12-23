@@ -97,7 +97,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// `team_admin` and `project_admin`.
 ///
 /// `15`: BYOK added ManageModels, ReadModels, ManageModelGrants and ReadModelRoutes.
-pub const STARTER_POLICY_REVISION: u32 = 15;
+///
+/// `16`: `org_member` holds `ReadModels`, so a normal member can see the models of the organization.
+pub const STARTER_POLICY_REVISION: u32 = 16;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -130,7 +132,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "cb615b3e65859781a29cefc52da6bc6c51929f69cdcca3c2bfd9e48913a39982";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "d945dcbca88660536e36327b6dfbd99e7893cc76fcf887677cec9f738b3c6d63";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -192,8 +194,9 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageModelGrants,
 ];
 
-/// `org_member`: org/team/project reads only (design §3.2) — no membership rosters, no grant
-/// management.
+/// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
+/// of each node — no membership rosters, no grant management, and no `InvokeModel`. `ReadModels`
+/// also covers the metadata of the vendor keys, never a key, and the list of model grants.
 const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::GetOrganization,
     Action::GetTeam,
@@ -201,6 +204,7 @@ const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::GetProject,
     Action::ListProjects,
     Action::ReadToolCatalog,
+    Action::ReadModels,
 ];
 
 /// `team_admin`: team + project writes/reads, membership, and grant management within the
@@ -1564,6 +1568,24 @@ mod tests {
     #[test]
     fn gateway_user_holds_invoke_model_and_read_models() {
         assert_eq!(GATEWAY_USER_ACTIONS, &[Action::InvokeModel, Action::ReadModels]);
+    }
+
+    /// The whole list, so that `org_member` gains no action by accident. It reads models and
+    /// calls none.
+    #[test]
+    fn org_member_holds_exactly_its_reads() {
+        assert_eq!(
+            ORG_MEMBER_ACTIONS,
+            &[
+                Action::GetOrganization,
+                Action::GetTeam,
+                Action::ListTeams,
+                Action::GetProject,
+                Action::ListProjects,
+                Action::ReadToolCatalog,
+                Action::ReadModels,
+            ]
+        );
     }
 
     #[test]
