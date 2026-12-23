@@ -241,10 +241,49 @@ old IAM does not look like a stopped IAM. No log contains a blob or a key.
 - A new gateway with an old IAM logs the kind `unsupported`. It does not fall back to
   `GetModelRoutes` **[Call]**, because the fallback would keep the unbounded path.
 - An old gateway with a new IAM works, because `GetModelRoutes` stays. It keeps its size problem.
+- With an old IAM, the key test of a new gateway gives 503 with the cause `load_unsupported`.
 - `GetModelRoutes` and its messages stay in the proto permanently, because `contracts:breaking`
   refuses the removal. After one IAM release, a later change can make the server answer
   `UNIMPLEMENTED`, and can remove the HTTP path and `route_set`. That change must replace the
   equality test of section 7 with fixed expected results.
+
+### 5.7 One stored credential for the key test
+
+**Why.** The merge of `main` added the test of a stored vendor key (SMA-995). The gateway loads the
+route set of the full org for it through `GetModelRoutes`. `GetScopeModelRoutes` cannot replace this
+call: it returns only the credentials that resolved models use, but a person can test a key that no
+model uses. Sven decided on 2026-12-23 to add one RPC for one credential to this change.
+
+```proto
+rpc GetRouteCredential(GetRouteCredentialRequest) returns (GetRouteCredentialResponse);
+
+message GetRouteCredentialRequest {
+  // The organization, the team or the project that owns the credential.
+  string scope_prn = 1;
+  string credential_id = 2;
+}
+
+message GetRouteCredentialResponse {
+  RouteCredential credential = 1;
+}
+```
+
+- **Authorization.** The same as for `GetScopeModelRoutes`: `ReadModelRoutes` on the org of the PRN,
+  before any read. The gateway role can already read this credential, so it gets no new access.
+- **Result.** The credential with this id that the scope itself owns. Models and grants have no
+  effect. A disabled credential comes with no blob.
+- **Not found.** An unknown id, a credential of another scope or another org, and an archived org,
+  team, project or parent team all give the same `NOT_FOUND`. The answer does not say which one it is.
+- **Read.** One SQL query by id, org and owner, with the archive rules of `scope_route_set`.
+- **HTTP twin.** `GET /v1/{level}/{id}/route-credentials/{credential_id}`, with the 404 order and the
+  capability check of section 5.4. The JSON answer has the field `credential`, with the same shape as
+  an entry of `credentials` in section 5.4.
+- **Size.** One `RouteCredential` at its longest size is about 10.5 kB. A test shows that it is below
+  16 KiB, so the default decode limit of 4 MiB is sufficient.
+- **Gateway.** The port `CredentialSource` stays, and its adapter calls this RPC. `NOT_FOUND` gives
+  `None`. `UNIMPLEMENTED` gives `Unsupported`, with no fallback to `GetModelRoutes`. The gateway
+  refuses an answer with another id or another owner as a decode error. The gateway then has no call
+  of `GetModelRoutes`.
 
 ## 6. Bound
 

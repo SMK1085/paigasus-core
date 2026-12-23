@@ -256,6 +256,26 @@ impl ModelRouteCache { pub async fn scope(&self, key: ScopeKey) -> Result<Arc<Sc
 
 ---
 
+### Task 9: one stored credential for the key test (runs before the documents of Task 7)
+
+**Files:**
+- Modify: `models.proto` and the generated files; the IAM port, `pg_model_registry.rs`, `application/models/routes.rs`, the fakes, `adapters/grpc/models.rs`, `adapters/http/models.rs`; the gateway `adapters/model_source/iam.rs`, `domain/model_routes.rs`, `tests/support/model_iam.rs`; the other `ModelService` fakes; the e2e fake `model-routes.ts`
+
+**Interfaces:**
+- Consumes: `CredentialSource`, `StoredCredential` (merge), `route_credential_to_pb` (Task 3).
+- Produces: `GetRouteCredential` of spec section 5.7;
+  `ModelRegistryRepository::route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError>`;
+  `ModelRegistryService::route_credential(&self, actor: &Prn, scope: &Prn, id: Uuid) -> Result<StoredRouteCredential, TenancyError>` with `StoredRouteCredential { org, credential, blob }` and a `Debug` that shows no blob.
+
+- [ ] **Step 1: Write the repository tests** on PostgreSQL: each owner level finds its own credential; one with no model is found; another owner of the same org, another org and an unknown id give None; each archived scope and an archived parent team give None; a disabled credential has no blob.
+- [ ] **Step 2: Write the use case, gRPC and HTTP tests**: the check of `ReadModelRoutes` on the org PRN comes before the read; the gateway role can call it and an org admin gets a denial; bad PRNs and a bad id are refused; HTTP equals gRPC at three levels; the 404 order; capability off; the A1 test for response types permits a sealed blob in this response too; the size of the longest credential is below 16 KiB.
+- [ ] **Step 3: Implement** the RPC, the HTTP twin and the repository read. Run `buf breaking`.
+- [ ] **Step 4: Change the gateway adapter** to the new RPC. The fake IAM answers it from its rows, and `get_model_routes` of the fake always answers `UNIMPLEMENTED`. No gateway source calls `get_model_routes`.
+- [ ] **Step 5: Change the e2e fake**: add `models.getRouteCredential` and remove `models.getModelRoutes`.
+- [ ] **Step 6: Commit** `feat(contracts): read one stored model credential for the key test (SMA-1014)`.
+
+---
+
 ### Task 8: the full gate graph
 
 - [ ] **Step 1: Run the `moon ci` command** between the `ci-targets` markers of the root `CLAUDE.md`, after all commits. For gates that need another bash version, follow the "This development Mac only" section.
