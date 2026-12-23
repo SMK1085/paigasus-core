@@ -34,11 +34,15 @@ the role, and accepts.
 - **No hidden apply.** Access comes only from a click on "Accept". The first login never applies an
   invite (Sven, 2026-12-21).
 - **No new information about accounts.** The invite calls (create, preview, accept) must not tell an
-  admin whether an email has an account in IAM, also not in another organization. This goal does NOT
-  cover `LookupUserForMembership` (SMA-928). That call answers for any email in IAM. It needs
-  `AttachMembership` on the node, and it writes one audit record. So a person with that permission on
-  any one node can learn whether an email has an account anywhere in IAM, with the display name and the
-  status. The sweep after SMA-974 left this behaviour as it is. The decision is open.
+  admin whether an email has an account in IAM, also not in another organization. The goal covers
+  `LookupUserForMembership` (SMA-928) too, since the sweep after SMA-974 (Sven chose option B). That
+  call needs `AttachMembership` on the node, and it writes one audit record. It answers only for a user
+  in the organization that holds the node. For a user of another organization, the call answers as for an
+  email with no account: `NOT_FOUND`, the same body, and an audit record with no user PRN. It runs the
+  same queries in both cases. A platform admin has no global lookup. The org limit applies to every
+  caller. A person with `AttachMembership` on one node can no longer learn whether an email has an
+  account in another organization. The member picker names `Invite by email` for a person outside the
+  organization.
 - **The link alone is not enough.** A forwarded or leaked link must not give access to a person with
   another email.
 
