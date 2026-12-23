@@ -61,6 +61,26 @@ describe('ConfirmButton', () => {
     expect(screen.queryByRole('form')).toBeNull();
   });
 
+  it('moves the focus to Cancel when it asks, and back to the button after Cancel', async () => {
+    const user = userEvent.setup();
+    renderButton();
+
+    await user.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Revoke' }));
+  });
+
+  it('does not take the focus when it mounts', () => {
+    renderButton();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('takes an accessible name of its own for the first step', () => {
+    renderButton({ accessibleName: 'Revoke pgs_a' });
+    expect(screen.getByRole('button', { name: 'Revoke pgs_a' }).textContent).toBe('Revoke');
+  });
+
   it('disables the first step while disabled', () => {
     renderButton({ disabled: true });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Revoke' }).disabled).toBe(true);

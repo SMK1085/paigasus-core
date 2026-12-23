@@ -198,7 +198,7 @@ describe('devWorld', () => {
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
     expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links', 'iam.models']);
-    expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
+    expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream', 'gateway.credential.test']);
   });
 
   it('returns the submitted name from get, not the fixture, for an organization the developer creates', () => {

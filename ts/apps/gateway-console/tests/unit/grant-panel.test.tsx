@@ -100,7 +100,7 @@ type User = ReturnType<typeof userEvent.setup>;
 
 async function open(user: User, over: Partial<GrantActions> = {}): Promise<HTMLElement> {
   render(tree(grantActions(over)));
-  await user.click(screen.getByRole('button', { name: 'Grants (1)' }));
+  await user.click(screen.getByRole('button', { name: 'Grants (1) claude-main' }));
   return screen.findByRole('region', { name: 'Grants of "claude-main"' });
 }
 
@@ -113,7 +113,7 @@ describe('the panel', () => {
     const load = vi.fn(() => Promise.resolve(data()));
     render(tree(grantActions({ load })));
     expect(load).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Grants (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Grants (1) claude-main' }));
     await screen.findByText(NO_GRANTS);
     expect(load.mock.calls).toEqual([[{ scopePrn: SCOPE, modelId: 'm1' }]]);
     expect(screen.getByText(TEAM_NOTE)).toBeTruthy();
@@ -123,7 +123,7 @@ describe('the panel', () => {
 
   it('has a button with no count when the count is not known', () => {
     render(tree(grantActions(), { ...ROW, grantCount: null }));
-    expect(screen.getByRole('button', { name: 'Grants' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Grants claude-main' })).toBeTruthy();
   });
 
   it('does not offer a granted node, and has no PRN field for a complete list', async () => {
@@ -147,7 +147,7 @@ describe('the panel', () => {
     const user = userEvent.setup();
     const panel = await open(user, { load: () => Promise.resolve(data({ granted: [NAMELESS] })) });
     expect(await within(panel).findByText(NAMELESS.prn)).toBeTruthy();
-    expect(within(panel).getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: /^Revoke / })).toBeTruthy();
   });
 
   it('says that the list is not complete, and takes a PRN', async () => {
@@ -278,7 +278,7 @@ describe('the panel', () => {
       return done();
     });
     await open(user, { load: () => Promise.resolve(data({ granted, choices: [], complete: false })), remove });
-    await user.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await user.click(await screen.findByRole('button', { name: /^Revoke / }));
     await user.click(screen.getByRole('button', { name: 'Confirm revoke' }));
     await screen.findByText('Grant removed.');
     await screen.findByText(NO_GRANTS);
@@ -299,7 +299,7 @@ describe('the panel', () => {
     await user.selectOptions(await screen.findByLabelText('Team or project'), PROJECT.prn);
     await grant(user);
     await screen.findByText('Grant added.');
-    expect(await within(panel).findByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(await within(panel).findByRole('button', { name: /^Revoke / })).toBeTruthy();
     expect(load).toHaveBeenCalledTimes(2);
     expect(options()).toEqual(['Select a team or a project', 'Search']);
   });
@@ -313,7 +313,7 @@ describe('the panel', () => {
       return done();
     });
     await open(user, { load, remove });
-    await user.click(await screen.findByRole('button', { name: 'Revoke' }));
+    await user.click(await screen.findByRole('button', { name: /^Revoke / }));
     expect(screen.getByRole('form', { name: 'Confirm revoke' }).textContent).toContain('Remove the grant to "Atlas (team Search)"?');
     expect(remove).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Confirm revoke' }));
@@ -346,7 +346,7 @@ describe('the panel', () => {
     await open(user, { load: () => Promise.resolve(data({ granted })), put });
     await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
     await grant(user);
-    await screen.findByRole('button', { name: 'Revoke' });
+    await screen.findByRole('button', { name: /^Revoke / });
     await grant(user);
     expect(screen.getByText('Select a team or a project.')).toBeTruthy();
     expect(put).toHaveBeenCalledTimes(1);
@@ -390,14 +390,14 @@ describe('the panel', () => {
       });
     // StrictMode runs the effect two times, so two loads are in flight.
     render(<StrictMode>{tree(grantActions({ load }))}</StrictMode>);
-    await user.click(screen.getByRole('button', { name: 'Grants (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Grants (1) claude-main' }));
     expect(releases).toHaveLength(2);
     await act(async () => {
       releases[1]!(data({ granted: [PROJECT] }));
       await Promise.resolve();
       releases[0]!(data());
     });
-    expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Revoke / })).toBeTruthy();
     expect(screen.queryByText(NO_GRANTS)).toBeNull();
   });
 
@@ -409,17 +409,17 @@ describe('the panel', () => {
         releases.push(resolve);
       });
     render(tree(grantActions({ load })));
-    await user.click(screen.getByRole('button', { name: 'Grants (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Grants (1) claude-main' }));
     expect(screen.getByRole('status').textContent).toBe('Loading the grants.');
     await user.click(screen.getByRole('button', { name: 'Close' }));
-    await user.click(screen.getByRole('button', { name: 'Grants (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Grants (1) claude-main' }));
     await act(async () => {
       releases[1]!(data({ granted: [PROJECT] }));
       await Promise.resolve();
       releases[0]!(data());
     });
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^Revoke / })).toBeTruthy();
     });
     expect(screen.queryByText(NO_GRANTS)).toBeNull();
   });
@@ -451,5 +451,128 @@ describe('the block', () => {
         .map((button) => button.textContent),
     ).toEqual(names);
     if (!canManage) expect(section.textContent).not.toContain('keys did not load');
+  });
+});
+
+const focusedElement = (): Element | null => document.activeElement;
+const button = (name: string): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name });
+/** A browser takes the focus from a button that gets `disabled`. jsdom does not, so the test does it. */
+const loseFocus = (): void => {
+  (document.activeElement as HTMLElement).blur();
+};
+const GRANTS = 'Grants (1) claude-main';
+const heading = (): HTMLElement => screen.getByRole('heading', { name: 'Grants of "claude-main"' });
+const tick = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+describe('the focus of the panel', () => {
+  it('goes to the list after the load, and back to "Grants" on "Close"', async () => {
+    const user = userEvent.setup();
+    await open(user);
+    const list = await screen.findByLabelText('Team or project');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(list);
+    });
+    await user.click(button('Close'));
+    expect(focusedElement()).toBe(button(GRANTS));
+  });
+
+  it('goes to the heading when there is no field', async () => {
+    const user = userEvent.setup();
+    await open(user, { load: () => Promise.resolve(data({ granted: [TEAM], choices: [TEAM] })) });
+    await screen.findByText('There is no other team or project to grant this model to.');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(heading());
+    });
+  });
+
+  it('goes to the message when the load fails, and to the list after "Try again"', async () => {
+    const user = userEvent.setup();
+    const load = vi
+      .fn<GrantActions['load']>()
+      .mockResolvedValueOnce({ ok: false, error: errorWith('degraded') })
+      .mockResolvedValue(data());
+    const panel = await open(user, { load });
+    const alert = await within(panel).findByRole('alert');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(alert.parentElement);
+    });
+    await user.click(button('Try again'));
+    const list = await screen.findByLabelText('Team or project');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(list);
+    });
+  });
+
+  it('comes back to "Grant" after its work', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const put = () =>
+      new Promise<GrantChangeState>((resolve) => {
+        release = () => resolve({ ok: true });
+      });
+    await open(user, { put });
+    await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
+    await user.click(button('Grant'));
+    loseFocus();
+    release();
+    await tick();
+    expect(focusedElement()).toBe(button('Grant'));
+  });
+
+  it('goes to the field with an error of the server', async () => {
+    const user = userEvent.setup();
+    await open(user, { put: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_GRANT_INVALID) }) });
+    await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
+    await user.click(button('Grant'));
+    await waitFor(() => {
+      expect(focusedElement()).toBe(screen.getByLabelText('Team or project'));
+    });
+  });
+
+  it('goes to the result message after a revoke', async () => {
+    const user = userEvent.setup();
+    let granted: GranteeChoice[] = [PROJECT];
+    await open(user, {
+      load: () => Promise.resolve(data({ granted })),
+      remove: () => {
+        granted = [];
+        return done();
+      },
+    });
+    await user.click(await screen.findByRole('button', { name: `Revoke ${PROJECT.label}` }));
+    await user.click(button('Confirm revoke'));
+    await screen.findByText('Grant removed.');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(screen.getByTestId('grant-result'));
+    });
+  });
+
+  it('stays where the person put it while the panel loaded', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    await open(user, {
+      load: () =>
+        new Promise<GrantPanelData>((resolve) => {
+          release = () => resolve(data());
+        }),
+    });
+    act(() => {
+      button('Close').focus();
+    });
+    release();
+    await tick();
+    expect(focusedElement()).toBe(button('Close'));
+  });
+});
+
+describe('the name of "Revoke"', () => {
+  it('starts with the visible text and ends with the grantee', async () => {
+    const user = userEvent.setup();
+    await open(user, { load: () => Promise.resolve(data({ granted: [TEAM, PROJECT] })) });
+    expect((await screen.findByRole('button', { name: `Revoke ${TEAM.label}` })).textContent).toBe('Revoke');
+    expect(button(`Revoke ${PROJECT.label}`).textContent).toBe('Revoke');
   });
 });

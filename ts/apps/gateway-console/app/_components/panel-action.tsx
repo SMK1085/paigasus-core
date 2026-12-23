@@ -73,7 +73,11 @@ export function fieldOf<T>(failure: WriteFailure | null, fields: Readonly<Record
 }
 
 /** The result of the last row action. */
-export type PanelResult = { readonly kind: 'done'; readonly message: string } | { readonly kind: 'failed'; readonly failure: KeyFailure } | null;
+export type PanelResult =
+  | { readonly kind: 'done'; readonly message: string }
+  /** `subject` is the name of the object of the action, for a message that must name it. */
+  | { readonly kind: 'failed'; readonly failure: KeyFailure; readonly subject?: string }
+  | null;
 
 export function ResultMessage({ result }: { readonly result: PanelResult }): ReactElement | null {
   if (result === null) return null;
@@ -86,10 +90,6 @@ export function ResultMessage({ result }: { readonly result: PanelResult }): Rea
   }
   const { failure } = result;
   const models = failure.error.metadata['models'];
-  return (
-    <>
-      <FormError error={failure.error} message={messageOf(failure)} />
-      {models === undefined ? null : <p className="text-destructive text-sm break-all">{MODELS_COPY.usedByModels(models.split(',').join(', '))}</p>}
-    </>
-  );
+  const detail = models === undefined ? undefined : MODELS_COPY.usedByModels(result.subject ?? '', models.split(',').join(', '));
+  return <FormError error={failure.error} message={messageOf(failure)} detail={detail} />;
 }

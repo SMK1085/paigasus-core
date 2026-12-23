@@ -30,10 +30,12 @@ export type KeyFormProps = {
   readonly busy: boolean;
   readonly failure: KeyFailure | null;
   readonly onSubmit: (form: FormData) => void;
+  /** A try to save, also one that a field check of the browser then stops. */
+  readonly onTrySave?: () => void;
   readonly onCancel: () => void;
 };
 
-export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }: KeyFormProps): ReactElement {
+export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, onCancel }: KeyFormProps): ReactElement {
   const id = useId();
   const hydrated = useHydrated();
   const [provider, setProvider] = useState<string>(target === null ? 'anthropic' : target.provider === 'unknown' ? '' : target.provider);
@@ -57,7 +59,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
         if (secret instanceof HTMLInputElement) secret.value = '';
       }}
     >
-      <h3 className="text-sm font-medium">{title}</h3>
+      <h3 className="text-sm font-medium break-all">{title}</h3>
       <input type="hidden" name="scopePrn" value={scopePrn} />
       {target === null ? (
         <Field label={MODELS_COPY.nameLabel} htmlFor={`${id}-name`} {...errorAt('name')}>
@@ -102,7 +104,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
       ) : null}
       <div className="flex flex-wrap gap-2">
         {hydrated ? (
-          <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+          <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={onTrySave}>
             {MODELS_COPY.save}
           </button>
         ) : null}
@@ -110,7 +112,11 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
           {MODELS_COPY.cancel}
         </button>
       </div>
-      {failure === null || fieldWithInput !== undefined ? null : <FormError error={failure.error} message={messageOf(failure)} />}
+      {failure === null || fieldWithInput !== undefined ? null : (
+        <div tabIndex={-1} data-form-message>
+          <FormError error={failure.error} message={messageOf(failure)} />
+        </div>
+      )}
     </form>
   );
 }

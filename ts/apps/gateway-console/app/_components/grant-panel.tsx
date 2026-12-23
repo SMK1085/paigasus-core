@@ -13,6 +13,9 @@
 //
 // ONE WRITE AT A TIME, run as ./panel-action.tsx says. The write and the next load are one piece of
 // work, so no second write starts from a list that is old.
+//
+// THE FOCUS (./focus.ts) goes into the panel after its first load: to the first field, else to the
+// message of a failed load, else to the heading.
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
@@ -20,6 +23,7 @@ import { Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/u
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantChangeState, GrantPanelData, GranteeChoice, WriteFailure } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
+import { FIRST_FIELD, errorTarget, useFocusRequest, type FocusTarget } from './focus';
 import { FormError } from './form-error';
 import { ResultMessage, messageOf, runAction, useOneAction, type PanelResult } from './panel-action';
 
@@ -35,7 +39,7 @@ export type GrantActions = {
 const PRN_SHAPE = /^prn:[^:\s]+:[^:\s]+:[^:\s]*:[^:\s]*:\S+$/;
 
 /** As the select of ./model-form.tsx. */
-const SELECT_CLASS = 'border-input rounded-pgs border px-2 py-1 text-sm';
+const SELECT_CLASS = 'border-input rounded-pgs max-w-full border px-2 py-1 text-sm';
 
 /** The answer of the last load. null before the first one, and 'unreached' for a rejected action. */
 type Loaded = GrantPanelData | 'unreached' | null;
@@ -90,6 +94,11 @@ export function GrantPanel({
   const [result, setResult] = useState<PanelResult>(null);
   const { busy, run } = useOneAction();
   const loadNumberRef = useRef(0);
+  const requestFocus = useFocusRequest(!busy && loaded !== null);
+  const panelRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const id = useId();
 
   const reload = useCallback(async (): Promise<void> => {
@@ -111,6 +120,17 @@ export function GrantPanel({
       loadNumberRef.current += 1;
     };
   }, [reload]);
+
+  /** Where the focus goes when the panel has loaded. */
+  const landing = useCallback<FocusTarget>(
+    () => panelRef.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? panelRef.current?.querySelector<HTMLElement>('[data-form-message]') ?? headingRef.current,
+    [],
+  );
+
+  // The person opened the panel, and the control that did it still has the focus.
+  useEffect(() => {
+    requestFocus(landing);
+  }, [requestFocus, landing]);
 
   const answer = loaded !== null && loaded !== 'unreached' && loaded.ok ? loaded : null;
   const held = new Set(answer?.granted.map((entry) => entry.prn));
@@ -150,6 +170,7 @@ export function GrantPanel({
       setAddFailure({ field, failure: null, text: MODELS_COPY.prnShape });
       return;
     }
+    const from = document.activeElement;
     run(start, async () => {
       const state = await runAction(actions.put, formOf(granteePrn));
       if (state === null) return;
@@ -164,15 +185,20 @@ export function GrantPanel({
         setAddFailure({ field, failure: state, text: null });
       }
       await reload();
+      // A refusal goes to its field. A success goes back to "Grant", which a full list does not have.
+      if (state.ok) requestFocus(() => submitRef.current ?? resultRef.current, from);
+      else requestFocus(() => (state.unknownResult === true ? resultRef.current : (errorTarget(panelRef.current) ?? resultRef.current)), from);
     });
   }
 
   function revoke(form: FormData): void {
+    const from = document.activeElement;
     run(start, async () => {
       const state = await runAction(actions.remove, form);
       if (state === null) return;
       setResult(state.ok ? { kind: 'done', message: MODELS_COPY.grantRemoved } : { kind: 'failed', failure: state });
       await reload();
+      requestFocus(() => resultRef.current, from);
     });
   }
 
@@ -199,17 +225,20 @@ export function GrantPanel({
     if (loaded === 'unreached' || !loaded.ok) {
       return (
         <div className="flex flex-col items-start gap-2">
-          {loaded === 'unreached' ? (
-            <p role="alert" className="text-destructive text-sm">
-              {MODELS_COPY.grantsNotLoaded}
-            </p>
-          ) : (
-            <FormError error={loaded.error} />
-          )}
+          <div tabIndex={-1} data-form-message>
+            {loaded === 'unreached' ? (
+              <p role="alert" className="text-destructive text-sm">
+                {MODELS_COPY.grantsNotLoaded}
+              </p>
+            ) : (
+              <FormError error={loaded.error} />
+            )}
+          </div>
           <button
             type="button"
             className={SECONDARY_BUTTON_CLASS}
             onClick={() => {
+              requestFocus(landing);
               setLoaded(null);
               void reload();
             }}
@@ -238,6 +267,7 @@ export function GrantPanel({
                   confirmation={MODELS_COPY.revokeGrantQuestion(entry.label)}
                   hidden={{ modelId, granteePrn: entry.prn }}
                   disabled={busy}
+                  accessibleName={MODELS_COPY.rowAction(MODELS_COPY.revokeGrant, entry.label)}
                   onConfirm={revoke}
                 />
               </li>
@@ -286,7 +316,7 @@ export function GrantPanel({
                 {error('prn')}
               </>
             )}
-            <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+            <button ref={submitRef} type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
               {MODELS_COPY.addGrant}
             </button>
           </form>
@@ -296,12 +326,12 @@ export function GrantPanel({
   }
 
   return (
-    <section aria-labelledby={`${id}-title`} className="border-input rounded-pgs flex w-full max-w-md flex-col gap-2 border p-3">
-      <h3 id={`${id}-title`} className="font-semibold break-all">
+    <section ref={panelRef} aria-labelledby={`${id}-title`} className="border-input rounded-pgs flex w-full max-w-md flex-col gap-2 border p-3">
+      <h3 ref={headingRef} tabIndex={-1} id={`${id}-title`} className="font-semibold break-all">
         {MODELS_COPY.grantsTitle(modelName)}
       </h3>
       <p className="text-muted-foreground text-sm">{MODELS_COPY.grantsTeamNote}</p>
-      <div data-testid="grant-result" className="flex flex-col gap-2">
+      <div ref={resultRef} tabIndex={-1} data-testid="grant-result" className="flex flex-col gap-2 wrap-anywhere">
         <ResultMessage result={result} />
         {addFailure === null || shows[addFailure.field] ? null : failureMessage(addFailure)}
       </div>

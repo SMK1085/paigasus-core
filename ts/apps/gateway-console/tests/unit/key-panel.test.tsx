@@ -223,7 +223,7 @@ describe('replace', () => {
         return saved();
       },
     });
-    await user.click(screen.getByRole('button', { name: 'Replace key' }));
+    await user.click(screen.getByRole('button', { name: 'Replace key local' }));
     expect(secretField().value).toBe('');
     expect(screen.getByLabelText<HTMLSelectElement>('Provider').value).toBe('openai-compatible');
     expect(field('Base URL').value).toBe('https://llm.example.test/');
@@ -237,8 +237,8 @@ describe('replace', () => {
 
 describe('the row controls', () => {
   it.each([
-    [true, 'Disable', 'disabled', 'Key disabled.'],
-    [false, 'Enable', 'active', 'Key enabled.'],
+    [true, 'Disable local', 'disabled', 'Key disabled.'],
+    [false, 'Enable local', 'active', 'Key enabled.'],
   ])('change the state (active %s)', async (active, label, state, message) => {
     const user = userEvent.setup();
     const sent: Record<string, FormDataEntryValue>[] = [];
@@ -259,7 +259,7 @@ describe('the row controls', () => {
   it('say that someone changed the key when IAM refused the state change twice', async () => {
     const user = userEvent.setup();
     panel({ setState: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'base_url' }), changedElsewhere: true }) });
-    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await user.click(screen.getByRole('button', { name: 'Disable local' }));
     await screen.findByText('Someone changed this key at the same time. Try again.');
     expect(document.body.textContent).not.toContain('This address is not valid');
   });
@@ -271,7 +271,7 @@ describe('the row controls', () => {
       return Promise.resolve({ ok: false as const, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main,gpt-main' }) });
     });
     panel({ remove });
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: 'Delete local' }));
     expect(remove).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
     const result = screen.getByTestId('key-result');
@@ -321,10 +321,10 @@ function held() {
 const SECOND: KeyRow = { ...ROW, id: '0190a1f0-0000-7000-8000-000000000002', name: 'other' };
 const RUNNING = 'Test: The test runs now.';
 const rowOf = (index: number): HTMLElement => screen.getAllByTestId('model-key-row')[index]!;
-const testButton = (index: number): HTMLButtonElement => within(rowOf(index)).getByRole<HTMLButtonElement>('button', { name: 'Test' });
+const testButton = (index: number): HTMLButtonElement => within(rowOf(index)).getByRole<HTMLButtonElement>('button', { name: /^Test / });
 
 async function replaceFirst(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(within(rowOf(0)).getByRole('button', { name: 'Replace key' }));
+  await user.click(within(rowOf(0)).getByRole('button', { name: 'Replace key local' }));
   await user.type(secretField(), SECRET);
   await user.click(screen.getByRole('button', { name: 'Save' }));
   await screen.findByText('Key saved.');
@@ -368,13 +368,13 @@ describe('the key test', () => {
 
   it('has no "Test" for a disabled key, and says why', () => {
     panel({}, [{ ...ROW, active: false }], true);
-    expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Test/ })).toBeNull();
     expect(rowOf(0).textContent).toContain('A disabled key cannot be tested.');
   });
 
   it('has no "Test" and no text about it when testable is false', () => {
     panel({}, [ROW, { ...SECOND, active: false }], false);
-    expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Test/ })).toBeNull();
     expect(document.body.textContent).not.toContain('cannot be tested');
   });
 
@@ -387,7 +387,7 @@ describe('the key test', () => {
     expect(alert.textContent).toContain('The test did not run. The gateway runs too many key tests now.');
     expect(alert.textContent).toContain('corr-key');
     expect(screen.getByText('Key saved.')).toBeTruthy();
-    expect(testButton(0).disabled).toBe(false);
+    expect(testButton(0).getAttribute('aria-disabled')).toBeNull();
     expect(document.body.textContent).not.toContain('IAM text');
   });
 
@@ -412,7 +412,8 @@ describe('the key test', () => {
     const { release } = held();
     panel({}, [ROW, SECOND], true);
     await user.click(testButton(0));
-    expect(testButton(0).disabled).toBe(true);
+    // aria-disabled, not disabled: a disabled button loses the focus in a browser.
+    expect(testButton(0).getAttribute('aria-disabled')).toBe('true');
     expect(testButton(1).disabled).toBe(false);
     await user.click(testButton(1));
     await release(1, ran('rejected'));
@@ -445,7 +446,7 @@ describe('the key test', () => {
     await user.click(testButton(0));
     await release(0, ran('accepted'));
     await user.click(testButton(0));
-    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await user.click(screen.getByRole('button', { name: 'Disable local' }));
     await screen.findByText('Key disabled.');
     await release(1, ran('rejected'));
     expect(rowOf(0).textContent).not.toContain('Test:');
@@ -457,7 +458,7 @@ describe('the key test', () => {
     panel({ replace: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) }, [ROW], true);
     await user.click(testButton(0));
     await within(rowOf(0)).findByText(`Test: ${KEY_TEST_COPY.accepted}`);
-    await user.click(screen.getByRole('button', { name: 'Replace key' }));
+    await user.click(screen.getByRole('button', { name: 'Replace key local' }));
     await user.type(secretField(), SECRET);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('No answer came back. The change can be saved or not. Reload the page and check the result.');
@@ -474,7 +475,7 @@ describe('the key test', () => {
     panel({ setState: () => Promise.resolve({ ok: false, error: errorWith('degraded'), ...flags }) }, [ROW], true);
     await user.click(testButton(0));
     await within(rowOf(0)).findByText(`Test: ${KEY_TEST_COPY.accepted}`);
-    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await user.click(screen.getByRole('button', { name: 'Disable local' }));
     await waitFor(() => {
       expect(rowOf(0).textContent).not.toContain('Test:');
     });
@@ -566,6 +567,195 @@ describe('the block', () => {
 
   it('gives "Test" only when the view is testable', async () => {
     render(zoned(await modelsBlock({ view: view(true, true), kind: 'organization', scopePrn: SCOPE, archived: false })));
-    expect(within(screen.getByTestId('model-keys')).getByRole('button', { name: 'Test' })).toBeTruthy();
+    expect(within(screen.getByTestId('model-keys')).getByRole('button', { name: /^Test / })).toBeTruthy();
+  });
+});
+
+const button = (name: string): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name });
+const focusedElement = (): Element | null => document.activeElement;
+/** A browser takes the focus from a button that gets `disabled`. jsdom does not, so the test does it. */
+const loseFocus = (): void => {
+  (document.activeElement as HTMLElement).blur();
+};
+
+function deferred<T>() {
+  let release: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  const send = (value: T) =>
+    act(async () => {
+      release(value);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  return { promise, send };
+}
+
+describe('an old server error', () => {
+  it('goes away at a try to save that the browser stops', async () => {
+    const user = userEvent.setup();
+    const add = vi.fn(() => Promise.resolve<KeySaveState>({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'base_url' }) }));
+    panel({ add });
+    await fillAdd(user);
+    await user.selectOptions(screen.getByLabelText('Provider'), 'openai-compatible');
+    await user.click(button('Save'));
+    await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_BASE_URL_INVALID]!);
+    await user.clear(field('Base URL'));
+    await user.type(secretField(), SECRET);
+    await user.click(button('Save'));
+    // The `required` check of the browser stopped the submit.
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(FORM_REASON_COPY[ErrorReason.MODEL_BASE_URL_INVALID]!)).toBeNull();
+    expect(field('Base URL').getAttribute('aria-invalid')).toBeNull();
+  });
+});
+
+describe('the focus', () => {
+  it('goes to the first field of "Add a key", and back to the button on "Cancel"', async () => {
+    const user = userEvent.setup();
+    panel();
+    await openAdd(user);
+    expect(focusedElement()).toBe(field('Name'));
+    await user.click(button('Cancel'));
+    expect(focusedElement()).toBe(button('Add a key'));
+  });
+
+  it('goes into the replace form, also from a second click, and back to the row button on "Cancel"', async () => {
+    const user = userEvent.setup();
+    panel();
+    await user.click(button('Replace key local'));
+    expect(focusedElement()).toBe(screen.getByLabelText('Provider'));
+    await user.click(button('Replace key local'));
+    expect(focusedElement()).toBe(screen.getByLabelText('Provider'));
+    await user.click(button('Cancel'));
+    expect(focusedElement()).toBe(button('Replace key local'));
+  });
+
+  it.each(['Add a key', 'Replace key local'])('goes back to "%s" after a save', async (opener) => {
+    const user = userEvent.setup();
+    panel();
+    if (opener === 'Add a key') await fillAdd(user);
+    else {
+      await user.click(button(opener));
+      await user.type(secretField(), SECRET);
+    }
+    await user.click(button('Save'));
+    await screen.findByText('Key saved.');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(button(opener));
+    });
+  });
+
+  it('stays on "Add a key" when the automatic test starts and ends', async () => {
+    const user = userEvent.setup();
+    const { release } = held();
+    panel({}, [ROW], true);
+    await fillAdd(user);
+    await user.click(button('Save'));
+    await screen.findByText(RUNNING);
+    await waitFor(() => {
+      expect(focusedElement()).toBe(button('Add a key'));
+    });
+    await release(0, ran('accepted'));
+    expect(focusedElement()).toBe(button('Add a key'));
+  });
+
+  it('goes to the first field with an error of the server', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'base_url' }) }) });
+    await fillAdd(user);
+    await user.click(button('Save'));
+    await waitFor(() => {
+      expect(focusedElement()).toBe(field('Base URL'));
+    });
+  });
+
+  it('goes to the message of an error with no field', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) });
+    await fillAdd(user);
+    await user.click(button('Save'));
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(alert.parentElement);
+    });
+  });
+
+  it.each([
+    [true, 'Disable local'],
+    [false, 'Enable local'],
+  ])('comes back to the state button after its work (active %s)', async (active, name) => {
+    const user = userEvent.setup();
+    const work = deferred<{ ok: true }>();
+    panel({ setState: () => work.promise }, [{ ...ROW, active }]);
+    await user.click(button(name));
+    loseFocus();
+    await work.send({ ok: true });
+    expect(focusedElement()).toBe(button(name));
+  });
+
+  it('stays where the person put it while the work ran', async () => {
+    const user = userEvent.setup();
+    const work = deferred<KeySaveState>();
+    panel({ add: () => work.promise });
+    await fillAdd(user);
+    await user.click(button('Save'));
+    act(() => {
+      field('Name').focus();
+    });
+    await work.send({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'base_url' }) });
+    expect(focusedElement()).toBe(field('Name'));
+  });
+
+  it('stays on "Test" for the run of the test, and a second click starts nothing', async () => {
+    const user = userEvent.setup();
+    const { calls, release } = held();
+    panel({}, [ROW], true);
+    await user.click(testButton(0));
+    expect(testButton(0).disabled).toBe(false);
+    expect(focusedElement()).toBe(testButton(0));
+    await user.click(testButton(0));
+    expect(calls).toHaveLength(1);
+    await release(0, ran('accepted'));
+    expect(focusedElement()).toBe(testButton(0));
+  });
+
+  it.each([
+    ['a delete', () => Promise.resolve({ ok: true as const })],
+    ['a refused delete', () => Promise.resolve({ ok: false as const, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main' }) })],
+  ])('goes to the result message after %s', async (_label, remove) => {
+    const user = userEvent.setup();
+    panel({ remove });
+    await user.click(button('Delete local'));
+    await user.click(button('Confirm delete'));
+    await waitFor(() => {
+      expect(focusedElement()).toBe(screen.getByTestId('key-result'));
+    });
+  });
+});
+
+describe('the names of the row controls', () => {
+  it('start with the visible text and end with the key', () => {
+    panel({}, [ROW, { ...SECOND, active: false }], true);
+    for (const [name, text] of [
+      ['Test local', 'Test'],
+      ['Replace key local', 'Replace key'],
+      ['Disable local', 'Disable'],
+      ['Delete local', 'Delete'],
+      ['Enable other', 'Enable'],
+      ['Delete other', 'Delete'],
+    ] as const)
+      expect(button(name).textContent).toBe(text);
+  });
+});
+
+describe('the refusal to delete a used key', () => {
+  it('names the key and the models inside the announced message', async () => {
+    const user = userEvent.setup();
+    panel({ remove: () => Promise.resolve({ ok: false, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main,gpt-main' }) }) });
+    await user.click(button('Delete local'));
+    await user.click(button('Confirm delete'));
+    const alert = await within(screen.getByTestId('key-result')).findByRole('alert');
+    expect(alert.textContent).toContain('The key "local" is in use. Models: claude-main, gpt-main');
   });
 });

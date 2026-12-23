@@ -120,9 +120,9 @@ describe('with no key', () => {
     expect(screen.getByText('The keys did not load, so you cannot add or edit a model. Reload the page.')).toBeTruthy();
     expect(screen.queryByText('Add a key first.')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Add a model' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Edit/ })).toBeNull();
+    expect(screen.getByRole('button', { name: `Disable ${ROW.name}` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `Delete ${ROW.name}` })).toBeTruthy();
   });
 });
 
@@ -296,7 +296,7 @@ describe('edit', () => {
     const user = userEvent.setup();
     const { sent, action } = recorder();
     panel({ edit: action });
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
     expect(screen.getByRole('form', { name: `Edit "${ROW.name}"` })).toBeTruthy();
     expect(field('Name').readOnly).toBe(true);
     expect(field('Name').value).toBe(ROW.name);
@@ -324,7 +324,7 @@ describe('edit', () => {
   it('asks for a key when the key of the model is not in the list', async () => {
     const user = userEvent.setup();
     panel({}, [{ ...ROW, keyId: 'gone' }]);
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
     expect(screen.getByLabelText<HTMLSelectElement>('Vendor key').value).toBe('');
   });
 });
@@ -345,7 +345,7 @@ describe('the row controls', () => {
       },
       [{ ...ROW, active }],
     );
-    await user.click(screen.getByRole('button', { name: label }));
+    await user.click(screen.getByRole('button', { name: `${label} ${ROW.name}` }));
     await screen.findByText(message);
     expect(sent).toEqual([{ scopePrn: SCOPE, modelId: ROW.id, name: ROW.name, state }]);
   });
@@ -353,7 +353,7 @@ describe('the row controls', () => {
   it.each([
     [2, 'This also removes 2 grants.'],
     [1, 'This also removes 1 grant.'],
-    [0, 'This also removes 0 grants.'],
+    [0, `Delete the model "${ROW.name}"? You cannot undo this.`],
     [null, 'This also removes its grants.'],
   ])('delete only after a second step, and name the grants (%s)', async (grantCount, text) => {
     const user = userEvent.setup();
@@ -363,7 +363,7 @@ describe('the row controls', () => {
       return Promise.resolve({ ok: true as const });
     });
     panel({ remove }, [{ ...ROW, grantCount }]);
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
     expect(screen.getByRole('form', { name: 'Confirm delete' }).textContent).toContain(text);
     expect(remove).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
@@ -374,7 +374,7 @@ describe('the row controls', () => {
   it('say nothing about grants where a model cannot have one', async () => {
     const user = userEvent.setup();
     panel({}, [{ ...ROW, grantCount: null }], [KEY], false);
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
     const confirm = screen.getByRole('form', { name: 'Confirm delete' });
     expect(confirm.textContent).toContain(`Delete the model "${ROW.name}"? You cannot undo this.`);
     expect(confirm.textContent).not.toContain('grant');
@@ -383,7 +383,7 @@ describe('the row controls', () => {
   it('show an unknown result of a delete', async () => {
     const user = userEvent.setup();
     panel({ remove: () => Promise.reject(new Error('network')) });
-    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
     await waitFor(() => {
       expect(within(screen.getByTestId('model-result')).getByText(UNKNOWN)).toBeTruthy();
@@ -423,7 +423,152 @@ describe('the block', () => {
     const base = view(true) as Extract<ModelsView, { kind: 'ok' }>;
     const unknown: ModelsView = { ...base, models: { kind: 'ok', rows: [{ ...ROW, grantCount: null }] } };
     render(zoned(await modelsBlock({ view: unknown, kind, scopePrn: SCOPE, archived: false })));
-    await user.click(within(screen.getByTestId('models')).getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByTestId('models')).getByRole('button', { name: `Delete ${ROW.name}` }));
     expect(screen.getByRole('form', { name: 'Confirm delete' }).textContent.includes('This also removes its grants.')).toBe(speaks);
+  });
+});
+
+const button = (name: string): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name });
+const focusedElement = (): Element | null => document.activeElement;
+/** A browser takes the focus from a button that gets `disabled`. jsdom does not, so the test does it. */
+const loseFocus = (): void => {
+  (document.activeElement as HTMLElement).blur();
+};
+
+describe('an old server error', () => {
+  it('goes away at a try to save that a local check stops', async () => {
+    const user = userEvent.setup();
+    const add = vi.fn(() => Promise.resolve<ModelSaveState>({ ok: false, error: errorWith('conflict', ErrorReason.MODEL_DUPLICATE_NAME, { field: 'name' }) }));
+    panel({ add });
+    await fillAdd(user);
+    await save(user);
+    await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!);
+    await user.clear(field('Name'));
+    await user.type(field('Name'), 'another');
+    await user.clear(field('Max output tokens'));
+    await user.type(field('Max output tokens'), 'abc');
+    await save(user);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!)).toBeNull();
+    expect(field('Name').getAttribute('aria-invalid')).toBeNull();
+    expect(field('Max output tokens').getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('goes away at a try to save that the browser stops', async () => {
+    const user = userEvent.setup();
+    const add = vi.fn(() => Promise.resolve<ModelSaveState>({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH) }));
+    panel({ add });
+    await fillAdd(user);
+    await save(user);
+    await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!);
+    await user.clear(field('Name'));
+    await save(user);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!)).toBeNull();
+  });
+});
+
+describe('the focus', () => {
+  it('goes to the first field of "Add a model", and back to the button on "Cancel"', async () => {
+    const user = userEvent.setup();
+    panel();
+    await user.click(button('Add a model'));
+    expect(focusedElement()).toBe(field('Name'));
+    await user.click(button('Cancel'));
+    expect(focusedElement()).toBe(button('Add a model'));
+  });
+
+  it('goes to the first field that "Edit" can change, and back to the row button on "Cancel"', async () => {
+    const user = userEvent.setup();
+    panel();
+    await user.click(button(`Edit ${ROW.name}`));
+    expect(focusedElement()).toBe(screen.getByLabelText('Vendor key'));
+    await user.click(button('Cancel'));
+    expect(focusedElement()).toBe(button(`Edit ${ROW.name}`));
+  });
+
+  it('goes back to "Add a model" after a save', async () => {
+    const user = userEvent.setup();
+    panel();
+    await fillAdd(user);
+    await save(user);
+    await screen.findByText('Model saved.');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(button('Add a model'));
+    });
+  });
+
+  it('goes back to "Edit" after a save, and to the result when the row is gone', async () => {
+    const user = userEvent.setup();
+    const view = panel();
+    await user.click(button(`Edit ${ROW.name}`));
+    await save(user);
+    await waitFor(() => {
+      expect(focusedElement()).toBe(button(`Edit ${ROW.name}`));
+    });
+    await user.click(button(`Edit ${ROW.name}`));
+    view.rerender(zoned(<ModelPanel scopePrn={SCOPE} rows={[]} keys={[KEY, OFF_KEY]} canHaveGrants actions={actions()} />));
+    await save(user);
+    await waitFor(() => {
+      expect(focusedElement()).toBe(screen.getByTestId('model-result'));
+    });
+  });
+
+  it('goes to the first field with an error of the server', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_FIELD_INVALID, { field: 'vendor_model' }) }) });
+    await fillAdd(user);
+    await save(user);
+    await waitFor(() => {
+      expect(focusedElement()).toBe(field('Vendor model'));
+    });
+  });
+
+  it('goes to the message of an error with no field', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH) }) });
+    const form = await fillAdd(user);
+    await save(user);
+    const alert = await within(form).findByRole('alert');
+    await waitFor(() => {
+      expect(focusedElement()).toBe(alert.parentElement);
+    });
+  });
+
+  it.each([
+    [true, 'Disable'],
+    [false, 'Enable'],
+  ])('comes back to the state button after its work (active %s)', async (active, label) => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const setState = () =>
+      new Promise<{ ok: true }>((resolve) => {
+        release = () => resolve({ ok: true });
+      });
+    panel({ setState }, [{ ...ROW, active }]);
+    await user.click(button(`${label} ${ROW.name}`));
+    loseFocus();
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(focusedElement()).toBe(button(`${label} ${ROW.name}`));
+  });
+
+  it('goes to the result message after a delete', async () => {
+    const user = userEvent.setup();
+    panel();
+    await user.click(button(`Delete ${ROW.name}`));
+    await user.click(button('Confirm delete'));
+    await waitFor(() => {
+      expect(focusedElement()).toBe(screen.getByTestId('model-result'));
+    });
+  });
+});
+
+describe('the names of the row controls', () => {
+  it('start with the visible text and end with the model', () => {
+    panel();
+    for (const label of ['Edit', 'Disable', 'Delete']) expect(button(`${label} ${ROW.name}`).textContent).toBe(label);
   });
 });

@@ -64,7 +64,11 @@ export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
   capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links', 'iam.models'],
 };
 
-export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream'] };
+/**
+ * `gateway.credential.test` shows "Test" on a vendor key. The fake gateway has no test route, so a
+ * test in the dev stack answers "The test did not run.".
+ */
+export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream', 'gateway.credential.test'] };
 
 /**
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent

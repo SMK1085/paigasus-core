@@ -7,6 +7,10 @@
 // ONE ACTION AT A TIME, run as ./panel-action.tsx says. A row result goes to one result region,
 // because a row can go away with its action.
 //
+// THE FOCUS follows each action of the person (./focus.ts): into the form that opens, to an error,
+// back to the button, or to the result region. The key test moves it at no time, so "Test" is
+// `aria-disabled` while its test runs: a `disabled` button loses the focus.
+//
 // THE KEY TEST is not one of these actions, and no Server Action: Next runs the actions of a tab one
 // at a time, and a test can take 25 s. It goes to a route (../(console)/models/key-test-request.ts).
 // It has its own state for each key and takes no lock: "Saved." stays next to its result, and the
@@ -23,6 +27,7 @@ import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(conso
 import { requestKeyTest } from '../(console)/models/key-test-request';
 import type { KeyChangeState, KeyFailure, KeyRow, KeySaveState } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
+import { FIRST_FIELD, errorTarget, useFocusRequest, type FocusTarget } from './focus';
 import { FormError } from './form-error';
 import { KeyForm } from './key-form';
 import { KeysSection } from './model-sections';
@@ -77,6 +82,12 @@ export function KeyPanel({
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
   const { busy, run: runOne } = useOneAction();
+  const requestFocus = useFocusRequest(!busy);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  /** The row button that opened the form, or null for "Add a key". */
+  const openerRef = useRef<HTMLButtonElement | null>(null);
   const [tests, setTests] = useState<ReadonlyMap<string, KeyTest>>(() => new Map());
   /** The number of the last test or change of each key. */
   const testNumberRef = useRef(new Map<string, number>());
@@ -126,33 +137,44 @@ export function KeyPanel({
     }, work);
   }
 
+  /** The button that opened the form. A row can be gone, and its result region stays. */
+  const openerTarget: FocusTarget = () => (openerRef.current === null ? addButtonRef.current : openerRef.current.isConnected ? openerRef.current : resultRef.current);
+
   function save(target: KeyRow | null, form: FormData): void {
+    const from = document.activeElement;
     run(async () => {
       const state = await runAction(target === null ? actions.add : actions.replace, form);
       if (state === null) return;
       if (state.ok) {
         forgetTest(state.keyId);
+        requestFocus(openerTarget, from);
         setOpen(null);
         setResult({ kind: 'done', message: MODELS_COPY.keySaved });
         // Not awaited: the save is complete now.
         if (testable && state.active) void runTest(state.keyId);
       } else {
         if (target !== null && changedKey(state)) forgetTest(target.id);
+        requestFocus(() => errorTarget(formRef.current), from);
         setOpen({ target, failure: state });
       }
     });
   }
 
-  function change(keyId: string, action: ChangeAction, message: string, form: FormData): void {
+  /** `back` is where the focus goes after a success. An error goes to the result region. */
+  function change(keyId: string, action: ChangeAction, message: string, form: FormData, back: FocusTarget, subject?: string): void {
+    const from = document.activeElement;
     run(async () => {
       const state = await runAction(action, form);
       if (state === null) return;
       if (state.ok || changedKey(state)) forgetTest(keyId);
-      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+      requestFocus(state.ok ? back : () => resultRef.current, from);
+      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state, ...(subject !== undefined && { subject }) });
     });
   }
 
-  const show = (target: KeyRow | null): void => {
+  const show = (target: KeyRow | null, opener: HTMLButtonElement | null): void => {
+    openerRef.current = opener;
+    requestFocus(() => formRef.current?.querySelector<HTMLElement>(FIRST_FIELD));
     setResult(null);
     setOpen({ target, failure: null });
   };
@@ -162,28 +184,31 @@ export function KeyPanel({
       {testable && row.active ? (
         <button
           type="button"
-          disabled={tests.get(row.id) === 'running'}
-          className={SECONDARY_BUTTON_CLASS}
+          aria-disabled={tests.get(row.id) === 'running' || undefined}
+          aria-label={MODELS_COPY.rowAction(MODELS_COPY.testKey, row.name)}
+          className={`${SECONDARY_BUTTON_CLASS} aria-disabled:opacity-50`}
           onClick={() => {
-            void runTest(row.id);
+            if (tests.get(row.id) !== 'running') void runTest(row.id);
           }}
         >
           {MODELS_COPY.testKey}
         </button>
       ) : null}
-      <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={() => show(row)}>
+      <button type="button" disabled={busy} aria-label={MODELS_COPY.rowAction(MODELS_COPY.replaceKey, row.name)} className={SECONDARY_BUTTON_CLASS} onClick={(event) => show(row, event.currentTarget)}>
         {MODELS_COPY.replaceKey}
       </button>
       <button
         type="button"
         disabled={busy}
+        aria-label={MODELS_COPY.rowAction(row.active ? MODELS_COPY.disableKey : MODELS_COPY.enableKey, row.name)}
         className={SECONDARY_BUTTON_CLASS}
-        onClick={() => {
+        onClick={(event) => {
+          const button = event.currentTarget;
           const form = new FormData();
           form.set('scopePrn', scopePrn);
           form.set('keyId', row.id);
           form.set('state', row.active ? 'disabled' : 'active');
-          change(row.id, actions.setState, row.active ? MODELS_COPY.keyDisabled : MODELS_COPY.keyEnabled, form);
+          change(row.id, actions.setState, row.active ? MODELS_COPY.keyDisabled : MODELS_COPY.keyEnabled, form, () => (button.isConnected ? button : resultRef.current));
         }}
       >
         {row.active ? MODELS_COPY.disableKey : MODELS_COPY.enableKey}
@@ -191,12 +216,13 @@ export function KeyPanel({
       <ConfirmButton
         testId="delete-model-key"
         label={MODELS_COPY.deleteKey}
+        accessibleName={MODELS_COPY.rowAction(MODELS_COPY.deleteKey, row.name)}
         confirmLabel={MODELS_COPY.confirmDeleteKey}
         confirmation={MODELS_COPY.deleteKeyQuestion(row.name)}
         hidden={{ scopePrn, keyId: row.id, name: row.name }}
         disabled={busy}
         onConfirm={(form) => {
-          change(row.id, actions.remove, MODELS_COPY.keyDeleted, form);
+          change(row.id, actions.remove, MODELS_COPY.keyDeleted, form, () => resultRef.current, row.name);
         }}
       />
       <div className="flex w-full flex-col gap-1">
@@ -209,26 +235,32 @@ export function KeyPanel({
   return (
     <div className="flex flex-col gap-3">
       {hydrated && open === null ? (
-        <button type="button" disabled={busy} className={`${PRIMARY_BUTTON_CLASS} self-start`} onClick={() => show(null)}>
+        <button ref={addButtonRef} type="button" disabled={busy} className={`${PRIMARY_BUTTON_CLASS} self-start`} onClick={() => show(null, null)}>
           {MODELS_COPY.addKey}
         </button>
       ) : null}
       {open === null ? null : (
-        <KeyForm
-          key={open.target?.id ?? 'new'}
-          scopePrn={scopePrn}
-          target={open.target}
-          busy={busy}
-          failure={open.failure}
-          onSubmit={(form) => {
-            save(open.target, form);
-          }}
-          onCancel={() => {
-            setOpen(null);
-          }}
-        />
+        <div ref={formRef}>
+          <KeyForm
+            key={open.target?.id ?? 'new'}
+            scopePrn={scopePrn}
+            target={open.target}
+            busy={busy}
+            failure={open.failure}
+            onSubmit={(form) => {
+              save(open.target, form);
+            }}
+            onTrySave={() => {
+              setOpen((current) => (current === null ? null : { ...current, failure: null }));
+            }}
+            onCancel={() => {
+              requestFocus(openerTarget);
+              setOpen(null);
+            }}
+          />
+        </div>
       )}
-      <div data-testid="key-result" className="flex flex-col gap-2">
+      <div ref={resultRef} tabIndex={-1} data-testid="key-result" className="flex flex-col gap-2">
         <ResultMessage result={result} />
       </div>
       <KeysSection rows={rows} showUsedBy={showUsedBy} {...(hydrated && { controls })} />

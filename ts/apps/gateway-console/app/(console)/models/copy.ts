@@ -24,6 +24,9 @@ export const MODELS_COPY = {
   availableDenied: (kind: NodeKindWord): string => `You cannot see the models that this ${kind} can use.`,
   noAvailable: (kind: NodeKindWord): string => `This ${kind} can use no model.`,
 
+  /** The accessible name of a row button: its visible text first, then its object (WCAG 2.5.3). */
+  rowAction: (action: string, object: string): string => `${action} ${object}`,
+
   addKey: 'Add a key',
   replaceKey: 'Replace key',
   disableKey: 'Disable',
@@ -48,7 +51,7 @@ export const MODELS_COPY = {
   testRunning: 'The test runs now.',
   testResult: (text: string): string => `Test: ${text}`,
   testDisabledKey: 'A disabled key cannot be tested.',
-  usedByModels: (names: string): string => `Models: ${names}`,
+  usedByModels: (key: string, names: string): string => `The key "${key}" is in use. Models: ${names}`,
   changedElsewhere: 'Someone changed this key at the same time. Try again.',
   unknownResult: 'No answer came back. The change can be saved or not. Reload the page and check the result.',
 
@@ -60,7 +63,7 @@ export const MODELS_COPY = {
   confirmDeleteModel: 'Confirm delete',
   /** `grants` is null when the count is not known, and 'none' for a model that cannot have grants. */
   deleteModelQuestion: (name: string, grants: number | null | 'none'): string => {
-    const removed = grants === 'none' ? '' : grants === null ? ' This also removes its grants.' : ` This also removes ${String(grants)} grant${grants === 1 ? '' : 's'}.`;
+    const removed = grants === 'none' || grants === 0 ? '' : grants === null ? ' This also removes its grants.' : ` This also removes ${String(grants)} grant${grants === 1 ? '' : 's'}.`;
     return `Delete the model "${name}"?${removed} You cannot undo this.`;
   },
   addKeyFirst: 'Add a key first.',

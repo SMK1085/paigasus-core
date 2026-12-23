@@ -58,6 +58,18 @@ describe('ModelsSection', () => {
   });
 });
 
+describe('an empty section', () => {
+  it('has no heading of its own, so no heading is at the level of the section heading', () => {
+    for (const element of [
+      <KeysSection key="k" rows={[]} showUsedBy />,
+      <ModelsSection key="m" rows={[]} />,
+      <GrantedSection key="g" rows={[]} kind="team" />,
+      <AvailableSection key="a" rows={[]} kind="team" />,
+    ])
+      expect(renderToStaticMarkup(element)).not.toMatch(/<h[1-6]/);
+  });
+});
+
 describe('GrantedSection', () => {
   const row = { modelId: 'm9', name: 'gpt-main', provider: 'openai', ownerLabel: 'from Acme', notUsable: null, statusKnown: true } as const;
 
