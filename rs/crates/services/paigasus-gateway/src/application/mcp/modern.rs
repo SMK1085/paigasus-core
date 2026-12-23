@@ -7,11 +7,14 @@
 //!
 //! - The upstream request is the checked value (`ModernRequest.upstream`), never the client bytes.
 //!   It carries the checked `Mcp-Method`, the fixed version `2026-07-28`, the client `Accept`,
-//!   `Content-Type` and `Mcp-Param-*` headers, and no `Mcp-Name`, session or `Last-Event-ID`.
+//!   `Content-Type` and `Mcp-Param-*` headers, and no session or `Last-Event-ID`. Only a
+//!   `tools/call` carries `Mcp-Name`, with the name from the body, never the client header.
 //! - The answer is read with [`upstream_era`] (§ 5.10). A legacy signal gets the phase 1 400
-//!   envelope (D16). A status that is not era evidence gets the phase 1 answer. A result is always
-//!   re-serialised through the core rewrite, on a JSON and on an SSE answer: the server's bytes of
-//!   a result never reach the client.
+//!   envelope (D16). A status that is not era evidence gets the phase 1 answer. A `server/discover`
+//!   or `tools/list` result is always re-serialised through the core rewrite, on a JSON and on an
+//!   SSE answer: the server's bytes of such a result never reach the client. A `tools/call` result
+//!   that passes the screen, and an `input_required` result, go to the client as the server sent
+//!   them.
 //! - A `tools/list` SSE answer is relayed. A `server/discover` SSE answer is read up to its response
 //!   and answered as JSON, so that a legacy signal in it still gets the 400 envelope.
 //! - The client never gets a server `Mcp-Session-Id` (§ 5.3).

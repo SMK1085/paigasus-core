@@ -333,6 +333,7 @@ no trace or correlation id of its own.
   `mcp-protocol-unsupported`. Reason: the gateway keeps no session state, so it checks each
   request.
 - The `2026-07-28` version (stateless, multi-round-trip requests) is open item O1 (§ 8).
+  SMA-934 adds it: see `docs/superpowers/specs/2026-12-23-sma-934-mcp-2026-07-28-design.md`.
 
 ### 5.4 Messages
 
@@ -701,6 +702,7 @@ early. The deploy order between the two PRs follows open item O3.
 
 - O1. MCP `2026-07-28`. Read the published spec text. If it is final and its wire format is clear,
   propose an addition. If not, file a follow-up and keep phase 1 at two versions.
+  SMA-934 does this: see `docs/superpowers/specs/2026-12-23-sma-934-mcp-2026-07-28-design.md`.
 - O2. Which MCP version current client SDKs request by default. If it is newer than `2025-11-25`,
   the lowering in § 5.3 handles it. Confirm with the interop test.
 - O3. Whether `decide` validates the request context against the schema, and the deploy order for
