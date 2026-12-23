@@ -271,6 +271,16 @@ mod tests {
         assert!(f.keys(CallerScope::Project(f.p)).is_empty());
     }
 
+    #[test]
+    fn the_first_credential_wins_when_two_have_the_same_id() {
+        let mut f = fx();
+        f.model(OwnerScope::Org, "a");
+        let mut second = f.set.credentials[0].clone();
+        second.generation = 2;
+        f.set.credentials.push(second);
+        assert_eq!(resolve(&f.set, CallerScope::Org)["a"].credential.generation, 1);
+    }
+
     fn set_state(f: &mut Fx, id: Uuid, state: RecordState) {
         f.set.models.iter_mut().find(|m| m.id == id).unwrap().state = state;
     }
@@ -367,7 +377,7 @@ mod tests {
             f.grant(id, Grantee::Project(p));
         }
         let r = resolve(&f.set, CallerScope::Project(p));
-        assert_eq!(r.len(), 15_000);
+        assert_eq!(r.len() as u128, MODELS);
         assert!(r.values().all(|v| v.credential.id == v.model.credential_id));
     }
 }

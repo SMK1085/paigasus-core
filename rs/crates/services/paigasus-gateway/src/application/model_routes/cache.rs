@@ -1205,7 +1205,8 @@ mod tests {
     /// 300 scopes, a source that answers after 26 ms (about 304 loads each second) and a flush every
     /// 500 ms. One round of all scopes takes about 1 s, so a flush comes before the round ends. After
     /// each flush one lookup of each scope comes, in a new order. The entries must still get new
-    /// content, and no lookup gets the error in 360 s.
+    /// content, and no lookup gets the error in 360 s. The test depends on the changing order: with
+    /// a fixed order at this rate, the scopes at the end get no permit.
     #[tokio::test(start_paused = true)]
     async fn repeated_flushes_do_not_stop_the_progress() {
         const SCOPES: usize = 300;
@@ -1244,7 +1245,6 @@ mod tests {
             }
             largest = largest.max(end - last);
         }
-        eprintln!("largest gap: {largest:?}, errors: {errors}");
         assert_eq!(errors, 0, "largest gap {largest:?}");
         assert!(largest < Duration::from_secs(30), "largest gap {largest:?}");
     }

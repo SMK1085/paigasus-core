@@ -816,7 +816,7 @@ mod tests {
     #[test]
     fn the_encoded_scope_routes_match_the_shared_fixture() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../libs/paigasus-iam-core/src/model_registry/testdata/scope_model_routes.hex");
-        let want: String = std::fs::read_to_string(path).unwrap_or_default().split_whitespace().collect();
+        let want: String = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}")).split_whitespace().collect();
         let got: String = scope_routes_to_pb(shared_fixture()).encode_to_vec().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(got, want, "the wire form changed. Write the left value into {path}");
     }

@@ -486,6 +486,21 @@ async fn the_scope_routes_of_each_level_are_those_of_grpc() {
         let (status, model) = env.call("PUT", &format!("{base}/models/own-{level}"), Some(model_body(&cred_id))).await;
         assert_eq!(status, StatusCode::OK, "{model}");
     }
+    // The project level also holds a disabled model and a model with a disabled credential.
+    let base = format!("/v1/projects/{}", levels[2].1);
+    let mut off = cred_body(Some(SECRET));
+    off["state"] = json!("disabled");
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/off"), Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let off_cred = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, model) = env.call("PUT", &format!("{base}/models/cred-off"), Some(model_body(&off_cred))).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let (_, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+    let main_cred = list["credentials"].as_array().unwrap().iter().find(|c| c["name"] == "main").unwrap()["id"].as_str().unwrap().to_owned();
+    let mut disabled = model_body(&main_cred);
+    disabled["state"] = json!("disabled");
+    let (status, model) = env.call("PUT", &format!("{base}/models/model-off"), Some(disabled)).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
     let team_prn = env.state.teams.get(uuid::Uuid::parse_str(&levels[1].1).unwrap()).await.unwrap().node.id.canonical();
     let project_prn = env.state.projects.get(uuid::Uuid::parse_str(&levels[2].1).unwrap()).await.unwrap().node.id.canonical();
     let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
@@ -495,8 +510,20 @@ async fn the_scope_routes_of_each_level_are_those_of_grpc() {
         assert_eq!(keys(&routes), ["credentials", "models"], "{level}");
         let want = pb_ids(&grpc_scope_routes(&env, &prn).await);
         assert_eq!(json_ids(&routes), want, "{level}");
-        assert_eq!(want.0.len(), 1, "{level}");
-        assert!(want.1[0].3.is_some(), "{level}: an active credential carries its blob");
+        let project = *level == "projects";
+        assert_eq!(want.0.len(), if project { 3 } else { 1 }, "{level}");
+        assert_eq!(want.1.len(), if project { 2 } else { 1 }, "{level}");
+        for credential in routes["credentials"].as_array().unwrap() {
+            if credential["id"] == off_cred.as_str() {
+                assert_eq!(credential.get("sealed"), Some(&Value::Null), "{level}: a disabled credential has no blob");
+            } else {
+                assert!(credential["sealed"]["blob"].is_string(), "{level}: an active credential carries its blob");
+            }
+        }
+        if project {
+            assert!(want.0.iter().any(|m| m.2 == "model-off" && m.4 == "disabled"), "{level}: {want:?}");
+            assert!(want.1.iter().any(|c| c.0 == off_cred && c.3.is_none()), "{level}: {want:?}");
+        }
         assert!(!routes.to_string().contains(SECRET), "no clear key in a response");
     }
 }
@@ -513,9 +540,12 @@ async fn the_scope_routes_refuse_an_org_admin_and_answer_404_for_an_unknown_node
         let (status, body) = send(&env.app, "GET", &format!("/v1/{level}/{id}/scope-model-routes"), None, Some(&org_admin)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{level}: {body}");
     }
-    for level in ["teams", "projects"] {
-        let (status, body) = env.call("GET", &format!("/v1/{level}/{}/scope-model-routes", uuid::Uuid::from_u128(5)), None).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{level}: {body}");
+    // An unknown team or project is 404 before the authorization check. An unknown organization has
+    // no such lookup, so the check refuses the caller.
+    for (level, want) in [("teams", StatusCode::NOT_FOUND), ("projects", StatusCode::NOT_FOUND), ("organizations", StatusCode::FORBIDDEN)] {
+        let uri = format!("/v1/{level}/{}/scope-model-routes", uuid::Uuid::from_u128(5));
+        let (status, body) = send(&env.app, "GET", &uri, None, Some(&org_admin)).await;
+        assert_eq!(status, want, "{level}: {body}");
     }
 }
 
