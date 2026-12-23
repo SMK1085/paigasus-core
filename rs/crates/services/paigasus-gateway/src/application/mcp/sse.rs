@@ -44,6 +44,7 @@ use uuid::Uuid;
 
 use super::proxy::{APPLICATION_JSON, MALFORMED, UPSTREAM_UNAVAILABLE, count, is_upstream_unavailable, request_id};
 use super::streams::StreamGuard;
+use crate::adapters::mcp::client::McpParamHeaders;
 use crate::adapters::mcp::{McpClients, UpstreamRequest};
 
 /// The longest wait for the gateway's own answer to a server request. The relay waits for it, so
@@ -292,6 +293,9 @@ async fn answer_server(ctx: &RelayCtx, answer: &Value, deadline: Instant) {
         session: ctx.session.clone(),
         version: ctx.version.clone(),
         authorization: ctx.authorization.clone(),
+        mcp_method: None,
+        mcp_name: None,
+        mcp_params: McpParamHeaders::default(),
         request_id: request_id(),
     };
     let until = (Instant::now() + SERVER_ANSWER_TIMEOUT).min(deadline);

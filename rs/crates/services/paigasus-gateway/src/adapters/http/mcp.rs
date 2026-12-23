@@ -34,8 +34,8 @@ use super::AppState;
 use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::path::StringPath;
-use crate::adapters::mcp::client::{MCP_PROTOCOL_VERSION, MCP_SESSION_ID};
-use crate::application::mcp::{ClientHeaders, McpAnswer, McpCall, McpProxy};
+use crate::adapters::mcp::client::{MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION, MCP_SESSION_ID, McpParamHeaders};
+use crate::application::mcp::{ClientHeaders, ClientSlot, McpAnswer, McpCall, McpProxy};
 use crate::domain::{CallerContext, Credential, org_of};
 
 /// The client header that carries the upstream credential (§ 5.2.3).
@@ -129,15 +129,36 @@ async fn admit(state: &AppState, label: &str, caller: Option<Extension<CallerCon
 }
 
 /// The § 5.2.4 headers of the client. Only the first value of each header is read. A credential
-/// that is not visible ASCII is not forwarded.
+/// that is not visible ASCII is not forwarded. The 2026-07-28 path (SMA-934 § 5.2) also learns
+/// whether `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` are there more than one time, and
+/// gets every `Mcp-Param-*` value.
 fn client_headers(headers: &HeaderMap) -> ClientHeaders {
+    let mut mcp_params = McpParamHeaders::default();
+    for (name, value) in headers {
+        // `push` keeps the `Mcp-Param-*` headers only.
+        mcp_params.push(name, value.clone());
+    }
     ClientHeaders {
+        version_slot: slot(headers, MCP_PROTOCOL_VERSION),
+        mcp_method: slot(headers, MCP_METHOD),
+        mcp_name: slot(headers, MCP_NAME),
+        mcp_params,
         accept: headers.get(header::ACCEPT).cloned(),
         content_type: headers.get(header::CONTENT_TYPE).cloned(),
         session: headers.get(MCP_SESSION_ID).cloned(),
         version: headers.get(MCP_PROTOCOL_VERSION).cloned(),
         authorization: headers.get(UPSTREAM_AUTHORIZATION).and_then(|v| v.to_str().ok()).map(|v| SecretString::from(v.to_owned())),
         last_event_id: headers.contains_key(LAST_EVENT_ID),
+    }
+}
+
+/// The values of the header `name`.
+fn slot(headers: &HeaderMap, name: &str) -> ClientSlot {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (None, _) => ClientSlot::Absent,
+        (Some(value), None) => ClientSlot::One(value.clone()),
+        (Some(_), Some(_)) => ClientSlot::Duplicate,
     }
 }
 
@@ -149,6 +170,9 @@ fn render(answer: Result<McpAnswer, GatewayError>) -> Response {
         Err(err) => return err.into_response(),
     };
     let (status, content_type, body, session, retry_after) = match answer {
+        McpAnswer::MethodNotAllowed => {
+            return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST"), (header::CACHE_CONTROL, "no-store")]).into_response();
+        }
         McpAnswer::Body { status, content_type, body, session } => (status, Some(content_type), Body::from(body), session, None),
         McpAnswer::Empty { status, session } => (status, None, Body::empty(), session, None),
         McpAnswer::TooMany { retry_after } => (429, None, Body::empty(), None, retry_after),
@@ -231,6 +255,23 @@ mod tests {
         assert!(read.authorization.is_some());
         assert_eq!(read.version.as_ref().map(HeaderValue::as_bytes), Some(&b"2025-11-25"[..]));
         assert!(read.accept.is_none() && read.session.is_none() && !read.last_event_id);
+    }
+
+    #[test]
+    fn duplicate_modern_headers_are_seen() {
+        let mut headers = HeaderMap::new();
+        headers.append("mcp-name", HeaderValue::from_static("a"));
+        headers.append("mcp-name", HeaderValue::from_static("b"));
+        headers.insert("mcp-method", HeaderValue::from_static("tools/call"));
+        headers.insert("mcp-param-region", HeaderValue::from_static("secret-v"));
+        headers.insert("x-other", HeaderValue::from_static("o"));
+        let read = client_headers(&headers);
+        assert_eq!(read.mcp_name, ClientSlot::Duplicate);
+        assert_eq!(read.mcp_method, ClientSlot::One(HeaderValue::from_static("tools/call")));
+        assert_eq!(read.version_slot, ClientSlot::Absent);
+        let text = format!("{read:?}");
+        assert!(text.contains("mcp-param-region"), "{text}");
+        assert!(!text.contains("secret-v") && !text.contains("x-other"), "{text}");
     }
 
     #[test]

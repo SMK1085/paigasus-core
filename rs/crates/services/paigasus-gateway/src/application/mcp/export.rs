@@ -28,6 +28,7 @@ use uuid::Uuid;
 use super::proxy::{APPLICATION_JSON, CLOSE_SESSION_TIMEOUT, McpProxy, is_event_stream, is_json, refusal_error, request_id};
 use super::sse::{RelayCtx, first_response};
 use crate::adapters::http::error::GatewayError;
+use crate::adapters::mcp::client::McpParamHeaders;
 use crate::adapters::mcp::{McpClients, UpstreamRequest};
 use crate::domain::mcp::StatusOutcome;
 use crate::domain::tool_policy::McpRoute;
@@ -97,6 +98,9 @@ async fn close_session(clients: Arc<McpClients>, org: Uuid, url: reqwest::Url, c
         session: Some(session),
         version: version.or_else(|| Some(HeaderValue::from_static(NEWEST_LEGACY_VERSION))),
         authorization: credential,
+        mcp_method: None,
+        mcp_name: None,
+        mcp_params: McpParamHeaders::default(),
         request_id: request_id(),
     };
     match tokio::time::timeout(CLOSE_SESSION_TIMEOUT, clients.send(org, &url, request)).await {
@@ -206,6 +210,9 @@ impl McpProxy {
             session: up.session.clone(),
             version: up.version.clone(),
             authorization: up.credential.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         }
     }

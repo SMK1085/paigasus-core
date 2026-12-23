@@ -26,8 +26,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, Era, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, Route, call_request, check_version_header, classify, error_response, filter_list, parse_message,
-    parse_null_id_error, rewrite_initialize_request, rewrite_initialize_result,
+    Class, Direction, Era, HeaderSlot, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, RequestEra, Route, call_request, check_legacy_meta, check_version_header, classify,
+    error_response, filter_list, parse_message, parse_null_id_error, request_era, rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
@@ -39,9 +39,11 @@ use uuid::Uuid;
 
 use super::decisions::{CallOutcome, HeldCall, McpCtx, McpDecisions, McpPolicy};
 use super::export::close_session_detached;
+use super::modern;
 use super::sse::{Failure, PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
 use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
+use crate::adapters::mcp::client::McpParamHeaders;
 use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
 use crate::application::tool_policy::PolicyCache;
 use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
@@ -81,6 +83,45 @@ pub struct McpSettings {
     pub export_max_bytes: usize,
 }
 
+/// The settings of the MCP 2026-07-28 path, from `[mcp]` (SMA-934 § 5.17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModernSettings {
+    /// `modern_enabled` (D13). With `false`, every request is a legacy request.
+    pub enabled: bool,
+    /// The highest `ttlMs` of a `tools/list` and a `server/discover` answer (`list_ttl_max_ms`).
+    pub list_ttl_max_ms: u64,
+}
+
+impl Default for ModernSettings {
+    fn default() -> Self {
+        ModernSettings {
+            enabled: true,
+            list_ttl_max_ms: 60_000,
+        }
+    }
+}
+
+/// The values of one client header that must be there one time only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ClientSlot {
+    #[default]
+    Absent,
+    One(HeaderValue),
+    Duplicate,
+}
+
+impl ClientSlot {
+    /// The same slot, as the core checks read it.
+    #[must_use]
+    pub fn as_core(&self) -> HeaderSlot<'_> {
+        match self {
+            Self::Absent => HeaderSlot::Absent,
+            Self::One(value) => HeaderSlot::One(value.as_bytes()),
+            Self::Duplicate => HeaderSlot::Duplicate,
+        }
+    }
+}
+
 /// The client headers that the gateway may forward (§ 5.2.4). Every other client header stays
 /// at the gateway. `Debug` prints no credential.
 #[derive(Default)]
@@ -94,6 +135,12 @@ pub struct ClientHeaders {
     pub authorization: Option<SecretString>,
     /// The request carried `Last-Event-ID`.
     pub last_event_id: bool,
+    /// Every `MCP-Protocol-Version` value. `version` is the first one. Only the 2026-07-28 path
+    /// reads this field and the three after it (SMA-934 § 5.2).
+    pub version_slot: ClientSlot,
+    pub mcp_method: ClientSlot,
+    pub mcp_name: ClientSlot,
+    pub mcp_params: McpParamHeaders,
 }
 
 impl std::fmt::Debug for ClientHeaders {
@@ -106,6 +153,10 @@ impl std::fmt::Debug for ClientHeaders {
             .field("version", &self.version)
             .field("authorization", &self.authorization.as_ref().map(|_| format_args!("<redacted>")))
             .field("last_event_id", &self.last_event_id)
+            .field("version_slot", &self.version_slot)
+            .field("mcp_method", &self.mcp_method)
+            .field("mcp_name", &self.mcp_name)
+            .field("mcp_params", &self.mcp_params)
             .finish()
     }
 }
@@ -142,6 +193,8 @@ pub enum McpAnswer {
     TooMany { retry_after: Option<HeaderValue> },
     /// 200 `text/event-stream` with the relayed events.
     Stream { session: Option<HeaderValue>, body: McpStream },
+    /// 405 with `Allow: POST`: a `GET` or `DELETE` of MCP 2026-07-28 (SMA-934 § 5.1).
+    MethodNotAllowed,
 }
 
 impl std::fmt::Debug for McpAnswer {
@@ -158,13 +211,14 @@ impl std::fmt::Debug for McpAnswer {
             McpAnswer::Empty { status, session } => f.debug_struct("Empty").field("status", status).field("session", session).finish(),
             McpAnswer::TooMany { retry_after } => f.debug_struct("TooMany").field("retry_after", retry_after).finish(),
             McpAnswer::Stream { session, .. } => f.debug_struct("Stream").field("session", session).finish_non_exhaustive(),
+            McpAnswer::MethodNotAllowed => f.write_str("MethodNotAllowed"),
         }
     }
 }
 
 impl McpAnswer {
     /// A JSON-RPC message that the gateway wrote itself.
-    fn json_rpc(status: u16, value: &Value) -> Self {
+    pub(super) fn json_rpc(status: u16, value: &Value) -> Self {
         McpAnswer::Body {
             status,
             content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -180,6 +234,7 @@ pub struct McpProxy {
     cache: Arc<PolicyCache>,
     streams: StreamCounter,
     pub(super) settings: McpSettings,
+    modern: ModernSettings,
     decisions: Arc<McpDecisions>,
 }
 
@@ -193,7 +248,15 @@ impl McpProxy {
             cache,
             streams,
             settings,
+            modern: ModernSettings::default(),
         }
+    }
+
+    /// Set the settings of the MCP 2026-07-28 path. Without this call they are the defaults.
+    #[must_use]
+    pub fn with_modern(mut self, modern: ModernSettings) -> Self {
+        self.modern = modern;
+        self
     }
 
     /// The body cap of the route group.
@@ -217,7 +280,8 @@ impl McpProxy {
         }
     }
 
-    /// One `POST`: one JSON-RPC message from the client.
+    /// One `POST`: one JSON-RPC message from the client. The request selects its era (SMA-934
+    /// § 5.1); a 2026-07-28 request goes to [`McpProxy::post_modern`].
     ///
     /// # Errors
     ///
@@ -226,6 +290,12 @@ impl McpProxy {
     pub async fn post(&self, call: &McpCall, headers: ClientHeaders, body: Bytes) -> Result<McpAnswer, GatewayError> {
         let parsed = parse_message(&body);
         let is_initialize = matches!(&parsed, Ok(m) if m.kind == Kind::Request && m.method.as_deref() == Some("initialize"));
+        let version = headers.version.as_ref().and_then(|v| v.to_str().ok());
+        match request_era(is_initialize, version, self.modern.enabled) {
+            RequestEra::Modern => return self.post_modern(call, headers, body).await,
+            RequestEra::LaterUnknown => return Ok(modern::later_unknown(parsed.ok().as_ref(), version.unwrap_or_default())),
+            RequestEra::Legacy => {}
+        }
         // The version check comes before the message rules, so a client of a newer era that sends
         // its own message shape gets the envelope 400 and falls back to `initialize` (Review Focus 5).
         if !is_initialize {
@@ -237,6 +307,11 @@ impl McpProxy {
         };
         let id = message.id.clone().unwrap_or(Value::Null);
         let (class, route) = classify(Direction::ToServer, &message, false);
+        // D11: the original bytes go upstream, so `_meta` must not name another version.
+        if !is_initialize && let Err(e) = check_legacy_meta(&message, version) {
+            count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
+            return Ok(McpAnswer::json_rpc(400, &error_response(&id, &e)));
+        }
         // The decision facts of a `tools/list` page or of a forwarded `tools/call`, for its result.
         let mut held = None;
         // The stream slot of a `tools/call`, taken before the decision (§ 5.10).
@@ -325,6 +400,9 @@ impl McpProxy {
             // the header of the client is not forwarded, so it cannot contradict the body.
             version: if is_initialize { None } else { headers.version.clone() },
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let result = async {
@@ -350,13 +428,22 @@ impl McpProxy {
         result
     }
 
-    /// One `GET`: the stream that the server starts.
+    /// `true` when a `GET` or `DELETE` names MCP 2026-07-28 and the modern path is on.
+    fn is_modern(&self, headers: &ClientHeaders) -> bool {
+        let version = headers.version.as_ref().and_then(|v| v.to_str().ok());
+        request_era(false, version, self.modern.enabled) == RequestEra::Modern
+    }
+
+    /// One `GET`: the stream that the server starts. A 2026-07-28 `GET` gets 405.
     ///
     /// # Errors
     ///
     /// 400 `McpProtocolUnsupported` for `Last-Event-ID` or a missing or unsupported version, 429
     /// `RateLimited` (`Retry-After: 1`) when a stream cap is full, and the 502 errors of § 5.2.5.
     pub async fn get(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        if self.is_modern(&headers) {
+            return Ok(McpAnswer::MethodNotAllowed);
+        }
         if headers.last_event_id {
             return Err(GatewayError::McpProtocolUnsupported);
         }
@@ -370,6 +457,9 @@ impl McpProxy {
             session: headers.session.clone(),
             version: headers.version.clone(),
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let response = self.send(call, request).await?;
@@ -391,13 +481,16 @@ impl McpProxy {
         }
     }
 
-    /// One `DELETE`: the client ends its session (§ 5.4.4).
+    /// One `DELETE`: the client ends its session (§ 5.4.4). A 2026-07-28 `DELETE` gets 405.
     ///
     /// # Errors
     ///
     /// 400 `McpProtocolUnsupported` for a missing or unsupported version, and the 502 errors of
     /// § 5.2.5.
     pub async fn delete(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        if self.is_modern(&headers) {
+            return Ok(McpAnswer::MethodNotAllowed);
+        }
         check_version(&headers)?;
         let request = UpstreamRequest {
             method: Method::DELETE,
@@ -407,6 +500,9 @@ impl McpProxy {
             session: headers.session.clone(),
             version: headers.version.clone(),
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let response = self.send(call, request).await?;

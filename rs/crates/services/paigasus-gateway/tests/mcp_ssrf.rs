@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use paigasus_gateway::adapters::mcp::client::McpParamHeaders;
 use paigasus_gateway::adapters::mcp::{McpClients, UpstreamRequest};
 use paigasus_gateway::config::{McpConfig, PrivateTarget};
 use paigasus_gateway::domain::mcp::{Refusal, StatusOutcome};
@@ -135,6 +136,9 @@ fn request() -> UpstreamRequest {
         session: Some(HeaderValue::from_static("session-1")),
         version: Some(HeaderValue::from_static("2025-11-25")),
         authorization: Some(SecretString::from(SECRET.to_string())),
+        mcp_method: None,
+        mcp_name: None,
+        mcp_params: McpParamHeaders::default(),
         request_id: Uuid::from_u128(7),
     }
 }
