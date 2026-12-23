@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, canonical};
+use paigasus_net_guard::{AddressPolicy, Cidr, FilteringResolver, Lookup, TargetRefused, canonical};
 use reqwest::ClientBuilder;
 use reqwest::redirect::Policy;
 use uuid::Uuid;
@@ -49,6 +49,18 @@ pub(crate) struct OrgClients {
 pub(crate) struct GuardedClients {
     pub(crate) global: Guarded,
     pub(crate) orgs: HashMap<Uuid, OrgClients>,
+}
+
+/// True when the error chain holds the [`TargetRefused`] of the resolver.
+pub(crate) fn refused_by_resolver(error: &reqwest::Error) -> bool {
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(e) = next {
+        if e.is::<TargetRefused>() || e.downcast_ref::<std::io::Error>().and_then(|io| io.get_ref()).is_some_and(|inner| inner.is::<TargetRefused>()) {
+            return true;
+        }
+        next = e.source();
+    }
+    false
 }
 
 /// The scheme of a target URL that [`GuardedClients::pick`] does not serve for the org.

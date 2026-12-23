@@ -9,7 +9,9 @@ mod support;
 use chrono::Utc;
 use paigasus_iam::adapters::persistence::{Migrator, PgModelRegistryRepository, SeaOrmUnitOfWork};
 use paigasus_iam_core::UnitOfWork;
-use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, SourceKind, parse_price};
+use paigasus_iam_core::model_registry::{
+    CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, SourceKind, parse_price,
+};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
 use sea_orm_migration::MigratorTrait;
 use std::time::Duration;
@@ -430,13 +432,98 @@ async fn grants_insert_once_count_list_and_delete() {
     assert!(repo.insert_grant_in(&*tx, &g(0xb3, Grantee::Project(id(0x41)))).await.unwrap());
     assert_eq!(repo.grant_count_in(&*tx, org_id()).await.unwrap(), 2);
     tx.commit().await.unwrap();
-    assert_eq!(repo.grants_of_model(id(0xa1)).await.unwrap().len(), 2);
-    assert_eq!(repo.grants_to(team).await.unwrap().len(), 1);
+    assert_eq!(repo.grants_with_models(GrantFilter::Model(id(0xa1))).await.unwrap().0.len(), 2);
+    assert_eq!(repo.grants_with_models(GrantFilter::Grantee(team)).await.unwrap().0.len(), 1);
     let tx = uow.begin().await.unwrap();
     assert!(repo.delete_grant_in(&*tx, id(0xa1), team).await.unwrap());
     assert!(!repo.delete_grant_in(&*tx, id(0xa1), team).await.unwrap());
     tx.commit().await.unwrap();
-    assert!(repo.grants_to(team).await.unwrap().is_empty());
+    let (grants, models) = repo.grants_with_models(GrantFilter::Grantee(team)).await.unwrap();
+    assert!(grants.is_empty() && models.is_empty());
+}
+
+/// Each filter gives the grants oldest first, and each granted model one time, by name.
+#[tokio::test]
+async fn grants_with_models_joins_each_filter() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    let (team, team2, project) = (id(0x31), id(0x32), id(0x41));
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "main", RecordState::Active)).await;
+    put_credential(&db, &repo, &cred_row(0xc2, OwnerScope::Org, "spare", RecordState::Disabled)).await;
+    put_credential(&db, &repo, &cred_row(0xc3, OwnerScope::Team(team), "team-key", RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa1, OwnerScope::Org, "shared", 0xc1, RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa2, OwnerScope::Team(team), "team-only", 0xc3, RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa3, OwnerScope::Org, "off", 0xc1, RecordState::Disabled)).await;
+    put_model(&db, &repo, &model_row(0xa4, OwnerScope::Org, "nokey", 0xc2, RecordState::Active)).await;
+
+    // The ids fall as the creation time rises, so an order by id alone fails.
+    let start = Utc::now();
+    let g = |n: u32, model: u32, grantee, second: i64| GrantRow {
+        id: id(n),
+        org: org_id(),
+        model_id: id(model),
+        grantee,
+        created_at: start + chrono::Duration::seconds(second),
+        created_by: "u".to_string(),
+    };
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    for row in [
+        g(0xb5, 0xa1, Grantee::Team(team), 1),
+        g(0xb4, 0xa4, Grantee::Team(team2), 2),
+        g(0xb3, 0xa3, Grantee::Team(team), 3),
+        g(0xb2, 0xa1, Grantee::Team(team2), 4),
+        g(0xb1, 0xa2, Grantee::Project(project), 5),
+    ] {
+        assert!(repo.insert_grant_in(&*tx, &row).await.unwrap());
+    }
+    tx.commit().await.unwrap();
+
+    let owner = |owner| GrantFilter::Owner { org: org_id(), owner };
+    let read = |filter| {
+        let repo = repo.clone();
+        async move {
+            let (grants, models) = repo.grants_with_models(filter).await.unwrap();
+            let grants: Vec<Uuid> = grants.iter().map(|g| g.id).collect();
+            (grants, models)
+        }
+    };
+    let ids = |all: &[u32]| all.iter().map(|n| id(*n)).collect::<Vec<_>>();
+    let row = |n: u32, owner, name: &str, state, credential_state| GrantedModelRow {
+        id: id(n),
+        org: org_id(),
+        owner,
+        name: name.to_string(),
+        provider: ModelProvider::Anthropic,
+        state,
+        credential_state,
+    };
+    let on = RecordState::Active;
+    let off_state = RecordState::Disabled;
+    let shared = row(0xa1, OwnerScope::Org, "shared", on, on);
+    let team_only = row(0xa2, OwnerScope::Team(team), "team-only", on, on);
+    let off = row(0xa3, OwnerScope::Org, "off", off_state, on);
+    let nokey = row(0xa4, OwnerScope::Org, "nokey", on, off_state);
+
+    assert_eq!(read(GrantFilter::Model(id(0xa1))).await, (ids(&[0xb5, 0xb2]), vec![shared.clone()]));
+    assert_eq!(read(GrantFilter::Grantee(Grantee::Team(team))).await, (ids(&[0xb5, 0xb3]), vec![off.clone(), shared.clone()]));
+    assert_eq!(read(GrantFilter::Grantee(Grantee::Team(team2))).await, (ids(&[0xb4, 0xb2]), vec![nokey.clone(), shared.clone()]));
+    assert_eq!(read(GrantFilter::Grantee(Grantee::Project(project))).await, (ids(&[0xb1]), vec![team_only.clone()]));
+    assert_eq!(read(owner(OwnerScope::Org)).await, (ids(&[0xb5, 0xb4, 0xb3, 0xb2]), vec![nokey, off, shared]));
+    assert_eq!(read(owner(OwnerScope::Team(team))).await, (ids(&[0xb1]), vec![team_only]));
+    assert_eq!(read(owner(OwnerScope::Team(team2))).await, (vec![], vec![]));
+    assert_eq!(read(owner(OwnerScope::Project(project))).await, (vec![], vec![]));
+    assert_eq!(
+        read(GrantFilter::Owner {
+            org: id(0x999),
+            owner: OwnerScope::Org
+        })
+        .await,
+        (vec![], vec![])
+    );
 }
 
 #[tokio::test]

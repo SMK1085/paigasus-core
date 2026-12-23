@@ -58,7 +58,9 @@ use tonic::{Code, Status};
 use tonic_types::StatusExt;
 
 use super::error::GatewayError;
+use crate::adapters::iam::client::CredentialSummary;
 use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
 use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -139,8 +141,10 @@ pub fn dpop_challenge(dpop_enabled: bool, scheme: SchemeUsed, err: &GatewayError
     if !dpop_enabled || err.status() != StatusCode::UNAUTHORIZED {
         return None;
     }
-    // The export route takes Bearer only: telling a DPoP client to use DPoP would be wrong.
-    if matches!(err, GatewayError::DecisionExportDpopUnsupported) {
+    // The export route and the vendor key test take Bearer only: telling a DPoP client to use
+    // DPoP would be wrong. The vendor key test renders its refusals with no call of this function
+    // (`post_credential_test` uses `into_response`). Its arm is a defence for a later caller.
+    if matches!(err, GatewayError::DecisionExportDpopUnsupported | GatewayError::CredentialTestDpopUnsupported) {
         return None;
     }
     let value = match (scheme, err) {
@@ -337,6 +341,38 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
     Ok(ExportCaller {
         principal_prn: user.principal_prn,
         org,
+        credential: CallerCredential::Bearer(token),
+    })
+}
+
+/// Authenticate the caller of the vendor key test (SMA-995): a signed-in person with a Bearer
+/// OIDC token, and no `InvokeModel` ask. The DPoP scheme is refused (401, no IAM call), also with
+/// gateway DPoP off: the scheme is recognised always, so the caller gets the code of this route
+/// and not "no credential". An API key is refused
+/// (403): an `x-api-key` header names one with no IAM call, and a Bearer value takes the API-key
+/// leg first, as on every route, because only IAM can tell an API key from a token.
+///
+/// # Errors
+///
+/// The [`GatewayError`] of the first failed step.
+pub async fn authenticate_person(iam: &dyn Iam, headers: &HeaderMap) -> Result<Person, GatewayError> {
+    if headers.contains_key(X_API_KEY_HEADER) {
+        return Err(GatewayError::CredentialTestCallerUnsupported);
+    }
+    let token = match credentials(headers, true, false) {
+        None => return Err(GatewayError::MissingBearer),
+        Some(Credentials::Dpop { .. }) => return Err(GatewayError::CredentialTestDpopUnsupported),
+        Some(Credentials::Bearer(token)) => token,
+    };
+    let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+    if key.is_some() {
+        return Err(GatewayError::CredentialTestCallerUnsupported);
+    }
+    // IAM's introspect names no principal kind. An identity of an issuer belongs to a user
+    // principal in IAM, so an active token is a person for IAM.
+    let user = oidc_leg(iam, &token, api_key_inconclusive).await?;
+    Ok(Person {
+        principal_prn: user.principal_prn,
         credential: CallerCredential::Bearer(token),
     })
 }
@@ -672,10 +708,19 @@ fn preserve_outage(api_key_inconclusive: bool, mapped: GatewayError) -> GatewayE
     }
 }
 
+/// The list of the vendor keys of `scope_prn` with the caller's own credential (SMA-995), with the
+/// IAM call metric.
+pub(crate) async fn list_model_credentials_for(iam: &dyn Iam, caller: &CallerCredential, scope_prn: &str) -> Result<Vec<CredentialSummary>, IamError> {
+    let started = Instant::now();
+    let listed = iam.list_model_credentials(caller, scope_prn).await;
+    record_iam_call("list_model_credentials", listed.as_ref().map_or_else(iam_result, |_| "ok"), started);
+    listed
+}
+
 /// Record an outbound IAM call's outcome for `gateway_iam_calls_total`/`_duration_seconds`.
-/// `operation` is `"introspect"` (the API-key leg, both middlewares), `"introspect_token"` (the
-/// OIDC leg, both middlewares since SMA-635), or `"authorize"` (the self-query,
-/// [`require_iam_auth`] only); `result` is the bounded label [`iam_result`]/the call sites above
+/// `operation` is `"introspect"` (the API-key leg), `"introspect_token"` (the OIDC leg),
+/// `"authorize"` (the self-query of [`authorize_self_for`]), or `"list_model_credentials"` (the
+/// vendor key test, [`list_model_credentials_for`]); `result` is the bounded label [`iam_result`]/the call sites above
 /// produce (`"ok"`/`"denied"`/`"unavailable"`/`"error"`) — never a raw gRPC status string.
 fn record_iam_call(operation: &'static str, result: &'static str, started: Instant) {
     counter!(names::GATEWAY_IAM_CALLS_TOTAL, "operation" => operation, "result" => result).increment(1);
@@ -964,6 +1009,10 @@ mod tests {
                 })),
                 IntrospectOutcome::Connect => Err(IamError::Connect("test connect failure".to_owned())),
             }
+        }
+
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
         }
 
         async fn authorize_audited(

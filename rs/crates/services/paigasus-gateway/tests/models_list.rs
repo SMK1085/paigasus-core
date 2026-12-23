@@ -132,6 +132,7 @@ fn app(base_url: &str, scope: &str, model_routes: Option<Arc<ModelRouteCache>>) 
         mcp: None,
         model_routes,
         secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, scope),
         clients: support::limits::clients_with(

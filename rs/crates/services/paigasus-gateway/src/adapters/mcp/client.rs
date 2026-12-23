@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use paigasus_net_guard::{AddressPolicy, Lookup, TargetRefused, literal_ip, redact_url};
+use paigasus_net_guard::{AddressPolicy, Lookup, literal_ip, redact_url};
 use paigasus_observability::names;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, Url};
@@ -31,7 +31,7 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::adapters::egress_guard::{EgressGuard, Guarded, GuardedClients};
+use crate::adapters::egress_guard::{EgressGuard, Guarded, GuardedClients, refused_by_resolver};
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::config::McpConfig;
 use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
@@ -316,16 +316,4 @@ impl std::fmt::Display for ErrorChain<'_> {
         }
         Ok(())
     }
-}
-
-/// True when the error chain holds the [`TargetRefused`] of the resolver.
-fn refused_by_resolver(error: &reqwest::Error) -> bool {
-    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(e) = next {
-        if e.is::<TargetRefused>() || e.downcast_ref::<std::io::Error>().and_then(|io| io.get_ref()).is_some_and(|inner| inner.is::<TargetRefused>()) {
-            return true;
-        }
-        next = e.source();
-    }
-    false
 }

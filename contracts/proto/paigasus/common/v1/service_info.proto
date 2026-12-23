@@ -198,6 +198,9 @@ enum Capability {
   // models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
   // served.
   CAPABILITY_AGENTS_AUTHORING = 17;
+
+  // "gateway.credential.test" — the gateway can test a stored vendor key.
+  CAPABILITY_GATEWAY_CREDENTIAL_TEST = 18;
 }
 
 message GetServiceInfoRequest {}

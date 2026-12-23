@@ -70,6 +70,10 @@ impl Iam for OneCaller {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
         unreachable!("the MCP routes never export")
     }
@@ -193,6 +197,7 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(OneCaller),
