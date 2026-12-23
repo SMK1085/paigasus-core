@@ -1,0 +1,329 @@
+# SMA-1014: model routes for one caller scope
+
+- **Issue:** SMA-1014, "Bound or page the model route set of one org (GetModelRoutes)"
+- **Date:** 2026-12-23
+- **Status:** draft after the adversarial challenge, waits for approval (gate 1)
+- **Follows:** SMA-986 (`2026-12-21-sma-986-byok-org-models-design.md`), PR 691
+
+Labels in this document: **[Sven]** is a decision by Sven. **[Call]** is a decision by the author,
+open to correction. **[Calculated]** is arithmetic from known sizes, not a measurement.
+
+## 1. Problem
+
+`GetModelRoutes` sends all credentials, models, grants and project parents of one org in one gRPC
+message. `max_model_credentials` and `max_models` count for each owner scope. The number of teams
+and projects in an org has no limit. So the message has no bound.
+
+PR 691 raised the decode limit of the gateway client to 64 MiB. One owner scope at the ceilings
+encodes to about 35 MB. An org with more scopes can go over the limit. Then every caller of that org
+gets 503 when the last good entry is older than 300 s.
+
+## 2. Why the gateway does not need the whole org
+
+One gateway request has one caller scope: an org, a team or a project. The gateway uses:
+
+- the models that `resolve()` finds for that scope, and
+- the credentials of those models: provider, base URL, generation, state and sealed blob.
+
+Grants and project parents are only input to `resolve()`. Models and credentials of other scopes
+have no use for the request. `resolve()` is in `paigasus-iam-core`, and IAM already runs it for
+`ListAvailableModels`. The search of the SMA-986 spec found no recorded reason to send the full org.
+
+## 3. Goals and non-goals
+
+**Goals**
+
+- G1. The size of the message that the gateway reads has a known bound. The number of teams and
+  projects in the org does not change it.
+- G2. A test builds the worst case that the limits accept and shows that it fits the decode limit.
+- G3. The gateway holds sealed blobs only for scopes that send requests.
+- G4. The result for each caller does not change: the same models, the same shadowing, the same
+  error codes, the same metric outcomes.
+- G5. A key change still applies after the NATS flush, as in SMA-986.
+
+**Non-goals**
+
+- No org-wide limit and no pagination.
+- No change to the default or the ceiling of a `[models]` limit.
+- No change to the cache timings.
+- No limit on the number of entries in the gateway cache (section 9 gives the memory numbers).
+- No removal of `GetModelRoutes` in this issue (section 5.6).
+- No HTTP path for the new RPC (section 5.4).
+
+## 4. Approaches
+
+| Approach | Result |
+|---|---|
+| A. A limit for the whole org | Bounds the message. Still sends data that no request uses. A large org can reach the limit. |
+| B. Pagination | Bounds one message, not the full set. Pages need a version check, because a write can occur between two pages. |
+| C. A and B | The most code. |
+| **D. Routes for one caller scope** | **Chosen [Sven].** The existing limits bound it, because a caller reads at most three owner scopes. |
+
+Two variants of D are not in scope: a separate fetch of each sealed blob, and a fetch for each model
+name. The first adds a second IAM call to the first request. The second needs a cache of unknown
+names, and `GET /v1/models` still needs the full list.
+
+**Accepted costs of D [Sven]:**
+
+- The gateway makes one IAM call for each active scope every 30 s, and again after a flush. Today it
+  makes one for each active org. An active scope is a scope that a request read in the last 3600 s.
+  So one single request can cause about 120 loads.
+- Today, one request loads the routes of all scopes of its org. With D, a scope that is not in the
+  cache gets 503 during an IAM outage.
+
+## 5. Design
+
+### 5.1 Contract
+
+`contracts/proto/paigasus/iam/v1/models.proto` gets one RPC:
+
+```proto
+rpc GetScopeModelRoutes(GetScopeModelRoutesRequest) returns (GetScopeModelRoutesResponse);
+
+message GetScopeModelRoutesRequest {
+  // An organization, a team or a project.
+  string scope_prn = 1;
+}
+
+message GetScopeModelRoutesResponse {
+  // The models that the scope can use, after the grant and shadowing rules. Each name occurs once.
+  // A disabled model is in the list. Sorted by name.
+  repeated RouteModel models = 1;
+  // Only the credentials that `models` use. Each id occurs once. Sorted by id.
+  repeated RouteCredential credentials = 2;
+}
+```
+
+`RouteModel` and `RouteCredential` do not change. `GetModelRoutes` gets `option deprecated = true`.
+The generated Rust client method can then get `#[deprecated]`, and the workspace denies warnings. The
+plan checks the generated code first, and adds `#[allow(deprecated)]` only at the calls that stay.
+
+A disabled model stays in the answer. The gateway needs it for the metric outcome `disabled`. A
+disabled credential stays too, without a blob. The gateway answers 403 `model-credential-disabled`
+for it.
+
+### 5.2 IAM: repository
+
+A new method on `ModelRegistryRepository`:
+
+```rust
+/// The part of the route set that `caller` needs.
+async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs)
+    -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+```
+
+`SealedBlobs` is `Include` or `Omit`. It returns a `RouteSet`, so `resolve()` stays the only
+implementation of the grant and shadowing rules.
+
+| Caller | Models read | Grants read |
+|---|---|---|
+| Org | The org models | None |
+| Team `t` | Org models with a grant to `t`; models of `t` | Grants to `t` |
+| Project `p` | Org models and models of the parent team, with a grant to `p`; models of `p` | Grants to `p` |
+
+- The credentials are only those that the read models name in `credential_id`.
+- `project_teams` holds the parent team of `p` for a project caller, and is empty otherwise.
+- The archive rules of `route_set` stay: an archived org, team, project or parent team gives no rows.
+- Every query filters on `org_id = $1`. A team or a project of another org gives an empty set.
+- All queries run in one read-only `REPEATABLE READ` transaction, as today.
+- With `Omit`, the SQL does not read the blob column.
+
+**Indexes [Call].** `model_grant` has no index that starts with the grantee. Without one, each load
+scans all grants of the org, up to 100000 rows. The migration `m0025` adds two partial indexes:
+`model_grant (team_id) WHERE team_id IS NOT NULL` and
+`model_grant (project_id) WHERE project_id IS NOT NULL`.
+
+### 5.3 `resolve()`
+
+Today `resolve()` scans all grants for each model and all credentials for each model. With 15000
+models and 3000 credentials this is 45 million comparisons **[Calculated]**. `resolve()` gets a set
+of the grants and a map of the credentials, which it builds once for each call. The rules and the
+signature do not change.
+
+### 5.4 IAM: use cases and transports
+
+**`scope_model_routes(actor, scope)`**
+
+1. Parse the PRN with `TenancyNodeRef::from_prn`. Root, another kind, a team or project PRN with no
+   org, and a PRN that the domain refuses give `invalid-prn`.
+2. Take the org from the PRN. Check `ReadModelRoutes` on that org, as `GetModelRoutes` does. The
+   gateway role, the policies and the starter policy revision do not change.
+3. Call `scope_route_set` with `Include`, then `resolve()`.
+4. Return the resolved models and the distinct credentials that they use.
+
+An unknown scope gives an empty answer, not an error. Today the gateway gives 404
+`model-not-configured` for such a caller, and this stays.
+
+**`list_available`** uses `scope_route_set` with `Omit`. Its result does not change. It no longer
+loads the full org set and its blobs.
+
+**No HTTP path [Call].** `GetModelRoutes` has an HTTP twin,
+`GET /v1/organizations/{id}/model-routes`. Only IAM tests call it. The new RPC gets no twin. A twin
+would return sealed blobs with no consumer. The existing path does not change. This is an exception
+to rule C18 of the SMA-986 spec, which gives each IAM service an HTTP twin.
+
+### 5.5 Gateway
+
+**Port.** `ModelRouteSource::routes` takes a `ScopeKey { org: Uuid, caller: CallerScope }` and
+returns `ScopeRoutes`:
+
+```rust
+pub struct ScopeRoutes {
+    pub models: BTreeMap<String, ResolvedRoute>,
+    pub sealed: HashMap<Uuid, SealedSecret>,
+}
+```
+
+`ResolvedRoute.credential` becomes `Arc<RouteCredential>`, so many models can share one base URL.
+`OrgRoutes`, `OrgView` and `for_caller` go away. The gateway no longer calls `resolve()`.
+
+**Adapter.** `IamModelRouteSource` calls `GetScopeModelRoutes`. The decode limit stays 64 MiB. The
+answer is a `SourceError::Decode` when:
+
+- a PRN belongs to another org;
+- an owner cannot be visible to the caller: an org caller accepts the org only; a team caller accepts
+  the org and that team; a project caller accepts the org, one team, and that project;
+- a model name or a credential id occurs twice;
+- a field has a wrong shape, as today.
+
+A model that names a missing credential, or one with another owner, is left out alone, with a warning
+that names the model id. IAM runs `resolve()` first, so this must not occur. The rule keeps the
+effect of `resolve()` today: one bad row does not stop the full scope.
+
+**Cache.** `ModelRouteCache` uses `ScopeKey` as the key of `entries` and `loads`. The flush
+generation, the shared load, the refresh, the stale rule and the idle removal keep their logic. The
+flush still marks all entries stale. Only scopes of authenticated callers become keys, so a client
+cannot add entries with invented names.
+
+**Load limit [Call].** Today, loads that requests start have no limit. A flush by any `iam.policy.>`
+event marks all entries of all orgs stale, so D makes the burst larger. IAM sets no pool size for its
+database, and the chart runs one IAM replica. The cache gets one semaphore of 8 loads for each
+gateway. The refresh pass uses at most 4 of them (today 16), so requests always have at least 4. The
+1000 ms of a load start when it gets a permit. A request still waits at most 1000 ms in total. Then it
+uses the old entry, or gets 503 when it has none.
+
+The target is 500 active scopes for each gateway at the default limits **[Call]**. At 8 parallel loads
+of 10 ms, 500 loads take about 0.6 s **[Calculated]**. Section 6 measures the real load time.
+
+**Opened keys.** `SealedResolver` keeps an opened key by `(org, credential id, generation)`, and
+removes keys by org. With entries for each scope, a load of scope X would remove the keys of scope Y.
+Its cleanup epoch is global, so a load of X would also stop the caching of a key that Y opens. The
+store becomes a map from `ScopeKey` to its own epoch and its own keys, by
+`(credential id, generation)` **[Call]**. `resolve`, `retain` and `forget` take a `ScopeKey`. A
+credential that two scopes use is opened once for each scope.
+
+`ModelRouteObserver::loaded` and `evicted` take a `ScopeKey`. `Selected` keeps its fields.
+
+**Logs.** `the model routes could not be loaded` gets the field `scope` (`org`, `team/<id>` or
+`project/<id>`) next to `org`. The new kind `unsupported` is for the gRPC code `UNIMPLEMENTED`, so an
+old IAM does not look like a stopped IAM. No log contains a blob or a key.
+
+### 5.6 Upgrade
+
+- **Deploy** IAM before the gateway. **Roll back** the gateway before IAM. In the wrong order, every
+  load fails, and all model calls get 503 when the last good entries are older than 300 s.
+- A new gateway with an old IAM logs the kind `unsupported`. It does not fall back to
+  `GetModelRoutes` **[Call]**, because the fallback would keep the unbounded path.
+- An old gateway with a new IAM works, because `GetModelRoutes` stays. It keeps its size problem.
+- `GetModelRoutes` and its messages stay in the proto permanently, because `contracts:breaking`
+  refuses the removal. After one IAM release, a later change can make the server answer
+  `UNIMPLEMENTED`, and can remove the HTTP path and `route_set`. That change must replace the
+  equality test of section 7 with fixed expected results.
+
+## 6. Bound
+
+A project caller reads at most three owner scopes **[Calculated]**:
+
+| Limits | Models | Credentials | Size |
+|---|---|---|---|
+| Ceilings | 3 x 5000 x 662 bytes | 3 x 1000 x 10454 bytes | about 41 MB (39 MiB) |
+| Defaults | 3 x 200 x 662 bytes | 3 x 50 x 10454 bytes | about 2 MB |
+
+The test budget is 48 MiB, which is 75% of the 64 MiB decode limit. `ListAvailableModels` keeps its
+worst case of about 3.43 MB, below the 4 MiB limit of the agent host. Its existing test stays.
+
+**Load time.** The gateway must load a scope in 1000 ms. Nobody has measured a load at the ceilings.
+The transfer of 41 MB at 1 Gbit/s needs about 330 ms **[Calculated]**, and a loopback test does not
+show it. The plan measures these cases in a release build, with PostgreSQL and TLS on loopback:
+
+- one load at the defaults, and one at the ceilings;
+- 8 parallel loads at the defaults, and 8 at the ceilings.
+
+If one load at the ceilings takes more than 500 ms, or 500 loads at the defaults take more than
+1000 ms, the author stops and gives Sven the numbers. The choice is then to lower the ceilings, to
+raise the timeout, or to document the limit.
+
+## 7. Tests
+
+**IAM**
+
+One PostgreSQL fixture has two teams, several projects, grants, shadowed names, disabled records and
+archived scopes. The callers are the org, each team and each project, and also a missing scope, an
+archived scope and a scope of another org.
+
+- **Raw output.** For each caller, a test checks the exact ids that `scope_route_set` returns:
+  models, grants, credentials, blobs and the parent map. This finds a query that reads too much. The
+  equality test does not, because `resolve()` hides the extra rows.
+- **Equality.** For each caller, `resolve(route_set(org), caller)` equals
+  `resolve(scope_route_set(org, caller), caller)`, and the blobs of the resolved credentials are
+  equal. This proves the IAM half of G4.
+- Each caller with an empty result has a control with a result that is not empty.
+- `Omit` returns no blobs.
+- gRPC: the gateway role can call the new RPC. An org admin gets a denial. Each bad PRN of section
+  5.4 gets `invalid-prn`.
+- The A1 test for response types permits a sealed blob in `GetModelRoutes` and
+  `GetScopeModelRoutes` only. Its method count changes from 12 to 13.
+- Size: three owner scopes at the ceilings, all fields at the longest size and all names distinct,
+  encode to at most 48 MiB. The test for one scope of the old RPC stays.
+
+The in-memory repository and the two test wrappers of the repository trait get the new method. The
+in-memory version filters by caller, or it hides scope defects.
+
+**Gateway**
+
+- The fakes (`tests/support/model_iam.rs`) hold a `RouteSet` and call the real `resolve()` for the
+  requested scope. So `byok_routing.rs` still tests grants and shadowing.
+- One test sends an answer that IAM code made through the gateway decode and `select_route`. It
+  checks a hit, a disabled model, a disabled credential and a shadowed name. It proves the gateway
+  half of G4. If neither crate can depend on the other in tests, a checked-in encoded answer is used.
+- Two scopes of one org have separate entries and separate loads.
+- A load or an idle removal of scope X does not remove the opened keys of scope Y. A load of
+  X during an open for Y does not stop the caching of the key of Y.
+- A flush marks all scopes stale. The next call of each scope uses the new key.
+- After one flush with 500 active scopes and a slow fake, at most 8 loads run at the same time, and a
+  refresh pass does not use the permits of requests.
+- A scope in the cache works during an IAM outage. A scope that is not in the cache gets 503.
+- `UNIMPLEMENTED` gives the kind `unsupported`.
+- Each `Decode` rule of section 5.5 has a test, and so does the rule for a missing credential.
+- The adapter decodes an answer larger than 4 MiB.
+
+**Tests to rewrite.** `for_caller_is_memoised` goes away with its function. The flush-race tests use
+`project_teams` as the marker of a load. They must use a model name as the new marker, and each must
+fail when the generation check is removed.
+
+**Other suites.** The fake IAM of the agent host and of the gateway-console e2e tests get the new RPC.
+
+## 8. Documents
+
+- `docs/ops/RUNBOOK-model-credentials.md`: how the gateway loads routes, the behaviour in an IAM
+  outage, the deploy and rollback order, the log field `scope`, the kind `unsupported`, and the bound
+  in place of the "larger than 64 MiB" advice. All lines that name `GetModelRoutes` or a load for
+  each org change.
+- `iam.toml.example`: the bound next to the `[models]` limits.
+- `gateway.toml.example`: the list of RPCs that the service credential calls.
+- The header comments of `models.proto` and of the gRPC and HTTP model adapters in IAM.
+- The changelogs of `paigasus-iam` and `paigasus-gateway`: the new RPC, the bound, the deprecation
+  and the deploy order.
+- The comment on `MODEL_ROUTES_DECODE_LIMIT` and the comments that name SMA-1014.
+
+This issue has no separate ADR **[Call]**. It changes the delivery of SMA-986 data, not who can open
+a key.
+
+## 9. Risks
+
+| Risk | Answer |
+|---|---|
+| A flush causes one IAM call for each active scope at almost the same time. | The limit of 8 parallel loads (section 5.5). |
+| With more than about 500 active scopes, a load after a flush can wait more than 1000 ms. | The scope uses its old entry for at most 300 s. A scope with no entry gets 503. The runbook names the limit. |
+| The scoped SQL and `route_set` disagree. | The raw output test and the equality test of section 7. |
+| More memory for org models that many scopes share. | Each grant can add one copy of a model and a credential, about 11 KB. This is about 11 MB for one org at the default of 1000 grants, and about 1.1 GB at the ceiling of 100000 **[Calculated]**. Entries go away after 3600 s with no request. |
