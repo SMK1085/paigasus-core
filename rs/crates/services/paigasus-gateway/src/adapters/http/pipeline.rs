@@ -52,6 +52,7 @@ use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
 use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
 use crate::application::tool_policy::OverheadSample;
+use crate::domain::model_routes::ScopeKey;
 use crate::domain::{CallerContext, Credential};
 
 /// What the pipeline needs from a parsed request.
@@ -534,7 +535,14 @@ pub(crate) async fn route_key(state: &AppState, selected: &Selected) -> Result<U
         return Err(GatewayError::ModelCredentialUnavailable);
     };
     secrets
-        .resolve(selected.org, &selected.route, selected.sealed.as_ref())
+        .resolve(
+            ScopeKey {
+                org: selected.org,
+                caller: selected.caller,
+            },
+            &selected.route,
+            selected.sealed.as_ref(),
+        )
         .await
         .map_err(|_| GatewayError::ModelCredentialUnavailable)
 }

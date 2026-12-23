@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The IAM model route source (SMA-986): the models, credentials and grants of one organization,
-//! fetched from `ModelService.GetModelRoutes` with the gateway service credential.
+//! The IAM model route source (SMA-986): the models and credentials of one caller scope, fetched
+//! from `ModelService.GetScopeModelRoutes` with the gateway service credential. IAM applies the
+//! grant and shadowing rules. This adapter refuses an answer that holds more than the scope can see.
 //!
 //! The credential file is read on every fetch, so a rotation needs no restart. The service key and
 //! the sealed blobs are never logged and never put in an error message (A1).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::model_registry::{Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, parse_price};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, parse_price};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
@@ -21,16 +23,15 @@ use uuid::Uuid;
 
 use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
-use crate::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
+use crate::domain::model_routes::{ModelRouteSource, ResolvedRoute, ScopeKey, ScopeRoutes, SealedSecret, SourceError};
 
-/// The largest `GetModelRoutes` answer that the gateway decodes: 64 MiB.
+/// The largest `GetScopeModelRoutes` answer that the gateway decodes: 64 MiB.
 ///
-/// IAM sends every credential, model and grant of an org in one message, and a credential carries
-/// its sealed blob. At the `[models]` ceilings of IAM, the route set of ONE owner scope encodes to
-/// about 35 MB (IAM test `the_route_set_of_one_scope_fits_the_gateway_decode_limit`). The tonic
-/// default of 4 MiB is too small for that. The ceilings count per owner scope, so an org with many
-/// scopes can still send more than this limit. SMA-1014 tracks an org-wide bound or pagination.
-/// IAM's test holds a copy of this value: change both together.
+/// One answer holds the routes of one caller scope: at most three owner scopes (the org, one team
+/// and one project), and a credential carries its sealed blob. At the `[models]` ceilings of IAM,
+/// the largest answer encodes to 41 142 000 bytes (IAM test
+/// `the_routes_of_one_project_caller_fit_the_gateway_decode_limit`). The tonic default of 4 MiB is
+/// too small for that. IAM's test holds a copy of this value: change both together.
 pub const MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Fetches the model routes from IAM.
@@ -52,20 +53,19 @@ impl IamModelRouteSource {
 
 #[async_trait]
 impl ModelRouteSource for IamModelRouteSource {
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
         let bearer = read_service_bearer(&self.credential_file)
             .await
             .map_err(|detail| SourceError::Unavailable(format!("service credential file: {detail}")))?;
-        let org_prn = format!("prn:pgs:iam:::organization/{}", org.hyphenated());
-        let mut req = with_correlation(Request::new(pb::GetModelRoutesRequest { org_prn }));
+        let mut req = with_correlation(Request::new(pb::GetScopeModelRoutesRequest { scope_prn: key.prn() }));
         req.metadata_mut().insert("authorization", bearer);
         let resp = self
             .client
             .clone()
-            .get_model_routes(req)
+            .get_scope_model_routes(req)
             .await
             .map_err(|status| SourceError::Unavailable(format!("iam {:?}", status.code())))?;
-        routes_from_response(org, resp.into_inner())
+        routes_from_response(key, resp.into_inner())
     }
 }
 
@@ -102,11 +102,38 @@ fn owner_of(org: Uuid, text: &str) -> Result<OwnerScope, SourceError> {
     }
 }
 
-fn grantee_of(org: Uuid, text: &str) -> Result<Grantee, SourceError> {
-    match tenancy_prn(org, text, "grantee_prn")? {
-        (t, id) if t == "team" => Ok(Grantee::Team(id)),
-        (t, id) if t == "project" => Ok(Grantee::Project(id)),
-        _ => Err(decode("grantee_prn is not a team or a project")),
+/// The owner scopes that one answer holds. A caller sees the org, at most one team and at most one
+/// project: the team or the project of its own scope, and for a project caller the one team that
+/// the first team owner names.
+struct Visible {
+    org: Uuid,
+    caller: CallerScope,
+    team: Option<Uuid>,
+}
+
+impl Visible {
+    fn new(key: ScopeKey) -> Self {
+        let team = match key.caller {
+            CallerScope::Team(t) => Some(t),
+            CallerScope::Org | CallerScope::Project(_) => None,
+        };
+        Self {
+            org: key.org,
+            caller: key.caller,
+            team,
+        }
+    }
+
+    /// The owner of the scope PRN `text`, when the caller can see it.
+    fn owner(&mut self, text: &str) -> Result<OwnerScope, SourceError> {
+        let owner = owner_of(self.org, text)?;
+        let visible = match (owner, self.caller) {
+            (OwnerScope::Org, _) => true,
+            (OwnerScope::Team(t), CallerScope::Team(_) | CallerScope::Project(_)) => *self.team.get_or_insert(t) == t,
+            (OwnerScope::Project(p), CallerScope::Project(own)) => p == own,
+            _ => false,
+        };
+        if visible { Ok(owner) } else { Err(decode("an owner scope is not visible to the caller")) }
     }
 }
 
@@ -147,30 +174,37 @@ fn time_of(t: Option<&prost_types::Timestamp>) -> Result<DateTime<Utc>, SourceEr
     DateTime::from_timestamp(t.seconds, nanos).ok_or_else(|| decode("created_at is out of range"))
 }
 
-/// The routes of `GetModelRoutes`. A wrong shape is a [`SourceError::Decode`]; the text names the
-/// field, never a value.
-pub(crate) fn routes_from_response(org: Uuid, r: pb::GetModelRoutesResponse) -> Result<OrgRoutes, SourceError> {
-    let mut credentials = Vec::with_capacity(r.credentials.len());
+/// The routes of `GetScopeModelRoutes` for `key`. A wrong shape, an owner that the caller cannot
+/// see, or a name or credential id that occurs twice is a [`SourceError::Decode`]; the text names
+/// the field, never a value. A model with no usable credential is left out alone, so one bad row
+/// does not stop the scope. IAM runs `resolve` first, so that must not occur.
+pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResponse) -> Result<ScopeRoutes, SourceError> {
+    let mut visible = Visible::new(key);
+    let mut credentials = HashMap::with_capacity(r.credentials.len());
     let mut sealed = HashMap::new();
     for c in r.credentials {
         let id = uuid(&c.id, "a credential id")?;
-        credentials.push(RouteCredential {
+        let credential = RouteCredential {
             id,
-            owner: owner_of(org, &c.scope_prn)?,
+            owner: visible.owner(&c.scope_prn)?,
             provider: provider_of(c.provider)?,
             base_url: c.base_url,
             state: state_of(c.state)?,
             generation: c.generation,
-        });
+        };
+        if credentials.insert(id, Arc::new(credential)).is_some() {
+            return Err(decode("a credential id occurs twice"));
+        }
         if let Some(pb::route_credential::Source::Sealed(s)) = c.source {
             sealed.insert(id, SealedSecret::new(s.blob.to_vec()));
         }
     }
-    let mut models = Vec::with_capacity(r.models.len());
+    let mut names = HashSet::with_capacity(r.models.len());
+    let mut models = std::collections::BTreeMap::new();
     for m in r.models {
-        models.push(RouteModel {
+        let model = RouteModel {
             id: uuid(&m.id, "a model id")?,
-            owner: owner_of(org, &m.scope_prn)?,
+            owner: visible.owner(&m.scope_prn)?,
             name: m.name,
             vendor_model: m.vendor_model,
             credential_id: uuid(&m.credential_id, "a model credential id")?,
@@ -179,27 +213,170 @@ pub(crate) fn routes_from_response(org: Uuid, r: pb::GetModelRoutesResponse) -> 
             context_window_tokens: m.context_window_tokens,
             prices: prices_of(m.prices.as_ref())?,
             created_at: time_of(m.created_at.as_ref())?,
-        });
+        };
+        if !names.insert(model.name.clone()) {
+            return Err(decode("a model name occurs twice"));
+        }
+        match credentials.get(&model.credential_id) {
+            Some(credential) if credential.owner == model.owner => {
+                let credential = Arc::clone(credential);
+                models.insert(model.name.clone(), ResolvedRoute { model, credential });
+            }
+            _ => tracing::warn!(org = %key.org, scope = %key.label(), model_id = %model.id, "a model with no usable credential was left out"),
+        }
     }
-    let mut grants = Vec::with_capacity(r.grants.len());
-    for g in r.grants {
-        grants.push(RouteGrant {
-            model_id: uuid(&g.model_id, "a grant model id")?,
-            grantee: grantee_of(org, &g.grantee_prn)?,
-        });
+    Ok(ScopeRoutes { models, sealed })
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_iam_core::model_registry::CallerScope;
+
+    use super::*;
+
+    const ORG: Uuid = Uuid::from_u128(0x0a);
+    const TEAM: Uuid = Uuid::from_u128(0x31);
+    const OTHER_TEAM: Uuid = Uuid::from_u128(0x32);
+    const PROJECT: Uuid = Uuid::from_u128(0x41);
+    const OTHER_PROJECT: Uuid = Uuid::from_u128(0x42);
+
+    fn key(caller: CallerScope) -> ScopeKey {
+        ScopeKey { org: ORG, caller }
     }
-    let mut project_teams = HashMap::with_capacity(r.project_parents.len());
-    for p in r.project_parents {
-        project_teams.insert(uuid(&p.project_id, "a project id")?, uuid(&p.team_id, "a team id")?);
+
+    fn org_scope() -> String {
+        key(CallerScope::Org).prn()
     }
-    Ok(OrgRoutes {
-        set: RouteSet {
-            org,
-            credentials,
-            models,
-            grants,
-            project_teams,
-        },
-        sealed,
-    })
+
+    fn team_scope(team: Uuid) -> String {
+        key(CallerScope::Team(team)).prn()
+    }
+
+    fn project_scope(project: Uuid) -> String {
+        key(CallerScope::Project(project)).prn()
+    }
+
+    fn credential(n: u128, scope: String) -> pb::RouteCredential {
+        pb::RouteCredential {
+            id: Uuid::from_u128(n).to_string(),
+            scope_prn: scope,
+            provider: pb::ModelProvider::Openai as i32,
+            base_url: None,
+            state: pb::ModelState::Active as i32,
+            generation: 1,
+            source: Some(pb::route_credential::Source::Sealed(pb::SealedSource { blob: vec![1, 2, 3].into() })),
+        }
+    }
+
+    fn model(n: u128, scope: String, name: &str, credential: u128) -> pb::RouteModel {
+        pb::RouteModel {
+            id: Uuid::from_u128(n).to_string(),
+            scope_prn: scope,
+            name: name.to_owned(),
+            vendor_model: "vendor".to_owned(),
+            credential_id: Uuid::from_u128(credential).to_string(),
+            prices: None,
+            created_at: Some(prost_types::Timestamp { seconds: 1_700_000_000, nanos: 0 }),
+            max_output_tokens: 1,
+            context_window_tokens: 1,
+            state: pb::ModelState::Active as i32,
+        }
+    }
+
+    /// One credential and one model of each scope.
+    fn answer(owners: &[String]) -> pb::GetScopeModelRoutesResponse {
+        let mut r = pb::GetScopeModelRoutesResponse::default();
+        for (i, scope) in (0u128..).zip(owners) {
+            r.credentials.push(credential(100 + i, scope.clone()));
+            r.models.push(model(200 + i, scope.clone(), &format!("m{i}"), 100 + i));
+        }
+        r
+    }
+
+    fn assert_decode(caller: CallerScope, r: pb::GetScopeModelRoutesResponse, what: &str) {
+        let got = routes_from_response(key(caller), r);
+        assert!(matches!(got, Err(SourceError::Decode(_))), "{what}: {got:?}");
+    }
+
+    #[test]
+    fn each_caller_accepts_the_owners_it_can_see() {
+        for (caller, owners) in [
+            (CallerScope::Org, vec![org_scope()]),
+            (CallerScope::Team(TEAM), vec![org_scope(), team_scope(TEAM)]),
+            (CallerScope::Project(PROJECT), vec![org_scope(), team_scope(TEAM), project_scope(PROJECT)]),
+        ] {
+            let got = routes_from_response(key(caller), answer(&owners)).expect("visible owners");
+            assert_eq!(got.models.len(), owners.len(), "{caller:?}");
+            assert_eq!(got.sealed.len(), owners.len(), "{caller:?}");
+        }
+    }
+
+    #[test]
+    fn an_owner_of_another_org_is_a_decode_error() {
+        let other = ScopeKey {
+            org: Uuid::from_u128(0x0b),
+            caller: CallerScope::Org,
+        }
+        .prn();
+        let mut r = answer(&[org_scope()]);
+        r.models[0].scope_prn = other.clone();
+        assert_decode(CallerScope::Org, r, "a model");
+        let mut r = answer(&[org_scope()]);
+        r.credentials[0].scope_prn = other;
+        assert_decode(CallerScope::Org, r, "a credential");
+    }
+
+    #[test]
+    fn a_team_owner_for_an_org_caller_is_a_decode_error() {
+        assert_decode(CallerScope::Org, answer(&[org_scope(), team_scope(TEAM)]), "a team owner");
+    }
+
+    #[test]
+    fn another_team_for_a_team_caller_is_a_decode_error() {
+        assert_decode(CallerScope::Team(TEAM), answer(&[team_scope(OTHER_TEAM)]), "another team");
+        assert_decode(CallerScope::Team(TEAM), answer(&[project_scope(PROJECT)]), "a project owner");
+    }
+
+    #[test]
+    fn two_different_teams_for_a_project_caller_are_a_decode_error() {
+        assert_decode(CallerScope::Project(PROJECT), answer(&[team_scope(TEAM), team_scope(OTHER_TEAM)]), "two teams");
+        let mut r = answer(&[team_scope(TEAM)]);
+        r.credentials[0].scope_prn = team_scope(OTHER_TEAM);
+        assert_decode(CallerScope::Project(PROJECT), r, "a model and a credential of different teams");
+    }
+
+    #[test]
+    fn another_project_is_a_decode_error() {
+        assert_decode(CallerScope::Project(PROJECT), answer(&[project_scope(OTHER_PROJECT)]), "another project");
+    }
+
+    #[test]
+    fn a_name_that_occurs_twice_is_a_decode_error() {
+        let mut r = answer(&[org_scope(), team_scope(TEAM)]);
+        r.models[1].name = r.models[0].name.clone();
+        assert_decode(CallerScope::Team(TEAM), r, "a duplicate name");
+    }
+
+    #[test]
+    fn a_credential_id_that_occurs_twice_is_a_decode_error() {
+        let mut r = answer(&[org_scope()]);
+        r.credentials.push(r.credentials[0].clone());
+        assert_decode(CallerScope::Org, r, "a duplicate credential id");
+    }
+
+    #[test]
+    fn a_model_with_a_missing_or_foreign_credential_is_left_out_alone() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let mut r = answer(&[org_scope(), team_scope(TEAM)]);
+        // No credential 999. Credential 101 belongs to the team, not to the org.
+        r.models.push(model(300, org_scope(), "missing", 999));
+        r.models.push(model(301, org_scope(), "foreign", 101));
+        let got = routes_from_response(key(CallerScope::Team(TEAM)), r).expect("the other models stay");
+        assert_eq!(got.models.keys().collect::<Vec<_>>(), ["m0", "m1"]);
+        let text = logs.text();
+        for id in [300u128, 301] {
+            assert!(text.contains(&Uuid::from_u128(id).to_string()), "{text}");
+        }
+        assert!(!text.contains("<sealed"), "{text}");
+    }
 }

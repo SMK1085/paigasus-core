@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The cache of the model routes of each organization.
+//! The cache of the model routes of each caller scope. Only the scope of an authenticated caller
+//! becomes a key, so a client cannot add entries with invented names.
 //!
 //! - An entry is fresh for `refresh`. A read of a stale entry loads it again.
 //! - A load runs in a task that the cache spawns, so a waiter that goes away does not cancel it. All
-//!   waiters of one org share one load. Each waiter waits at most `load_timeout`.
+//!   waiters of one scope share one load. Each waiter waits at most `load_timeout`.
 //! - [`Invalidate::invalidate_all`] marks every entry stale. It does not drop it: when the next load
 //!   fails, the old entry is served while it is younger than `max_stale`. After that the lookup fails
 //!   closed with [`RegistryUnavailable`]. A first load that fails fails at once.
@@ -13,23 +14,21 @@
 //! - The observer sees each load and each removal, so that a holder of data that derives from an
 //!   entry (the opened vendor keys) can drop it with the entry (ruling F7).
 //!
-//! Logs hold a code and the org id. They never hold the text of an error.
+//! Logs hold a code, the org id and the scope. They never hold the text of an error.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
-use paigasus_iam_core::model_registry::{CallerScope, RouteCredential, RouteModel, resolve};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 use super::RegistryUnavailable;
 use crate::application::tool_policy::Invalidate;
 use crate::domain::limits::Clock;
-use crate::domain::model_routes::{ModelRouteSource, OrgRoutes};
+use crate::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SourceError};
 
 /// How many reloads one refresh pass runs at the same time.
 const REFRESH_CONCURRENCY: usize = 16;
@@ -63,10 +62,10 @@ impl Default for ModelRouteSettings {
 pub trait ModelRouteObserver: Send + Sync + 'static {
     /// An entry was loaded: the first load, a refresh, or a reload after a flush. `routes` is the
     /// new content, so the holder can drop what it derived from the old one.
-    fn loaded(&self, org: Uuid, routes: &OrgRoutes);
+    fn loaded(&self, key: ScopeKey, routes: &ScopeRoutes);
     /// The entry is dropped (idle) or flushed. The flushed entry may still be served stale when its
     /// reload fails. The holder drops what it derived, and derives it again on demand.
-    fn evicted(&self, org: Uuid);
+    fn evicted(&self, key: ScopeKey);
 }
 
 /// An observer that does nothing.
@@ -74,82 +73,32 @@ pub trait ModelRouteObserver: Send + Sync + 'static {
 pub struct NoopObserver;
 
 impl ModelRouteObserver for NoopObserver {
-    fn loaded(&self, _org: Uuid, _routes: &OrgRoutes) {}
-    fn evicted(&self, _org: Uuid) {}
-}
-
-/// A model with its credential, as `resolve` found them. A disabled model stays in the set: it
-/// shadows a lower level (C23).
-#[derive(Debug, Clone)]
-pub struct ResolvedRoute {
-    pub model: RouteModel,
-    pub credential: RouteCredential,
-}
-
-/// The routes of one org as loaded, and the resolved set of each caller scope that a request asked
-/// for.
-pub struct OrgView {
-    pub routes: OrgRoutes,
-    resolved: Mutex<HashMap<CallerScope, Arc<BTreeMap<String, ResolvedRoute>>>>,
-}
-
-impl OrgView {
-    fn new(routes: OrgRoutes) -> Self {
-        Self { routes, resolved: Mutex::default() }
-    }
-
-    /// The models that `caller` can use, by name. The result is memoised for the life of the view.
-    pub fn for_caller(&self, caller: CallerScope) -> Arc<BTreeMap<String, ResolvedRoute>> {
-        let mut map = lock(&self.resolved);
-        if let Some(found) = map.get(&caller) {
-            return Arc::clone(found);
-        }
-        let resolved: BTreeMap<String, ResolvedRoute> = resolve(&self.routes.set, caller)
-            .into_iter()
-            .map(|(name, r)| {
-                (
-                    name.to_owned(),
-                    ResolvedRoute {
-                        model: r.model.clone(),
-                        credential: r.credential.clone(),
-                    },
-                )
-            })
-            .collect();
-        let resolved = Arc::new(resolved);
-        map.insert(caller, Arc::clone(&resolved));
-        resolved
-    }
-}
-
-impl std::fmt::Debug for OrgView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OrgView").field("routes", &self.routes).finish_non_exhaustive()
-    }
+    fn loaded(&self, _key: ScopeKey, _routes: &ScopeRoutes) {}
+    fn evicted(&self, _key: ScopeKey) {}
 }
 
 struct Entry {
-    view: Arc<OrgView>,
+    routes: Arc<ScopeRoutes>,
     loaded_at: SystemTime,
     last_read: SystemTime,
     /// The flush generation when the load started. An older entry is stale.
     generation: u64,
 }
 
-type Load = Shared<BoxFuture<'static, Option<Arc<OrgView>>>>;
+type Load = Shared<BoxFuture<'static, Option<Arc<ScopeRoutes>>>>;
 
 struct Inner {
     source: Arc<dyn ModelRouteSource>,
     settings: ModelRouteSettings,
     clock: Arc<dyn Clock>,
     observer: Arc<dyn ModelRouteObserver>,
-    entries: Mutex<HashMap<Uuid, Entry>>,
-    /// The running load of each org, with the flush generation it started in.
-    loads: Mutex<HashMap<Uuid, (u64, Load)>>,
+    entries: Mutex<HashMap<ScopeKey, Entry>>,
+    /// The running load of each scope, with the flush generation it started in.
+    loads: Mutex<HashMap<ScopeKey, (u64, Load)>>,
     generation: AtomicU64,
 }
 
-/// The model routes of each organization.
+/// The model routes of each caller scope.
 pub struct ModelRouteCache {
     inner: Arc<Inner>,
 }
@@ -164,40 +113,40 @@ fn age(clock: &dyn Clock, since: SystemTime) -> Duration {
 }
 
 impl Inner {
-    /// Join the load of `org` that started in the current generation, or start one. A load that
+    /// Join the load of `key` that started in the current generation, or start one. A load that
     /// started before a flush is never joined: its answer may be older than the flush (G2).
-    fn load(self: &Arc<Self>, org: Uuid) -> Load {
+    fn load(self: &Arc<Self>, key: ScopeKey) -> Load {
         let mut loads = lock(&self.loads);
         let generation = self.generation.load(Ordering::SeqCst);
-        if let Some((g, running)) = loads.get(&org)
+        if let Some((g, running)) = loads.get(&key)
             && *g == generation
         {
             return running.clone();
         }
         let this = Arc::clone(self);
-        let task = tokio::spawn(async move { this.run_load(org, generation).await });
+        let task = tokio::spawn(async move { this.run_load(key, generation).await });
         let shared: Load = async move { task.await.ok().flatten() }.boxed().shared();
-        loads.insert(org, (generation, shared.clone()));
+        loads.insert(key, (generation, shared.clone()));
         shared
     }
 
     /// The load itself: read from the source, store the entry, tell the observer.
-    async fn run_load(self: Arc<Self>, org: Uuid, generation: u64) -> Option<Arc<OrgView>> {
-        let result = tokio::time::timeout(self.settings.load_timeout, self.source.routes(org)).await;
+    async fn run_load(self: Arc<Self>, key: ScopeKey, generation: u64) -> Option<Arc<ScopeRoutes>> {
+        let result = tokio::time::timeout(self.settings.load_timeout, self.source.routes(key)).await;
         let out = match result {
             Ok(Ok(routes)) => {
                 let now = self.clock.now();
-                let view = Arc::new(OrgView::new(routes));
+                let routes = Arc::new(routes);
                 // The check and the insert hold one lock. A load that a flush overtook stores
                 // nothing and tells no observer: its answer may be older than the flush (G2).
                 let stored = {
                     let mut entries = lock(&self.entries);
-                    if self.generation.load(Ordering::SeqCst) == generation && entries.get(&org).is_none_or(|e| e.generation <= generation) {
-                        let last_read = entries.get(&org).map_or(now, |e| e.last_read);
+                    if self.generation.load(Ordering::SeqCst) == generation && entries.get(&key).is_none_or(|e| e.generation <= generation) {
+                        let last_read = entries.get(&key).map_or(now, |e| e.last_read);
                         entries.insert(
-                            org,
+                            key,
                             Entry {
-                                view: Arc::clone(&view),
+                                routes: Arc::clone(&routes),
                                 loaded_at: now,
                                 last_read,
                                 generation,
@@ -209,27 +158,27 @@ impl Inner {
                     }
                 };
                 if stored {
-                    self.observer.loaded(org, &view.routes);
+                    self.observer.loaded(key, &routes);
                 }
-                Some(view)
+                Some(routes)
             }
             Ok(Err(e)) => {
                 let kind = match e {
-                    crate::domain::model_routes::SourceError::Unavailable(_) => "unavailable",
-                    crate::domain::model_routes::SourceError::Decode(_) => "decode",
+                    SourceError::Unavailable(_) => "unavailable",
+                    SourceError::Decode(_) => "decode",
                 };
-                tracing::warn!(%org, kind, "the model routes could not be loaded");
+                tracing::warn!(org = %key.org, scope = %key.label(), kind, "the model routes could not be loaded");
                 None
             }
             Err(_) => {
-                tracing::warn!(%org, kind = "timeout", "the model routes could not be loaded");
+                tracing::warn!(org = %key.org, scope = %key.label(), kind = "timeout", "the model routes could not be loaded");
                 None
             }
         };
         {
             let mut loads = lock(&self.loads);
-            if loads.get(&org).is_some_and(|(g, _)| *g == generation) {
-                loads.remove(&org);
+            if loads.get(&key).is_some_and(|(g, _)| *g == generation) {
+                loads.remove(&key);
             }
         }
         out
@@ -241,24 +190,24 @@ impl Inner {
         let mut keep = Vec::new();
         {
             let mut entries = lock(&self.entries);
-            for (org, entry) in entries.iter() {
+            for (key, entry) in entries.iter() {
                 if age(self.clock.as_ref(), entry.last_read) >= self.settings.idle_evict {
-                    idle.push(*org);
+                    idle.push(*key);
                 } else {
-                    keep.push(*org);
+                    keep.push(*key);
                 }
             }
-            for org in &idle {
-                entries.remove(org);
+            for key in &idle {
+                entries.remove(key);
             }
         }
-        for org in idle {
-            self.observer.evicted(org);
+        for key in idle {
+            self.observer.evicted(key);
         }
         futures::stream::iter(keep)
-            .for_each_concurrent(REFRESH_CONCURRENCY, |org| async move {
+            .for_each_concurrent(REFRESH_CONCURRENCY, |key| async move {
                 // A failed reload keeps the old entry. A read serves it while it is young enough.
-                let _ = self.load(org).await;
+                let _ = self.load(key).await;
             })
             .await;
     }
@@ -280,37 +229,37 @@ impl ModelRouteCache {
         })
     }
 
-    /// The view of `org`.
+    /// The routes of the scope `key`.
     ///
     /// # Errors
     ///
     /// [`RegistryUnavailable`] when the load fails and no entry younger than `max_stale` exists, or
     /// when the load takes longer than `load_timeout`.
-    pub async fn org(&self, org: Uuid) -> Result<Arc<OrgView>, RegistryUnavailable> {
+    pub async fn scope(&self, key: ScopeKey) -> Result<Arc<ScopeRoutes>, RegistryUnavailable> {
         let inner = &self.inner;
         let now = inner.clock.now();
         {
             let mut entries = lock(&inner.entries);
-            if let Some(e) = entries.get_mut(&org)
+            if let Some(e) = entries.get_mut(&key)
                 && e.generation == inner.generation.load(Ordering::SeqCst)
                 && age(inner.clock.as_ref(), e.loaded_at) < inner.settings.refresh
             {
                 e.last_read = now;
-                return Ok(Arc::clone(&e.view));
+                return Ok(Arc::clone(&e.routes));
             }
         }
-        let loaded = tokio::time::timeout(inner.settings.load_timeout, inner.load(org)).await.ok().flatten();
-        if let Some(view) = loaded {
-            if let Some(e) = lock(&inner.entries).get_mut(&org) {
+        let loaded = tokio::time::timeout(inner.settings.load_timeout, inner.load(key)).await.ok().flatten();
+        if let Some(routes) = loaded {
+            if let Some(e) = lock(&inner.entries).get_mut(&key) {
                 e.last_read = now;
             }
-            return Ok(view);
+            return Ok(routes);
         }
         let mut entries = lock(&inner.entries);
-        match entries.get_mut(&org) {
+        match entries.get_mut(&key) {
             Some(e) if age(inner.clock.as_ref(), e.loaded_at) < inner.settings.max_stale => {
                 e.last_read = now;
-                Ok(Arc::clone(&e.view))
+                Ok(Arc::clone(&e.routes))
             }
             _ => Err(RegistryUnavailable),
         }
@@ -341,9 +290,9 @@ impl ModelRouteCache {
 impl Invalidate for ModelRouteCache {
     fn invalidate_all(&self) {
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let orgs: Vec<Uuid> = lock(&self.inner.entries).keys().copied().collect();
-        for org in orgs {
-            self.inner.observer.evicted(org);
+        let keys: Vec<ScopeKey> = lock(&self.inner.entries).keys().copied().collect();
+        for key in keys {
+            self.inner.observer.evicted(key);
         }
     }
 }
@@ -352,11 +301,13 @@ impl Invalidate for ModelRouteCache {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use paigasus_iam_core::model_registry::RouteSet;
+    use uuid::Uuid;
+
+    use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel};
 
     use super::*;
     use crate::application::model_routes::FanOut;
-    use crate::domain::model_routes::SourceError;
+    use crate::domain::model_routes::{ResolvedRoute, SourceError};
 
     #[derive(Clone)]
     struct ManualClock(Arc<Mutex<SystemTime>>);
@@ -406,20 +357,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ModelRouteSource for FakeSource {
-        async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        async fn routes(&self, _key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let mode = *self.mode.lock().unwrap();
             match mode {
-                Mode::Serve => Ok(OrgRoutes {
-                    set: RouteSet {
-                        org,
-                        credentials: vec![],
-                        models: vec![],
-                        grants: vec![],
-                        project_teams: HashMap::new(),
-                    },
-                    sealed: HashMap::new(),
-                }),
+                Mode::Serve => Ok(ScopeRoutes::default()),
                 Mode::Unavailable => Err(SourceError::Unavailable("down".into())),
                 Mode::Decode => Err(SourceError::Decode("bad".into())),
                 Mode::Hang => std::future::pending().await,
@@ -429,20 +371,25 @@ mod tests {
 
     #[derive(Default)]
     struct Recorder {
-        loaded: Mutex<Vec<Uuid>>,
-        evicted: Mutex<Vec<Uuid>>,
+        loaded: Mutex<Vec<ScopeKey>>,
+        evicted: Mutex<Vec<ScopeKey>>,
     }
 
     impl ModelRouteObserver for Recorder {
-        fn loaded(&self, org: Uuid, _routes: &OrgRoutes) {
-            self.loaded.lock().unwrap().push(org);
+        fn loaded(&self, key: ScopeKey, _routes: &ScopeRoutes) {
+            self.loaded.lock().unwrap().push(key);
         }
-        fn evicted(&self, org: Uuid) {
-            self.evicted.lock().unwrap().push(org);
+        fn evicted(&self, key: ScopeKey) {
+            self.evicted.lock().unwrap().push(key);
         }
     }
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
+    const KEY: ScopeKey = ScopeKey { org: ORG, caller: CallerScope::Org };
+    const TEAM_KEY: ScopeKey = ScopeKey {
+        org: ORG,
+        caller: CallerScope::Team(Uuid::from_u128(0x31)),
+    };
 
     fn setup() -> (Arc<ModelRouteCache>, Arc<FakeSource>, ManualClock, Arc<Recorder>) {
         let source = FakeSource::new();
@@ -455,57 +402,57 @@ mod tests {
     #[tokio::test]
     async fn a_second_lookup_within_30s_does_not_call_the_source() {
         let (cache, source, clock, _) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         clock.advance(Duration::from_secs(29));
-        cache.org(ORG).await.expect("second");
+        cache.scope(KEY).await.expect("second");
         assert_eq!(source.calls(), 1);
         clock.advance(Duration::from_secs(2));
-        cache.org(ORG).await.expect("third");
+        cache.scope(KEY).await.expect("third");
         assert_eq!(source.calls(), 2, "after 30 s the entry is stale");
     }
 
     #[tokio::test]
     async fn invalidate_all_makes_the_next_lookup_reload() {
         let (cache, source, _, _) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         cache.invalidate_all();
-        cache.org(ORG).await.expect("second");
+        cache.scope(KEY).await.expect("second");
         assert_eq!(source.calls(), 2);
-        cache.org(ORG).await.expect("third");
+        cache.scope(KEY).await.expect("third");
         assert_eq!(source.calls(), 2, "the reload is fresh again");
     }
 
     #[tokio::test]
     async fn a_failed_load_serves_the_old_entry_for_up_to_300s() {
         let (cache, source, clock, _) = setup();
-        let first = cache.org(ORG).await.expect("first");
+        let first = cache.scope(KEY).await.expect("first");
         source.set(Mode::Unavailable);
         clock.advance(Duration::from_secs(299));
-        let served = cache.org(ORG).await.expect("served stale at 299 s");
+        let served = cache.scope(KEY).await.expect("served stale at 299 s");
         assert!(Arc::ptr_eq(&first, &served));
         clock.advance(Duration::from_secs(2));
-        assert_eq!(cache.org(ORG).await.err(), Some(RegistryUnavailable), "301 s");
+        assert_eq!(cache.scope(KEY).await.err(), Some(RegistryUnavailable), "301 s");
     }
 
     #[tokio::test]
     async fn a_decode_failure_is_treated_like_an_unavailable_source() {
         let (cache, source, clock, _) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         source.set(Mode::Decode);
         clock.advance(Duration::from_secs(60));
-        cache.org(ORG).await.expect("served stale");
+        cache.scope(KEY).await.expect("served stale");
         clock.advance(Duration::from_secs(300));
-        assert_eq!(cache.org(ORG).await.err(), Some(RegistryUnavailable));
+        assert_eq!(cache.scope(KEY).await.err(), Some(RegistryUnavailable));
     }
 
     #[tokio::test]
     async fn a_first_load_that_fails_is_unavailable_at_once() {
         let (cache, source, _, rec) = setup();
         source.set(Mode::Unavailable);
-        assert_eq!(cache.org(ORG).await.err(), Some(RegistryUnavailable));
+        assert_eq!(cache.scope(KEY).await.err(), Some(RegistryUnavailable));
         assert!(rec.loaded.lock().unwrap().is_empty());
         source.set(Mode::Decode);
-        assert_eq!(cache.org(ORG).await.err(), Some(RegistryUnavailable));
+        assert_eq!(cache.scope(KEY).await.err(), Some(RegistryUnavailable));
     }
 
     #[tokio::test(start_paused = true)]
@@ -513,32 +460,32 @@ mod tests {
         let (cache, source, _, _) = setup();
         source.set(Mode::Hang);
         let started = tokio::time::Instant::now();
-        assert_eq!(cache.org(ORG).await.err(), Some(RegistryUnavailable));
+        assert_eq!(cache.scope(KEY).await.err(), Some(RegistryUnavailable));
         assert_eq!(started.elapsed(), Duration::from_millis(1000));
     }
 
     #[tokio::test]
     async fn an_entry_idle_for_3600s_is_evicted() {
         let (cache, source, clock, rec) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         clock.advance(Duration::from_secs(3599));
         cache.refresh_now().await;
         assert!(rec.evicted.lock().unwrap().is_empty(), "not idle yet");
         assert_eq!(source.calls(), 2, "the refresh reloaded the read entry");
         clock.advance(Duration::from_secs(1));
         cache.refresh_now().await;
-        assert_eq!(*rec.evicted.lock().unwrap(), vec![ORG]);
+        assert_eq!(*rec.evicted.lock().unwrap(), vec![KEY]);
         assert_eq!(source.calls(), 2, "an evicted entry is not reloaded");
-        cache.org(ORG).await.expect("a lookup loads it again");
+        cache.scope(KEY).await.expect("a lookup loads it again");
         assert_eq!(source.calls(), 3);
     }
 
     #[tokio::test]
     async fn a_read_keeps_an_entry_from_idle_eviction() {
         let (cache, _, clock, rec) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         clock.advance(Duration::from_secs(3000));
-        cache.org(ORG).await.expect("read");
+        cache.scope(KEY).await.expect("read");
         clock.advance(Duration::from_secs(1000));
         cache.refresh_now().await;
         assert!(rec.evicted.lock().unwrap().is_empty());
@@ -547,15 +494,15 @@ mod tests {
     #[tokio::test]
     async fn the_observer_sees_load_refresh_flush_and_idle_eviction() {
         let (cache, _, clock, rec) = setup();
-        cache.org(ORG).await.expect("load");
+        cache.scope(KEY).await.expect("load");
         assert_eq!(rec.loaded.lock().unwrap().len(), 1, "load");
         clock.advance(Duration::from_secs(31));
         cache.refresh_now().await;
         assert_eq!(rec.loaded.lock().unwrap().len(), 2, "refresh");
         assert!(rec.evicted.lock().unwrap().is_empty());
         cache.invalidate_all();
-        assert_eq!(*rec.evicted.lock().unwrap(), vec![ORG], "flush");
-        cache.org(ORG).await.expect("reload after the flush");
+        assert_eq!(*rec.evicted.lock().unwrap(), vec![KEY], "flush");
+        cache.scope(KEY).await.expect("reload after the flush");
         assert_eq!(rec.loaded.lock().unwrap().len(), 3);
         clock.advance(Duration::from_secs(3600));
         cache.refresh_now().await;
@@ -565,7 +512,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn run_refresh_reloads_every_30s_and_stops_on_shutdown() {
         let (cache, source, clock, _) = setup();
-        cache.org(ORG).await.expect("first");
+        cache.scope(KEY).await.expect("first");
         let (tx, rx) = watch::channel(());
         let task = tokio::spawn(Arc::clone(&cache).run_refresh(rx));
         clock.advance(Duration::from_secs(30));
@@ -576,16 +523,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn for_caller_is_memoised() {
-        let (cache, _, _, _) = setup();
-        let view = cache.org(ORG).await.expect("view");
-        let a = view.for_caller(CallerScope::Org);
-        let b = view.for_caller(CallerScope::Org);
-        assert!(Arc::ptr_eq(&a, &b));
+    async fn two_scopes_of_one_org_have_separate_entries_and_loads() {
+        let (cache, source, _, rec) = setup();
+        let org = cache.scope(KEY).await.expect("org");
+        let team = cache.scope(TEAM_KEY).await.expect("team");
+        assert_eq!(source.calls(), 2, "one load for each scope");
+        assert!(!Arc::ptr_eq(&org, &team));
+        assert!(Arc::ptr_eq(&org, &cache.scope(KEY).await.expect("org again")));
+        assert!(Arc::ptr_eq(&team, &cache.scope(TEAM_KEY).await.expect("team again")));
+        assert_eq!(source.calls(), 2);
+        assert_eq!(*rec.loaded.lock().unwrap(), [KEY, TEAM_KEY]);
     }
 
-    /// A source whose call `gate_at` waits for `release`. Each answer carries its call number in
-    /// `project_teams`, so a test can tell which load an answer came from.
+    #[tokio::test]
+    async fn a_cached_scope_serves_during_an_outage_and_a_new_scope_does_not() {
+        let (cache, source, clock, _) = setup();
+        let first = cache.scope(KEY).await.expect("first");
+        source.set(Mode::Unavailable);
+        clock.advance(Duration::from_secs(60));
+        assert!(Arc::ptr_eq(&first, &cache.scope(KEY).await.expect("served stale")));
+        assert_eq!(cache.scope(TEAM_KEY).await.err(), Some(RegistryUnavailable), "a new scope has no entry");
+    }
+
+    #[tokio::test]
+    async fn a_flush_marks_every_scope_stale() {
+        let (cache, source, _, rec) = setup();
+        cache.scope(KEY).await.expect("org");
+        cache.scope(TEAM_KEY).await.expect("team");
+        cache.invalidate_all();
+        let evicted: std::collections::HashSet<ScopeKey> = rec.evicted.lock().unwrap().iter().copied().collect();
+        assert_eq!(evicted, [KEY, TEAM_KEY].into_iter().collect());
+        cache.scope(KEY).await.expect("org");
+        cache.scope(TEAM_KEY).await.expect("team");
+        assert_eq!(source.calls(), 4, "both scopes load again");
+    }
+
+    /// A source whose call `gate_at` waits for `release`. Each answer holds one model `load-<n>`
+    /// with its call number, so a test can tell which load an answer came from.
     struct GatedSource {
         /// The call (counted from 0) that waits for `release`.
         gate_at: usize,
@@ -593,40 +567,58 @@ mod tests {
         release: tokio::sync::Notify,
     }
 
+    fn marked(n: usize) -> ScopeRoutes {
+        let credential = Arc::new(RouteCredential {
+            id: Uuid::from_u128(1),
+            owner: OwnerScope::Org,
+            provider: ModelProvider::OpenAi,
+            base_url: None,
+            state: RecordState::Active,
+            generation: 1,
+        });
+        let name = format!("load-{n}");
+        let model = RouteModel {
+            id: Uuid::from_u128(2),
+            owner: OwnerScope::Org,
+            name: name.clone(),
+            vendor_model: name.clone(),
+            credential_id: credential.id,
+            state: RecordState::Active,
+            max_output_tokens: 1,
+            context_window_tokens: 1,
+            prices: Prices::default(),
+            created_at: chrono::DateTime::UNIX_EPOCH,
+        };
+        ScopeRoutes {
+            models: [(name, ResolvedRoute { model, credential })].into_iter().collect(),
+            sealed: std::collections::HashMap::new(),
+        }
+    }
+
     #[async_trait::async_trait]
     impl ModelRouteSource for GatedSource {
-        async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+        async fn routes(&self, _key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             if n == self.gate_at {
                 self.release.notified().await;
             }
-            let mut project_teams = HashMap::new();
-            project_teams.insert(Uuid::from_u128(n as u128), Uuid::nil());
-            Ok(OrgRoutes {
-                set: RouteSet {
-                    org,
-                    credentials: vec![],
-                    models: vec![],
-                    grants: vec![],
-                    project_teams,
-                },
-                sealed: HashMap::new(),
-            })
+            Ok(marked(n))
         }
     }
 
-    fn marker(routes: &OrgRoutes) -> u128 {
-        routes.set.project_teams.keys().next().expect("a marker").as_u128()
+    fn marker(routes: &ScopeRoutes) -> usize {
+        let name = routes.models.keys().next().expect("a marker");
+        name.strip_prefix("load-").expect("a marker name").parse().expect("a number")
     }
 
     #[derive(Default)]
     struct Events(Mutex<Vec<String>>);
 
     impl ModelRouteObserver for Events {
-        fn loaded(&self, _org: Uuid, routes: &OrgRoutes) {
+        fn loaded(&self, _key: ScopeKey, routes: &ScopeRoutes) {
             self.0.lock().unwrap().push(format!("loaded:{}", marker(routes)));
         }
-        fn evicted(&self, _org: Uuid) {
+        fn evicted(&self, _key: ScopeKey) {
             self.0.lock().unwrap().push("evicted".into());
         }
     }
@@ -664,17 +656,17 @@ mod tests {
         let (cache, source, events) = gated();
         let a = tokio::spawn({
             let cache = Arc::clone(&cache);
-            async move { cache.org(ORG).await }
+            async move { cache.scope(KEY).await }
         });
         wait_for_calls(&source, 1).await;
         cache.invalidate_all();
         let b = tokio::spawn({
             let cache = Arc::clone(&cache);
-            async move { cache.org(ORG).await }
+            async move { cache.scope(KEY).await }
         });
         wait_for_calls(&source, 2).await;
         let b = b.await.expect("join").expect("B loads");
-        assert_eq!(marker(&b.routes), 1, "B holds the routes of its own load");
+        assert_eq!(marker(&b), 1, "B holds the routes of its own load");
 
         source.release.notify_one();
         let _ = a.await.expect("join");
@@ -683,8 +675,8 @@ mod tests {
         // No entry existed at the flush, so no `evicted` fired. Only the new load reached the observer.
         assert_eq!(seen, ["loaded:1"]);
         // The old load did not overwrite the newer entry.
-        let again = cache.org(ORG).await.expect("a fresh entry");
-        assert_eq!(marker(&again.routes), 1);
+        let again = cache.scope(KEY).await.expect("a fresh entry");
+        assert_eq!(marker(&again), 1);
     }
 
     /// G2, the warm case: a refresh load is in flight, a flush arrives, and a lookup then loads the new
@@ -692,28 +684,28 @@ mod tests {
     #[tokio::test]
     async fn a_refresh_that_a_flush_overtook_stores_nothing() {
         let (cache, source, events, clock) = gated_at(1);
-        let first = cache.org(ORG).await.expect("the initial load");
-        assert_eq!(marker(&first.routes), 0);
+        let first = cache.scope(KEY).await.expect("the initial load");
+        assert_eq!(marker(&first), 0);
         clock.advance(Duration::from_secs(31));
         let a = tokio::spawn({
             let cache = Arc::clone(&cache);
-            async move { cache.org(ORG).await }
+            async move { cache.scope(KEY).await }
         });
         wait_for_calls(&source, 2).await;
         cache.invalidate_all();
         let b = tokio::spawn({
             let cache = Arc::clone(&cache);
-            async move { cache.org(ORG).await }
+            async move { cache.scope(KEY).await }
         });
         wait_for_calls(&source, 3).await;
         let b = b.await.expect("join").expect("B loads");
-        assert_eq!(marker(&b.routes), 2, "B holds the routes of the new load");
+        assert_eq!(marker(&b), 2, "B holds the routes of the new load");
 
         source.release.notify_one();
         let _ = a.await.expect("join");
         assert_eq!(*events.0.lock().unwrap(), ["loaded:0", "evicted", "loaded:2"]);
-        let again = cache.org(ORG).await.expect("a fresh entry");
-        assert_eq!(marker(&again.routes), 2, "the old refresh did not overwrite the entry");
+        let again = cache.scope(KEY).await.expect("a fresh entry");
+        assert_eq!(marker(&again), 2, "the old refresh did not overwrite the entry");
         assert_eq!(source.calls.load(Ordering::SeqCst), 3);
     }
 
@@ -723,7 +715,7 @@ mod tests {
         let tasks: Vec<_> = (0..8)
             .map(|_| {
                 let cache = Arc::clone(&cache);
-                tokio::spawn(async move { cache.org(ORG).await })
+                tokio::spawn(async move { cache.scope(KEY).await })
             })
             .collect();
         wait_for_calls(&source, 1).await;

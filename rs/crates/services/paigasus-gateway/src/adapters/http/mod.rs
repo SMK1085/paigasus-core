@@ -105,7 +105,7 @@ pub struct AppState {
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
-    /// SMA-986: the model routes of each organization, cached from IAM. `main` always sets it. It does
+    /// SMA-986: the model routes of each caller scope, cached from IAM. `main` always sets it. It does
     /// not depend on `[tool_policy] enabled`.
     pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
     /// SMA-986: opens the sealed vendor key of a route. It holds the gateway's key ring (ruling

@@ -869,17 +869,15 @@ async fn the_route_refusals_make_no_upstream_call() {
 /// private target) is 503 `model-credential-unavailable`, with no upstream call.
 #[tokio::test]
 async fn a_refused_base_url_is_model_credential_unavailable() {
-    use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SourceError};
-    use support::model_iam::{StaticRoutes, test_key};
+    use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SourceError};
+    use support::model_iam::{StaticRoutes, set_base_urls, test_key};
 
     struct HttpBase(StaticRoutes);
     #[async_trait::async_trait]
     impl ModelRouteSource for HttpBase {
-        async fn routes(&self, org: uuid::Uuid) -> Result<OrgRoutes, SourceError> {
-            let mut r = self.0.routes(org).await?;
-            for c in &mut r.set.credentials {
-                c.base_url = Some("http://api.example.com/v1".to_owned());
-            }
+        async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            let mut r = self.0.routes(key).await?;
+            set_base_urls(&mut r, "http://api.example.com/v1");
             Ok(r)
         }
     }

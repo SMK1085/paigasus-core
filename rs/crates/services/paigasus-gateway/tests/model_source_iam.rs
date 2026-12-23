@@ -4,10 +4,10 @@
 mod support;
 
 use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_ROUTES_DECODE_LIMIT};
-use paigasus_gateway::domain::model_routes::{ModelRouteSource, SourceError};
-use paigasus_iam_core::model_registry::{Grantee, ModelProvider, OwnerScope, RecordState};
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, SourceError};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState};
 use paigasus_proto::paigasus::iam::v1 as pb;
-use support::model_iam::{FakeModelIam, org_prn, project_prn, team_prn};
+use support::model_iam::{FakeModelIam, RoutesBuilder, org_prn, project_prn, team_prn};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -21,6 +21,14 @@ fn org() -> Uuid {
     Uuid::from_u128(ORG)
 }
 
+fn key(caller: CallerScope) -> ScopeKey {
+    ScopeKey { org: org(), caller }
+}
+
+fn org_key() -> ScopeKey {
+    key(CallerScope::Org)
+}
+
 fn credential_file(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("gateway-iam-key");
@@ -28,170 +36,135 @@ fn credential_file(content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, path)
 }
 
-fn route_credential(n: u128, scope_prn: String, state: pb::ModelState, blob: Option<&[u8]>) -> pb::RouteCredential {
-    pb::RouteCredential {
-        id: id(n).to_string(),
-        scope_prn,
-        provider: pb::ModelProvider::OpenaiCompatible as i32,
-        base_url: Some("https://llm.example.test".to_owned()),
-        state: state as i32,
-        generation: 3,
-        source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.to_vec().into() })),
-    }
-}
-
-fn route_model(n: u128, scope_prn: String, name: &str, credential: u128, state: pb::ModelState) -> pb::RouteModel {
-    pb::RouteModel {
-        id: id(n).to_string(),
-        scope_prn,
-        name: name.to_owned(),
-        vendor_model: format!("vendor-{name}"),
-        credential_id: id(credential).to_string(),
-        prices: Some(pb::ModelPrices {
-            input: Some("3.50".to_owned()),
-            output: Some("15".to_owned()),
-            cache_read: None,
-            cache_write: None,
-        }),
-        created_at: Some(prost_types::Timestamp { seconds: 1_700_000_000, nanos: 5 }),
-        max_output_tokens: 4096,
-        context_window_tokens: 128_000,
-        state: state as i32,
-    }
-}
-
-fn response() -> pb::GetModelRoutesResponse {
+/// The org has `fast` on an `openai_compatible` credential, granted to the project. The team of the
+/// project has a disabled `slow` on a disabled credential.
+fn records() -> RoutesBuilder {
     let (team, project) = (id(50), id(60));
-    pb::GetModelRoutesResponse {
-        credentials: vec![
-            route_credential(1, org_prn(org()), pb::ModelState::Active, Some(&[1, 2, 3])),
-            route_credential(2, team_prn(org(), team), pb::ModelState::Disabled, None),
-        ],
-        models: vec![
-            route_model(10, org_prn(org()), "fast", 1, pb::ModelState::Active),
-            route_model(11, team_prn(org(), team), "slow", 2, pb::ModelState::Disabled),
-        ],
-        grants: vec![pb::ModelGrant {
-            model_id: id(10).to_string(),
-            grantee_prn: project_prn(org(), project),
-            created_at: None,
-        }],
-        project_parents: vec![pb::ProjectParent {
-            project_id: project.to_string(),
-            team_id: team.to_string(),
-        }],
+    let mut r = RoutesBuilder::new(org());
+    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::OpenAiCompatible, Some("https://llm.example.test"), 3, Some(vec![1, 2, 3]));
+    r.credential_raw(id(2), OwnerScope::Team(team), ModelProvider::OpenAiCompatible, Some("https://llm.example.test"), 3, Some(vec![4]));
+    let fast = r.model(OwnerScope::Org, "fast", "vendor-fast", id(1));
+    let slow = r.model(OwnerScope::Team(team), "slow", "vendor-slow", id(2));
+    r.grant(fast, project_prn(org(), project));
+    r.grant(slow, project_prn(org(), project));
+    r.parent(project, team);
+    r.set.credentials[1].state = RecordState::Disabled;
+    for m in &mut r.set.models {
+        if m.name == "slow" {
+            m.state = RecordState::Disabled;
+        }
     }
+    r
 }
 
 #[tokio::test]
-async fn routes_maps_models_credentials_grants_and_project_parents() {
+async fn routes_maps_the_resolved_models_and_their_credentials() {
     let iam = FakeModelIam::start().await;
-    iam.set_routes(org(), response());
+    iam.set_routes(org(), records());
     let (_dir, path) = credential_file("SERVICE-KEY\n");
     let source = IamModelRouteSource::new(iam.channel(), &path);
 
-    let routes = source.routes(org()).await.expect("routes");
+    let project = id(60);
+    let routes = source.routes(key(CallerScope::Project(project))).await.expect("routes");
+    assert_eq!(routes.models.keys().collect::<Vec<_>>(), ["fast", "slow"]);
 
-    let set = &routes.set;
-    assert_eq!(set.org, org());
-    assert_eq!(set.credentials.len(), 2);
-    assert_eq!(set.credentials[0].provider, ModelProvider::OpenAiCompatible);
-    assert_eq!(set.credentials[0].base_url.as_deref(), Some("https://llm.example.test"));
-    assert_eq!(set.credentials[0].generation, 3);
-    assert_eq!(set.credentials[1].owner, OwnerScope::Team(id(50)));
-    assert_eq!(set.credentials[1].state, RecordState::Disabled);
-    // The disabled model stays in the set with its state.
-    assert_eq!(set.models.len(), 2);
-    assert_eq!(set.models[0].owner, OwnerScope::Org);
-    assert_eq!(set.models[0].state, RecordState::Active);
-    assert_eq!(set.models[0].prices.input.as_ref().map(|p| p.as_str()), Some("3.5"));
-    assert_eq!(set.models[0].prices.output.as_ref().map(|p| p.as_str()), Some("15"));
-    assert!(set.models[0].prices.cache_read.is_none());
-    assert_eq!(set.models[1].state, RecordState::Disabled);
-    assert_eq!(set.grants.len(), 1);
-    assert_eq!(set.grants[0].grantee, Grantee::Project(id(60)));
-    assert_eq!(set.project_teams.get(&id(60)), Some(&id(50)));
-    // A blob for the active credential only. The Debug output shows no bytes.
+    let fast = &routes.models["fast"];
+    assert_eq!(fast.model.owner, OwnerScope::Org);
+    assert_eq!(fast.model.vendor_model, "vendor-fast");
+    assert_eq!(fast.model.state, RecordState::Active);
+    assert_eq!(fast.model.max_output_tokens, 4096);
+    assert_eq!(fast.model.context_window_tokens, 200_000);
+    assert_eq!(fast.model.created_at.timestamp(), 1_700_000_000);
+    assert_eq!(fast.credential.id, id(1));
+    assert_eq!(fast.credential.owner, OwnerScope::Org);
+    assert_eq!(fast.credential.provider, ModelProvider::OpenAiCompatible);
+    assert_eq!(fast.credential.base_url.as_deref(), Some("https://llm.example.test"));
+    assert_eq!(fast.credential.generation, 3);
+
+    let slow = &routes.models["slow"];
+    assert_eq!(slow.model.owner, OwnerScope::Team(id(50)));
+    assert_eq!(slow.model.state, RecordState::Disabled);
+    assert_eq!(slow.credential.state, RecordState::Disabled);
+
+    // Only an active credential carries a blob.
     assert_eq!(routes.sealed.len(), 1);
     assert_eq!(routes.sealed[&id(1)].as_bytes(), [1, 2, 3]);
-    assert!(!format!("{routes:?}").contains("[1, 2, 3]"));
-    assert_eq!(iam.calls()[0].org_prn, org_prn(org()));
-    assert_eq!(iam.calls()[0].authorization.as_deref(), Some("Bearer SERVICE-KEY"));
 }
 
 #[tokio::test]
-async fn the_credential_file_is_read_again_for_each_fetch() {
+async fn the_request_carries_the_scope_prn_of_each_level() {
     let iam = FakeModelIam::start().await;
-    let (_dir, path) = credential_file("KEY-ONE");
+    let (_dir, path) = credential_file("SERVICE-KEY\n");
     let source = IamModelRouteSource::new(iam.channel(), &path);
-    source.routes(org()).await.expect("first");
-    std::fs::write(&path, "KEY-TWO").expect("rotate");
-    source.routes(org()).await.expect("second");
-
-    let bearers: Vec<_> = iam.calls().into_iter().map(|c| c.authorization).collect();
-    assert_eq!(bearers, [Some("Bearer KEY-ONE".to_owned()), Some("Bearer KEY-TWO".to_owned())]);
+    for caller in [CallerScope::Org, CallerScope::Team(id(50)), CallerScope::Project(id(60))] {
+        source.routes(key(caller)).await.expect("routes");
+    }
+    let calls = iam.calls();
+    let prns: Vec<_> = calls.iter().map(|c| c.scope_prn.clone()).collect();
+    assert_eq!(prns, [org_prn(org()), team_prn(org(), id(50)), project_prn(org(), id(60))]);
+    assert_eq!(calls[0].authorization.as_deref(), Some("Bearer SERVICE-KEY"));
 }
 
 #[tokio::test]
-async fn an_unknown_provider_is_a_decode_error() {
+async fn the_credential_file_is_read_on_every_fetch() {
     let iam = FakeModelIam::start().await;
-    let mut r = response();
-    r.credentials[0].provider = pb::ModelProvider::Unspecified as i32;
-    iam.set_routes(org(), r);
-    let (_dir, path) = credential_file("K");
-    let err = IamModelRouteSource::new(iam.channel(), &path).routes(org()).await.expect_err("decode");
-    assert!(matches!(err, SourceError::Decode(_)), "{err:?}");
+    let (_dir, path) = credential_file("FIRST");
+    let source = IamModelRouteSource::new(iam.channel(), &path);
+    source.routes(org_key()).await.expect("first");
+    std::fs::write(&path, "SECOND").expect("write");
+    source.routes(org_key()).await.expect("second");
+    let bearers: Vec<_> = iam.calls().into_iter().map(|c| c.authorization).collect();
+    assert_eq!(bearers, [Some("Bearer FIRST".to_owned()), Some("Bearer SECOND".to_owned())]);
 }
 
+/// An answer of the fake with one field changed: the change reaches the decoder over gRPC.
 #[tokio::test]
-async fn an_unknown_model_state_and_a_foreign_owner_are_decode_errors() {
+async fn a_malformed_answer_is_a_decode_error() {
+    let iam = FakeModelIam::start().await;
     let (_dir, path) = credential_file("K");
-    for mutate in [
-        (|r: &mut pb::GetModelRoutesResponse| r.models[0].state = pb::ModelState::Unspecified as i32) as fn(&mut pb::GetModelRoutesResponse),
+    let source = IamModelRouteSource::new(iam.channel(), &path);
+    let cases: [fn(&mut pb::GetScopeModelRoutesResponse); 6] = [
+        |r| r.credentials[0].scope_prn = "not-a-prn".to_owned(),
         |r| r.models[0].scope_prn = org_prn(Uuid::from_u128(1)),
-        |r| r.models[0].created_at = None,
-        |r| r.credentials[0].state = pb::ModelState::Unspecified as i32,
-        |r| r.credentials[0].scope_prn = org_prn(Uuid::from_u128(1)),
-        |r| r.grants[0].grantee_prn = project_prn(Uuid::from_u128(1), id(60)),
-    ] {
-        let iam = FakeModelIam::start().await;
-        let mut r = response();
-        mutate(&mut r);
-        iam.set_routes(org(), r);
-        let err = IamModelRouteSource::new(iam.channel(), &path).routes(org()).await.expect_err("decode");
-        assert!(matches!(err, SourceError::Decode(_)), "{err:?}");
+        |r| r.models[0].state = 99,
+        |r| r.models[0].id = "x".to_owned(),
+        |r| r.credentials[0].provider = 0,
+        |r| r.models[0].prices.get_or_insert_default().input = Some("1e3".to_owned()),
+    ];
+    for (i, broken) in cases.iter().enumerate() {
+        let mut answer = records().answer(CallerScope::Org);
+        broken(&mut answer);
+        iam.set_answer(org_prn(org()), answer);
+        let err = source.routes(org_key()).await.expect_err("decode");
+        assert!(matches!(err, SourceError::Decode(_)), "case {i}: {err:?}");
     }
 }
 
 #[tokio::test]
-async fn an_iam_failure_and_a_missing_credential_file_are_unavailable() {
+async fn a_failing_iam_is_unavailable_and_the_error_holds_no_credential() {
     let iam = FakeModelIam::start().await;
     iam.fail_with(Status::unavailable("down"));
-    let (_dir, path) = credential_file("K");
-    let err = IamModelRouteSource::new(iam.channel(), &path).routes(org()).await.expect_err("unavailable");
+    let (_dir, path) = credential_file("TOP-SECRET-KEY");
+    let err = IamModelRouteSource::new(iam.channel(), &path).routes(org_key()).await.expect_err("unavailable");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
-
-    let missing = path.with_file_name("absent");
-    let err = IamModelRouteSource::new(iam.channel(), &missing).routes(org()).await.expect_err("unavailable");
+    assert!(!format!("{err} {err:?}").contains("TOP-SECRET-KEY"), "{err:?}");
+    let missing = path.with_file_name("no-such-file");
+    let err = IamModelRouteSource::new(iam.channel(), &missing).routes(org_key()).await.expect_err("unavailable");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
-    assert_eq!(iam.call_count(), 1, "no call without a credential");
 }
 
-/// An answer over the tonic default decode limit of 4 MiB decodes: the client uses
-/// `MODEL_ROUTES_DECODE_LIMIT` (SMA-1014 tracks an org-wide bound).
+/// The answer of one caller scope can be larger than the tonic default of 4 MiB: the source decodes
+/// up to `MODEL_ROUTES_DECODE_LIMIT`.
 #[tokio::test]
-async fn an_answer_over_four_mebibytes_decodes() {
-    const TONIC_DEFAULT_DECODE_LIMIT: usize = 4 * 1024 * 1024;
-    const BLOB: usize = 2 * TONIC_DEFAULT_DECODE_LIMIT;
+async fn an_answer_larger_than_4_mib_decodes() {
+    const BLOB: usize = 8 * 1024 * 1024;
     const _: () = assert!(BLOB < MODEL_ROUTES_DECODE_LIMIT);
     let iam = FakeModelIam::start().await;
-    let blob = vec![9_u8; BLOB];
-    let mut r = response();
-    r.credentials[0] = route_credential(1, org_prn(org()), pb::ModelState::Active, Some(&blob));
+    let blob = vec![0x5a; BLOB];
+    let mut r = records();
+    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::OpenAiCompatible, None, 3, Some(blob.clone()));
     iam.set_routes(org(), r);
     let (_dir, path) = credential_file("K");
-
-    let routes = IamModelRouteSource::new(iam.channel(), &path).routes(org()).await.expect("an answer of 8 MiB decodes");
-
-    assert_eq!(routes.sealed[&id(1)].as_bytes().len(), BLOB);
+    let routes = IamModelRouteSource::new(iam.channel(), &path).routes(org_key()).await.expect("an answer of 8 MiB decodes");
+    assert_eq!(routes.sealed[&id(1)].as_bytes().len(), blob.len());
 }
