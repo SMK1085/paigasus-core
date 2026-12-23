@@ -209,8 +209,9 @@ gateway. The refresh pass uses at most 4 of them (today 16), so requests always 
 1000 ms of a load start when it gets a permit. A request still waits at most 1000 ms in total. Then it
 uses the old entry, or gets 503 when it has none.
 
-The target is 500 active scopes for each gateway at the default limits **[Call]**. At 8 parallel loads
-of 10 ms, 500 loads take about 0.6 s **[Calculated]**. Section 6 measures the real load time.
+The target is 300 active scopes for each gateway at the default limits **[Decision: Sven,
+2026-12-23]**. The first target was 500, but section 6 measured 1397 to 1644 ms for 500 loads. At the
+slowest measured rate, about 304 loads finish in 1000 ms **[Calculated]**.
 
 **Opened keys.** `SealedResolver` keeps an opened key by `(org, credential id, generation)`, and
 removes keys by org. With entries for each scope, a load of scope X would remove the keys of scope Y.
@@ -258,6 +259,16 @@ ceilings, to raise the timeout, or to document the limit.
 
 **Result: the stop rule applies.** 500 loads at the defaults took more than 1000 ms in all 9 rounds.
 One load at the ceilings stayed below 500 ms (median).
+
+**Decision (Sven, 2026-12-23): document the limit.** The target is 300 active scopes for each gateway.
+The timeout of 1000 ms and the ceilings do not change. The runbook states these two limits:
+
+- **More than about 300 scopes in the second after a flush.** A late request waits at most 1000 ms.
+  Then it uses the old entry, if that entry is less than 300 s old. With no usable entry, for example
+  after a restart of the gateway, it gets 503. A later request tries again.
+- **Parallel loads at the ceilings.** 8 parallel loads took up to 951 ms each on loopback. At
+  1 Gbit/s, the transfer of 8 responses adds about 2.6 s **[Calculated]**, so these loads can exceed
+  the timeout. One such load needs about 670 ms **[Calculated]**.
 
 **Measurement** (2026-12-23). The test is `tests/scope_routes_load_time.rs` (`#[ignore]`), in a
 release build.
@@ -393,6 +404,6 @@ a key.
 | Risk | Answer |
 |---|---|
 | A flush causes one IAM call for each active scope at almost the same time. | The limit of 8 parallel loads (section 5.5). |
-| With more than about 500 active scopes, a load after a flush can wait more than 1000 ms. | The scope uses its old entry for at most 300 s. A scope with no entry gets 503. The runbook names the limit. |
+| With more than about 300 active scopes, a load after a flush can wait more than 1000 ms. | The scope uses its old entry for at most 300 s. A scope with no entry gets 503. The runbook names the limit. |
 | The scoped SQL and `route_set` disagree. | The raw output test and the equality test of section 7. |
 | More memory for org models that many scopes share. | Each grant can add one copy of a model and a credential, about 11 KB. This is about 11 MB for one org at the default of 1000 grants, and about 1.1 GB at the ceiling of 100000 **[Calculated]**. Entries go away after 3600 s with no request. |
