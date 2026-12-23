@@ -249,16 +249,76 @@ A project caller reads at most three owner scopes **[Calculated]**:
 The test budget is 48 MiB, which is 75% of the 64 MiB decode limit. `ListAvailableModels` keeps its
 worst case of about 3.43 MB, below the 4 MiB limit of the agent host. Its existing test stays.
 
-**Load time.** The gateway must load a scope in 1000 ms. Nobody has measured a load at the ceilings.
-The transfer of 41 MB at 1 Gbit/s needs about 330 ms **[Calculated]**, and a loopback test does not
-show it. The plan measures these cases in a release build, with PostgreSQL and TLS on loopback:
+**Load time.** The gateway must load a scope in 1000 ms. The transfer of 41 MB at 1 Gbit/s needs
+about 330 ms **[Calculated]**, and a loopback test does not show it.
 
-- one load at the defaults, and one at the ceilings;
-- 8 parallel loads at the defaults, and 8 at the ceilings.
+**The stop rule.** If one load at the ceilings takes more than 500 ms, or 500 loads at the defaults
+take more than 1000 ms, the author stops and gives Sven the numbers. The choice is then to lower the
+ceilings, to raise the timeout, or to document the limit.
 
-If one load at the ceilings takes more than 500 ms, or 500 loads at the defaults take more than
-1000 ms, the author stops and gives Sven the numbers. The choice is then to lower the ceilings, to
-raise the timeout, or to document the limit.
+**Result: the stop rule applies.** 500 loads at the defaults took more than 1000 ms in all 9 rounds.
+One load at the ceilings stayed below 500 ms (median).
+
+**Measurement** (2026-12-23). The test is `tests/scope_routes_load_time.rs` (`#[ignore]`), in a
+release build.
+
+- **Host:** Apple M5 Max (18 CPUs, 128 GB), macOS 27.2.1. Docker 29.10.1 with 8 CPUs and 7.7 GiB.
+  PostgreSQL 16.15 with `shared_buffers` 128 MB. About 30 other PostgreSQL containers were idle on
+  the host. The 1-minute load average was 3 to 10, and the 15-minute value was 16 to 23.
+- **Path:** the IAM gRPC layers with TLS on loopback, the API key of a gateway, one client
+  connection, the 64 MiB decode limit. IAM, the client and the test run in one process. The times do
+  not include the conversion of the answer in the gateway.
+- **Data:** 500 organizations at the defaults, each with one team and one project. One more
+  organization at the ceilings, with one team and 8 projects. Each caller is a project. All fields
+  have the longest size. In total: 350000 models, 85001 credentials, 280000 grants.
+- **Response size:** 1954850 bytes at the defaults (600 models, 150 credentials). 41037000 bytes at
+  the ceilings (15000 models, 3000 credentials), which is 99.7% of the worst case of 41142000 bytes.
+
+The test ran 3 times with 3 rounds each. Each median is for one round. The second run stopped with
+a test data error after all time measurements.
+
+| Case | Median, ms (range of 9 rounds) | Maximum, ms |
+|---|---|---|
+| One load, defaults (10 scopes) | 9.6 to 10.2 | 12.8 |
+| One load, ceilings (10 calls) | 321 to 347 | 586 |
+| 8 parallel, defaults, each call | 21.3 to 24.8 | 110 |
+| 8 parallel, ceilings, each call | 526 to 568 | 951 |
+| 500 loads of 500 scopes, defaults, 8 in parallel, total time | 1397 to 1644 | 1644 |
+
+- The maximum of 586 ms for one load at the ceilings is the first call of a round 1. Each other
+  round had a maximum of 442 ms or less.
+- A warm-up call of each size ran before round 1. The results do not include it. It took 28 to 31 ms
+  at the defaults and 440 to 473 ms at the ceilings.
+- 8 parallel loads at the ceilings took more than 500 ms (median). The stop rule does not name this
+  case.
+
+**Where the time goes** (third run, medians):
+
+| Part | Defaults | Ceilings |
+|---|---|---|
+| Repository read (SQL and row mapping) | 8.0 ms | 295 ms |
+| The same read with no sealed blobs | 5.0 ms | 195 ms |
+| `resolve()` | 0.1 ms | 1.9 ms |
+| Use case (authorization, read, `resolve()`) | 8.1 ms | 301 ms |
+| Protobuf encode and decode | 0.3 ms | 6.4 ms |
+| Full RPC | 8.7 ms | 336 ms |
+
+For 500 loads with 8 in parallel, the repository reads alone took 1135 to 1200 ms (2 rounds in each
+of the 3 runs). So the database part alone is above the limit of 1000 ms.
+
+**Query plans** (`auto_explain` with `ANALYZE` and `BUFFERS`, after `VACUUM ANALYZE`):
+
+- Both indexes of `m0025` are in use: `model_grant_project_idx` for a project caller, and
+  `model_grant_team_idx` for a team caller, at the defaults and at the ceilings.
+- The model query uses `model_org_idx` in the generic plan. At the ceilings it then removes 35000
+  rows with a filter for a project caller.
+- After 5 runs on one connection, PostgreSQL used a generic plan. At the ceilings, the grant query
+  of a project then took 104 to 111 ms, and 3 to 5 ms with the first plan. The credential query took
+  103 to 168 ms, and 65 to 100 ms with the first plan. These are the values of 2 runs.
+- With the first plan at the ceilings, the model query used JIT compilation (143 to 170 ms for a
+  project caller, 2 runs).
+
+These are times with the cost of `auto_explain`. No query, limit, timeout or index changed.
 
 ## 7. Tests
 

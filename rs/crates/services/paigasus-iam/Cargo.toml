@@ -157,6 +157,9 @@ tempfile = "3"
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as
 # a dev-dependency — it's unified into test builds only, never the shipped binary.
 [dev-dependencies]
+# `tests/scope_routes_load_time.rs` serves and calls IAM over TLS on loopback (SMA-1014). A feature
+# only: `tonic` is a normal dependency above, and the shipped binary does not change.
+tonic = { workspace = true, features = ["tls-aws-lc"] }
 # `application::agent_egress` pins its header name to the egress sidecar's name (SMA-954).
 paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }
 # `tests/nats_permissions.rs` builds the agent record subject with `agent_subject`, the call of the agent
