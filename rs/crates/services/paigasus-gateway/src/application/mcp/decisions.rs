@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use metrics::counter;
 use paigasus_gateway_core::decision_log::FindingRecord;
 use paigasus_gateway_core::mcp::{
-    CallRequest, JsonRpcError, Message, ResultScan, call_hold, call_reported, decide_result, error_response, notice_result, qualified, scan_error, scan_result, valid_call_name,
+    CallRequest, Era, JsonRpcError, Message, ResultScan, call_hold, call_reported, decide_result, error_response, notice_result, qualified, scan_error, scan_result, valid_call_name,
 };
 use paigasus_gateway_core::{
     BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, RequestAction, RequestEntry, RequestReason, ScreenRecord, TenantMode,
@@ -85,6 +85,8 @@ pub struct McpCtx {
     /// The context of the decider and the recorder: ingress `mcp`, model `""`, the snapshot and,
     /// with a history, the session.
     pub decision: Arc<DecisionContext>,
+    /// The era of the request (SMA-934 § 5.1).
+    pub era: Era,
 }
 
 /// The list decision of one page.
@@ -137,8 +139,18 @@ impl McpDecisions {
         McpDecisions { cache, policy }
     }
 
-    /// The decision facts of one request of `call` with the client's `Mcp-Session-Id`.
+    /// The decision facts of one legacy request of `call` with the client's `Mcp-Session-Id`.
     pub(crate) async fn context(&self, call: &McpCall, session: Option<&HeaderValue>) -> McpCtx {
+        self.context_of(call, session, Era::Legacy).await
+    }
+
+    /// The decision facts of one MCP 2026-07-28 request of `call` (SMA-934 § 5.9, D6). The history
+    /// session is random, one for each request: a client `Mcp-Session-Id` is never read.
+    pub(crate) async fn modern_context(&self, call: &McpCall) -> McpCtx {
+        self.context_of(call, None, Era::Modern).await
+    }
+
+    async fn context_of(&self, call: &McpCall, session: Option<&HeaderValue>, era: Era) -> McpCtx {
         let label = call.route.label.clone();
         let session_uuid = history_session(&self.policy.digester, call.org, &call.principal, &label, session);
         let snapshot = self.snapshot(call, session_uuid).await;
@@ -163,6 +175,7 @@ impl McpDecisions {
             mode,
             decision: Arc::new(decision.with_policy(Arc::clone(&snapshot))),
             snapshot,
+            era,
         }
     }
 

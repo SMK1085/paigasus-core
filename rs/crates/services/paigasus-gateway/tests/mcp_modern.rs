@@ -9,24 +9,32 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use paigasus_gateway::adapters::history::HmacHistoryDigester;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use paigasus_gateway::adapters::history::memory::MemorySessionStore;
+use paigasus_gateway::adapters::history::{HistoryKey, HmacHistoryDigester};
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::mcp::McpClients;
 use paigasus_gateway::application::decision_log::DecisionRecorder;
 use paigasus_gateway::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter};
+use paigasus_gateway::application::tool_history::ToolHistory;
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, PolicyCache};
 use paigasus_gateway::config::{McpConfig, PrivateTarget};
+use paigasus_gateway::domain::decision_log::{DecisionLog, OsEntropy};
+use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::OnUnavailable;
+use paigasus_gateway_core::decision_log::{AppliedEffect, DecisionRecord, RecordedAction, Side};
+use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::limits::Sent;
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
@@ -43,6 +51,11 @@ const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
 const LIST_RESULT: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+const HISTORY_KEY: &str = "0123456789abcdef0123456789abcdef-mcp";
+/// Every call is allowed: the proxy tests do not test the decisions.
+const PERMIT_ALL: &str = r#"@id("all") permit(principal, action, resource);"#;
+/// Every catalog tool is allowed, nothing else (parent `Unregistered`).
+const PERMIT_CATALOG: &str = r#"@id("catalog") permit(principal, action in Pgs::Gateway::Action::"InvokeTool", resource);"#;
 
 // --- the fakes ---------------------------------------------------------------------------------
 
@@ -83,9 +96,11 @@ impl Iam for McpIam {
     }
 }
 
-/// The registry of `ORG_A`, in memory.
+/// The registry, the tenant set and the catalog of `ORG_A`, in memory.
 struct Registry {
     routes: HashMap<Uuid, Vec<McpRoute>>,
+    tenant: &'static str,
+    catalog: Vec<String>,
 }
 
 #[async_trait::async_trait]
@@ -100,10 +115,9 @@ impl PolicySource for Registry {
     }
 
     async fn tenant(&self, org: Uuid) -> Result<TenantPolicies, SourceError> {
-        // Every call is allowed: this suite tests the proxy, `tests/mcp_policy.rs` the decisions.
         Ok(TenantPolicies {
-            text: r#"@id("all") permit(principal, action, resource);"#.to_owned(),
-            catalog: Vec::new(),
+            text: self.tenant.to_owned(),
+            catalog: self.catalog.clone(),
             version: "v1".to_owned(),
             settings: None,
             conditions: Vec::new(),
@@ -123,20 +137,58 @@ fn route(label: &str, url: &str) -> McpRoute {
 
 // --- the harness -------------------------------------------------------------------------------
 
+/// A decision log that keeps every record.
 #[derive(Default)]
+struct Records(Mutex<Vec<DecisionRecord>>);
+
+impl DecisionLog for Records {
+    fn wants_digest(&self) -> bool {
+        false
+    }
+
+    fn record(&self, record: DecisionRecord) {
+        self.0.lock().unwrap().push(record);
+    }
+}
+
+impl Records {
+    fn side(&self, side: Side) -> Vec<DecisionRecord> {
+        self.0.lock().unwrap().iter().filter(|r| r.side == side).cloned().collect()
+    }
+}
+
 struct Opts {
     modern: ModernSettings,
+    tenant: &'static str,
+    catalog: &'static [&'static str],
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            modern: ModernSettings::default(),
+            tenant: PERMIT_ALL,
+            catalog: &[],
+        }
+    }
 }
 
 struct Harness {
     app: Router,
     mock: McpMock,
+    records: Arc<Records>,
 }
 
 async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Sync + 'static) -> Harness {
     let mock = McpMock::start(script).await;
     let routes = HashMap::from([(ORG_A, vec![route("github", &mock.url())])]);
-    let registry = Arc::new(Registry { routes });
+    let registry = Arc::new(Registry {
+        routes,
+        tenant: opts.tenant,
+        catalog: opts.catalog.iter().map(|c| (*c).to_owned()).collect(),
+    });
+    // A keyed digester: a legacy request with a client session gets a stable history session.
+    let digester = Arc::new(HmacHistoryDigester::new(Some(HistoryKey::new(SecretString::from(HISTORY_KEY.to_owned())).unwrap()), None).unwrap());
     let cfg = McpConfig {
         enabled: true,
         connect_timeout_ms: 1_000,
@@ -157,7 +209,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
             idle_evict: Duration::from_secs(600),
             load_timeout: Duration::from_secs(2),
         },
-        Arc::new(HmacHistoryDigester::keyless()),
+        digester.clone(),
     );
     let settings = McpSettings {
         max_request_bytes: cfg.max_request_bytes,
@@ -169,9 +221,18 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         export_max_pages: 20,
         export_max_bytes: 4_194_304,
     };
+    let records = Arc::new(Records::default());
+    let recorder = Arc::new(DecisionRecorder::new(records.clone(), Arc::new(SystemClock), Arc::new(OsEntropy), None));
+    let history = Arc::new(ToolHistory::new(
+        Arc::new(MemorySessionStore::new()),
+        Arc::new(SystemClock),
+        Arc::new(OsEntropy),
+        Duration::from_secs(5),
+        digester.clone(),
+    ));
     let policy = McpPolicy {
-        decider: Arc::new(CedarDecider::new(Arc::new(DecisionRecorder::tracing()))),
-        digester: Arc::new(HmacHistoryDigester::keyless()),
+        decider: Arc::new(CedarDecider::new(recorder).with_history(history)),
+        digester,
         on_policy_unavailable: OnUnavailable::Closed,
         load_timeout: Duration::from_secs(2),
         detection: true,
@@ -201,7 +262,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         responses: None,
         messages: None,
     });
-    Harness { app, mock }
+    Harness { app, mock, records }
 }
 
 fn upstream_ok(_: &McpRecorded) -> Reply {
@@ -217,7 +278,7 @@ async fn disabled_harness() -> Harness {
         enabled: false,
         ..ModernSettings::default()
     };
-    harness(Opts { modern }, upstream_ok).await
+    harness(Opts { modern, ..Opts::default() }, upstream_ok).await
 }
 
 /// A request with the caller key, the upstream credential and the given MCP headers. A header that
@@ -441,21 +502,16 @@ async fn the_section_5_2_refusals_reach_nothing_upstream() {
     assert_eq!(h.mock.count(), 0);
 }
 
-/// Until the modern forward exists, a request that passes every check gets `-32603`.
+/// `tools/call` is the work of a later task: until then a checked call gets `-32603` and nothing
+/// goes upstream.
 #[tokio::test]
-async fn a_checked_modern_request_is_not_forwarded_yet() {
+async fn a_checked_modern_call_is_not_forwarded_yet() {
     let h = modern_harness().await;
-    for (method, name, params) in [
-        ("server/discover", None, json!({})),
-        ("tools/list", None, json!({})),
-        ("tools/call", Some("echo"), json!({"name": "echo"})),
-    ] {
-        let sent = send(&h.app, modern(method, name, &modern_body(method, params))).await;
-        let got = sent.json();
-        assert_eq!(got["error"]["code"], -32603, "{method}: {got}");
-        assert_eq!(got["error"]["data"]["reason"], "mcp-upstream-unavailable", "{method}: {got}");
-        assert_eq!(got["id"], 7);
-    }
+    let sent = send(&h.app, modern("tools/call", Some("echo"), &modern_body("tools/call", json!({"name": "echo"})))).await;
+    let got = sent.json();
+    assert_eq!(got["error"]["code"], -32603, "{got}");
+    assert_eq!(got["error"]["data"]["reason"], "mcp-upstream-unavailable", "{got}");
+    assert_eq!(got["id"], 7);
     assert_eq!(h.mock.count(), 0);
 }
 
@@ -499,4 +555,471 @@ async fn modern_requests_carry_only_the_checked_headers() {
     assert_eq!((with.status, &with.body), (plain.status, &plain.body));
     assert_eq!(with.header("mcp-session-id"), "");
     assert_eq!(h.mock.count(), 0);
+}
+
+// --- server/discover and tools/list (§ 5.6.1, § 5.7, § 5.10, § 5.11) ---------------------------
+
+/// A tool entry of a `tools/list` page.
+fn tool(name: &str) -> Value {
+    json!({"name": name, "inputSchema": {"type": "object", "properties": {"q": {"type": "string", "x-mcp-header": "Q"}}}})
+}
+
+/// A modern `tools/list` result with a public cache scope and a long time to live.
+fn public_list(id: &Value, tools: &[&str]) -> Value {
+    let tools: Vec<Value> = tools.iter().map(|t| tool(t)).collect();
+    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools, "nextCursor": "c2", "cacheScope": "public", "ttlMs": 3_600_000}})
+}
+
+/// A modern `server/discover` result with a public cache scope, every capability and instructions.
+fn public_discover(id: &Value, versions: &[&str]) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": {
+        "supportedVersions": versions,
+        "capabilities": {"tools": {"listChanged": true}, "resources": {"subscribe": true}, "logging": {}},
+        "extensions": {"io.example/x": {}},
+        "instructions": "use the tools",
+        "cacheScope": "public",
+        "ttlMs": 3_600_000,
+        "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "s", "version": "1"}}
+    }})
+}
+
+/// The upstream answers `server/discover` and `tools/list` with their public results, as JSON or
+/// as one SSE event.
+fn listing(sse: bool, tools: &'static [&'static str]) -> impl Fn(&McpRecorded) -> Reply + Send + Sync + 'static {
+    move |r: &McpRecorded| {
+        let id = r.json()["id"].clone();
+        let answer = match r.rpc_method().as_deref() {
+            Some("server/discover") => public_discover(&id, &["2025-11-25", MODERN]),
+            _ => public_list(&id, tools),
+        };
+        if sse { Reply::sse(format!("data: {answer}\n\n")) } else { Reply::json(answer.to_string()) }
+    }
+}
+
+fn list_request() -> Request<Body> {
+    modern("tools/list", None, &modern_body("tools/list", json!({})))
+}
+
+fn discover_request() -> Request<Body> {
+    modern("server/discover", None, &modern_body("server/discover", json!({})))
+}
+
+/// The JSON-RPC messages of an SSE answer, in order.
+fn events(sent: &Sent) -> Vec<Value> {
+    assert_eq!(sent.header("content-type"), "text/event-stream", "{}", sent.text());
+    sent.text()
+        .split("\n\n")
+        .filter_map(|e| e.strip_prefix("data: "))
+        .map(|d| serde_json::from_str(d).expect("a JSON event"))
+        .collect()
+}
+
+/// The one message of an answer: the JSON body, or the last event of an SSE answer.
+fn answer_of(sent: &Sent, sse: bool) -> Value {
+    if sse { events(sent).pop().expect("an event") } else { sent.json() }
+}
+
+fn assert_list_rewritten(got: &Value, ttl: u64) {
+    assert_eq!(got["id"], 7, "{got}");
+    let result = &got["result"];
+    assert_eq!(result["cacheScope"], "private", "{got}");
+    assert_eq!(result["ttlMs"], ttl, "{got}");
+    assert_eq!(result["resultType"], "complete", "{got}");
+    assert_eq!(result["nextCursor"], "c2", "{got}");
+}
+
+async fn a_public_list_with_no_hidden_tool_is_rewritten(sse: bool) {
+    let h = harness(Opts::default(), listing(sse, &["search", "read"])).await;
+    let sent = send(&h.app, list_request()).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let got = answer_of(&sent, sse);
+    assert_list_rewritten(&got, 60_000);
+    assert_eq!(got["result"]["tools"], json!([tool("search"), tool("read")]), "the tools, the inputSchema included, pass unchanged");
+    assert_eq!(h.mock.count(), 1);
+}
+
+/// Red-first target: nothing is hidden, so the phase 1 code would pass the server's bytes with
+/// `cacheScope: "public"`.
+#[tokio::test]
+async fn a_public_list_with_no_hidden_tool_is_rewritten_on_json() {
+    a_public_list_with_no_hidden_tool_is_rewritten(false).await;
+}
+
+#[tokio::test]
+async fn a_public_list_with_no_hidden_tool_is_rewritten_on_sse() {
+    a_public_list_with_no_hidden_tool_is_rewritten(true).await;
+}
+
+async fn a_public_discover_is_rewritten(sse: bool) {
+    let h = harness(Opts::default(), listing(sse, &[])).await;
+    let sent = send(&h.app, discover_request()).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let got = answer_of(&sent, sse);
+    assert_eq!(got["id"], 7, "{got}");
+    let result = &got["result"];
+    assert_eq!(result["capabilities"], json!({"tools": {}}), "{got}");
+    assert!(result.get("instructions").is_none(), "{got}");
+    assert!(result.get("extensions").is_none(), "{got}");
+    assert_eq!(result["supportedVersions"], json!([MODERN]), "{got}");
+    assert_eq!(result["cacheScope"], "private", "{got}");
+    assert_eq!(result["ttlMs"], 60_000, "{got}");
+    assert_eq!(result["resultType"], "complete", "{got}");
+    assert_eq!(result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "s", "{got}");
+}
+
+#[tokio::test]
+async fn a_public_discover_is_rewritten_on_json() {
+    a_public_discover_is_rewritten(false).await;
+}
+
+#[tokio::test]
+async fn a_public_discover_is_rewritten_on_sse() {
+    a_public_discover_is_rewritten(true).await;
+}
+
+/// A tool outside the catalog is hidden in enforce mode, with one `REMOVE_DEFINITION` record.
+#[tokio::test]
+async fn a_hidden_tool_is_removed_from_a_modern_list() {
+    for sse in [false, true] {
+        let opts = Opts {
+            tenant: PERMIT_CATALOG,
+            catalog: &["github.search"],
+            ..Opts::default()
+        };
+        let h = harness(opts, listing(sse, &["search", "delete"])).await;
+        let sent = send(&h.app, list_request()).await;
+        let got = answer_of(&sent, sse);
+        assert_list_rewritten(&got, 60_000);
+        assert_eq!(got["result"]["tools"], json!([tool("search")]), "sse {sse}: {got}");
+        let records = h.records.side(Side::Request);
+        assert_eq!(records.len(), 1, "sse {sse}: {records:?}");
+        assert_eq!(
+            (records[0].tool.action_id.as_str(), records[0].applied, records[0].request_action),
+            ("github.delete", AppliedEffect::Block, Some(RecordedAction::RemoveDefinition)),
+            "sse {sse}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_empty_page_keeps_its_cursor() {
+    let opts = Opts {
+        tenant: PERMIT_CATALOG,
+        catalog: &["github.search"],
+        ..Opts::default()
+    };
+    let h = harness(opts, listing(false, &["delete"])).await;
+    let got = send(&h.app, list_request()).await.json();
+    assert_list_rewritten(&got, 60_000);
+    assert_eq!(got["result"]["tools"], json!([]), "{got}");
+}
+
+#[tokio::test]
+async fn the_ttl_limit_is_configurable() {
+    let opts = Opts {
+        modern: ModernSettings {
+            list_ttl_max_ms: 0,
+            ..ModernSettings::default()
+        },
+        ..Opts::default()
+    };
+    let h = harness(opts, listing(false, &["search"])).await;
+    assert_list_rewritten(&send(&h.app, list_request()).await.json(), 0);
+    assert_eq!(send(&h.app, discover_request()).await.json()["result"]["ttlMs"], 0);
+}
+
+/// Every `gateway_mcp_messages_total` series as `(era, (direction, class, outcome), value)`. One
+/// snapshot: the debugging recorder resets what it reads.
+fn all_messages(snapshotter: &Snapshotter) -> Vec<(String, (String, String, String), u64)> {
+    let mut out = Vec::new();
+    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+        if key.key().name() != names::GATEWAY_MCP_MESSAGES_TOTAL {
+            continue;
+        }
+        let label = |name: &str| key.key().labels().find(|l| l.key() == name).map(|l| l.value().to_owned()).unwrap_or_default();
+        let DebugValue::Counter(n) = value else {
+            panic!("not a counter: {value:?}");
+        };
+        out.push((label("era"), (label("direction"), label("class"), label("outcome")), n));
+    }
+    out
+}
+
+/// The series of [`all_messages`] with the label `era`.
+fn messages_of(snapshotter: &Snapshotter, era: &str) -> HashMap<(String, String, String), u64> {
+    let mut out = HashMap::new();
+    for (e, k, n) in all_messages(snapshotter) {
+        if e == era {
+            *out.entry(k).or_insert(0) += n;
+        }
+    }
+    out
+}
+
+fn key(direction: &str, class: &str, outcome: &str) -> (String, String, String) {
+    (direction.to_owned(), class.to_owned(), outcome.to_owned())
+}
+
+/// § 5.10, D16: each legacy row gets the phase 1 400 envelope, never `-32022`.
+#[tokio::test]
+async fn legacy_signals_give_the_envelope() {
+    const UNSUPPORTED: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32022,"message":"unsupported","data":{"supported":["2025-11-25"],"requested":"2026-07-28"}}}"#;
+    const INVALID: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"bad request"}}"#;
+    const NOT_FOUND: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"method not found"}}"#;
+    let old_discover = public_discover(&json!(7), &["2025-06-18", "2025-11-25"]).to_string();
+    let cases: Vec<(&str, Reply, bool)> = vec![
+        ("400 -32022 without 2026-07-28", Reply::with_body(400, "application/json", UNSUPPORTED), false),
+        ("400 empty", Reply::status(400), false),
+        ("404 text/plain", Reply::with_body(404, "text/plain", "Not Found"), false),
+        ("405", Reply::status(405), false),
+        ("400 -32600", Reply::with_body(400, "application/json", INVALID), false),
+        ("discover 200 without 2026-07-28", Reply::json(old_discover), true),
+        ("discover 200 -32601", Reply::json(NOT_FOUND), true),
+    ];
+    let h = modern_harness().await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    for (case, reply, discover) in cases {
+        h.mock.script(move |_| reply.clone());
+        let sent = send(&h.app, if discover { discover_request() } else { list_request() }).await;
+        assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{case}: {}", sent.text());
+        let got = sent.json();
+        assert_eq!(got["error"]["code"], "mcp-protocol-unsupported", "{case}: {got}");
+        assert_eq!(got["error"]["type"], "invalid_request_error", "{case}: {got}");
+        assert!(got.get("jsonrpc").is_none(), "{case}: the gateway envelope, not JSON-RPC: {got}");
+        assert!(!got.to_string().contains("-32022"), "{case}: {got}");
+        assert_eq!(sent.header("mcp-session-id"), "", "{case}");
+    }
+    let counts = messages_of(&snapshotter, "modern");
+    assert_eq!(counts.get(&key("to_client", "tools_list", "legacy_upstream")), Some(&5), "{counts:?}");
+    assert_eq!(counts.get(&key("to_client", "discover", "legacy_upstream")), Some(&2), "{counts:?}");
+}
+
+/// § 5.10: a recognized modern error keeps its status and its body. An upstream `-32021` gets the
+/// reason `mcp-capability-removed` (§ 5.5).
+#[tokio::test]
+async fn modern_errors_pass_with_their_status() {
+    const MISMATCH: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32020,"message":"header mismatch"}}"#;
+    const NOT_FOUND: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"method not found"}}"#;
+    const NULL_ID: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32020,"message":"header mismatch"}}"#;
+    let h = modern_harness().await;
+    for (status, body) in [(400, MISMATCH), (404, NOT_FOUND), (405, MISMATCH), (400, NULL_ID)] {
+        h.mock.script(move |_| Reply::with_body(status, "application/json", body));
+        let sent = send(&h.app, list_request()).await;
+        assert_eq!(sent.status.as_u16(), status, "{body}: {}", sent.text());
+        assert_eq!(sent.json(), serde_json::from_str::<Value>(body).unwrap(), "{status}");
+    }
+    // A modern error with another id is not the answer: the status passes, the body does not.
+    h.mock
+        .script(|_| Reply::with_body(400, "application/json", r#"{"jsonrpc":"2.0","id":"7","error":{"code":-32020,"message":"m"}}"#));
+    let sent = send(&h.app, list_request()).await;
+    assert_eq!((sent.status.as_u16(), sent.body.is_empty()), (400, true), "{}", sent.text());
+
+    let missing = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32021,"message":"missing capability","data":{"required":["sampling"]}}}"#;
+    for status in [200, 400] {
+        h.mock.script(move |_| Reply::with_body(status, "application/json", missing));
+        let sent = send(&h.app, discover_request()).await;
+        assert_eq!(sent.status.as_u16(), status, "{}", sent.text());
+        let got = sent.json();
+        assert_eq!(got["error"]["code"], -32021, "{got}");
+        assert_eq!(got["error"]["data"]["reason"], "mcp-capability-removed", "{got}");
+        assert_eq!(got["error"]["data"]["required"], json!(["sampling"]), "{got}");
+    }
+}
+
+/// R4: a status that is not era evidence keeps the phase 1 answer.
+#[tokio::test]
+async fn not_evidence_keeps_the_phase_1_answer() {
+    let h = modern_harness().await;
+    for (status, reason) in [
+        (401, "mcp-upstream-unauthorized"),
+        (403, "mcp-upstream-unauthorized"),
+        (500, "mcp-upstream-unavailable"),
+        (302, "mcp-upstream-unavailable"),
+    ] {
+        h.mock.script(move |_| Reply::status(status).header("location", "http://[::1]:1/x"));
+        let sent = send(&h.app, list_request()).await;
+        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{status}: {}", sent.text());
+        assert_eq!(sent.json()["error"]["code"], reason, "{status}");
+    }
+    h.mock.script(|_| Reply::status(429).header("retry-after", "3"));
+    let sent = send(&h.app, list_request()).await;
+    assert_eq!((sent.status, sent.header("retry-after")), (StatusCode::TOO_MANY_REQUESTS, "3"));
+    h.mock.script(|_| Reply::status(202));
+    let sent = send(&h.app, discover_request()).await;
+    assert_eq!((sent.status, sent.body.is_empty()), (StatusCode::ACCEPTED, true), "{}", sent.text());
+}
+
+/// Review Focus 3: a response whose id is not the request id (`"7"` for `7`) is dropped and counted.
+#[tokio::test]
+async fn a_modern_response_with_another_id_is_dropped() {
+    for sse in [false, true] {
+        let h = harness(Opts::default(), move |_| {
+            let answer = public_list(&json!("7"), &["search"]);
+            if sse { Reply::sse(format!("data: {answer}\n\n")) } else { Reply::json(answer.to_string()) }
+        })
+        .await;
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let got = answer_of(&send(&h.app, list_request()).await, sse);
+        assert_eq!(got["id"], 7, "sse {sse}: {got}");
+        assert_eq!(got["error"]["data"]["reason"], "mcp-upstream-unavailable", "sse {sse}: {got}");
+        assert!(got.get("result").is_none(), "sse {sse}: {got}");
+        let counts = messages_of(&snapshotter, "modern");
+        assert_eq!(counts.get(&key("to_client", "response", "dropped")), Some(&1), "sse {sse}: {counts:?}");
+    }
+}
+
+/// § 5.6: a notification other than progress is dropped on a modern stream.
+#[tokio::test]
+async fn list_changed_on_a_modern_stream_is_dropped() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        let changed = r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#;
+        let log = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#;
+        Reply::sse(format!("data: {changed}\n\ndata: {log}\n\ndata: {}\n\n", public_list(&r.json()["id"], &["search"])))
+    })
+    .await;
+    let got = events(&send(&h.app, list_request()).await);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_list_rewritten(&got[0], 60_000);
+}
+
+#[tokio::test]
+async fn progress_on_a_modern_stream_is_forwarded() {
+    const PROGRESS: &str = r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}}"#;
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        Reply::sse(format!("data: {PROGRESS}\n\ndata: {}\n\n", public_list(&r.json()["id"], &["search"])))
+    })
+    .await;
+    let got = events(&send(&h.app, list_request()).await);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], serde_json::from_str::<Value>(PROGRESS).unwrap());
+    assert_list_rewritten(&got[1], 60_000);
+}
+
+/// § 5.14: a server request on a modern stream is never answered and never forwarded. It ends the
+/// call as a malformed upstream result.
+#[tokio::test]
+async fn a_server_request_on_a_modern_stream_ends_the_call() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        let request = r#"{"jsonrpc":"2.0","id":99,"method":"sampling/createMessage","params":{}}"#;
+        Reply::sse(format!("data: {request}\n\ndata: {}\n\n", public_list(&r.json()["id"], &["search"])))
+    })
+    .await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let got = events(&send(&h.app, list_request()).await);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["id"], 7);
+    assert_eq!(got[0]["error"]["data"]["reason"], "mcp-upstream-unavailable", "{got:?}");
+    assert_eq!(h.mock.count(), 1, "the gateway did not answer the server request");
+    let counts = messages_of(&snapshotter, "modern");
+    assert_eq!(counts.get(&key("to_client", "server_request_on_modern_stream", "dropped")), Some(&1), "{counts:?}");
+}
+
+/// § 5.3, Review Focus 5 (the forward side): the upstream gets the checked values, never the raw
+/// client headers, and no session. The client gets no server session.
+#[tokio::test]
+async fn the_upstream_headers_of_a_list() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        Reply::json(public_list(&r.json()["id"], &[]).to_string()).header("mcp-session-id", "s-1")
+    })
+    .await;
+    let headers = [
+        ("mcp-protocol-version", MODERN),
+        ("mcp-method", "tools/list"),
+        ("mcp-name", "search"),
+        ("mcp-param-q", "value"),
+        ("mcp-session-id", "s-client"),
+        ("last-event-id", "3"),
+    ];
+    let sent = send(&h.app, request("POST", &headers, &modern_body("tools/list", json!({})))).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.header("mcp-session-id"), "", "the client never gets a server session");
+    let recorded = h.mock.recorded();
+    assert_eq!(recorded.len(), 1);
+    let up = &recorded[0];
+    assert_eq!(up.header("mcp-method"), Some("tools/list"));
+    assert_eq!(up.header("mcp-name"), None);
+    assert_eq!(up.header("mcp-param-q"), Some("value"));
+    assert_eq!(up.header("mcp-session-id"), None);
+    assert_eq!(up.header("mcp-protocol-version"), Some(MODERN));
+    assert_eq!(up.header("last-event-id"), None);
+    assert_eq!(up.header("authorization"), Some(CRED));
+    assert_eq!(up.header("content-type"), Some("application/json"));
+    assert_eq!(up.header("accept"), Some("application/json, text/event-stream"));
+}
+
+/// Red-first target (§ 5.4, D14): the upstream body is the checked value with empty client
+/// capabilities and no log level. Every other member and the key order stay.
+#[tokio::test]
+async fn the_upstream_body_has_empty_capabilities_and_no_log_level() {
+    let h = harness(Opts::default(), listing(false, &[])).await;
+    let client = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"cursor": "c1", "_meta": {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {"sampling": {}, "elicitation": {}},
+        "io.modelcontextprotocol/logLevel": "debug",
+        "io.modelcontextprotocol/clientInfo": {"name": "c", "version": "1"},
+        "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    }}});
+    let sent = send(&h.app, modern("tools/list", None, &client.to_string())).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let recorded = h.mock.recorded();
+    let want = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"cursor": "c1", "_meta": {
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "c", "version": "1"},
+        "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    }}});
+    assert_eq!(recorded[0].body, want.to_string(), "the bytes keep the key order");
+}
+
+/// D6, § 5.9: a modern request ignores the client `Mcp-Session-Id`; each one gets its own history
+/// session. The legacy control shows that the same header gives one session on the legacy path.
+#[tokio::test]
+async fn a_modern_list_uses_a_fresh_history_session() {
+    let opts = Opts {
+        tenant: PERMIT_CATALOG,
+        catalog: &["github.search"],
+        ..Opts::default()
+    };
+    let h = harness(opts, listing(false, &["delete"])).await;
+    let session = ("mcp-session-id", "s-client");
+    for _ in 0..2 {
+        let headers = [("mcp-protocol-version", MODERN), ("mcp-method", "tools/list"), session];
+        let sent = send(&h.app, request("POST", &headers, &modern_body("tools/list", json!({})))).await;
+        assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    }
+    for _ in 0..2 {
+        let sent = send(&h.app, request("POST", &[("mcp-protocol-version", LEGACY), session], LIST)).await;
+        assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    }
+    let sessions: Vec<String> = h.records.side(Side::Request).into_iter().map(|r| r.session.id).collect();
+    assert_eq!(sessions.len(), 4, "{sessions:?}");
+    assert!(!sessions[0].is_empty(), "{sessions:?}");
+    assert_ne!(sessions[0], sessions[1], "two modern lists, two history sessions");
+    assert_eq!(sessions[2], sessions[3], "the legacy control: one client session, one history session");
+    assert!(!sessions[..2].contains(&sessions[2]), "{sessions:?}");
+}
+
+/// The modern path counts under `era="modern"` only (the helpers of the other suites sum both eras).
+#[tokio::test]
+async fn the_era_label_is_modern() {
+    let h = harness(Opts::default(), listing(false, &["search"])).await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(send(&h.app, list_request()).await.status, StatusCode::OK);
+    let mut series: Vec<_> = all_messages(&snapshotter).into_iter().filter(|(_, _, n)| *n > 0).collect();
+    series.sort();
+    assert_eq!(
+        series,
+        vec![
+            ("modern".to_owned(), key("to_client", "response", "rewritten"), 1),
+            ("modern".to_owned(), key("to_server", "tools_list", "forwarded"), 1),
+        ]
+    );
 }

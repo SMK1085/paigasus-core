@@ -232,10 +232,10 @@ impl McpAnswer {
 pub struct McpProxy {
     pub(super) clients: Arc<McpClients>,
     cache: Arc<PolicyCache>,
-    streams: StreamCounter,
+    pub(super) streams: StreamCounter,
     pub(super) settings: McpSettings,
-    modern: ModernSettings,
-    decisions: Arc<McpDecisions>,
+    pub(super) modern: ModernSettings,
+    pub(super) decisions: Arc<McpDecisions>,
 }
 
 impl McpProxy {
@@ -512,7 +512,7 @@ impl McpProxy {
         }
     }
 
-    async fn send(&self, call: &McpCall, request: UpstreamRequest) -> Result<UpstreamResponse, GatewayError> {
+    pub(super) async fn send(&self, call: &McpCall, request: UpstreamRequest) -> Result<UpstreamResponse, GatewayError> {
         tracing::debug!(request_id = %request.request_id, method = %request.method, target_url = %redact_url(call.route.url.as_str()), "MCP upstream request");
         self.clients.send(call.org, &call.route.url, request).await.map_err(refusal_error)
     }
@@ -708,8 +708,8 @@ impl McpProxy {
         self.json_answer(sent_class, expected, session, content_type, bytes, held).await
     }
 
-    /// The context of an SSE relay on the route of `call`.
-    fn relay_ctx(&self, call: &McpCall, headers: &ClientHeaders, session: Option<HeaderValue>, version: Option<HeaderValue>, guard: Option<StreamGuard>) -> RelayCtx {
+    /// The context of an SSE relay of a legacy request on the route of `call`.
+    pub(super) fn relay_ctx(&self, call: &McpCall, headers: &ClientHeaders, session: Option<HeaderValue>, version: Option<HeaderValue>, guard: Option<StreamGuard>) -> RelayCtx {
         RelayCtx {
             clients: Arc::clone(&self.clients),
             org: call.org,
@@ -720,6 +720,7 @@ impl McpProxy {
             idle_timeout: self.settings.sse_idle_timeout,
             max_stream: self.settings.sse_max_stream,
             max_event_bytes: self.settings.max_event_bytes,
+            era: Era::Legacy,
             _guard: guard,
         }
     }
@@ -814,6 +815,11 @@ impl McpProxy {
                     body: bytes,
                     session,
                 })
+            }
+            // Only the modern table ends a call; a legacy answer never gets here. Fail closed.
+            Route::EndCall => {
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
+                Ok(unavailable())
             }
             _ => {
                 count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");

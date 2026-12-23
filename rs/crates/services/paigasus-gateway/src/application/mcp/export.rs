@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use metrics::counter;
-use paigasus_gateway_core::mcp::{Kind, LEGACY_VERSIONS, NEWEST_LEGACY_VERSION, parse_message};
+use paigasus_gateway_core::mcp::{Era, Kind, LEGACY_VERSIONS, NEWEST_LEGACY_VERSION, parse_message};
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
 use reqwest::Method;
@@ -246,6 +246,7 @@ impl McpProxy {
                 // The SSE answer is one response, so the JSON time limit bounds it.
                 max_stream: self.clients.json_timeout(),
                 max_event_bytes: self.settings.max_event_bytes,
+                era: Era::Legacy,
                 _guard: None,
             };
             first_response(response.into_stream(), id.clone(), ctx).await.ok_or(GatewayError::McpUpstreamUnavailable)?
