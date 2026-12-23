@@ -61,7 +61,7 @@ fn refusal(status: u16, body: &[u8]) -> EraSignal {
         return EraSignal::Legacy;
     };
     let modern = match (status, error_code(&message)) {
-        (400, Some(code)) if code == JsonRpcError::HEADER_MISMATCH.code || code == MISSING_CAPABILITY => true,
+        (_, Some(code)) if code == JsonRpcError::HEADER_MISMATCH.code || code == MISSING_CAPABILITY => true,
         (400, Some(UNSUPPORTED_VERSION)) => names_the_modern_version(message.value.get("error").and_then(|e| e.get("data")).and_then(|d| d.get("supported"))),
         (404, Some(code)) => code == JsonRpcError::METHOD_NOT_FOUND.code,
         _ => false,
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn row_5_32020_32021_and_404_32601() {
-        for (status, code) in [(400, -32020), (400, -32021), (404, -32601)] {
+        for (status, code) in [(400, -32020), (400, -32021), (404, -32020), (404, -32021), (405, -32020), (405, -32021), (404, -32601)] {
             all(status, &error(code), &EraSignal::Modern);
             all(status, &error(code).replace(r#""id":1"#, r#""id":null"#), &EraSignal::Modern);
         }
@@ -173,7 +173,7 @@ mod tests {
             }
         }
         // A modern code on another status is another body.
-        for (status, code) in [(400, -32601), (405, -32601), (404, -32020), (405, -32021)] {
+        for (status, code) in [(400, -32601), (405, -32601)] {
             all(status, &error(code), &EraSignal::Legacy);
         }
         all(404, &unsupported(r#","data":{"supported":["2026-07-28"]}"#), &EraSignal::Legacy);
