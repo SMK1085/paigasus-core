@@ -9,7 +9,7 @@ import "google/protobuf/timestamp.proto";
 //
 // `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
 // sealed before it is stored. No response carries a secret or a sealed blob, except
-// `GetModelRoutes`, which is for the gateway and the agent host only.
+// `GetScopeModelRoutes` and the deprecated `GetModelRoutes`, which are for the gateway only.
 service ModelService {
   rpc PutModelCredential(PutModelCredentialRequest) returns (PutModelCredentialResponse);
   rpc ReplaceModelCredentialSecret(ReplaceModelCredentialSecretRequest) returns (ReplaceModelCredentialSecretResponse);
@@ -22,7 +22,13 @@ service ModelService {
   rpc DeleteModelGrant(DeleteModelGrantRequest) returns (DeleteModelGrantResponse);
   rpc ListModelGrants(ListModelGrantsRequest) returns (ListModelGrantsResponse);
   rpc ListAvailableModels(ListAvailableModelsRequest) returns (ListAvailableModelsResponse);
-  rpc GetModelRoutes(GetModelRoutesRequest) returns (GetModelRoutesResponse);
+  // Deprecated: the answer holds the full set of one organization, so its size has no bound. Use
+  // GetScopeModelRoutes.
+  rpc GetModelRoutes(GetModelRoutesRequest) returns (GetModelRoutesResponse) {
+    option deprecated = true;
+  }
+  // The routes that one caller scope needs.
+  rpc GetScopeModelRoutes(GetScopeModelRoutesRequest) returns (GetScopeModelRoutesResponse);
 }
 
 enum ModelProvider {
@@ -272,4 +278,17 @@ message GetModelRoutesResponse {
   repeated RouteModel models = 2;
   repeated ModelGrant grants = 3;
   repeated ProjectParent project_parents = 4;
+}
+
+message GetScopeModelRoutesRequest {
+  // An organization, a team or a project.
+  string scope_prn = 1;
+}
+
+message GetScopeModelRoutesResponse {
+  // The models that the scope can use, after the grant and shadowing rules. Each name occurs once.
+  // A disabled model is in the list. Sorted by name.
+  repeated RouteModel models = 1;
+  // Only the credentials that `models` use. Each id occurs once. Sorted by id.
+  repeated RouteCredential credentials = 2;
 }

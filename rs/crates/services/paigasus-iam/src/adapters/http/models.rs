@@ -18,8 +18,8 @@
 //! zeroizes. The JSON extractor runs before the handler: the bytes of the request body, and a
 //! partly read `String` of a body that does not parse, are not zeroized. The body types print `<redacted>`
 //! in `Debug`. No handler logs a request body. Credentials are served through
-//! `credential_to_pb`, which has no blob field. Only `GET .../model-routes` carries a sealed blob
-//! (base64), for the gateway and the agent host. A name and a model list in
+//! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes` and the
+//! deprecated `GET .../model-routes` carry a sealed blob (base64), for the gateway only. A name and a model list in
 //! `model-credential-in-use` ride in the error object (`models`), not in the message.
 //!
 //! **Names.** A model name can hold `/` and `:`. A client sends it percent-encoded
@@ -49,7 +49,7 @@ use super::json::EnvelopeJson;
 use super::path::{ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
 use super::{AppState, ModelRegistrySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, model_to_pb, routes_to_pb};
+use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::GrantSubject;
 use crate::application::models::models::{ModelInput, PriceInput};
@@ -143,6 +143,7 @@ fn level_routes<L: ScopeLevel>(level: &str) -> Router<AppState> {
         .route(&format!("/v1/{level}/{{id}}/models"), get(list_models::<L>))
         .route(&format!("/v1/{level}/{{id}}/models/{{name}}"), put(put_model::<L>).delete(delete_model::<L>))
         .route(&format!("/v1/{level}/{{id}}/available-models"), get(list_available::<L>))
+        .route(&format!("/v1/{level}/{{id}}/scope-model-routes"), get(get_scope_routes::<L>))
 }
 
 fn actor_prn(ctx: &AuthContext) -> Prn {
@@ -259,30 +260,47 @@ fn available_json(m: &pb::AvailableModel) -> Value {
     })
 }
 
-/// The route set. The sealed blob of an active credential is base64 text.
+/// A route credential. The sealed blob of an active credential is base64 text.
+fn route_credential_json(c: &pb::RouteCredential) -> Value {
+    json!({
+        "id": c.id,
+        "scope_prn": c.scope_prn,
+        "provider": provider_name(c.provider),
+        "base_url": c.base_url,
+        "state": state_name(c.state),
+        "generation": c.generation,
+        "sealed": c.source.as_ref().map(|pb::route_credential::Source::Sealed(s)| json!({"blob": STANDARD.encode(&s.blob)})),
+    })
+}
+
+fn route_model_json(m: &pb::RouteModel) -> Value {
+    json!({
+        "id": m.id,
+        "scope_prn": m.scope_prn,
+        "name": m.name,
+        "vendor_model": m.vendor_model,
+        "credential_id": m.credential_id,
+        "prices": prices_json(m.prices.as_ref()),
+        "created_at": time(&m.created_at),
+        "max_output_tokens": m.max_output_tokens,
+        "context_window_tokens": m.context_window_tokens,
+        "state": state_name(m.state),
+    })
+}
+
+/// The routes of one caller scope.
+fn scope_routes_json(r: &pb::GetScopeModelRoutesResponse) -> Value {
+    json!({
+        "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
+        "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
+    })
+}
+
+/// The route set of one organization.
 fn routes_json(r: &pb::GetModelRoutesResponse) -> Value {
     json!({
-        "credentials": r.credentials.iter().map(|c| json!({
-            "id": c.id,
-            "scope_prn": c.scope_prn,
-            "provider": provider_name(c.provider),
-            "base_url": c.base_url,
-            "state": state_name(c.state),
-            "generation": c.generation,
-            "sealed": c.source.as_ref().map(|pb::route_credential::Source::Sealed(s)| json!({"blob": STANDARD.encode(&s.blob)})),
-        })).collect::<Vec<_>>(),
-        "models": r.models.iter().map(|m| json!({
-            "id": m.id,
-            "scope_prn": m.scope_prn,
-            "name": m.name,
-            "vendor_model": m.vendor_model,
-            "credential_id": m.credential_id,
-            "prices": prices_json(m.prices.as_ref()),
-            "created_at": time(&m.created_at),
-            "max_output_tokens": m.max_output_tokens,
-            "context_window_tokens": m.context_window_tokens,
-            "state": state_name(m.state),
-        })).collect::<Vec<_>>(),
+        "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
+        "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
         "grants": r.grants.iter().map(|g| json!({"model_id": g.model_id, "grantee_prn": g.grantee_prn})).collect::<Vec<_>>(),
         "project_parents": r.project_parents.iter().map(|p| json!({"project_id": p.project_id, "team_id": p.team_id})).collect::<Vec<_>>(),
     })
@@ -418,6 +436,13 @@ async fn delete_grant<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): 
 }
 
 // --- routes --------------------------------------------------------------------------------------
+
+async fn get_scope_routes<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<L>) -> Reply {
+    let svc = svc(&s)?;
+    let scope = L::scope_prn(&s, path.id).await?;
+    let routes = svc.scope_model_routes(&actor_prn(&ctx), &scope).await?;
+    Ok(Json(scope_routes_json(&scope_routes_to_pb(routes))))
+}
 
 async fn get_routes(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<OrganizationId>) -> Reply {
     let svc = svc(&s)?;

@@ -83,6 +83,9 @@ impl ModelService for Fake {
         }
     }
 
+    async fn get_scope_model_routes(&self, _: Request<pb::GetScopeModelRoutesRequest>) -> Result<Response<pb::GetScopeModelRoutesResponse>, Status> {
+        unimplemented()
+    }
     async fn put_model_credential(&self, _: Request<pb::PutModelCredentialRequest>) -> Result<Response<pb::PutModelCredentialResponse>, Status> {
         unimplemented()
     }

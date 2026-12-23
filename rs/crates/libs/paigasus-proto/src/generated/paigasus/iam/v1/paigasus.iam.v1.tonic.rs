@@ -9449,6 +9449,35 @@ pub mod model_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn get_scope_model_routes(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetScopeModelRoutesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetScopeModelRoutesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ModelService/GetScopeModelRoutes",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ModelService",
+                        "GetScopeModelRoutes",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -9546,6 +9575,13 @@ pub mod model_service_server {
             request: tonic::Request<super::GetModelRoutesRequest>,
         ) -> std::result::Result<
             tonic::Response<super::GetModelRoutesResponse>,
+            tonic::Status,
+        >;
+        async fn get_scope_model_routes(
+            &self,
+            request: tonic::Request<super::GetScopeModelRoutesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetScopeModelRoutesResponse>,
             tonic::Status,
         >;
     }
@@ -10166,6 +10202,52 @@ pub mod model_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetModelRoutesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ModelService/GetScopeModelRoutes" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetScopeModelRoutesSvc<T: ModelService>(pub Arc<T>);
+                    impl<
+                        T: ModelService,
+                    > tonic::server::UnaryService<super::GetScopeModelRoutesRequest>
+                    for GetScopeModelRoutesSvc<T> {
+                        type Response = super::GetScopeModelRoutesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetScopeModelRoutesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ModelService>::get_scope_model_routes(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetScopeModelRoutesSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

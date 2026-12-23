@@ -100,6 +100,8 @@ __all__ = (
     "GetOrganizationResponse",
     "GetProjectRequest",
     "GetProjectResponse",
+    "GetScopeModelRoutesRequest",
+    "GetScopeModelRoutesResponse",
     "GetServiceAccountRequest",
     "GetServiceAccountResponse",
     "GetTeamRequest",
@@ -2648,6 +2650,42 @@ class GetProjectResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "GetProjectResponse", GetProjectResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetScopeModelRoutesRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    An organization, a team or a project.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetScopeModelRoutesRequest", GetScopeModelRoutesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetScopeModelRoutesResponse(betterproto2.Message):
+    models: "list[RouteModel]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The models that the scope can use, after the grant and shadowing rules. Each name occurs once.
+    A disabled model is in the list. Sorted by name.
+    """
+
+    credentials: "list[RouteCredential]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    Only the credentials that `models` use. Each id occurs once. Sorted by id.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetScopeModelRoutesResponse", GetScopeModelRoutesResponse
 )
 
 
@@ -6476,7 +6514,7 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
 
     `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
     sealed before it is stored. No response carries a secret or a sealed blob, except
-    `GetModelRoutes`, which is for the gateway and the agent host only.
+    `GetScopeModelRoutes` and the deprecated `GetModelRoutes`, which are for the gateway only.
     """
 
     async def put_model_credential(
@@ -6685,11 +6723,38 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "GetModelRoutesResponse":
+        """
+        Deprecated: the answer holds the full set of one organization, so its size has no bound. Use
+        GetScopeModelRoutes.
+        """
+
+        warnings.warn("ModelService.get_model_routes is deprecated", DeprecationWarning)
 
         return await self._unary_unary(
             "/paigasus.iam.v1.ModelService/GetModelRoutes",
             message,
             GetModelRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_scope_model_routes(
+        self,
+        message: "GetScopeModelRoutesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetScopeModelRoutesResponse":
+        """
+        The routes that one caller scope needs.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/GetScopeModelRoutes",
+            message,
+            GetScopeModelRoutesResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,
