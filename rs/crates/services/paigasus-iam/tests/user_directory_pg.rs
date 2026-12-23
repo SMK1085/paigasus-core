@@ -624,7 +624,8 @@ async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
     let actor_prn = support::provision_platform_admin(&state, &token).await;
     let actor = Prn::parse(&actor_prn).unwrap();
     let org = support::seed_org_ref(&db).await;
-    seed_user(&db, 7, "audit-target@x.io", "Target", "active").await;
+    let target = seed_user(&db, 7, "audit-target@x.io", "Target", "active").await;
+    support::seed_member(&db, &target.canonical(), &org).await;
 
     let hit = state.user_directory.lookup_for_membership(&actor, &org.canonical(), "audit-target@x.io").await.unwrap();
     assert_eq!(hit.email, "audit-target@x.io");
@@ -666,13 +667,18 @@ async fn a_lookup_matches_other_letter_case_only_when_one_user_matches() {
     let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
     let token = idp.bearer("lookup-case-admin", Some("lookup-case-admin@example.com"), "paigasus", 3600);
     let actor = Prn::parse(&support::provision_platform_admin(&state, &token).await).unwrap();
-    let org = support::seed_org_ref(&db).await.canonical();
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.canonical();
     let one = seed_user(&db, 21, "Exact@x.io", "Exact Upper", "active").await;
     let two = seed_user(&db, 22, "exact@x.io", "Exact Lower", "active").await;
     let only = seed_user(&db, 23, "Only@x.io", "Only", "active").await;
-    seed_user(&db, 24, "Pair@x.io", "Pair A", "active").await;
-    seed_user(&db, 25, "PAIR@x.io", "Pair B", "active").await;
-    seed_user(&db, 26, "Äna@x.io", "Umlaut", "active").await;
+    let pair_a = seed_user(&db, 24, "Pair@x.io", "Pair A", "active").await;
+    let pair_b = seed_user(&db, 25, "PAIR@x.io", "Pair B", "active").await;
+    let umlaut = seed_user(&db, 26, "Äna@x.io", "Umlaut", "active").await;
+    // Every user is a member of the organization, so only the email rules decide the answers.
+    for user in [&one, &two, &only, &pair_a, &pair_b, &umlaut] {
+        support::seed_member(&db, &user.canonical(), &org_ref).await;
+    }
 
     let lookup = |email: &'static str| {
         let (state, actor, org) = (state.clone(), actor.clone(), org.clone());
@@ -683,4 +689,73 @@ async fn a_lookup_matches_other_letter_case_only_when_one_user_matches() {
     assert_eq!(lookup("ONLY@x.io").await.unwrap().principal_id, only);
     assert_eq!(lookup("pair@x.io").await.unwrap_err(), TenancyError::NotFound);
     assert_eq!(lookup("äna@x.io").await.unwrap_err(), TenancyError::NotFound);
+}
+
+/// SMA-974 option B over real Postgres. The lookup answers only for a user in the organization
+/// that holds the target node. A user who is in another organization only gets the same answer as
+/// an email with no account: `NotFound`, and an audit row that holds no user PRN.
+#[tokio::test]
+async fn a_lookup_answers_only_for_a_user_of_the_organization_of_the_node() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::error::TenancyError;
+    use paigasus_iam_core::{AuditFilter, AuditLog};
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("lookup-org-admin", Some("lookup-org-admin@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision_platform_admin(&state, &token).await;
+    let actor = Prn::parse(&actor_prn).unwrap();
+    let tree = seed_tree(&db).await;
+    let member = seed_user(&db, 31, "member@x.io", "Member", "active").await;
+    join(&db, &member, &tree.t1).await;
+    let outsider = seed_user(&db, 32, "outsider@x.io", "Outsider", "active").await;
+    join(&db, &outsider, &tree.o2).await;
+    let lookup = |node: &TenancyNodeRef, email: &'static str| {
+        let (state, actor, node) = (state.clone(), actor.clone(), node.canonical());
+        async move { state.user_directory.lookup_for_membership(&actor, &node, email).await }
+    };
+
+    // (a) A member of the organization is found from the organization, a team and a project.
+    for node in [&tree.o1, &tree.t1, &tree.t1b, &tree.p1, &tree.p1b] {
+        assert_eq!(lookup(node, "member@x.io").await.unwrap().principal_id, member, "node {}", node.canonical());
+    }
+    // (b) A user of another organization gets the answer of an unknown email, at every level.
+    for node in [&tree.o1, &tree.t1, &tree.p1] {
+        assert_eq!(lookup(node, "outsider@x.io").await.unwrap_err(), TenancyError::NotFound, "node {}", node.canonical());
+        assert_eq!(lookup(node, "nobody@x.io").await.unwrap_err(), TenancyError::NotFound, "node {}", node.canonical());
+    }
+    // The other organization still finds its own user.
+    assert_eq!(lookup(&tree.o2, "outsider@x.io").await.unwrap().principal_id, outsider);
+    assert_eq!(lookup(&tree.t2, "member@x.io").await.unwrap_err(), TenancyError::NotFound);
+
+    // (c) The audit row of the refused lookup is the row of a miss: no PRN, no name, no status.
+    let rows = paigasus_iam::adapters::persistence::PgAuditLog::new(db.clone())
+        .query(&AuditFilter {
+            actor_prn: None,
+            resource_prn: Some(tree.o1.canonical()),
+            action: Some("LookupUserForMembership".to_string()),
+            outcome: None,
+            from: None,
+            to: None,
+            cursor: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    let shape = |email: &str| {
+        let row = rows.iter().find(|r| r.detail["email"] == email).unwrap_or_else(|| panic!("no audit row for {email}: {rows:?}"));
+        row.detail.clone()
+    };
+    let (refused, unknown) = (shape("outsider@x.io"), shape("nobody@x.io"));
+    assert_eq!(refused["found"], false);
+    assert!(refused.get("user_prn").is_none(), "{refused}");
+    let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(keys(&refused), keys(&unknown));
+    let text = refused.to_string();
+    for secret in [outsider.canonical(), "Outsider".to_string()] {
+        assert!(!text.contains(&secret), "{text}");
+    }
 }

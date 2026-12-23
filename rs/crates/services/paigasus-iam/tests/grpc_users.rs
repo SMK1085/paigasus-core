@@ -860,6 +860,7 @@ async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {
     let actor = idp.bearer("grpc-lookup-actor", Some("grpc-lookup-actor@example.com"), "paigasus", 3600);
     let actor_prn = support::provision(&state, &actor).await;
     support::seed_org_admin(&state, &actor_prn, &org_a.canonical()).await;
+    let state_db = state.db.clone();
     let (addr, server) = spawn_server(state).await;
     let mut client = UserServiceClient::new(channel(addr).await);
 
@@ -869,6 +870,7 @@ async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {
         .unwrap()
         .into_inner()
         .principal_prn;
+    support::seed_member(&state_db, &target, &org_a).await;
     let lookup = |node: &str, email: &str| LookupUserForMembershipRequest {
         node_prn: node.to_string(),
         email: email.to_string(),
@@ -891,6 +893,13 @@ async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::PermissionDenied, "no AttachMembership on org B: {err:?}");
+    // SMA-974: the platform admin may look up from org B, but the user is a member of org A only.
+    // The answer is the answer for an email with no account.
+    let err = client
+        .lookup_user_for_membership(authed(lookup(&org_b.canonical(), "lookup-target@example.com"), &admin))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::NotFound, "a user of another organization: {err:?}");
 
     server.abort();
 }
@@ -907,6 +916,7 @@ async fn the_lookup_response_has_only_the_four_summary_fields() {
     let admin = idp.bearer("grpc-four-admin", Some("grpc-four-admin@example.com"), "paigasus", 3600);
     support::provision_platform_admin(&state, &admin).await;
     let org = support::seed_org_ref(&state.db).await;
+    let state_db = state.db.clone();
     let (addr, server) = spawn_server(state).await;
     let mut client = UserServiceClient::new(channel(addr).await);
     let target = client
@@ -915,6 +925,7 @@ async fn the_lookup_response_has_only_the_four_summary_fields() {
         .unwrap()
         .into_inner()
         .principal_prn;
+    support::seed_member(&state_db, &target, &org).await;
 
     let user: UserSummary = client
         .lookup_user_for_membership(authed(
