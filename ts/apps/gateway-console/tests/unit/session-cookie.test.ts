@@ -48,6 +48,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/decision-trace-client.ts',
         'lib/decision-trace-route.ts',
         'lib/nav.ts',
+        'lib/node-tabs.ts',
         'lib/paging.ts',
         'lib/route-checks.ts',
         'lib/settings-path.ts',

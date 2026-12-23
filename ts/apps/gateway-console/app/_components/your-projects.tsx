@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // "Your projects" on the overview (SMA-636 D16): the TEAM and PROJECT entries of myScopes(), a
-// project as a link to its settings page. It reads the SAME myScopes() result as the organization
+// team and a project as a link to its page. It reads the SAME myScopes() result as the organization
 // switcher — a React cache() — so this list costs no IAM call. A project_admin cannot read the
 // organization, so the organization page is a 403 for them; without this list they would reach a
-// project page only by typing its URL. There is no team route (D4), so a team is a label.
+// project page only by typing its URL. A team links to the team page (SMA-1019 spec § 5.1).
 //
 // Server-safe and client-safe: its only runtime import is ZoneLink. Links do not prefetch (§ 4.1).
 // At most the 50 scopes myScopes() shows (SCOPE_CAP) appear here.
@@ -19,7 +19,11 @@ export type YourProjectRow = { readonly key: string; readonly kind: 'team' | 'pr
 export function yourProjectRows(scopes: IamResult<MyScopes>, basePath: string): YourProjectRow[] {
   if (!scopes.ok) return [];
   return scopes.value.entries.flatMap((entry: ScopeEntry): YourProjectRow[] => {
-    if (entry.kind === 'team') return [{ key: entry.prn, kind: 'team', label: entry.denied ? 'No access to details' : (entry.label ?? entry.teamId), href: null }];
+    if (entry.kind === 'team') {
+      const label = entry.denied ? 'No access to details' : (entry.label ?? entry.teamId);
+      const href = entry.denied ? null : `${basePath}/orgs/${entry.orgId}/teams/${entry.teamId}`;
+      return [{ key: entry.prn, kind: 'team', label, href }];
+    }
     if (entry.kind === 'project') {
       const label = entry.denied ? 'No access to details' : (entry.label ?? entry.projectId);
       const href = entry.denied ? null : `${basePath}/orgs/${entry.orgId}/projects/${entry.projectId}`;
@@ -34,19 +38,20 @@ function ListBody({ scopes, rows }: { readonly scopes: IamResult<MyScopes>; read
   if (rows.length === 0) return <EmptyState title="No team or project scopes" />;
   return (
     <ul className="flex flex-col gap-1 text-sm">
-      {rows.map((row) => (
-        <li key={row.key} data-kind={row.kind}>
-          {row.kind === 'team' ? (
-            <span>{`Team: ${row.label}`}</span>
-          ) : row.href === null ? (
-            <span>{`Project: ${row.label}`}</span>
-          ) : (
-            <ZoneLink prefetch={false} href={row.href} className="hover:underline">
-              {row.label}
-            </ZoneLink>
-          )}
-        </li>
-      ))}
+      {rows.map((row) => {
+        const text = row.kind === 'team' ? `Team: ${row.label}` : row.href === null ? `Project: ${row.label}` : row.label;
+        return (
+          <li key={row.key} data-kind={row.kind}>
+            {row.href === null ? (
+              <span>{text}</span>
+            ) : (
+              <ZoneLink prefetch={false} href={row.href} className="hover:underline">
+                {text}
+              </ZoneLink>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

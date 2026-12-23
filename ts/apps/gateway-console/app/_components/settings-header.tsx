@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The header of the organization and project settings pages (SMA-636 spec § 4.1; controller F6:
+// The header of the organization, team and project pages (SMA-636 spec § 4.1; controller F6:
 // ONE copy, so the two pages cannot drift in shape; controller F17a: the status badge shows for
 // every lifecycle, "Active" included, so it always names the node's own status, not only an
 // exceptional one). `extra` is an optional line between the slug and the "Manage in IAM" link — the

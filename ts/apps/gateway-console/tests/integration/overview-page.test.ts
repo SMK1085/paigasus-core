@@ -106,7 +106,7 @@ describe('OverviewPage', () => {
     const html = render(await OverviewPage());
 
     expect(html).toContain('data-testid="your-projects"');
-    expect(html).toContain('Team: Platform Team');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Team: Platform Team</a>`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}">Inference Gateway</a>`);
   });
 });
