@@ -795,7 +795,8 @@ impl McpProxy {
                     Some(Held::List(list)) => filtered_list(&self.decisions, &list, &reply),
                     Some(Held::Call(held)) => match self.decisions.decide_result(&held, &reply).await {
                         ResultDecision::Pass => None,
-                        ResultDecision::Replace(value) => Some(value),
+                        // The call decision never drops; both send the gateway's message.
+                        ResultDecision::Replace(value) | ResultDecision::Dropped(value) => Some(value),
                     },
                     None => None,
                 };

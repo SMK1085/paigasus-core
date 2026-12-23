@@ -654,7 +654,10 @@ async fn a_public_discover_is_rewritten(sse: bool) {
     let h = harness(Opts::default(), listing(sse, &[])).await;
     let sent = send(&h.app, discover_request()).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
-    let got = answer_of(&sent, sse);
+    // An SSE answer to `server/discover` is read whole and answered as JSON, so that a legacy
+    // signal in it can still get the 400 envelope (D16).
+    assert_eq!(sent.header("content-type"), "application/json", "sse {sse}");
+    let got = sent.json();
     assert_eq!(got["id"], 7, "{got}");
     let result = &got["result"];
     assert_eq!(result["capabilities"], json!({"tools": {}}), "{got}");
@@ -767,14 +770,17 @@ async fn legacy_signals_give_the_envelope() {
     const INVALID: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"bad request"}}"#;
     const NOT_FOUND: &str = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"method not found"}}"#;
     let old_discover = public_discover(&json!(7), &["2025-06-18", "2025-11-25"]).to_string();
+    let progress = r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1}}"#;
     let cases: Vec<(&str, Reply, bool)> = vec![
         ("400 -32022 without 2026-07-28", Reply::with_body(400, "application/json", UNSUPPORTED), false),
         ("400 empty", Reply::status(400), false),
         ("404 text/plain", Reply::with_body(404, "text/plain", "Not Found"), false),
         ("405", Reply::status(405), false),
         ("400 -32600", Reply::with_body(400, "application/json", INVALID), false),
-        ("discover 200 without 2026-07-28", Reply::json(old_discover), true),
+        ("discover 200 without 2026-07-28", Reply::json(old_discover.clone()), true),
         ("discover 200 -32601", Reply::json(NOT_FOUND), true),
+        ("discover 200 SSE without 2026-07-28", Reply::sse(format!("data: {old_discover}\n\n")), true),
+        ("discover 200 SSE -32601", Reply::sse(format!("data: {progress}\n\ndata: {NOT_FOUND}\n\n")), true),
     ];
     let h = modern_harness().await;
     let recorder = DebuggingRecorder::new();
@@ -793,7 +799,7 @@ async fn legacy_signals_give_the_envelope() {
     }
     let counts = messages_of(&snapshotter, "modern");
     assert_eq!(counts.get(&key("to_client", "tools_list", "legacy_upstream")), Some(&5), "{counts:?}");
-    assert_eq!(counts.get(&key("to_client", "discover", "legacy_upstream")), Some(&2), "{counts:?}");
+    assert_eq!(counts.get(&key("to_client", "discover", "legacy_upstream")), Some(&4), "{counts:?}");
 }
 
 /// § 5.10: a recognized modern error keeps its status and its body. An upstream `-32021` gets the
@@ -1019,6 +1025,32 @@ async fn the_era_label_is_modern() {
         series,
         vec![
             ("modern".to_owned(), key("to_client", "response", "rewritten"), 1),
+            ("modern".to_owned(), key("to_server", "tools_list", "forwarded"), 1),
+        ]
+    );
+}
+
+/// Each message of an SSE answer is counted once: a `tools/list` result that the core rewrite
+/// refuses (`resultType` other than `complete`) is one dropped response, not also a rewritten one.
+#[tokio::test]
+async fn a_refused_list_result_on_sse_is_counted_once() {
+    let h = harness(Opts::default(), |r: &McpRecorded| {
+        let answer = json!({"jsonrpc": "2.0", "id": r.json()["id"], "result": {"tools": [], "resultType": "input_required", "requestState": "s"}});
+        Reply::sse(format!("data: {answer}\n\n"))
+    })
+    .await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let got = events(&send(&h.app, list_request()).await);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["error"]["data"]["reason"], "mcp-upstream-unavailable", "{got:?}");
+    let mut series: Vec<_> = all_messages(&snapshotter).into_iter().filter(|(_, _, n)| *n > 0).collect();
+    series.sort();
+    assert_eq!(
+        series,
+        vec![
+            ("modern".to_owned(), key("to_client", "response", "dropped"), 1),
             ("modern".to_owned(), key("to_server", "tools_list", "forwarded"), 1),
         ]
     );

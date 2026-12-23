@@ -69,6 +69,9 @@ pub enum ResultDecision {
     Pass,
     /// Send this message instead.
     Replace(Value),
+    /// The server's message is dropped (it cannot be decided); send this answer instead. The
+    /// relay counts it once, as a dropped response (SMA-934 § 5.7).
+    Dropped(Value),
 }
 
 /// The decision on the response of a call. It gets the parsed response and may wait (for example
@@ -349,6 +352,10 @@ where
                         count(era, Direction::ToClient, Class::Response.as_str(), "rewritten");
                         frame(None, value.to_string().as_bytes())
                     }
+                    ResultDecision::Dropped(value) => {
+                        count(era, Direction::ToClient, Class::Response.as_str(), "dropped");
+                        frame(None, value.to_string().as_bytes())
+                    }
                 };
                 // The call is answered: the relay (with the upstream and the slot) ends here.
                 drop(relay);
@@ -370,7 +377,7 @@ where
 }
 
 /// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
-/// (`initialize`). Server requests are answered as in a relay; every other message is dropped, as
+/// (`initialize`, and a 2026-07-28 `server/discover`). Server requests are answered as in a relay; every other message is dropped, as
 /// there is no client stream. `None` when the stream ends first. The caller sets
 /// `ctx.max_stream` to its own bound (`json_timeout_ms`).
 pub(crate) async fn first_response<S>(upstream: S, id: Value, ctx: RelayCtx) -> Option<Bytes>

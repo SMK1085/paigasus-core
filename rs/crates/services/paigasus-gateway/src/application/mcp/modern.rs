@@ -12,6 +12,8 @@
 //!   envelope (D16). A status that is not era evidence gets the phase 1 answer. A result is always
 //!   re-serialised through the core rewrite, on a JSON and on an SSE answer: the server's bytes of
 //!   a result never reach the client.
+//! - A `tools/list` SSE answer is relayed. A `server/discover` SSE answer is read up to its response
+//!   and answered as JSON, so that a legacy signal in it still gets the 400 envelope.
 //! - The client never gets a server `Mcp-Session-Id` (§ 5.3).
 
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use serde_json::{Value, json};
 
 use super::decisions::{McpCtx, McpDecisions};
 use super::proxy::{APPLICATION_JSON, ClientHeaders, LEGACY_UPSTREAM, MALFORMED, McpAnswer, McpCall, McpProxy, count, is_event_stream, is_json, refusal_error, request_id};
-use super::sse::{PendingCall, ResultDecision, relay_stream};
+use super::sse::{PendingCall, ResultDecision, first_response, relay_stream};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::mcp::{UpstreamRequest, UpstreamResponse};
 use crate::domain::mcp::StatusOutcome;
@@ -172,18 +174,29 @@ impl McpProxy {
         let response = self.send(call, upstream).await?;
         match response.outcome {
             StatusOutcome::Handle => {
-                if is_event_stream(response.head.content_type.as_ref()) {
-                    // No session and no credential: the relay never answers a server request on a
-                    // modern stream (§ 5.14).
-                    let mut ctx = self.relay_ctx(call, &ClientHeaders::default(), None, Some(HeaderValue::from_static(MODERN_VERSION)), Some(slot));
-                    ctx.era = Era::Modern;
-                    let pending = self.listing_decider(method, id, list);
-                    return Ok(McpAnswer::Stream {
-                        session: None,
-                        body: Box::pin(relay_stream(response.into_stream(), Some(pending), ctx)),
-                    });
+                if !is_event_stream(response.head.content_type.as_ref()) {
+                    return self.listing_json(call, method, &id, response, list.as_deref()).await;
                 }
-                self.listing_json(call, method, &id, response, list.as_deref()).await
+                // No session and no credential: the relay never answers a server request on a
+                // modern stream (§ 5.14).
+                let mut ctx = self.relay_ctx(call, &ClientHeaders::default(), None, Some(HeaderValue::from_static(MODERN_VERSION)), Some(slot));
+                ctx.era = Era::Modern;
+                if method == ModernMethod::Discover {
+                    // A `server/discover` result can be a legacy signal (§ 5.10), and its answer is
+                    // the 400 envelope (D16). So the SSE answer is read up to its response and
+                    // answered as JSON, as phase 1 does for `initialize`. The JSON time limit
+                    // bounds the read. A progress event on this stream is dropped (controller ruling).
+                    ctx.max_stream = self.clients.json_timeout();
+                    return match first_response(response.into_stream(), id.clone(), ctx).await {
+                        Some(bytes) => self.listing_bytes(method, &id, &bytes, None),
+                        None => Ok(unavailable(&id)),
+                    };
+                }
+                let pending = self.list_decider(id, list);
+                Ok(McpAnswer::Stream {
+                    session: None,
+                    body: Box::pin(relay_stream(response.into_stream(), Some(pending), ctx)),
+                })
             }
             StatusOutcome::PassThrough(status) => self.listing_refusal(method, &id, status, response).await,
             // Phase 1 § 5.2.5. These statuses are not era evidence.
@@ -196,12 +209,12 @@ impl McpProxy {
         }
     }
 
-    /// The result decision of a `server/discover` or `tools/list` response on an SSE answer: the
-    /// rules of [`listing`]. The relay ends the call on a server request (§ 5.14).
-    fn listing_decider(&self, method: ModernMethod, id: Value, list: Option<Arc<McpCtx>>) -> PendingCall {
+    /// The result decision of a `tools/list` response on an SSE answer: the rules of [`listing`].
+    /// The relay ends the call on a server request (§ 5.14) and counts each message once.
+    fn list_decider(&self, id: Value, list: Option<Arc<McpCtx>>) -> PendingCall {
         let decisions = Arc::clone(&self.decisions);
         let ttl_max_ms = self.modern.list_ttl_max_ms;
-        let class = class_of(method);
+        let method = ModernMethod::ToolsList;
         PendingCall::with_decider(
             id.clone(),
             Box::new(move |reply: &Message| {
@@ -210,16 +223,9 @@ impl McpProxy {
                 let out = match listing(&decisions, list.as_deref(), method, ttl_max_ms, &signal, reply) {
                     Listing::Answer(value) => ResultDecision::Replace(value),
                     Listing::PassError => ResultDecision::Pass,
-                    // The status of a stream is sent: the legacy answer is the JSON-RPC error of
-                    // the reason, never `-32022` (D16).
-                    Listing::Legacy => {
-                        count(Era::Modern, Direction::ToClient, class.as_str(), LEGACY_UPSTREAM);
-                        ResultDecision::Replace(error_response(&id, &JsonRpcError::PROTOCOL_UNSUPPORTED))
-                    }
-                    Listing::Unavailable => {
-                        count(Era::Modern, Direction::ToClient, Class::Response.as_str(), "dropped");
-                        ResultDecision::Replace(error_response(&id, &JsonRpcError::UPSTREAM_UNAVAILABLE))
-                    }
+                    // No 200 `tools/list` answer is a legacy signal (§ 5.10), so `Legacy` does not
+                    // come here; it fails closed like a refused result.
+                    Listing::Legacy | Listing::Unavailable => ResultDecision::Dropped(error_response(&id, &JsonRpcError::UPSTREAM_UNAVAILABLE)),
                 };
                 Box::pin(async move { out })
             }),
@@ -233,7 +239,13 @@ impl McpProxy {
             return Err(GatewayError::McpUpstreamUnavailable);
         }
         let bytes = response.read_capped(self.settings.max_response_bytes).await.map_err(refusal_error)?;
-        let Ok(reply) = parse_modern_message(&bytes) else {
+        self.listing_bytes(method, id, &bytes, list)
+    }
+
+    /// The answer to the one message `bytes` of a 200 answer (a JSON body, or the response of a
+    /// `server/discover` SSE answer).
+    fn listing_bytes(&self, method: ModernMethod, id: &Value, bytes: &Bytes, list: Option<&McpCtx>) -> Result<McpAnswer, GatewayError> {
+        let Ok(reply) = parse_modern_message(bytes) else {
             count(Era::Modern, Direction::ToClient, MALFORMED, "dropped");
             return Ok(unavailable(id));
         };
@@ -249,7 +261,7 @@ impl McpProxy {
             count(Era::Modern, Direction::ToClient, reply_class.as_str(), "dropped");
             return Ok(unavailable(id));
         }
-        let signal = upstream_era(method, 200, &bytes);
+        let signal = upstream_era(method, 200, bytes);
         let class = class_of(method);
         match listing(&self.decisions, list, method, self.modern.list_ttl_max_ms, &signal, &reply) {
             Listing::Answer(value) => {
@@ -261,7 +273,7 @@ impl McpProxy {
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: HeaderValue::from_static(APPLICATION_JSON),
-                    body: bytes,
+                    body: bytes.clone(),
                     session: None,
                 })
             }
