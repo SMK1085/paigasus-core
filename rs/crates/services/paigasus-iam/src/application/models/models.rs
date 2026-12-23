@@ -211,7 +211,7 @@ mod tests {
     };
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet, SealedBlobs};
+    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet, SealedBlobs};
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
     use paigasus_iam_core::{RepositoryError, Transaction};
     use std::collections::HashMap;
@@ -601,14 +601,11 @@ mod tests {
         async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
             self.0.delete_model_in(tx, id).await
         }
-        async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-            self.0.grants_of_model(model_id).await
-        }
         async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
             self.0.grants_of_model_in(tx, model_id).await
         }
-        async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
-            self.0.grants_to(grantee).await
+        async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError> {
+            self.0.grants_with_models(filter).await
         }
         async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {
             self.0.grant_count_in(tx, org).await

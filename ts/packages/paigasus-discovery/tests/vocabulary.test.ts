@@ -61,6 +61,7 @@ describe('capability vocabulary', () => {
       'iam.invitation.links',
       'iam.models',
       'agents.authoring',
+      'gateway.credential.test',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());
   });

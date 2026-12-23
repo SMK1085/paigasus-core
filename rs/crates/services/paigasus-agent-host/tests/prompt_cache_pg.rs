@@ -27,8 +27,6 @@ use serde_json::{Value, json};
 use support::fake_gateway::{FakeGateway, Reply, TEXT_STREAM};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -41,7 +39,7 @@ struct Rig {
     fx: Fixture,
     fake: FakeGateway,
     models: Arc<ModelRegistry>,
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: tempfile::TempDir,
 }
 

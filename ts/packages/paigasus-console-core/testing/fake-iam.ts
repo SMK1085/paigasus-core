@@ -110,7 +110,8 @@ const SERVICES = {
   // SMA-917. No default answers: an unscripted tool grant RPC answers Unimplemented.
   toolPolicies: ToolPolicyService,
   // SMA-986. No default answers: an unscripted model RPC answers Unimplemented. The gateway-console
-  // playground tier scripts `models.getModelRoutes` for the real gateway.
+  // playground tier scripts `models.getModelRoutes` for the real gateway. `modelWorldHandlers()`
+  // (model-world.ts) scripts the eleven other methods with state (SMA-1019).
   models: ModelService,
 } as const;
 
@@ -198,8 +199,8 @@ const DEFAULT_DESCRIPTOR: ServiceDescriptorBody = { service: 'iam', version: '0.
 const UNENFORCED: ReadonlySet<string> = new Set(['authn.introspect', 'authn.introspectApiKey']);
 
 /** A ConnectError shaped the way IAM's `iam_status` shapes one (convert.rs:76-80). */
-function iamError(code: Code, reason: string, message: string, correlationId?: string): ConnectError {
-  const metadata: Record<string, string> = { retryable: 'false' };
+export function iamError(code: Code, reason: string, message: string, correlationId?: string, extra: Record<string, string> = {}): ConnectError {
+  const metadata: Record<string, string> = { ...extra, retryable: 'false' };
   if (correlationId !== undefined) metadata['correlation_id'] = correlationId;
   return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: IAM_ERROR_DOMAIN, metadata } }]);
 }

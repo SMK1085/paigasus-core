@@ -19,12 +19,10 @@ use paigasus_agent_host_core::ids::{InboxId, TimerId};
 use paigasus_agent_host_core::ports::Scheduler;
 use paigasus_agent_host_core::timer::{BundledTzResolver, TimerStatus, WALK_BOUND};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     org: Uuid,
 }
@@ -151,7 +149,11 @@ fn changed(outcome: ChangeOutcome) -> OperatorTimerRow {
 async fn wait_for_a_lock_wait(env: &Env) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let waiting = support::scalar_i64(&env.db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await;
+        let waiting = support::scalar_i64(
+            &env.db,
+            "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .await;
         if waiting > 0 {
             return;
         }

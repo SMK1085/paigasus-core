@@ -4,6 +4,8 @@
 //! from `ModelService.GetScopeModelRoutes` with the gateway service credential. IAM applies the
 //! grant and shadowing rules. This adapter refuses an answer that holds more than the scope can see.
 //!
+//! The vendor key test (SMA-995) reads one stored credential with [`CredentialSource`].
+//!
 //! The credential file is read on every fetch, so a rotation needs no restart. The service key and
 //! the sealed blobs are never logged and never put in an error message (A1).
 
@@ -18,12 +20,13 @@ use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use tonic::Request;
+use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
 use uuid::Uuid;
 
 use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
-use crate::domain::model_routes::{ModelRouteSource, ResolvedRoute, ScopeKey, ScopeRoutes, SealedSecret, SourceError};
+use crate::domain::model_routes::{CredentialSource, ModelRouteSource, ResolvedRoute, ScopeKey, ScopeRoutes, SealedSecret, SourceError, StoredCredential};
 
 /// The largest `GetScopeModelRoutes` answer that the gateway decodes: 64 MiB.
 ///
@@ -32,6 +35,8 @@ use crate::domain::model_routes::{ModelRouteSource, ResolvedRoute, ScopeKey, Sco
 /// the largest answer encodes to 41 142 000 bytes (IAM test
 /// `the_routes_of_one_project_caller_fit_the_gateway_decode_limit`). The tonic default of 4 MiB is
 /// too small for that. IAM's test holds a copy of this value: change both together.
+///
+/// The same limit applies to the `GetModelRoutes` answer of the [`CredentialSource`] read.
 pub const MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Fetches the model routes from IAM.
@@ -51,20 +56,90 @@ impl IamModelRouteSource {
     }
 }
 
+impl IamModelRouteSource {
+    /// The service credential, read from its file at each call.
+    async fn bearer(&self) -> Result<MetadataValue<Ascii>, SourceError> {
+        read_service_bearer(&self.credential_file)
+            .await
+            .map_err(|detail| SourceError::Unavailable(format!("service credential file: {detail}")))
+    }
+}
+
+/// `message` as a request with the correlation id and the service credential.
+fn service_request<T>(message: T, bearer: MetadataValue<Ascii>) -> Request<T> {
+    let mut req = with_correlation(Request::new(message));
+    req.metadata_mut().insert("authorization", bearer);
+    req
+}
+
+fn status_error(status: &tonic::Status) -> SourceError {
+    match status.code() {
+        tonic::Code::Unimplemented => SourceError::Unsupported,
+        code => SourceError::Unavailable(format!("iam {code:?}")),
+    }
+}
+
 #[async_trait]
 impl ModelRouteSource for IamModelRouteSource {
     async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
-        let bearer = read_service_bearer(&self.credential_file)
-            .await
-            .map_err(|detail| SourceError::Unavailable(format!("service credential file: {detail}")))?;
-        let mut req = with_correlation(Request::new(pb::GetScopeModelRoutesRequest { scope_prn: key.prn() }));
-        req.metadata_mut().insert("authorization", bearer);
-        let resp = self.client.clone().get_scope_model_routes(req).await.map_err(|status| match status.code() {
-            tonic::Code::Unimplemented => SourceError::Unsupported,
-            code => SourceError::Unavailable(format!("iam {code:?}")),
-        })?;
+        let req = service_request(pb::GetScopeModelRoutesRequest { scope_prn: key.prn() }, self.bearer().await?);
+        let resp = self.client.clone().get_scope_model_routes(req).await.map_err(|status| status_error(&status))?;
         routes_from_response(key, resp.into_inner())
     }
+}
+
+#[async_trait]
+impl CredentialSource for IamModelRouteSource {
+    /// Reads the deprecated `GetModelRoutes` of the org. This is the only use of that RPC that
+    /// stays in the gateway. `GetScopeModelRoutes` gives only the credentials of the resolved
+    /// models, but a person can test a key that no model uses, or whose model is shadowed or not
+    /// granted. The answer holds all records of the org. This call decodes only the one credential
+    /// and drops the rest before it returns.
+    async fn credential(&self, scope: ScopeKey, id: Uuid) -> Result<Option<StoredCredential>, SourceError> {
+        let org_prn = ScopeKey {
+            org: scope.org,
+            caller: CallerScope::Org,
+        }
+        .prn();
+        let req = service_request(pb::GetModelRoutesRequest { org_prn }, self.bearer().await?);
+        let resp = self.client.clone().get_model_routes(req).await.map_err(|status| status_error(&status))?;
+        stored_from_response(scope, id, resp.into_inner())
+    }
+}
+
+/// The credential `id` of `r`, when `scope` itself owns it. The other rows are not decoded.
+fn stored_from_response(scope: ScopeKey, id: Uuid, r: pb::GetModelRoutesResponse) -> Result<Option<StoredCredential>, SourceError> {
+    let own = match scope.caller {
+        CallerScope::Org => OwnerScope::Org,
+        CallerScope::Team(t) => OwnerScope::Team(t),
+        CallerScope::Project(p) => OwnerScope::Project(p),
+    };
+    let mut matching = r.credentials.into_iter().filter(|c| Uuid::try_parse(&c.id).is_ok_and(|c| c == id));
+    let Some(found) = matching.next() else { return Ok(None) };
+    if matching.next().is_some() {
+        return Err(decode("a credential id occurs twice"));
+    }
+    let owner = owner_of(scope.org, &found.scope_prn)?;
+    if owner != own {
+        return Ok(None);
+    }
+    let (credential, sealed) = credential_of(id, owner, found)?;
+    Ok(Some(StoredCredential { credential, sealed }))
+}
+
+/// The credential of the row `c`, whose id and owner the caller read, and its sealed blob. The blob
+/// is a copy, so it does not keep the buffer of the response alive.
+fn credential_of(id: Uuid, owner: OwnerScope, c: pb::RouteCredential) -> Result<(RouteCredential, Option<SealedSecret>), SourceError> {
+    let credential = RouteCredential {
+        id,
+        owner,
+        provider: provider_of(c.provider)?,
+        base_url: c.base_url,
+        state: state_of(c.state)?,
+        generation: c.generation,
+    };
+    let sealed = c.source.map(|pb::route_credential::Source::Sealed(s)| SealedSecret::new(s.blob.to_vec()));
+    Ok((credential, sealed))
 }
 
 fn decode(why: &str) -> SourceError {
@@ -144,7 +219,7 @@ fn provider_of(raw: i32) -> Result<ModelProvider, SourceError> {
     }
 }
 
-fn state_of(raw: i32) -> Result<RecordState, SourceError> {
+pub(crate) fn state_of(raw: i32) -> Result<RecordState, SourceError> {
     match pb::ModelState::try_from(raw) {
         Ok(pb::ModelState::Active) => Ok(RecordState::Active),
         Ok(pb::ModelState::Disabled) => Ok(RecordState::Disabled),
@@ -182,19 +257,13 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
     let mut sealed = HashMap::new();
     for c in r.credentials {
         let id = uuid(&c.id, "a credential id")?;
-        let credential = RouteCredential {
-            id,
-            owner: visible.owner(&c.scope_prn)?,
-            provider: provider_of(c.provider)?,
-            base_url: c.base_url,
-            state: state_of(c.state)?,
-            generation: c.generation,
-        };
+        let owner = visible.owner(&c.scope_prn)?;
+        let (credential, blob) = credential_of(id, owner, c)?;
         if credentials.insert(id, Arc::new(credential)).is_some() {
             return Err(decode("a credential id occurs twice"));
         }
-        if let Some(pb::route_credential::Source::Sealed(s)) = c.source {
-            sealed.insert(id, SealedSecret::new(s.blob.to_vec()));
+        if let Some(blob) = blob {
+            sealed.insert(id, blob);
         }
     }
     let mut names = HashSet::with_capacity(r.models.len());

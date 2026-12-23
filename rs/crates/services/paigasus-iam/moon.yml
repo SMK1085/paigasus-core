@@ -103,7 +103,7 @@ tasks:
   # mutex holder ran about 4.5 minutes of compilation in CI while the two console e2e tasks
   # waited. `nextest run --no-run` calls cargo with the same arguments as `nextest run`, so `test`
   # finds every binary fresh. The inputs are the full input list of `test`, so the two tasks are
-  # affected together.
+  # affected together. `repo:affected-smoke` A4 fails if the two lists differ.
   # SMA-1016: moon caches this task (it was `cache: false`). It has the inputs of `test`, so a hit
   # here is a hit for `test` too, and a PR run that skips `test` does not compile for nothing. If
   # only this task hits, `test` compiles under the lock: that run is slower, not wrong.
@@ -114,6 +114,9 @@ tasks:
       - '@group(sources)'
       - '@group(tests)'
       - 'Cargo.toml'
+      - '/rs/Cargo.toml'
+      - '/rs/Cargo.lock'
+      - '/rs/rust-toolchain.toml'
       - '/rs/.config/nextest.toml'
       - '@group(upstreams)'
       - '/rs/.cargo/config.toml'

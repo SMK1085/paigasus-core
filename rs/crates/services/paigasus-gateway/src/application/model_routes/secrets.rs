@@ -16,6 +16,8 @@
 //! - Only a load ([`SecretResolver::retain`]) creates the entry of a scope. A scope with no entry
 //!   gets its key, but the key is not kept. So a key stays in memory only for a scope that the route
 //!   cache holds, and whose removal it reports.
+//! - The vendor key test opens a key with [`CredentialOpener::open_once`], which does not read or
+//!   write the kept keys.
 //! - A failure counts `gateway_model_credential_open_failures_total{reason}` and logs the org, the
 //!   credential id and the reason class. Never the blob, never the key (A1).
 
@@ -25,13 +27,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::{OwnerScope, RecordState};
+use paigasus_iam_core::model_registry::{OwnerScope, RecordState, RouteCredential};
 use paigasus_model_seal::{CredentialAad, KeyRing, OpenError, ScopeRef};
 use paigasus_observability::names;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{ModelRouteObserver, ResolvedRoute};
+use crate::application::credential_test::CredentialOpener;
 use crate::domain::model_routes::{ScopeKey, ScopeRoutes, SealedSecret};
 
 /// A clear vendor key. Clones share one zeroized buffer (ruling F10), so a call does not copy the
@@ -132,9 +135,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The AAD of a route, built from the same fields as IAM builds it at seal time (spec 5.3).
-fn aad_of(org: Uuid, route: &ResolvedRoute) -> CredentialAad<'_> {
-    let c = &route.credential;
+/// The AAD of a credential, built from the same fields as IAM builds it at seal time (spec 5.3).
+fn aad_of(org: Uuid, c: &RouteCredential) -> CredentialAad<'_> {
     CredentialAad {
         org,
         scope: match c.owner {
@@ -173,6 +175,17 @@ impl SealedResolver {
         self.next_epoch.fetch_add(1, Ordering::SeqCst)
     }
 
+    /// Open `sealed` with `aad`. A failure is counted and logged. The cache is not used.
+    fn open_blob(&self, org: Uuid, credential_id: Uuid, aad: &CredentialAad<'_>, sealed: &SealedSecret) -> Result<UpstreamKey, ResolveError> {
+        match (self.open)(&self.ring, aad, sealed.as_bytes()) {
+            Ok(secret) => Ok(UpstreamKey::new(secret)),
+            Err(e) => {
+                metrics::counter!(names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL, "reason" => e.as_reason()).increment(1);
+                Err(Self::fail(org, credential_id, ResolveError::Open(e)))
+            }
+        }
+    }
+
     /// Log the failure (no blob, no key) and return it.
     fn fail(org: Uuid, credential_id: Uuid, e: ResolveError) -> ResolveError {
         tracing::warn!(%org, %credential_id, reason = e.as_reason(), "the model credential could not be resolved");
@@ -197,7 +210,7 @@ impl SecretResolver for SealedResolver {
         if cred.state != RecordState::Active {
             return Err(Self::fail(key.org, cred.id, ResolveError::Missing));
         }
-        let aad = aad_of(key.org, route);
+        let aad = aad_of(key.org, cred);
         let aad_bytes = aad.encode();
         let slot = (cred.id, cred.generation);
         // One lock guard gives the cached key and the epoch. A scope with no entry gets no entry
@@ -216,30 +229,22 @@ impl SecretResolver for SealedResolver {
             return Err(Self::fail(key.org, cred.id, ResolveError::Missing));
         };
         // The open runs with no lock held. Two first calls may both open; both get the same key.
-        match (self.open)(&self.ring, &aad, sealed.as_bytes()) {
-            Ok(secret) => {
-                let upstream = UpstreamKey::new(secret);
-                // The scope had no entry, or a cleanup of it ran during the open: the key serves
-                // this call but stays out of the cache.
-                if let Some(epoch) = epoch
-                    && let Some(scope) = lock(&self.opened).get_mut(&key)
-                    && scope.epoch == epoch
-                {
-                    scope.opened.insert(
-                        slot,
-                        Opened {
-                            aad: aad_bytes,
-                            key: upstream.clone(),
-                        },
-                    );
-                }
-                Ok(upstream)
-            }
-            Err(e) => {
-                metrics::counter!(names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL, "reason" => e.as_reason()).increment(1);
-                Err(Self::fail(key.org, cred.id, ResolveError::Open(e)))
-            }
+        let upstream = self.open_blob(key.org, cred.id, &aad, sealed)?;
+        // The scope had no entry, or a cleanup of it ran during the open: the key serves this call
+        // but stays out of the cache.
+        if let Some(epoch) = epoch
+            && let Some(scope) = lock(&self.opened).get_mut(&key)
+            && scope.epoch == epoch
+        {
+            scope.opened.insert(
+                slot,
+                Opened {
+                    aad: aad_bytes,
+                    key: upstream.clone(),
+                },
+            );
         }
+        Ok(upstream)
     }
 
     fn retain(&self, key: ScopeKey, routes: &ScopeRoutes) {
@@ -255,6 +260,16 @@ impl SecretResolver for SealedResolver {
         let scope = opened.entry(key).or_insert_with(|| ScopeKeys { epoch, opened: HashMap::new() });
         scope.epoch = epoch;
         scope.opened.retain(|slot, _| live.contains(slot));
+    }
+}
+
+impl CredentialOpener for SealedResolver {
+    fn open_once(&self, org: Uuid, credential: &RouteCredential, sealed: &SealedSecret) -> Result<UpstreamKey, ResolveError> {
+        // As in `resolve`: a blob of a credential that is not active is not opened.
+        if credential.state != RecordState::Active {
+            return Err(Self::fail(org, credential.id, ResolveError::Missing));
+        }
+        self.open_blob(org, credential.id, &aad_of(org, credential), sealed)
     }
 }
 
@@ -833,6 +848,47 @@ mod tests {
         ] {
             assert!(!text.contains(&needle), "the log holds a secret or the blob: {needle}");
         }
+    }
+
+    #[test]
+    fn open_once_opens_an_unused_credential_and_caches_nothing() {
+        let (resolver, calls) = counting();
+        // The scope has an entry, so a key that `open_once` kept would be there.
+        load(&resolver, SCOPE);
+        let cred = credential(CRED, 1);
+        let sealed = sealed_for(ORG, &cred, PK1, SECRET);
+        for _ in 0..2 {
+            let key = resolver.open_once(ORG, &cred, &sealed).expect("opens");
+            assert_eq!(key.expose(), SECRET);
+        }
+        assert_eq!(opened_count(&resolver), 0, "nothing is cached");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "each use opens the blob");
+
+        // A blob that was sealed with another AAD does not open, and counts as in `resolve`.
+        let foreign = sealed_for(ORG, &credential(OTHER_CRED, 1), PK1, SECRET);
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let err = metrics::with_local_recorder(&recorder, || resolver.open_once(ORG, &cred, &foreign)).unwrap_err();
+        assert_eq!(err, ResolveError::Open(OpenError::AadMismatch));
+        assert_eq!(counter(&snapshotter, names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL, &[("reason", "aad_mismatch")]), Some(1));
+        assert_eq!(opened_count(&resolver), 0);
+    }
+
+    /// A key that the cache holds does not serve `open_once`, and a disabled credential is not
+    /// opened.
+    #[tokio::test]
+    async fn open_once_does_not_read_the_cache_and_refuses_a_disabled_credential() {
+        let (resolver, calls) = counting();
+        load(&resolver, SCOPE);
+        let cred = credential(CRED, 1);
+        let sealed = sealed_for(ORG, &cred, PK1, SECRET);
+        resolver.resolve(SCOPE, &route(cred.clone()), Some(&sealed)).await.expect("opens");
+        resolver.open_once(ORG, &cred, &sealed).expect("opens");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "the cached key is not used");
+        assert_eq!(opened_count(&resolver), 1, "the cache is as before");
+        let disabled = RouteCredential { state: RecordState::Disabled, ..cred };
+        assert_eq!(resolver.open_once(ORG, &disabled, &sealed).unwrap_err(), ResolveError::Missing);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

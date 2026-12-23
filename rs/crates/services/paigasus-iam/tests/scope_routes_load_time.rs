@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use paigasus_iam::adapters::grpc::{self, authn::AuthLayer};
 use paigasus_iam::adapters::http::AppState;
-use paigasus_iam::adapters::persistence::PgModelRegistryRepository;
+use paigasus_iam::adapters::persistence::{Migrator, PgModelRegistryRepository};
 use paigasus_iam::application::models::SecretInput;
 use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, ModelRegistryRepository, RecordState, SealedBlobs, resolve};
 use paigasus_iam_core::{PrincipalId, ProjectId};
@@ -29,6 +29,7 @@ use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use prost::Message;
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
+use sea_orm_migration::MigratorTrait;
 use tokio::net::TcpListener;
 use tonic::Request;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig};
@@ -307,10 +308,12 @@ async fn measure_scope_route_loads() {
     }
     uptime("before setup");
     let setup_start = Instant::now();
-    let Some((node, db)) = support::start_migrated_postgres().await else {
+    // A server of its own, not the shared one: the test measures time and reads the server log.
+    let Some((node, db)) = support::start_postgres("scope_routes_load_time", ConnectOptions::new).await else {
         println!("NOT MEASURED: no Docker");
         return;
     };
+    Migrator::up(&db, None).await.expect("migrate");
     let dir = tempfile::tempdir().expect("tempdir");
     let idp = support::start_mock_idp().await;
     let mut cfg = support::test_config(&idp);

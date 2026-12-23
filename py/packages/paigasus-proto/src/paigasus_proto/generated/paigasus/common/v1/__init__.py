@@ -163,6 +163,11 @@ class Capability(betterproto2.Enum):
     served.
     """
 
+    GATEWAY_CREDENTIAL_TEST = 18
+    """
+    "gateway.credential.test" — the gateway can test a stored vendor key.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -184,6 +189,7 @@ class Capability(betterproto2.Enum):
             15: "CAPABILITY_IAM_INVITATION_LINKS",
             16: "CAPABILITY_IAM_MODELS",
             17: "CAPABILITY_AGENTS_AUTHORING",
+            18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
         }
 
     @classmethod
@@ -207,6 +213,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_INVITATION_LINKS": 15,
             "CAPABILITY_IAM_MODELS": 16,
             "CAPABILITY_AGENTS_AUTHORING": 17,
+            "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
         }
 
 
@@ -1084,6 +1091,16 @@ class ErrorReason(betterproto2.Enum):
     "model-credential-unavailable" — the gateway cannot use the vendor key of the model. HTTP 503.
     """
 
+    MODEL_CREDENTIAL_TEST_NOT_FOUND = 335
+    """
+    "model-credential-test-not-found" — the vendor key does not exist in the scope of the test. HTTP 404.
+    """
+
+    MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED = 336
+    """
+    "model-credential-test-caller-unsupported" — only a signed-in person with a Bearer token can test a vendor key. HTTP 401 for DPoP, 403 for an API key.
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -1504,6 +1521,8 @@ class ErrorReason(betterproto2.Enum):
             332: "ERROR_REASON_MODEL_PROTOCOL_MISMATCH",
             333: "ERROR_REASON_MODEL_CREDENTIAL_DISABLED",
             334: "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE",
+            335: "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND",
+            336: "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1682,6 +1701,8 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_PROTOCOL_MISMATCH": 332,
             "ERROR_REASON_MODEL_CREDENTIAL_DISABLED": 333,
             "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE": 334,
+            "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND": 335,
+            "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED": 336,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,

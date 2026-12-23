@@ -69,7 +69,7 @@ const MODEL: &str = "scripted";
 
 /// One inbox of an agent with the test tool, and the fakes of the run.
 struct Rig {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     iam: Arc<FakeIam>,
     _iam_task: tokio::task::JoinHandle<()>,

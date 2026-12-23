@@ -7,7 +7,8 @@
 //! through the OpenAI-compatible error envelope ([`error`]). The inbound chat-completion request
 //! DTO ([`dto`]) is parsed only to read `model`/`stream`. `GET /v1/service-info` ([`service_info`],
 //! SMA-505) is a THIRD, separately-protected group: it authenticates via [`auth::require_authenticated`]
-//! but never authorizes, and carries no body limit.
+//! but never authorizes, and carries no body limit. `POST /v1/model-credentials/test`
+//! ([`credential_test`], SMA-995) authenticates a person in its handler.
 
 pub mod agent_decisions;
 pub mod agent_screen;
@@ -17,6 +18,7 @@ pub mod anthropic_usage;
 pub mod auth;
 pub(crate) mod bytes;
 pub mod chat;
+pub mod credential_test;
 pub mod decision_trace;
 pub mod dto;
 pub(crate) mod duplicates;
@@ -102,6 +104,9 @@ pub struct AppState {
     /// SMA-793 5.9: the tenant export of the agent decision records, or `None` when
     /// `[decision_log.export]` is absent. [`router`] mounts `GET /v1/decisions/agent` only when this is `Some`.
     pub agent_export: Option<Arc<crate::application::agent_decision_export::AgentDecisionExport>>,
+    /// SMA-995: the test of a stored vendor key. [`router`] mounts `POST /v1/model-credentials/test`
+    /// only when this is `Some`. `main` always sets it.
+    pub credential_test: Option<Arc<crate::application::credential_test::CredentialTest>>,
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
@@ -306,6 +311,16 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // SMA-995: the vendor key test authenticates in its handler (a person only, and no
+    // `InvokeModel` ask), so it has no auth layer. The body limit applies when the handler reads
+    // the body, after the authentication.
+    let credential_test = match &state.credential_test {
+        Some(_) => Router::new()
+            .route(credential_test::ROUTE, post(credential_test::post_credential_test))
+            .route_layer(DefaultBodyLimit::max(credential_test::MAX_REQUEST_BYTES)),
+        None => Router::new(),
+    };
+
     // One router serves the process, so the last readiness result lives here, not in `AppState`.
     let readiness = ReadinessLog::default();
 
@@ -326,6 +341,7 @@ pub fn router(state: AppState) -> Router {
         .merge(decision_trace)
         .merge(agent_decisions)
         .merge(agent_screen)
+        .merge(credential_test)
         .merge(mcp_routes)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
@@ -445,6 +461,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("this route must never call IAM")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -525,6 +545,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -555,6 +579,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -600,6 +628,7 @@ mod tests {
             mcp: None,
             model_routes: None,
             secrets: None,
+            credential_test: None,
             agent_screen: None,
             iam,
             clients: Arc::new(unused_openai()),
@@ -715,6 +744,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,

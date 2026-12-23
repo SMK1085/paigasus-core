@@ -129,6 +129,7 @@ async fn serve() -> anyhow::Result<()> {
         describe_gateway_metrics();
         paigasus_gateway::application::model_routes::prime_open_failure_metrics();
         paigasus_gateway::application::model_routes::prime_route_lookup_metrics();
+        paigasus_gateway::application::credential_test::prime_credential_test_metrics();
     }
 
     // SMA-677 D17 "Order": after `paigasus_observability::init`, so `prime_metrics` and the Redis
@@ -211,13 +212,21 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
-    let model_routes = runtime::build_model_routes(&config, Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>)?;
+    // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
+    // test (SMA-995), which does not use the cache.
+    let model_source = runtime::build_model_source(&config)?;
+    let model_routes = runtime::build_model_routes(
+        Arc::clone(&model_source) as Arc<dyn paigasus_gateway::domain::model_routes::ModelRouteSource>,
+        Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>,
+    );
+    let credential_test = runtime::build_credential_test(Arc::clone(&iam), model_source, Arc::clone(&secrets), Arc::clone(&clients));
     let state = AppState {
         decision_trace,
         agent_export,
         mcp,
         model_routes: Some(Arc::clone(&model_routes)),
         secrets: Some(secrets as Arc<dyn SecretResolver>),
+        credential_test: Some(credential_test),
         agent_screen: Some(agent_screen),
         iam,
         clients,
@@ -365,7 +374,7 @@ fn describe_gateway_metrics() {
     describe_gauge!(names::GATEWAY_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the gateway HTTP router.");
     describe_counter!(
         names::GATEWAY_IAM_CALLS_TOTAL,
-        "Calls the gateway's auth middleware makes to IAM (introspect/introspect_token/authorize), labeled by operation and result."
+        "Calls the gateway makes to IAM for its caller (introspect/introspect_token/authorize/list_model_credentials), labeled by operation and result."
     );
     describe_histogram!(names::GATEWAY_IAM_CALL_DURATION_SECONDS, "Latency of gateway-to-IAM calls in seconds.");
     describe_counter!(
@@ -450,6 +459,7 @@ fn describe_gateway_metrics() {
         names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
         "Sealed model credentials that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-986)."
     );
+    describe_counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "Tests of a stored vendor key, labeled by provider and outcome (SMA-995).");
     describe_counter!(
         names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
         "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, registry_unavailable) (SMA-986)."

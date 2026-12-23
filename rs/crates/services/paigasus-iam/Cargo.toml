@@ -229,7 +229,7 @@ paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", fe
 paigasus-redis = { workspace = true, features = ["test-support"] }
 # The one Docker-skip policy (SMA-538), moved out of `tests/support/docker.rs` by SMA-726 D22.
 # That file now only re-exports it. Dev-only.
-paigasus-test-docker = { workspace = true }
+paigasus-test-docker = { workspace = true, features = ["postgres"] }
 
 [package.metadata.cargo-machete]
 # `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider

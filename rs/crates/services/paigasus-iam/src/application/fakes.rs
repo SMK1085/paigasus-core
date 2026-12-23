@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::model_registry::{
-    CallerScope, CredentialRow, GrantRow, Grantee, ModelRegistryRepository, ModelRow, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, SealedBlobs,
+    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet,
+    SealedBlobs,
 };
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
@@ -3365,16 +3366,47 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
         Ok(st.models.len() < before)
     }
 
-    async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.model_id == model_id).cloned().collect())
+    /// The order and the rules of `PgModelRegistryRepository`: an inner join with the model and
+    /// its credential, grants oldest first, each model one time, by name.
+    async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let mut grants = Vec::new();
+        let mut models = std::collections::BTreeMap::new();
+        for g in &st.grants {
+            let Some(m) = st.models.iter().find(|m| m.id == g.model_id) else { continue };
+            let Some(c) = st.credentials.iter().find(|c| c.id == m.credential_id) else { continue };
+            let selected = match filter {
+                GrantFilter::Model(id) => g.model_id == id,
+                GrantFilter::Grantee(grantee) => g.grantee == grantee,
+                GrantFilter::Owner { org, owner } => m.org == org && m.owner == owner,
+            };
+            if !selected {
+                continue;
+            }
+            grants.push(g.clone());
+            models.insert(
+                m.id,
+                GrantedModelRow {
+                    id: m.id,
+                    org: m.org,
+                    owner: m.owner,
+                    name: m.name.clone(),
+                    provider: c.provider,
+                    state: m.state,
+                    credential_state: c.state,
+                },
+            );
+        }
+        grants.sort_by_key(|g| (g.created_at, g.id));
+        let mut models: Vec<GrantedModelRow> = models.into_values().collect();
+        models.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((grants, models))
     }
 
     async fn grants_of_model_in(&self, _tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
-        self.grants_of_model(model_id).await
-    }
-
-    async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError> {
-        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.grantee == grantee).cloned().collect())
+        let mut rows: Vec<GrantRow> = self.state.lock().unwrap().grants.iter().filter(|g| g.model_id == model_id).cloned().collect();
+        rows.sort_by_key(|g| (g.created_at, g.id));
+        Ok(rows)
     }
 
     async fn grant_count_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {

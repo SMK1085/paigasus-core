@@ -49,9 +49,9 @@ use super::json::EnvelopeJson;
 use super::path::{ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
 use super::{AppState, ModelRegistrySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb};
+use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb};
 use crate::application::error::TenancyError;
-use crate::application::models::grants::GrantSubject;
+use crate::application::models::grants::{GrantList, GrantSubject};
 use crate::application::models::models::{ModelInput, PriceInput};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
@@ -138,6 +138,7 @@ pub fn router() -> Router<AppState> {
 fn level_routes<L: ScopeLevel>(level: &str) -> Router<AppState> {
     Router::new()
         .route(&format!("/v1/{level}/{{id}}/model-credentials"), get(list_credentials::<L>))
+        .route(&format!("/v1/{level}/{{id}}/model-grants/given"), get(list_given_grants::<L>))
         .route(&format!("/v1/{level}/{{id}}/model-credentials/{{name}}"), put(put_credential::<L>).delete(delete_credential::<L>))
         .route(&format!("/v1/{level}/{{id}}/model-credentials/{{name}}/secret"), put(replace_secret::<L>))
         .route(&format!("/v1/{level}/{{id}}/models"), get(list_models::<L>))
@@ -248,6 +249,17 @@ fn model_json(m: &pb::Model) -> Value {
 
 fn grant_json(g: &pb::ModelGrant) -> Value {
     json!({"model_id": g.model_id, "grantee_prn": g.grantee_prn, "created_at": time(&g.created_at)})
+}
+
+fn granted_model_json(m: &pb::GrantedModel) -> Value {
+    json!({
+        "id": m.id,
+        "name": m.name,
+        "provider": provider_name(m.provider),
+        "owner_scope_prn": m.owner_scope_prn,
+        "state": state_name(m.state),
+        "credential_state": state_name(m.credential_state),
+    })
 }
 
 fn available_json(m: &pb::AvailableModel) -> Value {
@@ -408,17 +420,33 @@ async fn list_available<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx)
 
 // --- grants --------------------------------------------------------------------------------------
 
+/// The JSON of a grant list, with the granted models.
+fn grant_list_json(list: &GrantList) -> Json<Value> {
+    Json(json!({
+        "grants": list.grants.iter().map(|r| grant_json(&grant_to_pb(r))).collect::<Vec<_>>(),
+        "models": list.models.iter().map(|r| granted_model_json(&granted_model_to_pb(r))).collect::<Vec<_>>(),
+    }))
+}
+
 async fn list_grantee_grants<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<L>) -> Reply {
     let svc = svc(&s)?;
     let grantee = L::scope_prn(&s, path.id).await?;
-    let rows = svc.list_grants(&actor_prn(&ctx), GrantSubject::Grantee(grantee)).await?;
-    Ok(Json(json!({"grants": rows.iter().map(|r| grant_json(&grant_to_pb(r))).collect::<Vec<_>>()})))
+    let list = svc.list_grants(&actor_prn(&ctx), GrantSubject::Grantee(grantee)).await?;
+    Ok(grant_list_json(&list))
+}
+
+/// The grants of the models that the scope owns.
+async fn list_given_grants<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<L>) -> Reply {
+    let svc = svc(&s)?;
+    let owner = L::scope_prn(&s, path.id).await?;
+    let list = svc.list_grants(&actor_prn(&ctx), GrantSubject::Owner(owner)).await?;
+    Ok(grant_list_json(&list))
 }
 
 async fn list_model_grants(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<ModelId>) -> Reply {
     let svc = svc(&s)?;
-    let rows = svc.list_grants(&actor_prn(&ctx), GrantSubject::Model(path.id)).await?;
-    Ok(Json(json!({"grants": rows.iter().map(|r| grant_json(&grant_to_pb(r))).collect::<Vec<_>>()})))
+    let list = svc.list_grants(&actor_prn(&ctx), GrantSubject::Model(path.id)).await?;
+    Ok(grant_list_json(&list))
 }
 
 async fn put_grant<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPathPair<ModelId, L>) -> Reply {

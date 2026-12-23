@@ -76,6 +76,7 @@ fn app_full(
         mcp: None,
         model_routes,
         secrets,
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         clients: support::limits::clients_with(base_url, Duration::from_secs(30), Duration::from_secs(300), on.then(|| anthropic(base_url))),

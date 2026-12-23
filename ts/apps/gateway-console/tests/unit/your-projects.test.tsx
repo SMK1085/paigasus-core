@@ -53,23 +53,24 @@ const SCOPES_WITH_DENIED: IamResult<MyScopes> = {
 function render(scopes: IamResult<MyScopes>): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      <YourProjects scopes={scopes} basePath="/gateway" />
+      <YourProjects scopes={scopes} />
     </ZoneProvider>,
   );
 }
 
 describe('Your projects', () => {
-  it('keeps the team and project entries only, and links a project to its settings page', () => {
-    expect(yourProjectRows(SCOPES, '/gateway')).toEqual([
-      { key: `prn:pgs:iam::${ORG}:team/${TEAM}`, kind: 'team', label: 'Platform Team', href: null },
+  it('keeps the team and project entries only, and links a team and a project to their pages', () => {
+    expect(yourProjectRows(SCOPES)).toEqual([
+      { key: `prn:pgs:iam::${ORG}:team/${TEAM}`, kind: 'team', label: 'Platform Team', href: `/gateway/orgs/${ORG}/teams/${TEAM}` },
       { key: `prn:pgs:iam::${ORG}:project/${PROJECT}`, kind: 'project', label: PROJECT, href: `/gateway/orgs/${ORG}/projects/${PROJECT}` },
     ]);
   });
 
-  it('renders a team as a label and a project as a link that does not prefetch, and says how many are hidden', () => {
+  it('renders a team and a project as links that do not prefetch, and says how many are hidden', () => {
     const html = render(SCOPES);
     expect(html).toContain('data-testid="your-projects"');
     expect(html).toContain('Team: Platform Team');
+    expect(html).toContain(`href="/orgs/${ORG}/teams/${TEAM}" data-prefetch="false"`);
     expect(html).toContain(`href="/orgs/${ORG}/projects/${PROJECT}" data-prefetch="false"`);
     expect(html).not.toContain('Acme');
     expect(html).toContain('2 more scopes are not shown.');
@@ -82,7 +83,7 @@ describe('Your projects', () => {
   });
 
   it('does not link a denied team or project: the link would only lead to a 403', () => {
-    expect(yourProjectRows(SCOPES_WITH_DENIED, '/gateway')).toEqual([
+    expect(yourProjectRows(SCOPES_WITH_DENIED)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${DENIED_TEAM}`, kind: 'team', label: 'No access to details', href: null },
       { key: `prn:pgs:iam::${ORG}:project/${DENIED_PROJECT}`, kind: 'project', label: 'No access to details', href: null },
     ]);

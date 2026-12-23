@@ -114,6 +114,7 @@ __all__ = (
     "GetToolPolicySettingsResponse",
     "GrantRoleRequest",
     "GrantRoleResponse",
+    "GrantedModel",
     "HeldToolPolicyReport",
     "HeldToolPolicyResult",
     "HeldToolPolicyVersion",
@@ -2844,6 +2845,34 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class GrantedModel(betterproto2.Message):
+    """
+    What a reader of a grant can know about the model.
+    """
+
+    id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    name: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    provider: "ModelProvider" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ModelProvider(0)
+    )
+
+    owner_scope_prn: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+    state: "ModelState" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)
+    )
+
+    credential_state: "ModelState" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: ModelState(0)
+    )
+
+
+default_message_pool.register_message("paigasus.iam.v1", "GrantedModel", GrantedModel)
+
+
+@dataclass(eq=False, repr=False)
 class GrantRoleRequest(betterproto2.Message):
     principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -3749,6 +3778,13 @@ class ListModelGrantsRequest(betterproto2.Message):
         2, betterproto2.TYPE_STRING, optional=True, group="subject"
     )
 
+    owner_scope_prn: "str | None" = betterproto2.field(
+        3, betterproto2.TYPE_STRING, optional=True, group="subject"
+    )
+    """
+    Every grant of the models that this scope owns.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ListModelGrantsRequest", ListModelGrantsRequest
@@ -3760,6 +3796,13 @@ class ListModelGrantsResponse(betterproto2.Message):
     grants: "list[ModelGrant]" = betterproto2.field(
         1, betterproto2.TYPE_MESSAGE, repeated=True
     )
+
+    models: "list[GrantedModel]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    One entry for each different model in `grants`.
+    """
 
 
 default_message_pool.register_message(

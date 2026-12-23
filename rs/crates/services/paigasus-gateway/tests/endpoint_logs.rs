@@ -30,6 +30,7 @@ fn app_for(base_url: &str) -> Router {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
         clients: support::limits::clients(base_url, Duration::from_secs(30)),

@@ -59,7 +59,7 @@ use crate::domain::tool_policy::PolicySource;
 
 /// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
 /// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
-pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crate::domain::model_routes::ModelRouteSource>> {
+pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<IamModelRouteSource>> {
     let credential_file = config.iam.service_credential_file.clone().expect("GatewayConfig::validate requires iam.service_credential_file");
     Ok(Arc::new(IamModelRouteSource::new(build_channel(&config.iam)?, credential_file)))
 }
@@ -67,9 +67,31 @@ pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crat
 /// SMA-986: the model route cache over the IAM source, with the default timings (30 s, 300 s, 3600 s). It does not
 /// depend on `[tool_policy] enabled` (spec 5.5). `observer` is the secret resolver: it drops the opened keys of an
 /// entry with the entry (ruling F7).
-pub fn build_model_routes(config: &GatewayConfig, observer: Arc<dyn crate::application::model_routes::ModelRouteObserver>) -> anyhow::Result<Arc<crate::application::model_routes::ModelRouteCache>> {
+pub fn build_model_routes(
+    source: Arc<dyn crate::domain::model_routes::ModelRouteSource>,
+    observer: Arc<dyn crate::application::model_routes::ModelRouteObserver>,
+) -> Arc<crate::application::model_routes::ModelRouteCache> {
     use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
-    Ok(ModelRouteCache::new(build_model_source(config)?, ModelRouteSettings::default(), Arc::new(SystemClock), observer))
+    ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), observer)
+}
+
+/// SMA-995: the longest wait of the vendor key test for the status of the vendor.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// SMA-995: the test of a stored vendor key, with the default limits. `source` is the IAM source
+/// itself and never the route cache: a test reads the key as it is now, also a key that no model
+/// uses. `secrets` and `clients`
+/// are those of the model routes.
+#[must_use]
+pub fn build_credential_test(
+    iam: Arc<dyn crate::adapters::iam::Iam>,
+    source: Arc<dyn crate::domain::model_routes::CredentialSource>,
+    secrets: Arc<crate::application::model_routes::SealedResolver>,
+    clients: Arc<crate::adapters::upstream_pool::ModelClients>,
+) -> Arc<crate::application::credential_test::CredentialTest> {
+    use crate::application::credential_test::{CredentialTest, TestLimits};
+    let probe = Arc::new(crate::adapters::vendor_probe::ModelClientsProbe { clients, timeout: PROBE_TIMEOUT });
+    Arc::new(CredentialTest::new(iam, source, secrets, probe, TestLimits::default()))
 }
 
 /// D16: how long shutdown waits for in-flight limit charges.

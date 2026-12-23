@@ -107,6 +107,24 @@ pub trait ModelRouteSource: Send + Sync {
     async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError>;
 }
 
+/// One stored credential, as a read of its owner scope gives it. The `Debug` output shows only the
+/// length of the sealed blob.
+#[derive(Clone, Debug)]
+pub struct StoredCredential {
+    pub credential: RouteCredential,
+    /// `None` when IAM sends no blob, for example for a disabled credential.
+    pub sealed: Option<SealedSecret>,
+}
+
+/// Supplies one stored credential, also one that no model uses, or whose model is shadowed or not
+/// granted. [`ModelRouteSource`] cannot give that: its answer holds only the credentials of the
+/// resolved models.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    /// The credential with this id that the scope itself owns, or `None`.
+    async fn credential(&self, scope: ScopeKey, id: Uuid) -> Result<Option<StoredCredential>, SourceError>;
+}
+
 /// The caller scope that a key scope names. `None` for a Root scope, a PRN of another service, a
 /// PRN that does not parse, and a team or project PRN with no org.
 pub fn caller_scope_of(scope_prn: &str) -> Option<ScopeKey> {

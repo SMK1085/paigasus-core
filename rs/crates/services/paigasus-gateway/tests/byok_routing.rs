@@ -117,6 +117,10 @@ impl Iam for KeyedIam {
             scope_prn: scope.clone(),
         })
     }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
         unreachable!("no export here")
     }
@@ -251,6 +255,7 @@ impl Gateway {
             mcp: None,
             model_routes: Some(Arc::clone(&cache)),
             secrets: Some(secrets),
+            credential_test: None,
             agent_screen: None,
             iam: KeyedIam::standard(),
             clients: Arc::new(clients),

@@ -24,8 +24,6 @@ use sea_orm::DatabaseConnection;
 use support::fake_sealer::FakeSealer;
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
@@ -56,7 +54,7 @@ fn admin_iam() -> StubIam {
 }
 
 struct Server {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _db: DatabaseConnection,
     client: CredentialServiceClient<Channel>,
 }

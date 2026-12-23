@@ -30,7 +30,7 @@ pub async fn wait_until_blocked_by(db: &DatabaseConnection, holder: i64, within:
         let row = db
             .query_one_raw(Statement::from_string(DatabaseBackend::Postgres, sql.clone()))
             .await
-            .expect("query pg_stat_activity")
+            .expect("query the sessions")
             .expect("row");
         if row.try_get::<i64>("", "n").expect("bigint column named n") > 0 {
             return;

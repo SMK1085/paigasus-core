@@ -237,6 +237,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_PROTOCOL_MISMATCH]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_DISABLED]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_TEST_NOT_FOUND]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED]: 'from-transport',
 };
 
 /**
