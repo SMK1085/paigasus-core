@@ -596,7 +596,7 @@ The tab has these sections:
   call at this level can use.
 
 The page shows no sections when IAM has no public key (section 3.1). It then tells the reader to
-ask an operator. When IAM does not answer, the page says that IAM is degraded.
+ask an operator. When IAM does not answer, the page says "IAM is not available".
 
 ### 12.2 The rights of each role
 
@@ -604,13 +604,14 @@ A role at a level also applies to the levels below it.
 
 | Role | See models | Manage keys and models | Give and remove grants |
 |---|---|---|---|
+| `platform_admin` | Yes, everywhere | Yes, everywhere | Yes, everywhere |
 | `org_admin` | Yes | Yes | Yes |
 | `team_admin` | Yes, in its team | Yes, in its team | Yes, for the models of the team |
 | `project_admin` | Yes, in its project | Yes, in its project | No |
 | `org_member`, `team_member`, `project_member` | Yes | No | No |
 
-A team admin cannot grant a model of the organization. Only an organization admin can do that. A
-project model cannot have a grant.
+A team admin cannot grant a model of the organization. Only an organization admin or a platform
+admin can do that. A project model cannot have a grant.
 
 A normal member sees the models, their vendor model names, their prices and their limits. The
 console does not show the member the vendor keys, and does not read them. This is a rule of the
@@ -642,7 +643,8 @@ Obey these rules:
   enter a PRN.
 - "Replace key" sets a new key. You can also change the provider and the base URL. You must enter
   the key again. A disabled key stays disabled.
-- IAM does not delete a key that a model uses. The console shows the names of those models.
+- IAM does not delete a key that a model uses. The row of the key shows how many models use it.
+  After a refused delete, the console also shows the names of those models.
 - A delete of a model also removes its grants.
 
 A gateway refreshes its routes every 30 s, or at once with `[iam_events.nats]`. When IAM fails,
@@ -664,15 +666,15 @@ The console does not store a result. After you load the page again, the result i
 |---|---|
 | The vendor accepted the key. | `accepted` |
 | The server answered. It may not check the key for this test. | `answered` |
-| The vendor rejected the key. | `rejected` |
-| The vendor knows the key but refused this test. | `restricted` |
-| The vendor has too many requests for this key now. | `rate_limited` |
-| The key is saved, but this server did not give a usable answer to the test. | `unverified` |
-| The vendor has a problem now. | `vendor_error` |
-| No answer from the server, or the gateway does not permit its address. | `unreachable` |
-| The gateway does not permit this address. | `address_refused` |
-| This provider is not enabled in the gateway. | `provider_off` |
-| The gateway cannot open this key. | `key_unreadable` |
+| The vendor rejected the key. Check that you copied all of it. | `rejected` |
+| The vendor knows the key but refused this test. The key may have too few rights. | `restricted` |
+| The vendor has too many requests for this key now. Try again later. | `rate_limited` |
+| The key is saved, but this server did not give a usable answer to the test. The key is not checked. | `unverified` |
+| The vendor has a problem now. Try again later. | `vendor_error` |
+| No answer from the server, or the gateway does not permit its address. Check the base URL. | `unreachable` |
+| The gateway does not permit this address. Use https and a public address, or ask an operator to permit it. | `address_refused` |
+| This provider is not enabled in the gateway. Ask an operator. | `provider_off` |
+| The gateway cannot open this key. Replace the key. If that does not help, ask an operator. | `key_unreadable` |
 
 - "The vendor accepted the key" proves that the vendor took the key for a model list request at
   that time. It does not prove that a model call succeeds.
