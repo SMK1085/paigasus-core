@@ -5,6 +5,7 @@ mod answer;
 mod classify;
 mod decide;
 mod era;
+mod header;
 mod initialize;
 mod message;
 mod result;
@@ -14,6 +15,7 @@ pub use answer::{JsonRpcError, error_response, ping_result};
 pub use classify::{Class, Direction, Route, classify};
 pub use decide::{ListDecision, ResultPair, call_hold, call_reported, decide_list, decide_result};
 pub use era::{Era, RequestEra, check_legacy_meta, request_era};
+pub use header::{HeaderSlot, HeaderValueError, decode_header_value, encode_header_value};
 pub use initialize::{
     ALL_VERSIONS, LEGACY_VERSIONS, MODERN_VERSION, MODERN_VERSIONS, NEWEST_LEGACY_VERSION, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result,
 };

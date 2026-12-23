@@ -3852,6 +3852,7 @@ dependencies = [
 name = "paigasus-gateway-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "cedar-policy",
  "hmac",
