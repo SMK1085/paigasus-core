@@ -91,6 +91,10 @@ export const ALL_ACTIONS = [
   'GrantRole',
   // SMA-676: the gateway zone's "Model access for people". This zone asks none, but the SET must equal IAM_ACTIONS.
   'RevokeRole',
+  // SMA-1019: the gateway zone's Models page. This zone asks none, but the SET must equal IAM_ACTIONS.
+  'ReadModels',
+  'ManageModels',
+  'ManageModelGrants',
 ] as const satisfies readonly IamAction[];
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };

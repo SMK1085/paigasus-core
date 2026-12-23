@@ -15,13 +15,18 @@
 // The two-zone tier serves the iam-console app from this same world, so the handlers that app's
 // organization page needs (listTeams, listMemberships) are here too.
 //
+// The vendor keys, models and grants are the stateful ModelService of
+// @paigasus/console-core/testing (SMA-1019). With `gatewayPublicKey`, the world also answers the
+// gateway's GetModelRoutes from that same state (model-routes.ts).
+//
 // PRNs are literal strings: @paigasus/console-core's prn-tenancy.ts imports server-only, which
 // throws under Playwright. NodeStatus and ApiKeyStatus come from @paigasus/sdk's guard-free
 // ./iam/types entry.
 import { randomUUID } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { ApiKeyStatus, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
+import { denial, modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { ApiKeyStatus, ModelProvider, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/sdk/iam/types';
+import { E2E_CREDENTIAL_ID, E2E_CREDENTIAL_NAME, E2E_MODEL, E2E_MODEL_ID, GATEWAY_OPENAI_KEY, modelRouteHandlers, type RouteNodes } from './model-routes';
 
 export const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 export const ORG_ID = '0190a100-0000-7000-8000-0000000000e1';
@@ -47,7 +52,7 @@ export const SEEDED_KEY_PREFIX = 'pgs_seeded_k';
 export const TOKEN_PREFIX = 'pgs_e2e_';
 
 export type Descriptor = { service: string; version: string; capabilities: string[] } | { status: number };
-export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies'] };
+export const DEFAULT_IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.tool.policies', 'iam.models'] };
 export const DEFAULT_GATEWAY_DESCRIPTOR: Descriptor = { service: 'gateway', version: '0.0.0-e2e', capabilities: ['gateway.chat.stream'] };
 
 export type WorldOptions = {
@@ -80,6 +85,13 @@ export type WorldOptions = {
    * R25 keep a user whose InvokeModel is allowed with no grant.
    */
   readonly orgCreator?: boolean;
+  /**
+   * true: the organization starts with one OpenAI vendor key (E2E_CREDENTIAL_NAME, no base URL) and
+   * one model E2E_MODEL that uses it. The playground project always sets it.
+   */
+  readonly seedModels?: boolean;
+  /** The public key of the gateway: with it, the world answers `models.getModelRoutes`. */
+  readonly gatewayPublicKey?: Buffer;
 };
 
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
@@ -222,7 +234,20 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
       : [],
   });
 
+  const routeNodes: RouteNodes = { orgPrn: ORG_PRN, teams: [{ prn: TEAM_PRN }], projects: [{ prn: PROJECT_PRN, teamPrn: TEAM_PRN }] };
+  const modelWorld = modelWorldHandlers({
+    nodes: { organizations: [{ prn: ORG_PRN }], teams: routeNodes.teams, projects: routeNodes.projects },
+    ...(options.seedModels === true && {
+      credentials: [{ id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, name: E2E_CREDENTIAL_NAME, provider: ModelProvider.OPENAI, secret: GATEWAY_OPENAI_KEY }],
+      models: [{ id: E2E_MODEL_ID, scopePrn: ORG_PRN, name: E2E_MODEL, credentialId: E2E_CREDENTIAL_ID, vendorModel: E2E_MODEL, maxOutputTokens: 4096, contextWindowTokens: 128_000 }],
+    }),
+  });
+  // `secrets` is not an RPC, so it does not go into the handler map.
+  const modelHandlers: FakeIamHandlers = Object.fromEntries(Object.entries(modelWorld).filter(([method]) => method !== 'secrets'));
+
   return {
+    ...modelHandlers,
+    ...(options.gatewayPublicKey !== undefined && modelRouteHandlers(modelWorld, routeNodes, options.gatewayPublicKey)),
     // Both authn reads answer the SAME principal. The console calls whoAmI (SMA-632); introspect
     // stays scripted because IAM still serves it and a test may drive it directly.
     'authn.introspect': e2ePrincipal,

@@ -72,7 +72,7 @@ function page(project: string = IDS.projectA1): Promise<ReactElement> {
 }
 
 describe('the project settings page', () => {
-  it('renders the project, its team, the breadcrumb link to its organization, and a section owned by the project', async () => {
+  it('renders the project, its team, the tabs, the breadcrumb links to its organization and team, and a section owned by the project', async () => {
     env.iam.setHandlers(world());
     const before = env.iam.callsTo('serviceAccounts.listServiceAccounts').length;
 
@@ -84,6 +84,11 @@ describe('the project settings page', () => {
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('Team: Platform Team');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    // SMA-1019: Overview › organization › team › project.
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Platform Team</a>`);
+    expect(html.indexOf('>Acme Corp</a>')).toBeLessThan(html.indexOf('>Platform Team</a>'));
+    expect(html).toContain('<nav aria-label="Sections"');
+    expect(html).toContain(`href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}/models"`);
     expect(html).toContain('data-testid="service-accounts"');
     expect(env.iam.callsTo('serviceAccounts.listServiceAccounts').slice(before)[0]?.request).toMatchObject({ ownerPrn: PROJECT_A1 });
   });
@@ -104,6 +109,16 @@ describe('the project settings page', () => {
 
     expect(html).toContain(`Team: ${IDS.teamA1}`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}">${IDS.orgA}</a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">${IDS.teamA1}</a>`);
+  });
+
+  it('has no team crumb for a project with no team id', async () => {
+    env.iam.setHandlers(world({ 'tenancy.getProject': (req) => ({ project: { prn: req.prn, teamPrn: '', orgPrn: ORG_A, slug: 'gw', name: 'Inference Gateway', ...ACTIVE } }) }));
+
+    const html = render(await page());
+
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    expect(html).not.toContain(`/orgs/${IDS.orgA}/teams/`);
   });
 
   it('returns the page error for a denied project', async () => {

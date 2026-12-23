@@ -73,4 +73,33 @@ describe('the error copy', () => {
       'This grant is too large, or all grants of this organization together are too large. Select fewer tools, or ask an operator to raise the limit.',
     );
   });
+
+  // SMA-1019 § 5.4: each model-* code of IAM. The list is literal: a key-driven test would pass on an empty table.
+  it.each([
+    'MODEL_NAME_INVALID',
+    'MODEL_LIMIT_EXCEEDED',
+    'MODEL_CREDENTIAL_LIMIT_EXCEEDED',
+    'MODEL_DUPLICATE_NAME',
+    'MODEL_CREDENTIAL_IN_USE',
+    'MODEL_CREDENTIAL_NOT_FOUND',
+    'MODEL_BASE_URL_INVALID',
+    'MODEL_CREDENTIAL_SOURCE_UNSUPPORTED',
+    'MODEL_SECRET_TOO_LARGE',
+    'MODEL_GRANT_INVALID',
+    'MODEL_GRANT_LIMIT_EXCEEDED',
+    'MODEL_CREDENTIAL_SCOPE_MISMATCH',
+    'MODEL_FIELD_INVALID',
+  ] as const)('has a form text for %s', (name) => {
+    expect(FORM_REASON_COPY[ErrorReason[name]]).toBeDefined();
+  });
+
+  it('gives each rule of a model name, as validate_model_name of IAM has them', () => {
+    const text = formMessage(errorWith('invalid-input', ErrorReason.MODEL_NAME_INVALID));
+    expect(text).toContain('It must start with a letter or a digit');
+    expect(text).toContain('it cannot be "scripted"');
+  });
+
+  it('says to remove /v1 from a base URL', () => {
+    expect(formMessage(errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID))).toBe('This address is not valid. Enter it without "/v1" at the end, without a query and without a user name.');
+  });
 });
