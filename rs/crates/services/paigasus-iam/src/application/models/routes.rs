@@ -6,7 +6,8 @@
 //! own `scope_prn`; a `requested_scope` that differs is refused. An OIDC caller names the scope
 //! in `requested_scope`. The root scope has no models and is refused. The result holds only
 //! ACTIVE models after shadowing: a disabled model hides the lower levels of the same name
-//! (C23), and then it is not listed itself.
+//! (C23), and then it is not listed itself. It reads only the rows of the caller scope, and no
+//! sealed blob.
 //!
 //! **`model_routes`.** The gateway reads all states, so that it can answer a disabled model with
 //! 404. The sealed blobs come from `route_set` for ACTIVE credentials only.
@@ -16,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteSet, resolve};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteSet, SealedBlobs, resolve};
 use paigasus_iam_core::{Action, Clock, Credential, IdGenerator, OrganizationId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
@@ -61,7 +62,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             OwnerScope::Team(t) => CallerScope::Team(t),
             OwnerScope::Project(p) => CallerScope::Project(p),
         };
-        let (set, _blobs) = self.repo.route_set(owner.org).await?;
+        let (set, _) = self.repo.scope_route_set(owner.org, caller, SealedBlobs::Omit).await?;
         // Keep the models after shadowing: active model, active credential.
         let mut out: Vec<AvailableModel> = resolve(&set, caller)
             .into_values()

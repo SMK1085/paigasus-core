@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use super::{CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
 use crate::{RepositoryError, Transaction};
 
 /// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
@@ -87,6 +87,14 @@ pub struct GrantRow {
     pub created_by: String,
 }
 
+/// Whether a read returns the sealed blobs of the credentials.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SealedBlobs {
+    Include,
+    /// The read does not load the blobs, and it returns an empty blob map.
+    Omit,
+}
+
 /// Storage of credentials, models and grants.
 #[async_trait]
 pub trait ModelRegistryRepository: Send + Sync {
@@ -124,4 +132,9 @@ pub trait ModelRegistryRepository: Send + Sync {
     /// credential. A model of any state is in the set, so that a disabled model shadows the
     /// lower levels. A scope that is archived, or has an archived parent, is left out.
     async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+    /// The part of [`ModelRegistryRepository::route_set`] that `caller` needs, so that
+    /// [`super::resolve`] gives the same result for `caller`. The credentials are only those
+    /// that the models in the set name. A caller scope that does not exist, is archived, has an
+    /// archived parent or is in another organization gives an empty set, not an error.
+    async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
 }
