@@ -72,7 +72,7 @@ pub mod docker;
 /// `docker` above: the test binaries reach it as `support::race::*` (SMA-660).
 pub mod race;
 
-use paigasus_test_docker::postgres::{PG_READY_BUDGET, Suite, postgres_image, start_container, url_of_port};
+use paigasus_test_docker::postgres::{Suite, postgres_image, start_container, url_of_port};
 #[allow(unused_imports)]
 pub use paigasus_test_docker::postgres::{TestPostgres, connect_when_ready};
 
@@ -97,12 +97,10 @@ pub const SHARED_POSTGRES: Suite = Suite {
 /// at the `OidcAuthenticator` seam so it stays Docker-free — so this is unused there.
 #[allow(dead_code)]
 pub async fn start_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
-    let Some(shared) = SHARED_POSTGRES.database().await else {
-        return start_own_migrated_postgres().await;
-    };
-    let pg = shared?;
-    let db = connect_when_ready(ConnectOptions::new(pg.url()), PG_READY_BUDGET).await.unwrap_or_else(|e| panic!("{e}"));
-    Some((pg, db))
+    match SHARED_POSTGRES.connected().await {
+        Some(shared) => shared,
+        None => start_own_migrated_postgres().await,
+    }
 }
 
 /// Starts a Postgres container for this test only, connects, and runs migrations. This is the

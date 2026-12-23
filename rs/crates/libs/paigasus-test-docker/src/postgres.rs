@@ -47,11 +47,17 @@ const PG_PORT_BUDGET: Duration = Duration::from_secs(30);
 /// idle machine is immediate.
 pub const PG_READY_BUDGET: Duration = Duration::from_secs(60);
 
+/// The most databases that [`Suite::connected`] makes for one test. A connect waits up to 30 s.
+const CONNECT_ATTEMPTS: usize = 3;
+
 /// How long the first try waits for the server. A slow server gets [`ADMIN_LIMIT`] on the second try.
 const FIRST_LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a connection to a server that must answer can take.
 const ADMIN_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long one `CREATE DATABASE` can take. It normally takes less than a second.
+const CREATE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the removal of a test database can take.
 const DROP_LIMIT: Duration = Duration::from_secs(30);
@@ -170,6 +176,21 @@ impl Suite {
         Some(self.database_of_run(&run, &self.run_dir()).await)
     }
 
+    /// [`Self::database`] and a pool on it. If the server goes away between the copy and the
+    /// connect, the test gets a new database, so a test without a retry also survives this.
+    pub async fn connected(&self) -> Option<Option<(TestPostgres, DatabaseConnection)>> {
+        let mut causes = Vec::new();
+        while causes.len() < CONNECT_ATTEMPTS {
+            let Some(pg) = self.database().await? else { return Some(None) };
+            match Database::connect(pg.url()).await {
+                Ok(db) => return Some(Some((pg, db))),
+                Err(e) => causes.push(format!("connect to the test database: {e}")),
+            }
+            eprintln!("{}", causes[causes.len() - 1]);
+        }
+        panic!("{}", causes.join("\n"))
+    }
+
     /// [`Self::database`] for the run `run`, with the run files in `dir`. The tests of this module
     /// call it with a run of their own.
     pub async fn database_of_run(&self, run: &str, dir: &Path) -> Option<TestPostgres> {
@@ -246,7 +267,12 @@ async fn copy(url_file: &Path, template: &str, limit: Duration) -> Option<TestPo
     // The process id alone is not unique: the system uses an id again.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock").as_nanos();
     let database = format!("t_{}_{nanos}", std::process::id());
-    if let Err(e) = admin.execute_unprepared(&format!("CREATE DATABASE {database} TEMPLATE {template}")).await {
+    let create = format!("CREATE DATABASE {database} TEMPLATE {template}");
+    let Ok(created) = tokio::time::timeout(CREATE_LIMIT, admin.execute_unprepared(&create)).await else {
+        eprintln!("the shared Postgres made no copy of the template in {CREATE_LIMIT:?}");
+        return None;
+    };
+    if let Err(e) = created {
         assert!(needs_new_server(&e), "copy the template database: {e}");
         eprintln!("the shared Postgres is not usable: {e}");
         return None;
@@ -260,6 +286,10 @@ async fn copy(url_file: &Path, template: &str, limit: Duration) -> Option<TestPo
 /// Whether a failed copy means "not the server of this run" or "the server is gone". Any other
 /// answer of the server, for example a full disk, is a real failure: a new server does not help.
 fn needs_new_server(e: &DbErr) -> bool {
+    // The pool got no connection: the server went away after the first connect.
+    if matches!(e, DbErr::ConnectionAcquire(_)) {
+        return true;
+    }
     let (DbErr::Exec(RuntimeErr::SqlxError(cause)) | DbErr::Query(RuntimeErr::SqlxError(cause)) | DbErr::Conn(RuntimeErr::SqlxError(cause))) = e else {
         return false;
     };
@@ -281,7 +311,10 @@ fn database_url(admin_url: &str, database: &str) -> String {
 /// not leave one server for each test.
 async fn start_server(url_file: &Path, template: &str, migrate: Migrate) -> Option<()> {
     let (node, admin_url, db) = start_container("the shared Postgres", server_image, ConnectOptions::new).await?;
-    db.execute_unprepared(&format!("CREATE DATABASE {template}")).await.expect("create the template database");
+    tokio::time::timeout(CREATE_LIMIT, db.execute_unprepared(&format!("CREATE DATABASE {template}")))
+        .await
+        .expect("create the template database in time")
+        .expect("create the template database");
     let pool = connect_when_ready(ConnectOptions::new(database_url(&admin_url, template)), PG_READY_BUDGET)
         .await
         .expect("connect to the template database");
@@ -303,19 +336,23 @@ async fn start_server(url_file: &Path, template: &str, migrate: Migrate) -> Opti
 
 /// The image of the server. PID 1 is a small loop beside Postgres that stops an idle server. Only a
 /// good answer of `psql` counts as idle: a busy server can refuse the query. After a crash the
-/// container stays for [`CRASH_LOG_SECS`], because its removal also deletes the log.
+/// container stays for [`CRASH_LOG_SECS`], because its removal also deletes the log. A server that was
+/// never ready ends at once, so that the start fails at once. The query uses TCP: the server of the
+/// init phase listens only on the Unix socket, so it does not count as ready.
 fn server_image() -> ContainerRequest<Postgres> {
     let script = format!(
         r#"docker-entrypoint.sh postgres -c fsync=off -c max_connections={MAX_CONNECTIONS} &
 server=$!
 idle=0
+ready=0
 while kill -0 $server 2>/dev/null; do
   sleep 5
-  clients=$(psql -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" 2>/dev/null)
+  clients=$(psql -h 127.0.0.1 -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" 2>/dev/null)
+  if [ -n "$clients" ]; then ready=1; fi
   if [ "$clients" = 0 ]; then idle=$((idle + 5)); else idle=0; fi
   if [ $idle -ge {IDLE_STOP_SECS} ]; then kill -INT $server; break; fi
 done
-wait $server || sleep {CRASH_LOG_SECS}"#
+wait $server || [ $ready = 0 ] || sleep {CRASH_LOG_SECS}"#
     );
     postgres_image()
         .with_cmd(["sh", "-c", &script])
@@ -387,5 +424,16 @@ pub async fn connect_when_ready(opts: ConnectOptions, budget: Duration) -> Resul
             return Err(StartFailure::NotReady(format!("postgres did not accept connections within {budget:?}: {e}")));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pool_without_a_connection_needs_a_new_server() {
+        assert!(needs_new_server(&DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout)));
+        assert!(!needs_new_server(&DbErr::Custom("a full disk".to_owned())));
     }
 }

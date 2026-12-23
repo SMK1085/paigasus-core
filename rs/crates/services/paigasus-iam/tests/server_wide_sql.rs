@@ -26,13 +26,5 @@ const FLOOR: usize = 9;
 
 #[test]
 fn server_wide_sql_has_a_filter_on_its_database() {
-    let result = scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), &EXCEPTIONS);
-    assert!(
-        result.violations.is_empty(),
-        "SQL about the whole Postgres server without `current_database()`. The tests share one server. Add the \
-         filter, or use `start_own_migrated_postgres` and add an exception with a reason:\n{}",
-        result.violations.join("\n")
-    );
-    assert!(result.unused.is_empty(), "exceptions that match nothing, remove them:\n{}", result.unused.join("\n"));
-    assert!(result.filtered >= FLOOR, "the scan found {} filtered statements, expected at least {FLOOR}", result.filtered);
+    scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), &EXCEPTIONS).assert_clean(FLOOR);
 }
