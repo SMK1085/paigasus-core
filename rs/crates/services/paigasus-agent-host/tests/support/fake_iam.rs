@@ -487,6 +487,9 @@ impl ModelService for Svc {
     async fn get_scope_model_routes(&self, _: Request<pb::GetScopeModelRoutesRequest>) -> Result<Response<pb::GetScopeModelRoutesResponse>, Status> {
         not_served()
     }
+    async fn get_route_credential(&self, _: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
+        not_served()
+    }
 }
 
 #[tonic::async_trait]

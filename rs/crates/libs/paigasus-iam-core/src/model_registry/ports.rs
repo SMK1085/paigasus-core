@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use super::{CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind};
 use crate::{RepositoryError, Transaction};
 
 /// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
@@ -162,4 +162,10 @@ pub trait ModelRegistryRepository: Send + Sync {
     /// that the models in the set name. A caller scope that does not exist, is archived, has an
     /// archived parent or is in another organization gives an empty set, not an error.
     async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+
+    /// The credential `id` that the scope `owner` of `org` itself owns, with its sealed blob when
+    /// it is active. Models and grants have no effect. `None` for an unknown id, a credential of
+    /// another scope or organization, and a scope that is not live (the archive rules of
+    /// [`Self::scope_route_set`]).
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError>;
 }

@@ -846,6 +846,9 @@ mod tests {
         async fn get_scope_model_routes(&self, _: Request<pb::GetScopeModelRoutesRequest>) -> Result<tonic::Response<pb::GetScopeModelRoutesResponse>, tonic::Status> {
             unimplemented_call()
         }
+        async fn get_route_credential(&self, _: Request<pb::GetRouteCredentialRequest>) -> Result<tonic::Response<pb::GetRouteCredentialResponse>, tonic::Status> {
+            unimplemented_call()
+        }
     }
 
     /// Serve the fake on a loopback port and connect a real `IamClient` to it.

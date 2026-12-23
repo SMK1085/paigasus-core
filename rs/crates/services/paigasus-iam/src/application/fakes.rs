@@ -3479,6 +3479,12 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
             sealed,
         ))
     }
+
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let row = st.credentials.iter().find(|c| c.org == org && c.owner == owner && c.id == id);
+        Ok(row.map(|c| (route_credential(c), route_blobs(std::iter::once(c)).remove(&c.id))))
+    }
 }
 
 fn route_credential(c: &CredentialRow) -> RouteCredential {

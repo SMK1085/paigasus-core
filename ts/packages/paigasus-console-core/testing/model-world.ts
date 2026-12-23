@@ -21,7 +21,7 @@
 //     replace it: `{ ...world, 'models.putModel': () => { throw denial(); } }`.
 //   - It knows no API key, so `ListAvailableModels` is that of an OIDC caller.
 //   - It does not report `capability-disabled`.
-//   - It does not seal a key, so it does not serve `GetScopeModelRoutes` or `GetModelRoutes`.
+//   - It does not seal a key, so it does not serve `GetScopeModelRoutes`, `GetRouteCredential` or `GetModelRoutes`.
 //   - It has no list of permitted secret source kinds: a clear value is always permitted.
 //   - It writes no audit entry and no event.
 //   - It accepts a PRN only in the canonical lower-case form.

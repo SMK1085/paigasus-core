@@ -18,8 +18,9 @@
 //! zeroizes. The JSON extractor runs before the handler: the bytes of the request body, and a
 //! partly read `String` of a body that does not parse, are not zeroized. The body types print `<redacted>`
 //! in `Debug`. No handler logs a request body. Credentials are served through
-//! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes` and the
-//! deprecated `GET .../model-routes` carry a sealed blob (base64), for the gateway only. A name and a model list in
+//! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes`,
+//! `GET .../route-credentials/{credential_id}` and the deprecated `GET .../model-routes` carry a
+//! sealed blob (base64), for the gateway only. A name and a model list in
 //! `model-credential-in-use` ride in the error object (`models`), not in the message.
 //!
 //! **Names.** A model name can hold `/` and `:`. A client sends it percent-encoded
@@ -46,10 +47,10 @@ use zeroize::Zeroizing;
 use super::dto::{ModelPricesBody, PutModelBody, PutModelCredentialBody, ReplaceModelCredentialSecretBody};
 use super::error::ApiError;
 use super::json::EnvelopeJson;
-use super::path::{ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
+use super::path::{CredentialId, ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
 use super::{AppState, ModelRegistrySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb};
+use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb, stored_credential_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::{GrantList, GrantSubject};
 use crate::application::models::models::{ModelInput, PriceInput};
@@ -145,6 +146,7 @@ fn level_routes<L: ScopeLevel>(level: &str) -> Router<AppState> {
         .route(&format!("/v1/{level}/{{id}}/models/{{name}}"), put(put_model::<L>).delete(delete_model::<L>))
         .route(&format!("/v1/{level}/{{id}}/available-models"), get(list_available::<L>))
         .route(&format!("/v1/{level}/{{id}}/scope-model-routes"), get(get_scope_routes::<L>))
+        .route(&format!("/v1/{level}/{{id}}/route-credentials/{{credential_id}}"), get(get_route_credential::<L>))
 }
 
 fn actor_prn(ctx: &AuthContext) -> Prn {
@@ -306,6 +308,11 @@ fn scope_routes_json(r: &pb::GetScopeModelRoutesResponse) -> Value {
         "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
         "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
     })
+}
+
+/// One stored credential, in the same shape as an entry of `credentials` of the scope routes.
+fn stored_credential_json(r: &pb::GetRouteCredentialResponse) -> Value {
+    json!({"credential": r.credential.as_ref().map(route_credential_json)})
 }
 
 /// The route set of one organization.
@@ -470,6 +477,13 @@ async fn get_scope_routes<L: ScopeLevel>(State(s): State<AppState>, Extension(ct
     let scope = L::scope_prn(&s, path.id).await?;
     let routes = svc.scope_model_routes(&actor_prn(&ctx), &scope).await?;
     Ok(Json(scope_routes_json(&scope_routes_to_pb(routes))))
+}
+
+async fn get_route_credential<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPathPair<L, CredentialId>) -> Reply {
+    let svc = svc(&s)?;
+    let scope = L::scope_prn(&s, path.first).await?;
+    let stored = svc.route_credential(&actor_prn(&ctx), &scope, path.second).await?;
+    Ok(Json(stored_credential_json(&stored_credential_to_pb(stored))))
 }
 
 async fn get_routes(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<OrganizationId>) -> Reply {

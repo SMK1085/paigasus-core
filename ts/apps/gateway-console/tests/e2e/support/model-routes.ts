@@ -7,7 +7,7 @@
 // resolves the models of one caller scope, and it seals each active key to the gateway's public key.
 //
 // The gateway reads the routes of a chat call with `GetScopeModelRoutes` (SMA-1014). Its test of a
-// stored vendor key (SMA-995) reads the key with the deprecated `GetModelRoutes`.
+// stored vendor key (SMA-995) reads the key with `GetRouteCredential` (SMA-1014).
 //
 // The seal is RFC 9180 HPKE in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
 // AES-256-GCM, the suite of `paigasus-model-seal`. The blob and the AAD copy
@@ -221,8 +221,8 @@ function aadScope(prn: string): AadScope {
  * A disabled model or credential stays in the answer. The answer has no grants and no project
  * parents. A scope that is not live gives an empty answer.
  *
- * `models.getModelRoutes` is the read of the key test. The gateway decodes only the one credential
- * of that answer, so this fake gives the credentials of the organization and no other list.
+ * `models.getRouteCredential` is the read of the key test: the credential with this id that the
+ * scope itself owns. An unknown id, another owner and a scope that is not live give NOT_FOUND.
  *
  * Each answer has a sealed key for each ACTIVE credential only. No handler checks the caller: IAM
  * permits these calls only to the service identity of the gateway. A request for another
@@ -317,10 +317,12 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
         })),
       };
     },
-    'models.getModelRoutes': (request) => {
-      if ((request as { readonly orgPrn: string }).orgPrn !== nodes.orgPrn) throw new ConnectError('resource not found', Code.NotFound);
-      const scopes = [nodes.orgPrn, ...liveTeams().map((team) => team.prn), ...liveProjects().map((project) => project.prn)];
-      return { credentials: scopes.flatMap(credentialsOf).map(routeCredential) };
+    'models.getRouteCredential': (request) => {
+      const { scopePrn, credentialId } = request as { readonly scopePrn: string; readonly credentialId: string };
+      // A scope that is not live has no level.
+      const credential = levelsOf(scopePrn).length === 0 ? undefined : credentialsOf(scopePrn).find((candidate) => candidate.id === credentialId && candidate.scopePrn === scopePrn);
+      if (credential === undefined) throw new ConnectError('resource not found', Code.NotFound);
+      return { credential: routeCredential(credential) };
     },
   };
 }

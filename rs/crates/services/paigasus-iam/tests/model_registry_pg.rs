@@ -1223,3 +1223,92 @@ async fn a_put_and_a_delete_commit_the_row_the_audit_entry_and_the_event() {
         "the audit detail holds no secret and no hint"
     );
 }
+
+/// The id of the credential that `route_credential` finds, and whether it has a blob.
+async fn owned(repo: &PgModelRegistryRepository, org: Uuid, owner: OwnerScope, credential: u32) -> Option<(Uuid, OwnerScope, bool)> {
+    let found = repo.route_credential(org, owner, id(credential)).await.unwrap();
+    found.map(|(c, blob)| (c.id, c.owner, blob.is_some()))
+}
+
+#[tokio::test]
+async fn route_credential_finds_only_a_credential_that_the_scope_owns() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    seed_second_org(&db, &repo).await;
+    let (team, team2) = (OwnerScope::Team(id(0x31)), OwnerScope::Team(id(0x32)));
+    let project = |n| OwnerScope::Project(id(n));
+    let second = id(0x02);
+
+    // Each level finds its own credential. 0xc8 has no model. 0xc2 is disabled and has no blob.
+    for (org, owner, credential, blob) in [
+        (org_id(), OwnerScope::Org, 0xc1, true),
+        (org_id(), OwnerScope::Org, 0xc2, false),
+        (org_id(), team, 0xc3, true),
+        (org_id(), project(0x41), 0xc5, true),
+        (org_id(), project(0x41), 0xc8, true),
+        (second, OwnerScope::Org, 0xd1, true),
+    ] {
+        assert_eq!(owned(&repo, org, owner, credential).await, Some((id(credential), owner, blob)), "{owner:?} {credential:x}");
+    }
+    let (found, _) = repo.route_credential(org_id(), OwnerScope::Org, id(0xc1)).await.unwrap().expect("found");
+    let listed = scoped(&repo, org_id(), CallerScope::Org).await.0.credentials;
+    assert_eq!(Some(&found), listed.iter().find(|c| c.id == id(0xc1)), "the same record as the scope read");
+
+    // Another owner of the same organization, another organization and an unknown id.
+    for (org, owner, credential) in [
+        (org_id(), OwnerScope::Org, 0xc3),
+        (org_id(), OwnerScope::Org, 0xc5),
+        (org_id(), team, 0xc1),
+        (org_id(), team, 0xc4),
+        (org_id(), team, 0xc5),
+        (org_id(), team2, 0xc3),
+        (org_id(), project(0x41), 0xc1),
+        (org_id(), project(0x41), 0xc3),
+        (org_id(), project(0x42), 0xc5),
+        (second, OwnerScope::Org, 0xc1),
+        (org_id(), OwnerScope::Org, 0xd1),
+        (second, team, 0xc3),
+        (second, project(0x41), 0xc5),
+        (org_id(), OwnerScope::Org, 0x99),
+        (org_id(), team, 0x99),
+        (org_id(), project(0x41), 0x99),
+    ] {
+        assert_eq!(owned(&repo, org, owner, credential).await, None, "{org} {owner:?} {credential:x}");
+    }
+}
+
+#[tokio::test]
+async fn route_credential_finds_nothing_in_a_scope_that_is_not_live() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    let cases = [
+        (
+            format!(r#"UPDATE "project" SET status = 'archived' WHERE id = '{}'"#, uid(0x43)),
+            vec![(OwnerScope::Project(id(0x43)), 0xc7)],
+        ),
+        // Team 0x32 and project 0x42 in it. The status of the project stays active.
+        (
+            format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#),
+            vec![(OwnerScope::Team(id(0x32)), 0xc4), (OwnerScope::Project(id(0x42)), 0xc6)],
+        ),
+        (
+            format!(r#"UPDATE "organization" SET status = 'archived' WHERE id = '{ORG}'"#),
+            vec![(OwnerScope::Org, 0xc1), (OwnerScope::Team(id(0x31)), 0xc3), (OwnerScope::Project(id(0x41)), 0xc5)],
+        ),
+    ];
+    for (sql, owners) in cases {
+        for (owner, credential) in &owners {
+            assert!(owned(&repo, org_id(), *owner, *credential).await.is_some(), "before the archive: {owner:?}");
+        }
+        ok(&db, &sql).await;
+        for (owner, credential) in &owners {
+            assert_eq!(owned(&repo, org_id(), *owner, *credential).await, None, "{owner:?}");
+        }
+    }
+}

@@ -2,17 +2,16 @@
 //! SMA-986: the shared fake IAM `ModelService` of the gateway tests (ruling F8). It serves
 //! `GetScopeModelRoutes` on a loopback port. A test sets the routes of an org, counts the calls,
 //! reads the `authorization` metadata of each call, and makes IAM fail or hang. The fake applies the
-//! real `resolve` of IAM for the scope of the request. It answers the old `GetModelRoutes` with
-//! `UNIMPLEMENTED` until a test switches it on for the vendor key test (SMA-995), so a use of the
-//! old call for routing fails a test. It counts the calls of each of the two RPCs apart. SMA-995
-//! adds `ListModelCredentials`, with its own scripted answer and record of calls. Later tasks extend
-//! it with the other `ModelService` calls and with more scripted behaviour.
+//! real `resolve` of IAM for the scope of the request. It serves `GetRouteCredential` for the vendor
+//! key test (SMA-995), with its own record of calls. It always answers the old `GetModelRoutes` with
+//! `UNIMPLEMENTED`, so a use of that call fails a test. SMA-995 adds `ListModelCredentials`, with
+//! its own scripted answer and record of calls. Later tasks extend it with the other `ModelService`
+//! calls and with more scripted behaviour.
 //!
 //! A test binary uses only part of the interface, so the dead-code lint is off for the whole file.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -45,6 +44,17 @@ pub struct RoutesCall {
     pub authorization: Option<String>,
 }
 
+/// One call that reached `GetRouteCredential`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialReadCall {
+    /// The `scope_prn` of the request.
+    pub scope_prn: String,
+    /// The `credential_id` of the request.
+    pub credential_id: String,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+}
+
 /// One call that reached `ListModelCredentials`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListCredentialsCall {
@@ -56,7 +66,7 @@ pub struct ListCredentialsCall {
     pub correlation_id: Option<String>,
 }
 
-/// How the fake answers `GetScopeModelRoutes`, and `GetModelRoutes` when it is switched on.
+/// How the fake answers `GetScopeModelRoutes` and `GetRouteCredential`.
 #[derive(Clone, Debug)]
 enum Behavior {
     /// The routes of the scope, or an empty answer for an org with no routes.
@@ -75,11 +85,10 @@ struct State {
     blobs: Mutex<Vec<Vec<u8>>>,
     behavior: Mutex<Behavior>,
     calls: Mutex<Vec<RoutesCall>>,
-    /// `GetModelRoutes` answers `UNIMPLEMENTED` until this is true.
-    org_routes_on: AtomicBool,
-    /// Answers of `GetModelRoutes` that a test wrote by hand, by org PRN. They go before `routes`.
-    org_answers: Mutex<HashMap<String, pb::GetModelRoutesResponse>>,
-    org_calls: Mutex<Vec<RoutesCall>>,
+    /// Answers of `GetRouteCredential` that a test wrote by hand, by scope PRN. They go before
+    /// `routes`.
+    credential_answers: Mutex<HashMap<String, pb::GetRouteCredentialResponse>>,
+    credential_reads: Mutex<Vec<CredentialReadCall>>,
     /// The answer of `ListModelCredentials`: the rows, or the status that every call fails with.
     credentials: Mutex<Result<Vec<pb::ModelCredential>, Status>>,
     credential_calls: Mutex<Vec<ListCredentialsCall>>,
@@ -94,27 +103,31 @@ fn unimplemented<T>() -> Result<Response<T>, Status> {
 
 #[tonic::async_trait]
 impl ModelService for Fake {
-    async fn get_model_routes(&self, request: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+    async fn get_model_routes(&self, _: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+        unimplemented()
+    }
+
+    async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
         let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let org_prn = request.into_inner().org_prn;
-        self.0.org_calls.lock().unwrap().push(RoutesCall {
-            scope_prn: org_prn.clone(),
+        let pb::GetRouteCredentialRequest { scope_prn, credential_id } = request.into_inner();
+        self.0.credential_reads.lock().unwrap().push(CredentialReadCall {
+            scope_prn: scope_prn.clone(),
+            credential_id: credential_id.clone(),
             authorization,
         });
-        if !self.0.org_routes_on.load(Ordering::SeqCst) {
-            return unimplemented();
-        }
         let behavior = self.0.behavior.lock().unwrap().clone();
         match behavior {
             Behavior::Fail(status) => Err(status),
             Behavior::Hang => std::future::pending().await,
             Behavior::Serve => {
-                if let Some(answer) = self.0.org_answers.lock().unwrap().get(&org_prn) {
+                if let Some(answer) = self.0.credential_answers.lock().unwrap().get(&scope_prn) {
                     return Ok(Response::new(answer.clone()));
                 }
-                let key = caller_scope_of(&org_prn).ok_or_else(|| Status::invalid_argument("org_prn"))?;
+                let key = caller_scope_of(&scope_prn).ok_or_else(|| Status::invalid_argument("scope_prn"))?;
+                let id = Uuid::parse_str(&credential_id).map_err(|_| Status::invalid_argument("credential_id"))?;
                 let routes = self.0.routes.lock().unwrap();
-                Ok(Response::new(routes.get(&key.org).map(RoutesBuilder::org_answer).unwrap_or_default()))
+                let found = routes.get(&key.org).and_then(|r| r.stored(key.caller, id));
+                found.map(Response::new).ok_or_else(|| Status::not_found("model-credential-not-found"))
             }
         }
     }
@@ -200,9 +213,8 @@ impl FakeModelIam {
             blobs: Mutex::default(),
             behavior: Mutex::new(Behavior::Serve),
             calls: Mutex::default(),
-            org_routes_on: AtomicBool::new(false),
-            org_answers: Mutex::default(),
-            org_calls: Mutex::default(),
+            credential_answers: Mutex::default(),
+            credential_reads: Mutex::default(),
             credentials: Mutex::new(Ok(Vec::new())),
             credential_calls: Mutex::default(),
         });
@@ -238,17 +250,17 @@ impl FakeModelIam {
         self.state.blobs.lock().unwrap().clone()
     }
 
-    /// Make every later `GetScopeModelRoutes` call fail with `status`.
+    /// Make every later `GetScopeModelRoutes` and `GetRouteCredential` call fail with `status`.
     pub fn fail_with(&self, status: Status) {
         *self.state.behavior.lock().unwrap() = Behavior::Fail(status);
     }
 
-    /// Make every later `GetScopeModelRoutes` call wait for ever.
+    /// Make every later `GetScopeModelRoutes` and `GetRouteCredential` call wait for ever.
     pub fn hang(&self) {
         *self.state.behavior.lock().unwrap() = Behavior::Hang;
     }
 
-    /// Serve the routes again after `fail_with` or `hang`.
+    /// Serve both calls again after `fail_with` or `hang`.
     pub fn serve(&self) {
         *self.state.behavior.lock().unwrap() = Behavior::Serve;
     }
@@ -263,21 +275,15 @@ impl FakeModelIam {
         self.state.credential_calls.lock().unwrap().clone()
     }
 
-    /// Answer `GetModelRoutes` with the records of the org. Only the vendor key test reads it.
-    pub fn serve_org_routes(&self) {
-        self.state.org_routes_on.store(true, Ordering::SeqCst);
+    /// Answer `GetRouteCredential` of the scope `scope_prn` with `answer` as it is, also when IAM
+    /// could not send it.
+    pub fn set_credential_answer(&self, scope_prn: String, answer: pb::GetRouteCredentialResponse) {
+        self.state.credential_answers.lock().unwrap().insert(scope_prn, answer);
     }
 
-    /// Answer `GetModelRoutes` of the org `org_prn` with `answer` as it is, and switch the RPC on.
-    pub fn set_org_answer(&self, org_prn: String, answer: pb::GetModelRoutesResponse) {
-        self.state.org_answers.lock().unwrap().insert(org_prn, answer);
-        self.serve_org_routes();
-    }
-
-    /// The `GetModelRoutes` calls so far, oldest first. `scope_prn` holds the `org_prn` of the
-    /// request.
-    pub fn org_calls(&self) -> Vec<RoutesCall> {
-        self.state.org_calls.lock().unwrap().clone()
+    /// The `GetRouteCredential` calls so far, oldest first.
+    pub fn credential_reads(&self) -> Vec<CredentialReadCall> {
+        self.state.credential_reads.lock().unwrap().clone()
     }
 
     /// The `GetScopeModelRoutes` calls so far, oldest first.
@@ -733,34 +739,18 @@ impl RoutesBuilder {
         }
     }
 
-    /// The `GetModelRoutes` answer of the org, as IAM builds it: all its records.
-    pub fn org_answer(&self) -> pb::GetModelRoutesResponse {
-        pb::GetModelRoutesResponse {
-            models: self.set.models.iter().map(|m| self.model_pb(m)).collect(),
-            credentials: self.set.credentials.iter().map(|c| self.credential_pb(c)).collect(),
-            grants: self
-                .set
-                .grants
-                .iter()
-                .map(|g| pb::ModelGrant {
-                    model_id: g.model_id.to_string(),
-                    grantee_prn: match g.grantee {
-                        Grantee::Team(t) => team_prn(self.org, t),
-                        Grantee::Project(p) => project_prn(self.org, p),
-                    },
-                    created_at: None,
-                })
-                .collect(),
-            project_parents: self
-                .set
-                .project_teams
-                .iter()
-                .map(|(project, team)| pb::ProjectParent {
-                    project_id: project.to_string(),
-                    team_id: team.to_string(),
-                })
-                .collect(),
-        }
+    /// The `GetRouteCredential` answer for the scope of `caller`, as IAM builds it: the credential
+    /// `id` that the scope itself owns.
+    pub fn stored(&self, caller: CallerScope, id: Uuid) -> Option<pb::GetRouteCredentialResponse> {
+        let own = match caller {
+            CallerScope::Org => OwnerScope::Org,
+            CallerScope::Team(t) => OwnerScope::Team(t),
+            CallerScope::Project(p) => OwnerScope::Project(p),
+        };
+        let found = self.set.credentials.iter().find(|c| c.id == id && c.owner == own)?;
+        Some(pb::GetRouteCredentialResponse {
+            credential: Some(self.credential_pb(found)),
+        })
     }
 
     fn model_pb(&self, m: &RouteModel) -> pb::RouteModel {

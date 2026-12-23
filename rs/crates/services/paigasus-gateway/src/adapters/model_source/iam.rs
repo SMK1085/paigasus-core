@@ -35,8 +35,6 @@ use crate::domain::model_routes::{CredentialSource, ModelRouteSource, ResolvedRo
 /// the largest answer encodes to 41 142 000 bytes (IAM test
 /// `the_routes_of_one_project_caller_fit_the_gateway_decode_limit`). The tonic default of 4 MiB is
 /// too small for that. IAM's test holds a copy of this value: change both together.
-///
-/// The same limit applies to the `GetModelRoutes` answer of the [`CredentialSource`] read.
 pub const MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Fetches the model routes from IAM.
@@ -90,41 +88,40 @@ impl ModelRouteSource for IamModelRouteSource {
 
 #[async_trait]
 impl CredentialSource for IamModelRouteSource {
-    /// Reads the deprecated `GetModelRoutes` of the org. This is the only use of that RPC that
-    /// stays in the gateway. `GetScopeModelRoutes` gives only the credentials of the resolved
-    /// models, but a person can test a key that no model uses, or whose model is shadowed or not
-    /// granted. The answer holds all records of the org. This call decodes only the one credential
-    /// and drops the rest before it returns.
+    /// One `GetRouteCredential` call. `NOT_FOUND` is `None`: IAM gives it for an id that the scope
+    /// does not own, and for a scope that is not live.
     async fn credential(&self, scope: ScopeKey, id: Uuid) -> Result<Option<StoredCredential>, SourceError> {
-        let org_prn = ScopeKey {
-            org: scope.org,
-            caller: CallerScope::Org,
+        let message = pb::GetRouteCredentialRequest {
+            scope_prn: scope.prn(),
+            credential_id: id.to_string(),
+        };
+        let req = service_request(message, self.bearer().await?);
+        match self.client.clone().get_route_credential(req).await {
+            Ok(resp) => stored_from_response(scope, id, resp.into_inner()).map(Some),
+            Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
+            Err(status) => Err(status_error(&status)),
         }
-        .prn();
-        let req = service_request(pb::GetModelRoutesRequest { org_prn }, self.bearer().await?);
-        let resp = self.client.clone().get_model_routes(req).await.map_err(|status| status_error(&status))?;
-        stored_from_response(scope, id, resp.into_inner())
     }
 }
 
-/// The credential `id` of `r`, when `scope` itself owns it. The other rows are not decoded.
-fn stored_from_response(scope: ScopeKey, id: Uuid, r: pb::GetModelRoutesResponse) -> Result<Option<StoredCredential>, SourceError> {
+/// The credential of `GetRouteCredential`. An answer with another id or another owner than the
+/// request is a [`SourceError::Decode`].
+fn stored_from_response(scope: ScopeKey, id: Uuid, r: pb::GetRouteCredentialResponse) -> Result<StoredCredential, SourceError> {
+    let found = r.credential.ok_or_else(|| decode("the answer has no credential"))?;
+    if uuid(&found.id, "a credential id")? != id {
+        return Err(decode("the answer is for another credential id"));
+    }
     let own = match scope.caller {
         CallerScope::Org => OwnerScope::Org,
         CallerScope::Team(t) => OwnerScope::Team(t),
         CallerScope::Project(p) => OwnerScope::Project(p),
     };
-    let mut matching = r.credentials.into_iter().filter(|c| Uuid::try_parse(&c.id).is_ok_and(|c| c == id));
-    let Some(found) = matching.next() else { return Ok(None) };
-    if matching.next().is_some() {
-        return Err(decode("a credential id occurs twice"));
-    }
     let owner = owner_of(scope.org, &found.scope_prn)?;
     if owner != own {
-        return Ok(None);
+        return Err(decode("the answer is for another owner"));
     }
     let (credential, sealed) = credential_of(id, owner, found)?;
-    Ok(Some(StoredCredential { credential, sealed }))
+    Ok(StoredCredential { credential, sealed })
 }
 
 /// The credential of the row `c`, whose id and owner the caller read, and its sealed blob. The blob

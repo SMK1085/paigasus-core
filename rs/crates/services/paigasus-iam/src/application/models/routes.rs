@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ListAvailableModels`, `GetScopeModelRoutes` and `GetModelRoutes` (SMA-986, spec sections 5.1a
-//! and 5.2; SMA-1014).
+//! `ListAvailableModels`, `GetScopeModelRoutes`, `GetRouteCredential` and `GetModelRoutes`
+//! (SMA-986, spec sections 5.1a and 5.2; SMA-1014).
 //!
 //! **`list_available`.** The scope of the call is the scope of the caller. An API key uses its
 //! own `scope_prn`; a `requested_scope` that differs is refused. An OIDC caller names the scope
@@ -14,6 +14,10 @@
 //! models that `resolve()` gives, and only the credentials and blobs of these models. A disabled
 //! model stays in the result, and so does a disabled credential, with no blob. The raw rows can hold
 //! a credential that `resolve()` rejects, so the use case never returns them.
+//!
+//! **`route_credential`.** The gateway reads one stored credential to test a vendor key. The scope
+//! must own the credential. Models and grants have no effect. An unknown id, another owner and a
+//! scope that is not live give the same error.
 //!
 //! **`model_routes`.** Deprecated, for an old gateway. The gateway reads all states, so that it can
 //! answer a disabled model with 404. The sealed blobs come from `route_set` for ACTIVE credentials
@@ -70,6 +74,45 @@ impl std::fmt::Debug for ScopeModelRoutes {
     }
 }
 
+/// One stored credential, as `GetRouteCredential` returns it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredRouteCredential {
+    /// The organization of the scope. A team or a project PRN needs it.
+    pub org: Uuid,
+    pub credential: RouteCredential,
+    /// The sealed blob. `None` for a disabled credential.
+    pub blob: Option<Vec<u8>>,
+}
+
+/// `Debug` says only that there is a blob.
+impl std::fmt::Debug for StoredRouteCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredRouteCredential")
+            .field("org", &self.org)
+            .field("credential", &self.credential)
+            .field("sealed", &self.blob.is_some())
+            .finish()
+    }
+}
+
+/// The organization and the level of a tenancy PRN that names a scope. Root, another kind and a
+/// team or project PRN with no org are `invalid-prn`.
+fn scope_of(scope: &Prn) -> Result<(Uuid, OwnerScope), TenancyError> {
+    Ok(match TenancyNodeRef::from_prn(scope.clone())? {
+        TenancyNodeRef::Organization(id) => (id.uuid(), OwnerScope::Org),
+        TenancyNodeRef::Team(id) => (id.org_uuid(), OwnerScope::Team(id.uuid())),
+        TenancyNodeRef::Project(id) => (id.org_uuid(), OwnerScope::Project(id.uuid())),
+    })
+}
+
+fn caller_of(scope: OwnerScope) -> CallerScope {
+    match scope {
+        OwnerScope::Org => CallerScope::Org,
+        OwnerScope::Team(t) => CallerScope::Team(t),
+        OwnerScope::Project(p) => CallerScope::Project(p),
+    }
+}
+
 impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// The active models that the caller of `credential` can use at its scope, sorted by name.
     /// Authorized as `ReadModels` at the stored PRN of the scope.
@@ -89,11 +132,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         // Root, or a PRN of another kind, has no models.
         TenancyNodeRef::from_prn(scope.clone()).map_err(|_| TenancyError::Forbidden)?;
         let owner = self.owner_of(actor, &scope, Action::ReadModels, "ListAvailableModels").await?;
-        let caller = match owner.scope {
-            OwnerScope::Org => CallerScope::Org,
-            OwnerScope::Team(t) => CallerScope::Team(t),
-            OwnerScope::Project(p) => CallerScope::Project(p),
-        };
+        let caller = caller_of(owner.scope);
         let (set, _) = self.repo.scope_route_set(owner.org, caller, SealedBlobs::Omit).await?;
         // Keep the models after shadowing: active model, active credential.
         let mut out: Vec<AvailableModel> = resolve(&set, caller)
@@ -116,11 +155,8 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// `ReadModelRoutes` at the organization that the scope PRN names, before any read. A scope that
     /// does not exist gives an empty result.
     pub async fn scope_model_routes(&self, actor: &Prn, scope: &Prn) -> Result<ScopeModelRoutes, TenancyError> {
-        let (org, caller) = match TenancyNodeRef::from_prn(scope.clone())? {
-            TenancyNodeRef::Organization(id) => (id.uuid(), CallerScope::Org),
-            TenancyNodeRef::Team(id) => (id.org_uuid(), CallerScope::Team(id.uuid())),
-            TenancyNodeRef::Project(id) => (id.org_uuid(), CallerScope::Project(id.uuid())),
-        };
+        let (org, level) = scope_of(scope)?;
+        let caller = caller_of(level);
         self.authorize.check(actor, Action::ReadModelRoutes, OrganizationId::from_uuid(org).prn()).await?;
         let (set, mut sealed) = self.repo.scope_route_set(org, caller, SealedBlobs::Include).await?;
         let mut models = Vec::new();
@@ -137,6 +173,16 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
             credentials: used.into_values().collect(),
             blobs,
         })
+    }
+
+    /// The credential `id` that the scope itself owns. Authorized as `ReadModelRoutes` at the
+    /// organization that the scope PRN names, before any read. An id that the scope does not own,
+    /// and a scope that is not live, give `model-credential-not-found`.
+    pub async fn route_credential(&self, actor: &Prn, scope: &Prn, id: Uuid) -> Result<StoredRouteCredential, TenancyError> {
+        let (org, owner) = scope_of(scope)?;
+        self.authorize.check(actor, Action::ReadModelRoutes, OrganizationId::from_uuid(org).prn()).await?;
+        let (credential, blob) = self.repo.route_credential(org, owner, id).await?.ok_or(TenancyError::ModelCredentialNotFound)?;
+        Ok(StoredRouteCredential { org, credential, blob })
     }
 
     /// The route set of `org` with the sealed blobs of its active credentials. Authorized as
@@ -475,5 +521,58 @@ mod tests {
         assert!(got.models.is_empty() && got.credentials.is_empty() && got.blobs.is_empty(), "{got:?}");
         // The control: the org of the same call is not empty.
         assert_eq!(h.svc.scope_model_routes(&h.actor, &h.org_prn()).await.unwrap().models.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn route_credential_checks_read_model_routes_before_it_reads() {
+        let h = harness();
+        model_in(&h, &h.org_prn(), "m", RecordState::Active, RecordState::Active).await;
+        // The org admin holds ManageModels and ReadModels, not ReadModelRoutes. The answer is the
+        // same for an id that does not exist.
+        for scope in [h.org_prn(), h.team.prn().clone(), h.project.prn().clone()] {
+            h.authz.allow(Action::ReadModels, &scope);
+            assert_eq!(h.svc.route_credential(&h.actor, &scope, Uuid::from_u128(0xdead)).await.unwrap_err(), TenancyError::Forbidden);
+            assert_eq!(h.authz.checks().last(), Some(&(Action::ReadModelRoutes, h.org_prn().canonical())), "{}", scope.canonical());
+        }
+    }
+
+    #[tokio::test]
+    async fn route_credential_returns_the_stored_credential_of_the_scope() {
+        let h = harness();
+        model_in(&h, h.project.prn(), "off", RecordState::Active, RecordState::Disabled).await;
+        model_in(&h, &h.org_prn(), "on", RecordState::Active, RecordState::Active).await;
+        h.authz.allow(Action::ReadModelRoutes, &h.org_prn());
+        let (set, _) = h.svc.model_routes(&h.actor, h.org.uuid()).await.unwrap();
+        let of = |owner| set.credentials.iter().find(|c| c.owner == owner).expect("a credential").clone();
+        let (org_key, project_key) = (of(OwnerScope::Org), of(OwnerScope::Project(h.project.uuid())));
+
+        let got = h.svc.route_credential(&h.actor, &h.org_prn(), org_key.id).await.unwrap();
+        assert_eq!((got.org, &got.credential, got.blob.is_some()), (h.org.uuid(), &org_key, true));
+        let shown = format!("{got:?}");
+        assert!(shown.contains("sealed: true") && !shown.contains("blob"), "{shown}");
+        let got = h.svc.route_credential(&h.actor, h.project.prn(), project_key.id).await.unwrap();
+        assert_eq!((&got.credential, got.blob), (&project_key, None), "a disabled credential has no blob");
+
+        for (scope, id) in [
+            (h.org_prn(), project_key.id),
+            (h.project.prn().clone(), org_key.id),
+            (h.team.prn().clone(), org_key.id),
+            (h.org_prn(), Uuid::from_u128(0xdead)),
+        ] {
+            assert_eq!(
+                h.svc.route_credential(&h.actor, &scope, id).await.unwrap_err(),
+                TenancyError::ModelCredentialNotFound,
+                "{}",
+                scope.canonical()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn route_credential_refuses_a_scope_that_is_not_a_tenancy_node() {
+        let h = harness();
+        let got = h.svc.route_credential(&h.actor, &root_prn(), Uuid::from_u128(1)).await.unwrap_err();
+        assert!(matches!(got, TenancyError::InvalidPrn(_)), "{got:?}");
+        assert!(h.authz.checks().is_empty());
     }
 }

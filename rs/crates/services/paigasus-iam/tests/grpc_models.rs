@@ -113,9 +113,9 @@ fn no_model_service_response_can_carry_a_clear_secret() {
         .flat_map(|f| f.service.iter())
         .find(|s| s.name() == "ModelService")
         .expect("ModelService is in the descriptor set");
-    assert_eq!(service.method.len(), 13);
+    assert_eq!(service.method.len(), 14);
     for method in &service.method {
-        let routes = matches!(method.name(), "GetModelRoutes" | "GetScopeModelRoutes");
+        let routes = matches!(method.name(), "GetModelRoutes" | "GetScopeModelRoutes" | "GetRouteCredential");
         let reach = check_response(&msgs, method.name(), method.output_type(), routes).unwrap_or_else(|e| panic!("{e}"));
         if routes {
             assert!(reach.contains(".paigasus.iam.v1.SealedSource"), "the walk must descend to the nested messages");
@@ -465,8 +465,9 @@ async fn every_rpc_denies_an_org_admin_of_another_org() {
         c.list_model_grants(authed(grants_by_owner(&org), &foreign)).await.unwrap_err(),
         c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &foreign)).await.unwrap_err(),
         c.get_scope_model_routes(authed(pb::GetScopeModelRoutesRequest { scope_prn: org.clone() }, &foreign)).await.unwrap_err(),
+        c.get_route_credential(authed(route_credential_request(&org, &cred.id), &foreign)).await.unwrap_err(),
     ];
-    assert_eq!(answers.len(), 14);
+    assert_eq!(answers.len(), 15);
     for status in &answers {
         assert_status(status, Code::PermissionDenied, "forbidden");
     }
@@ -746,6 +747,75 @@ async fn get_scope_model_routes_refuses_a_bad_scope_and_an_org_admin() {
     let org_admin = env.principal_with("model-org-admin", "org_admin", &org).await;
     for scope in [org, team, project] {
         let status = c.get_scope_model_routes(authed(pb::GetScopeModelRoutesRequest { scope_prn: scope }, &org_admin)).await.unwrap_err();
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+    }
+}
+
+fn route_credential_request(scope_prn: &str, credential_id: &str) -> pb::GetRouteCredentialRequest {
+    pb::GetRouteCredentialRequest {
+        scope_prn: scope_prn.to_owned(),
+        credential_id: credential_id.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_service_principal_reads_one_route_credential_of_each_level() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let (team, project) = team_and_project(&env).await;
+    let (_, key) = support::gateway_reader_key(&env.state, &Prn::parse(&env.admin_prn).unwrap()).await;
+    let mut ids = Vec::new();
+    for scope in [&org, &team, &project] {
+        // No model uses the credential.
+        let cred = c.put_model_credential(authed(put_cred(scope, "main"), &env.admin)).await.unwrap().into_inner().credential.unwrap();
+        let answer = c
+            .get_route_credential(authed(route_credential_request(scope, &cred.id), &key))
+            .await
+            .expect("the gateway reads the credential")
+            .into_inner();
+        let got = answer.credential.expect("a credential");
+        assert_eq!((got.id.as_str(), got.scope_prn.as_str(), got.generation), (cred.id.as_str(), scope.as_str(), 1));
+        let Some(pb::route_credential::Source::Sealed(sealed)) = &got.source else {
+            panic!("an active credential carries its sealed blob");
+        };
+        assert!(!contains(&sealed.blob, SECRET.as_bytes()));
+        ids.push(cred.id);
+    }
+    // Another scope owns the id, or no scope does.
+    for (scope, id) in [
+        (&org, ids[1].clone()),
+        (&team, ids[0].clone()),
+        (&project, ids[1].clone()),
+        (&org, uuid::Uuid::from_u128(5).to_string()),
+    ] {
+        let status = c.get_route_credential(authed(route_credential_request(scope, &id), &key)).await.unwrap_err();
+        assert_status(&status, Code::NotFound, "model-credential-not-found");
+    }
+}
+
+#[tokio::test]
+async fn get_route_credential_refuses_a_bad_request_and_an_org_admin() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let (team, project) = team_and_project(&env).await;
+    let cred = c.put_model_credential(authed(put_cred(&org, "main"), &env.admin)).await.unwrap().into_inner().credential.unwrap();
+    for bad in [
+        paigasus_iam_core::authz::model::root_prn().canonical(),
+        env.admin_prn.clone(),
+        format!("prn:pgs:iam:::team/{}", uuid::Uuid::from_u128(5)),
+        "not-a-prn".to_owned(),
+    ] {
+        let status = c.get_route_credential(authed(route_credential_request(&bad, &cred.id), &env.admin)).await.unwrap_err();
+        assert_status(&status, Code::InvalidArgument, "invalid-prn");
+    }
+    let status = c.get_route_credential(authed(route_credential_request(&org, "not-a-uuid"), &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "invalid-uuid");
+    let org_admin = env.principal_with("model-org-admin", "org_admin", &org).await;
+    for scope in [org, team, project] {
+        // The id exists in the org only. The denial is the same for each scope.
+        let status = c.get_route_credential(authed(route_credential_request(&scope, &cred.id), &org_admin)).await.unwrap_err();
         assert_status(&status, Code::PermissionDenied, "forbidden");
     }
 }

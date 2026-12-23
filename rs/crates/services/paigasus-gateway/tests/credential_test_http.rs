@@ -152,7 +152,6 @@ impl Gateway {
         std::fs::write(&credential_file, "GATEWAY-SERVICE-KEY\n").expect("write");
 
         // As `main` wires it: one source, one resolver and one client pool.
-        model_iam.serve_org_routes();
         let iam_source = Arc::new(IamModelRouteSource::new(model_iam.channel(), credential_file));
         let source: Arc<dyn ModelRouteSource> = iam_source.clone();
         let credentials: Arc<dyn CredentialSource> = iam_source;
@@ -419,7 +418,10 @@ async fn the_paigasus_org_header_has_no_effect() {
         let got = answer(gw.request(Method::POST).bearer_auth(PERSON_TOKEN).header("paigasus-org", org).body(body(id))).await;
         assert_eq!(got.status, StatusCode::OK, "{}", got.text);
     }
-    assert_eq!(gw.model_iam.org_calls().iter().map(|c| c.scope_prn.clone()).collect::<Vec<_>>(), [org_prn(ORG), org_prn(ORG)]);
+    assert_eq!(
+        gw.model_iam.credential_reads().iter().map(|c| c.scope_prn.clone()).collect::<Vec<_>>(),
+        [team_prn(ORG, TEAM), team_prn(ORG, TEAM)]
+    );
     assert_eq!(gw.model_iam.call_count(), 0, "the test does not load scope routes");
 }
 
@@ -481,14 +483,14 @@ async fn a_rotated_key_is_tested_with_an_old_route_cache() {
     gw.list(id, 2);
     let got = gw.test(id).await;
     assert_eq!(got.text, r#"{"outcome":"answered","vendor_status":200,"generation":2}"#);
-    assert_eq!(gw.model_iam.org_calls().len(), 1, "the test loads from IAM");
+    assert_eq!(gw.model_iam.credential_reads().len(), 1, "the test loads from IAM");
     assert_eq!(gw.model_iam.call_count(), 1, "the test does not load scope routes");
 
     // The cache entry did not change: the model call still sends the old key, with no load.
     let got = chat().await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.text);
     assert_eq!(gw.model_iam.call_count(), 1);
-    assert_eq!(gw.model_iam.org_calls().len(), 1);
+    assert_eq!(gw.model_iam.credential_reads().len(), 1);
     let sent: Vec<String> = mock.all_recorded().iter().map(|r| r.header("authorization").unwrap_or_default().to_owned()).collect();
     assert_eq!(sent, [format!("Bearer {SK}"), format!("Bearer {SK_ROTATED}"), format!("Bearer {SK}")]);
 }

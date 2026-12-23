@@ -100,6 +100,8 @@ __all__ = (
     "GetOrganizationResponse",
     "GetProjectRequest",
     "GetProjectResponse",
+    "GetRouteCredentialRequest",
+    "GetRouteCredentialResponse",
     "GetScopeModelRoutesRequest",
     "GetScopeModelRoutesResponse",
     "GetServiceAccountRequest",
@@ -2651,6 +2653,36 @@ class GetProjectResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "GetProjectResponse", GetProjectResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetRouteCredentialRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The organization, the team or the project that owns the credential.
+    """
+
+    credential_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetRouteCredentialRequest", GetRouteCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetRouteCredentialResponse(betterproto2.Message):
+    credential: "RouteCredential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    A disabled credential has no sealed blob. An id that the scope does not own is NOT_FOUND.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetRouteCredentialResponse", GetRouteCredentialResponse
 )
 
 
@@ -6557,7 +6589,8 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
 
     `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
     sealed before it is stored. No response carries a secret or a sealed blob, except
-    `GetScopeModelRoutes` and the deprecated `GetModelRoutes`, which are for the gateway only.
+    `GetScopeModelRoutes`, `GetRouteCredential` and the deprecated `GetModelRoutes`, which are for
+    the gateway only.
     """
 
     async def put_model_credential(
@@ -6798,6 +6831,27 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.ModelService/GetScopeModelRoutes",
             message,
             GetScopeModelRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_route_credential(
+        self,
+        message: "GetRouteCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetRouteCredentialResponse":
+        """
+        One stored credential that the scope itself owns. The gateway reads it to test a vendor key.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/GetRouteCredential",
+            message,
+            GetRouteCredentialResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

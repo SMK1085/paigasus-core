@@ -228,7 +228,6 @@ fn owned_records() -> RoutesBuilder {
 async fn credential_source(records: RoutesBuilder) -> (FakeModelIam, IamModelRouteSource, tempfile::TempDir) {
     let iam = FakeModelIam::start().await;
     iam.set_routes(org(), records);
-    iam.serve_org_routes();
     let (dir, path) = credential_file("SERVICE-KEY");
     let source = IamModelRouteSource::new(iam.channel(), path);
     (iam, source, dir)
@@ -245,11 +244,14 @@ async fn the_credential_of_the_requested_scope_is_found() {
     assert_eq!((found.credential.state, found.credential.generation), (RecordState::Active, 3));
     assert_eq!(found.sealed.as_ref().map(|s| s.as_bytes()), Some([1u8, 2, 3].as_slice()));
     assert!(!format!("{found:?}").contains("[1, 2, 3]"), "the Debug output shows no bytes");
-    // The request is for the org, also when the scope is a project.
+    // The request names the scope that owns the key.
     let found = source.credential(key(CallerScope::Project(id(60))), id(3)).await.expect("read").expect("the project credential");
     assert_eq!(found.credential.owner, OwnerScope::Project(id(60)));
-    let calls = iam.org_calls();
-    assert_eq!(calls.iter().map(|c| c.scope_prn.clone()).collect::<Vec<_>>(), [org_prn(org()), org_prn(org())]);
+    let calls = iam.credential_reads();
+    assert_eq!(
+        calls.iter().map(|c| (c.scope_prn.clone(), c.credential_id.clone())).collect::<Vec<_>>(),
+        [(org_prn(org()), id(1).to_string()), (project_prn(org(), id(60)), id(3).to_string())]
+    );
     assert_eq!(calls[0].authorization.as_deref(), Some("Bearer SERVICE-KEY"));
     assert_eq!(iam.call_count(), 0, "no scope routes are read");
 }
@@ -295,50 +297,49 @@ async fn a_disabled_credential_comes_with_no_blob() {
     assert!(found.sealed.is_none());
 }
 
-/// Only the requested credential is decoded, with the strict rules of the scope decoder.
+/// The strict rules of the scope decoder apply. An answer for another id or another owner than the
+/// request is an error too.
 #[tokio::test]
-async fn a_malformed_credential_is_a_decode_error_and_other_rows_are_not_decoded() {
+async fn a_malformed_credential_answer_is_a_decode_error() {
     let (iam, source, _dir) = credential_source(owned_records()).await;
-    let cases: [fn(&mut pb::GetModelRoutesResponse); 5] = [
-        |r| r.credentials[0].scope_prn = "not-a-prn".to_owned(),
-        |r| r.credentials[0].scope_prn = org_prn(Uuid::from_u128(1)),
-        |r| r.credentials[0].provider = 0,
-        |r| r.credentials[0].state = pb::ModelState::Unspecified as i32,
-        |r| r.credentials.push(r.credentials[0].clone()),
+    let good = || owned_records().stored(CallerScope::Org, id(1)).expect("the org credential");
+    let cases: [fn(&mut pb::RouteCredential); 6] = [
+        |c| c.scope_prn = "not-a-prn".to_owned(),
+        |c| c.scope_prn = org_prn(Uuid::from_u128(1)),
+        |c| c.scope_prn = team_prn(org(), id(50)),
+        |c| c.id = id(2).to_string(),
+        |c| c.provider = 0,
+        |c| c.state = pb::ModelState::Unspecified as i32,
     ];
-    for (i, broken) in cases.iter().enumerate() {
-        let mut answer = owned_records().org_answer();
-        broken(&mut answer);
-        iam.set_org_answer(org_prn(org()), answer);
+    let mut answers: Vec<pb::GetRouteCredentialResponse> = cases
+        .iter()
+        .map(|broken| {
+            let mut answer = good();
+            broken(answer.credential.as_mut().expect("a credential"));
+            answer
+        })
+        .collect();
+    answers.push(pb::GetRouteCredentialResponse { credential: None });
+    for (i, answer) in answers.into_iter().enumerate() {
+        iam.set_credential_answer(org_prn(org()), answer);
         let got = source.credential(org_key(), id(1)).await;
         assert!(matches!(got, Err(SourceError::Decode(_))), "case {i}: {got:?}");
     }
-    let mut answer = owned_records().org_answer();
-    answer.credentials[1].provider = 0;
-    answer.credentials[2].scope_prn = "not-a-prn".to_owned();
-    answer.models[0].state = 99;
-    iam.set_org_answer(org_prn(org()), answer);
-    assert!(source.credential(org_key(), id(1)).await.expect("the other rows are dropped").is_some());
+    iam.set_credential_answer(org_prn(org()), good());
+    assert!(source.credential(org_key(), id(1)).await.expect("the control").is_some());
 }
 
+/// `NOT_FOUND` is no credential. An IAM with no `GetRouteCredential` answers `UNIMPLEMENTED`: the
+/// gateway does not call `GetModelRoutes` then.
 #[tokio::test]
 async fn a_failing_credential_read_keeps_the_kind() {
     let (iam, source, _dir) = credential_source(owned_records()).await;
+    iam.fail_with(Status::not_found("model-credential-not-found"));
+    assert!(source.credential(org_key(), id(1)).await.expect("not found is no error").is_none());
     iam.fail_with(Status::unavailable("down"));
     let got = source.credential(org_key(), id(1)).await;
     assert!(matches!(got, Err(SourceError::Unavailable(_))), "{got:?}");
     iam.fail_with(Status::unimplemented("unknown method"));
     let got = source.credential(org_key(), id(1)).await;
     assert!(matches!(got, Err(SourceError::Unsupported)), "{got:?}");
-}
-
-/// The credential read has the same decode limit as the scope read.
-#[tokio::test]
-async fn a_credential_answer_larger_than_4_mib_decodes() {
-    let blob = vec![0x5a; 8 * 1024 * 1024];
-    let mut r = records();
-    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::OpenAiCompatible, None, 3, Some(blob.clone()));
-    let (_iam, source, _dir) = credential_source(r).await;
-    let found = source.credential(org_key(), id(1)).await.expect("an answer of 8 MiB decodes").expect("found");
-    assert_eq!(found.sealed.expect("a blob").as_bytes().len(), blob.len());
 }

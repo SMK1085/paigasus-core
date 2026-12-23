@@ -111,7 +111,7 @@ const SERVICES = {
   toolPolicies: ToolPolicyService,
   // SMA-986. No default answers: an unscripted model RPC answers Unimplemented. The gateway-console
   // playground tier scripts `models.getScopeModelRoutes` (the routes of a chat call, SMA-1014)
-  // and `models.getModelRoutes` (the key test) for the real gateway. `modelWorldHandlers()`
+  // and `models.getRouteCredential` (the key test) for the real gateway. `modelWorldHandlers()`
   // (model-world.ts) scripts the eleven other methods with state (SMA-1019).
   models: ModelService,
 } as const;

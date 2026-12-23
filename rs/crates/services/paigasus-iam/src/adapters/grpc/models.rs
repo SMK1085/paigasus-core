@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ModelGrpc`: the `ModelService` gRPC server (13 RPCs, SMA-986 Task 12, spec sections 5.1 to
+//! `ModelGrpc`: the `ModelService` gRPC server (14 RPCs, SMA-986 Task 12, spec sections 5.1 to
 //! 5.3). A thin adapter over `AppState.models`: check the capability, parse the wire values, call
 //! the service with the bearer-resolved actor, convert the result.
 //!
@@ -11,8 +11,8 @@
 //!
 //! **A1: no secret on the wire.** The clear key arrives in `ModelCredentialSecret.value` and goes
 //! into a `Zeroizing<String>` at once. This file logs no request and takes no `Debug` of one. No
-//! response holds a secret or a sealed blob, except `GetScopeModelRoutes` and the deprecated
-//! `GetModelRoutes` (both for the gateway only). The service returns a `CredentialRow` WITH its sealed blob, so
+//! response holds a secret or a sealed blob, except `GetScopeModelRoutes`, `GetRouteCredential`
+//! and the deprecated `GetModelRoutes` (all for the gateway only). The service returns a `CredentialRow` WITH its sealed blob, so
 //! [`credential_to_pb`] maps it to the proto `ModelCredential`, which has no blob field.
 
 use std::time::Instant;
@@ -35,7 +35,7 @@ use crate::adapters::http::{AppState, ModelRegistrySvc};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::GrantSubject;
 use crate::application::models::models::{ModelInput, PriceInput};
-use crate::application::models::routes::{AvailableModel, ScopeModelRoutes};
+use crate::application::models::routes::{AvailableModel, ScopeModelRoutes, StoredRouteCredential};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
 /// The capability key in `capability-disabled` metadata.
@@ -267,6 +267,14 @@ pub(crate) fn scope_routes_to_pb(routes: ScopeModelRoutes) -> pb::GetScopeModelR
     pb::GetScopeModelRoutesResponse {
         models: models.iter().map(|m| route_model_to_pb(org, m)).collect(),
         credentials: credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
+    }
+}
+
+/// The answer of `GetRouteCredential`. An active credential carries its sealed blob.
+pub(crate) fn stored_credential_to_pb(stored: StoredRouteCredential) -> pb::GetRouteCredentialResponse {
+    let StoredRouteCredential { org, credential, blob } = stored;
+    pb::GetRouteCredentialResponse {
+        credential: Some(route_credential_to_pb(org, &credential, blob)),
     }
 }
 
@@ -546,6 +554,22 @@ impl ModelService for ModelGrpc {
         record_grpc("Model", "GetScopeModelRoutes", started, &result);
         result
     }
+
+    async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetRouteCredentialResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.get_ref();
+            let scope = prn_from_wire(&req.scope_prn, "scope_prn")?;
+            let id = uuid_from_wire(&req.credential_id, "credential_id")?;
+            let stored = svc.route_credential(&actor, &scope, id).await.map_err(invalid)?;
+            Ok(Response::new(stored_credential_to_pb(stored)))
+        }
+        .await;
+        record_grpc("Model", "GetRouteCredential", started, &result);
+        result
+    }
 }
 
 #[cfg(test)]
@@ -756,6 +780,20 @@ mod tests {
         assert!(size <= ROUTES_BUDGET, "the largest answer is {size} bytes; the budget is {ROUTES_BUDGET} bytes");
         // A fixture that is too small proves nothing.
         assert!(size > 35_000_000, "the worst case is only {size} bytes");
+    }
+
+    /// One credential at its longest size is far below the tonic default decode limit of 4 MiB
+    /// (spec section 5.7).
+    #[test]
+    fn the_longest_route_credential_is_below_16_kib() {
+        let org = Uuid::from_u128(u128::MAX);
+        let (credential, blob) = worst_case_credential(org, OwnerScope::Project(Uuid::from_u128(u128::MAX - 1)), Uuid::from_u128(u128::MAX - 2));
+        let answer = stored_credential_to_pb(StoredRouteCredential { org, credential, blob: Some(blob) });
+        let size = answer.encoded_len();
+        println!("longest GetRouteCredentialResponse: {size} bytes");
+        assert!(size <= 16 * 1024, "{size} bytes");
+        // A fixture that is too small proves nothing.
+        assert!(size > 10_000, "the longest credential is only {size} bytes");
     }
 
     /// A fixed answer of a project scope. The gateway tests decode the checked-in bytes of it.

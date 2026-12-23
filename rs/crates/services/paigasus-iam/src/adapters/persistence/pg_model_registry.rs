@@ -256,7 +256,14 @@ async fn read_snapshot(db: &DatabaseConnection) -> Result<DatabaseTransaction, R
 /// The liveness read of a caller scope. It gives one row when the scope is in organization `$1`
 /// and neither the scope nor a parent is archived. A project row holds the parent team.
 fn live_caller(org: Uuid, caller: CallerScope) -> Statement {
-    let (sql, values): (&str, Vec<Value>) = match caller {
+    let (sql, values) = live_caller_query(org, caller);
+    stmt(sql.to_string(), values)
+}
+
+/// The text and the values of [`live_caller`]: `$1` is the organization, and `$2` is the team or
+/// the project.
+fn live_caller_query(org: Uuid, caller: CallerScope) -> (&'static str, Vec<Value>) {
+    match caller {
         CallerScope::Org => (r#"SELECT o.id FROM "organization" o WHERE o.id = $1 AND o.status <> 'archived'"#, vec![org.into()]),
         CallerScope::Team(t) => (
             r#"SELECT t.id FROM "team" t JOIN "organization" o ON o.id = t.org_id
@@ -268,8 +275,7 @@ fn live_caller(org: Uuid, caller: CallerScope) -> Statement {
                WHERE p.org_id = $1 AND p.id = $2 AND p.status <> 'archived' AND t.status <> 'archived' AND o.status <> 'archived'"#,
             vec![org.into(), p.into()],
         ),
-    };
-    stmt(sql.to_string(), values)
+    }
 }
 
 /// The models that `caller` needs, by owner (spec section 5.2). `team` is the parent team of a
@@ -291,6 +297,33 @@ fn scope_models(org: Uuid, caller: CallerScope, team: Option<Uuid>) -> Statement
     stmt(format!("SELECT {cols} FROM model r WHERE r.org_id = $1 AND ({owned}) ORDER BY r.name, r.id"), values)
 }
 
+/// The columns of a `model_credential` read, with `sealed` as the expression of the blob.
+fn credential_cols(sealed: &str) -> String {
+    format!(
+        "id, org_id, team_id, project_id, name, name_key, provider, base_url, state, source_kind, {sealed}, \
+         source_ref, secret_hint, generation, created_at, updated_at, created_by, updated_by"
+    )
+}
+
+/// The credential `id` that `owner` itself owns, when the owner scope is live.
+fn owned_credential(org: Uuid, owner: OwnerScope, id: Uuid) -> Statement {
+    let (caller, owned) = match owner {
+        OwnerScope::Org => (CallerScope::Org, "team_id IS NULL AND project_id IS NULL"),
+        OwnerScope::Team(t) => (CallerScope::Team(t), "team_id = $2 AND project_id IS NULL"),
+        OwnerScope::Project(p) => (CallerScope::Project(p), "project_id = $2 AND team_id IS NULL"),
+    };
+    let (live, mut values) = live_caller_query(org, caller);
+    values.push(id.into());
+    let id_at = values.len();
+    stmt(
+        format!(
+            "SELECT {} FROM model_credential WHERE org_id = $1 AND id = ${id_at} AND {owned} AND EXISTS ({live})",
+            credential_cols("sealed_secret")
+        ),
+        values,
+    )
+}
+
 /// The credentials `ids` of organization `org`. With `Omit` the statement does not read the
 /// blob column.
 fn scope_credentials(org: Uuid, ids: Vec<Uuid>, blobs: SealedBlobs) -> Statement {
@@ -299,11 +332,7 @@ fn scope_credentials(org: Uuid, ids: Vec<Uuid>, blobs: SealedBlobs) -> Statement
         SealedBlobs::Omit => "NULL::bytea AS sealed_secret",
     };
     stmt(
-        format!(
-            "SELECT id, org_id, team_id, project_id, name, name_key, provider, base_url, state, source_kind, {sealed}, \
-             source_ref, secret_hint, generation, created_at, updated_at, created_by, updated_by \
-             FROM model_credential WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id"
-        ),
+        format!("SELECT {} FROM model_credential WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id", credential_cols(sealed)),
         vec![org.into(), ids.into()],
     )
 }
@@ -723,5 +752,15 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         set.credentials = credentials;
         txn.commit().await.map_err(map_err)?;
         Ok((set, sealed))
+    }
+
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+        // One statement, so it reads one snapshot.
+        let row = cred::Entity::find().from_raw_sql(owned_credential(org, owner, id)).one(&self.db).await.map_err(map_err)?;
+        let (mut credentials, mut blobs) = route_credentials(row.into_iter().collect())?;
+        Ok(credentials.pop().map(|c| {
+            let blob = blobs.remove(&c.id);
+            (c, blob)
+        }))
     }
 }
