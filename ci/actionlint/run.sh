@@ -4280,9 +4280,9 @@ extract_moon_step_block() {
 #                                invocation-count already catches it — redundant-but-consistent.
 #                                A report or plan of an older run that the block does not delete
 #                                before it writes the plan lands here too
-#   wrong-outcome <path> <row>    <path> made the correct calls when all of them pass, but in the
-#   row
-#                                <row> of MOON_STEP_SCENARIOS its calls or its exit code are wrong.
+#   wrong-outcome <path> <row>   <path> made the correct calls when all of them pass, but in the
+#                                scenario <row> of MOON_STEP_SCENARIOS its calls or its exit code
+#                                are wrong.
 #                                Without `set -euo pipefail`, a failed plan writer gives this
 #
 # NEVER `infra` from inside this function (SMA-542 CodeRabbit round 4 finding F1, and the SAME bug
@@ -6240,26 +6240,16 @@ done < <(script_pin_verdict ci/cargo-lock-integrity/run.sh ${T_CARGO_LOCK_SH_CAL
 
 # ---------------------------------------------------------------------------------------------
 # Check 8g, second half (SMA-1018) — ci/ci-shards/run.sh and ci/ci-shards/shards.py still turn a
-# failed check into a failed step. The pinned lines are with T_CI_SHARDS_SH_CALL_SITES. Not gated on
-# CI_YML_MISSING, as above. Two loops, so that each message names its file.
+# failed check into a failed step. Each pinned line takes part in the exit code. For a
+# `missing-site`, restore the line, or change T_CI_SHARDS_SH_CALL_SITES or T_CI_SHARDS_PY_CALL_SITES
+# in the same commit. Not gated on CI_YML_MISSING, as above. Two loops, so that each message names
+# its file.
 # ---------------------------------------------------------------------------------------------
 while IFS= read -r verdict; do
 [ -z "$verdict" ] || fail "check 8g: ci/ci-shards/run.sh is wrong: $verdict"
-  case "$verdict" in
-    '') ;;
-    'missing-site '*)
-      fail "check 8g: each pinned line of ci/ci-shards/run.sh takes part in the exit code of the
-      shard check. Restore the line, or change T_CI_SHARDS_SH_CALL_SITES in the same commit." ;;
-  esac
 done < <(script_pin_verdict ci/ci-shards/run.sh ${T_CI_SHARDS_SH_CALL_SITES+"${T_CI_SHARDS_SH_CALL_SITES[@]}"})
 while IFS= read -r verdict; do
 [ -z "$verdict" ] || fail "check 8g: ci/ci-shards/shards.py is wrong: $verdict"
-  case "$verdict" in
-    '') ;;
-    'missing-site '*)
-      fail "check 8g: each pinned line of ci/ci-shards/shards.py calls a check or returns its
-      result. Restore the line, or change T_CI_SHARDS_PY_CALL_SITES in the same commit." ;;
-  esac
 done < <(script_pin_verdict ci/ci-shards/shards.py ${T_CI_SHARDS_PY_CALL_SITES+"${T_CI_SHARDS_PY_CALL_SITES[@]}"})
 
 # SMA-539 — shellcheck for check 1's `run:` blocks. SMA-525 disabled the integration because an

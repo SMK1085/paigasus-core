@@ -164,10 +164,11 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   steps. To move a heavy suite to another job, edit `SHARDS` in `ci/ci-shards/shards.py`. A new
   project or task needs no edit: it goes to the `rest` job. Each job runs `moon exec` on exactly its
   affected tasks, and `shards.py --check-run` compares the Moon report with the plan. A change of
-  the Moon block in `ci.yml` must change five places together: `ci.yml`, `MOON_CI_BRANCH_BLOCK` in
-  `ci/affected-graph/ci_targets.py`, the three allowlists of check 8b, `block_execution_verdict`
-  (check 8d) in `ci/actionlint/run.sh`, and `MOON_STEP_LINES` in `shards.py`. Check 8g pins the
-  shard check step, and the lines of `run.sh` and `shards.py` that return a failure.
+  the Moon block in `ci.yml` must change four places together: `ci.yml`, `MOON_CI_BRANCH_BLOCK` in
+  `ci/affected-graph/ci_targets.py`, and in `ci/actionlint/run.sh` the three allowlists of check 8b
+  and `block_execution_verdict` (check 8d). `shards.py` imports the block and compares the whole
+  step, its keys and its `env:` with it. Check 8g pins the shard check step, and the lines of
+  `run.sh` and `shards.py` that return a failure.
 - **Standing rule: A new gate of this shape carries five registry obligations. Not all five are
   self-enforcing — the `repo:ruff-ci` entry below holds the measured list.**
   `repo:workflow-credentials` (SMA-593) asserts that no `pull_request`/`pull_request_target`

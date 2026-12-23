@@ -22,7 +22,9 @@ The last three modes need plain `python3` only. The other modes take PyYAML from
 
 1. `--write-plan` checks the full table with all rules. Then it cuts each job to the affected tasks
    of `moon query tasks --affected --downstream direct`. Without `--base`, each job keeps its full
-   list. This is only for the first push of a branch.
+   list. This is only for the first push of a branch. If `rest` has no task, but git shows a change
+   from the merge base to HEAD, it exits 2: `repo:actionlint` has the input `**/*`, so each change
+   selects it.
 2. `--is-empty` tells the step that the job has no affected task. Moon then does not start. Any
    error of this call starts Moon.
 3. `moon exec --plan … --on-failure continue --ci` runs exactly the list and its dependencies.
@@ -70,13 +72,17 @@ with tasks and 2 for an error.
 
 ## Limits
 
-- The check of `ci.yml` compares the command lines of the Moon step as text. It does not parse the
-  shell. Check 8d of `repo:actionlint` runs the step with stubs.
+- The check of `ci.yml` compares the full text, the keys and the `env:` of the shard check step and
+  of the Moon step. The text of the Moon step is `MOON_CI_BRANCH_BLOCK` in `ci_targets.py`. The
+  check does not parse the shell. Check 8d of `repo:actionlint` runs the step with stubs.
+- The `env:` of the job `shard` takes only names that start with `CARGO_`. A name such as
+  `SHELLOPTS` or `BASH_ENV` can make a step pass without a run.
 - `--check-run` compares the run with the plan. It cannot see a plan that was wrong before Moon
-  started. The self-test of the filter and the pins of the query cover that.
-- An affected query that gives no task at all is valid, so all jobs are then green.
+  started. The self-test of the filter and the pins of the query cover that. The guard of
+  `--write-plan` finds an empty answer, but not an answer that only lacks some tasks.
 - It finds a shard literal in a step `if:` only next to `==` or `!=`.
   It does not parse `matrix['shard']`, `contains()` or `startsWith()`.
-- A step before the shard check can change the files that the check reads.
+- A step before the shard check can change the files that the check reads. A step before the Moon
+  step can change the git refs, or the environment through `GITHUB_ENV`.
 - The second task reader uses `parse_t` and `_eligibility` of `ci_targets.py`, as the plan does.
   The floor (`REQUIRED_REPO_TASKS` and `repo:actionlint` in `rest`) covers only those tasks.

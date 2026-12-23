@@ -88,8 +88,8 @@ T_ARRAY_RE = re.compile(r"^[ \t]*T=\((.*?)\)[ \t]*$", re.MULTILINE)
 #      RUN_CONTROL_ALLOWLIST                                 — check 8b's exact-literal pins
 #   3. ci/actionlint/run.sh, block_execution_verdict         — check 8d's derived expectation
 #   4. this tuple
-# ci/ci-shards/shards.py (MOON_STEP_LINES) also holds the command lines, for the check that runs
-# outside the Moon plan.
+# ci/ci-shards/shards.py imports this tuple and compares the whole step with it. That check runs
+# outside the Moon plan, so it also sees an edit that loses the result of the Moon run.
 # Checks 8b and 8d are NOT redundant with this one and must not be deleted on the grounds that
 # ci_targets.py now pins the same lines: 8d EXECUTES the block against stubs of `python3` and
 # `moon` on four GitHub event paths, which is the control that closes an in-bash `if false; then … fi` wrap (it
@@ -3410,7 +3410,7 @@ def self_test():
         failures.append(
             "check_self_invocation: an INDENTED check-13 call site satisfied the column-0 pin"
         )
-    # SMA-1018 — the six lines of checks 8f and 8g, each deleted and each INDENTED in turn.
+    # SMA-1018 — the pinned lines of checks 8f and 8g, each deleted and each INDENTED in turn.
     if len(WORKFLOW_STEP_CALL_SITES) != 10 or not set(WORKFLOW_STEP_CALL_SITES) <= set(ACTIONLINT_SH_CALL_SITES):
         failures.append("check_self_invocation: ACTIONLINT_SH_CALL_SITES must hold 10 check-8f/8g entries")
     for _ws_site in WORKFLOW_STEP_CALL_SITES:
@@ -4566,7 +4566,7 @@ def collect_findings(tasks, t_targets, raw_tasks, scripts, ci_yml, doc_targets, 
          "                                                  RUN_CONTROL_ALLOWLIST (check 8b)\n"
          "      3. ci/actionlint/run.sh                   — block_execution_verdict (check 8d)\n"
          "      4. ci/affected-graph/ci_targets.py        — MOON_CI_BRANCH_BLOCK\n"
-         "    ci/ci-shards/shards.py (MOON_STEP_LINES) also holds the command lines.\n"
+         "    ci/ci-shards/shards.py imports this tuple and needs no edit.\n"
          "    Copy the lines VERBATIM from ci.yml, indentation included; do not hand-format them.\n"
          "    If instead this is an added invocation, `EXPECTED_MOON_CI_INVOCATIONS` is the\n"
          "    constant to review — deliberately, not reflexively."),

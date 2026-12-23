@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import copy
 import io
+import itertools
 import json
 import os
 import re
@@ -27,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "affected-graph"))
 
 from ci_targets import (
+    MOON_CI_BRANCH_BLOCK,
     REQUIRED_REPO_TASKS,
     GateAssertionError,
     MoonOutputError,
@@ -52,16 +54,21 @@ SHARD_LITERAL_RE = re.compile(r"matrix\.shard\s*[=!]=\s*'([^']*)'|'([^']*)'\s*[=
 # The affected tasks and their direct dependents: the set that `moon ci --include-relations` selects.
 # Moon reads the base of this query from MOON_BASE only. repo:affected-smoke pins this line.
 AFFECTED_QUERY = ("moon", "query", "tasks", "--affected", "--downstream", "direct")
-# Each line must be in the Moon step exactly once.
-MOON_STEP_LINES = (
-    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"',
-    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"',
-    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"',
-    'if python3 ci/ci-shards/shards.py --is-empty "$P"; then',
-    'moon exec --plan "$P" --on-failure continue --ci || rc=$?',
-    'python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))',
+# The two steps whose result decides the job must be exactly these texts and keys. An added line
+# (`rc=0`, `exit 0`, a `trap`) or an added key can lose the result of the whole Moon run, and with it
+# the report of each check that runs inside Moon. The block has one copy, in ci_targets.py.
+T_LINE = re.compile(r"T=\(:[A-Za-z0-9_-]+(?: :[A-Za-z0-9_-]+)*\)")
+MOON_STEP_LINES = ("set -euo pipefail", T_LINE, *(line.removeprefix(" " * 10) for line in MOON_CI_BRANCH_BLOCK))
+MOON_STEP_ENV = {
+    "EVENT": "${{ github.event_name }}",
+    "BEFORE": "${{ github.event.before }}",
+    "SHARD": "${{ matrix.shard }}",
+    "PLAYWRIGHT_OUTCOME_DIR": "${{ runner.temp }}/playwright-outcomes",
+}
+CHECK_STEP_LINES = (
+    "set -euo pipefail",
+    *(f"bash ci/ci-shards/run.sh{flag}" for flag in (" --self-test", " --negative-control", "")),
 )
-CHECK_STEP_LINES = tuple(f"bash ci/ci-shards/run.sh{flag}" for flag in (" --self-test", " --negative-control", ""))
 
 # Job order is the order of this table. `rest` is computed: all CI tasks of no other shard.
 SHARDS: dict[str, tuple[str, ...]] = {
@@ -123,6 +130,17 @@ def affected_tasks(base: str, run=subprocess.run) -> set[str]:
     if not isinstance(tasks, dict) or not all(isinstance(row, dict) for row in tasks.values()):
         raise PlanError("the answer of the affected query has no usable key `tasks`")
     return {f"{pid}:{name}" for pid, row in tasks.items() for name in row}
+
+
+def has_change(base: str, run=subprocess.run) -> bool:
+    """True when git shows a change from `base` to HEAD, with the comparison that Moon uses."""
+    # Moon compares the merge base with HEAD, or `base` itself when there is no merge base.
+    found = run(("git", "merge-base", base, "HEAD"), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if found.returncode not in (0, 1):
+        raise PlanError(f"git merge-base {base} HEAD exited {found.returncode}: {found.stderr.strip()}")
+    start = found.stdout.strip() if found.returncode == 0 else base
+    argv = ("git", "diff", "--name-only", start, "HEAD", "--")
+    return bool(run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True).stdout)
 
 
 def filter_jobs(jobs: list[list[str]], affected: set[str]) -> list[list[str]]:
@@ -209,6 +227,8 @@ on: push
 jobs:
   shard:
     name: moon ci (${{ matrix.shard }})
+    env:
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: false
       matrix:
@@ -221,27 +241,16 @@ jobs:
           bash ci/ci-shards/run.sh --negative-control
           bash ci/ci-shards/run.sh
       - name: moon ci (affected graph)
+        id: moon_ci
         env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
           SHARD: ${{ matrix.shard }}
+          PLAYWRIGHT_OUTCOME_DIR: ${{ runner.temp }}/playwright-outcomes
         run: |
+          set -euo pipefail
           T=(:build :test)
-          P=plan.json R=report.json
-          rm -f "$R" "$P"
-          if [ "$EVENT" = "pull_request" ]; then
-            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"
-          elif [ -n "$BEFORE" ]; then
-            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"
-          else
-            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"
-          fi
-          rc=0
-          if python3 ci/ci-shards/shards.py --is-empty "$P"; then
-            echo "No task."
-          else
-            moon exec --plan "$P" --on-failure continue --ci || rc=$?
-          fi
-          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))
-          exit "$rc"
+@BLOCK@
       - name: Validate commit messages (commitlint parity gate)
         if: matrix.shard == 'rest' && github.event_name == 'pull_request'
         run: moon run ts:commitlint
@@ -267,7 +276,7 @@ jobs:
           RESULT: ${{ needs.shard.result }}
         run: |
           [ "$RESULT" = success ]
-"""
+""".replace("@BLOCK@", "\n".join(MOON_CI_BRANCH_BLOCK))
 
 DELETE = object()
 CHECK_STEP = ("jobs", "shard", "steps", 0)
@@ -278,8 +287,24 @@ GUARD_STEP = ("jobs", "shard", "steps", 3)
 CODEGEN_STEP = ("jobs", "shard", "steps", 4)
 OWNERS_STEP = ("jobs", "shard", "steps", 5)
 OTHER_STEP = ("jobs", "shard", "steps", 6)
-CHECK_LINES = "bash ci/ci-shards/run.sh --self-test\nbash ci/ci-shards/run.sh --negative-control\nbash ci/ci-shards/run.sh\n"
-MOON_RUN = "\n".join(("T=(:build)", *MOON_STEP_LINES, 'exit "$rc"')) + "\n"
+CHECK_RUN = "\n".join(CHECK_STEP_LINES) + "\n"
+MOON_LINES = ("set -euo pipefail", "T=(:build :test)", *MOON_STEP_LINES[2:])
+MOON_RUN = "\n".join(MOON_LINES) + "\n"
+
+
+def broken_lines(label: str, needle: str, path: tuple, lines: tuple[str, ...]):
+    """Rows for the mutation table: each line deleted, in a comment, twice and with `|| true`."""
+    for index, line in enumerate(lines):
+        for how, new in (("without", ()), ("commented", (f"# {line}",)), ("twice", (line, line)), ("suffixed", (f"{line} || true",))):
+            text = "\n".join((*lines[:index], *new, *lines[index + 1:])) + "\n"
+            yield f"{label} {how} line {index + 1}", needle, (*path, "run"), text
+
+
+def before(line: str, new: str) -> str:
+    """The run text of the Moon step with the line `new` before the first line `line`."""
+    at = MOON_LINES.index(line)
+    return "\n".join((*MOON_LINES[:at], new, *MOON_LINES[at:])) + "\n"
+
 
 # (label, text that a row must hold, path in the healthy document, new value)
 WORKFLOW_MUTATIONS = (
@@ -306,8 +331,8 @@ WORKFLOW_MUTATIONS = (
     ("moon step twice", "moon step must exist once", (*CHECK_STEP, "name"), "moon ci (affected graph)"),
     ("moon step if", "moon step.if", (*MOON_STEP, "if"), False),
     ("moon step continue-on-error", "moon step.continue-on-error", (*MOON_STEP, "continue-on-error"), False),
-    ("SHARD literal", "moon step.env.SHARD", (*MOON_STEP, "env", "SHARD"), "rest"),
-    ("SHARD absent", "moon step.env.SHARD", (*MOON_STEP, "env"), DELETE),
+    ("SHARD literal", "moon step.env must be", (*MOON_STEP, "env", "SHARD"), "rest"),
+    ("SHARD absent", "moon step.env must be", (*MOON_STEP, "env"), DELETE),
     ("final job absent", "jobs.ci:", ("jobs", "ci"), DELETE),
     ("final job not a mapping", "jobs.ci:", ("jobs", "ci"), "x"),
     ("final name", "jobs.ci.name", ("jobs", "ci", "name"), "ci"),
@@ -340,23 +365,39 @@ WORKFLOW_MUTATIONS = (
     ("final job defaults", "jobs.ci.defaults", ("jobs", "ci", "defaults"), {}),
     ("moon step shell", "moon step.shell", (*MOON_STEP, "shell"), "true {0}"),
     ("check step shell", "shard check step.shell", (*CHECK_STEP, "shell"), "true {0}"),
-    ("moon run without T", "no line that starts with `T=(`", (*MOON_STEP, "run"), MOON_RUN.replace("T=(", "X=(")),
-    *(
-        (f"moon run {how} line {index}", f"must have the line `{line}` once", (*MOON_STEP, "run"), MOON_RUN.replace(line + "\n", new))
-        for index, line in enumerate(MOON_STEP_LINES)
-        for how, new in (("without", ""), ("commented", f"# {line}\n"), ("twice", f"{line}\n{line}\n"), ("suffixed", f"{line} || true\n"))
-    ),
-    ("moon run second moon", "has the extra line `moon ci :build`", (*MOON_STEP, "run"), MOON_RUN.replace("exit ", "moon ci :build\nexit ")),
-    ("moon run second plan", "has the extra line `python3 ci/ci-shards/shards.py --write-plan x`", (*MOON_STEP, "run"),
-     MOON_RUN.replace("exit ", "python3 ci/ci-shards/shards.py --write-plan x\nexit ")),
-    ("moon run exit 0", "must end with", (*MOON_STEP, "run"), MOON_RUN.replace('exit "$rc"', "exit 0")),
-    ("moon run no exit", "must end with", (*MOON_STEP, "run"), MOON_RUN.replace('exit "$rc"\n', "")),
+    *broken_lines("moon run", "moon step.run line", MOON_STEP, MOON_LINES),
+    *broken_lines("check run", "shard check step.run line", CHECK_STEP, CHECK_STEP_LINES),
+    ("moon run rc=0 before the exit", "must be 'exit \"$rc\"', got 'rc=0'", (*MOON_STEP, "run"), before('exit "$rc"', "rc=0")),
+    ("moon run early exit 0", "got 'exit 0'", (*MOON_STEP, "run"), before("rc=0", "exit 0")),
+    ("moon run trap", "got \"trap 'exit 0' EXIT\"", (*MOON_STEP, "run"), before("rc=0", "trap 'exit 0' EXIT")),
+    ("moon run new main ref", "got 'git update-ref", (*MOON_STEP, "run"),
+     before('if [ "$EVENT" = "pull_request" ]; then', "git update-ref refs/remotes/origin/main HEAD")),
+    ("moon run second T", "got 'T=(:build)'", (*MOON_STEP, "run"), before(MOON_LINES[2], "T=(:build)")),
+    ("moon run T with a command", "moon step.run line 2", (*MOON_STEP, "run"), MOON_RUN.replace(":test)", ":test); exit 0")),
+    ("moon run T with an expansion", "moon step.run line 2", (*MOON_STEP, "run"), MOON_RUN.replace(":test)", "$(exit 0))")),
+    ("moon run line after the exit", "got 'true'", (*MOON_STEP, "run"), MOON_RUN + "true\n"),
+    ("moon run second moon", "got 'moon ci :build'", (*MOON_STEP, "run"), before('exit "$rc"', "moon ci :build")),
+    ("moon run exit 0", "got 'exit 0'", (*MOON_STEP, "run"), MOON_RUN.replace('\nexit "$rc"', "\nexit 0")),
+    ("check run early exit 0", "got 'exit 0'", (*CHECK_STEP, "run"), "exit 0\n" + CHECK_RUN),
+    ("check run last line true", "got 'true'", (*CHECK_STEP, "run"), CHECK_RUN + "true\n"),
     ("moon run absent", "moon step.run", (*MOON_STEP, "run"), DELETE),
-    *(
-        (f"check run without line {index}", "shard check step.run", (*CHECK_STEP, "run"),
-         "".join(line for at, line in enumerate(CHECK_LINES.splitlines(keepends=True)) if at != index))
-        for index in range(3)
-    ),
+    ("check run absent", "shard check step.run", (*CHECK_STEP, "run"), DELETE),
+    # The keys that can lose a result. `SHELLOPTS: noexec` makes bash run nothing and exit 0.
+    ("EVENT literal", "moon step.env must be", (*MOON_STEP, "env", "EVENT"), "push"),
+    ("BEFORE literal", "moon step.env must be", (*MOON_STEP, "env", "BEFORE"), "HEAD"),
+    ("BEFORE absent", "moon step.env must be", (*MOON_STEP, "env", "BEFORE"), DELETE),
+    ("moon step SHELLOPTS", "moon step.env must be", (*MOON_STEP, "env", "SHELLOPTS"), "noexec"),
+    ("moon step id", "moon step.id", (*MOON_STEP, "id"), "other"),
+    ("moon step directory", "moon step.working-directory", (*MOON_STEP, "working-directory"), "x"),
+    ("check step directory", "shard check step.working-directory", (*CHECK_STEP, "working-directory"), "x"),
+    ("check step env", "shard check step.env", (*CHECK_STEP, "env"), {"SHELLOPTS": "noexec"}),
+    ("shard SHELLOPTS", "jobs.shard.env.SHELLOPTS", ("jobs", "shard", "env", "SHELLOPTS"), "noexec"),
+    ("shard MOON_BASE", "jobs.shard.env.MOON_BASE", ("jobs", "shard", "env", "MOON_BASE"), "HEAD"),
+    ("shard env expression", "jobs.shard.env must be a mapping", ("jobs", "shard", "env"), "${{ fromJSON(vars.X) }}"),
+    ("shard container", "jobs.shard.container", ("jobs", "shard", "container"), "x"),
+    ("final job env", "jobs.ci.env", ("jobs", "ci", "env"), {"SHELLOPTS": "noexec"}),
+    ("final job container", "jobs.ci.container", ("jobs", "ci", "container"), "x"),
+    ("workflow env", "ci.yml.env", ("env",), {"SHELLOPTS": "noexec"}),
 )
 
 
@@ -528,7 +569,29 @@ def self_test() -> list[str]:
             os.environ.pop("MOON_BASE", None)
 
     expect("write filtered", lambda: written("b", answer(two)) == render_plan([[iam], [], [], [], ["x-rs:build"]], "rest"))
-    expect("write empty job", lambda: job_of(written("b", answer('{"tasks": {}}'))) == [])
+
+    # The guard for a wrong but valid answer: no task of `rest`, but git shows a change.
+    def guarded(tasks, merge_base=(0, "m\n"), diff="README.md\n", diff_from="m"):
+        """A stand-in for the query and the two git calls."""
+        def run(argv, **options):
+            if argv == AFFECTED_QUERY:
+                return subprocess.CompletedProcess(argv, 0, stdout=tasks, stderr="")
+            if argv == ("git", "merge-base", "b", "HEAD"):
+                return subprocess.CompletedProcess(argv, merge_base[0], stdout=merge_base[1], stderr="bad object")
+            if argv == ("git", "diff", "--name-only", diff_from, "HEAD", "--") and options.get("check") is True:
+                return subprocess.CompletedProcess(argv, 0, stdout=diff, stderr="")
+            raise AssertionError(f"unexpected call {argv}")
+
+        return run
+
+    none = '{"tasks": {}}'
+    only_iam = '{"tasks": {"paigasus-iam-rs": {"test": {}}}}'
+    expect("write empty job", lambda: job_of(written("b", guarded(none, diff=""))) == [])
+    rejects("guard empty answer", "selects no task of `rest`", lambda: written("b", guarded(none)))
+    rejects("guard only a heavy task", "selects no task of `rest`", lambda: written("b", guarded(only_iam)))
+    expect("guard no merge base, equal", lambda: job_of(written("b", guarded(none, (1, ""), "", "b"))) == [])
+    rejects("guard no merge base, change", "selects no task of `rest`", lambda: written("b", guarded(none, (1, ""), diff_from="b")))
+    rejects("guard git error", "exited 128", lambda: written("b", guarded(none, (128, ""))))
     expect("write without base", lambda: without_base() == render_plan(jobs(), "rest"))
     rejects("write empty base", "--base is empty", lambda: written("", no_query))
     rejects("full table before the query", "nope", lambda: written("b", no_query, targets=[*TARGETS, "nope"]))
@@ -743,16 +806,27 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
             return None
         return steps
 
-    def lines_of(step):
+    def exact_run(label, step, want):
+        """Report the first line that differs. An item of `want` is a text or a pattern."""
         run = step.get("run")
-        return run.splitlines() if isinstance(run, str) else []
+        if not isinstance(run, str):
+            rows.append(f"{label}.run is missing or not a text")
+            return
+        lines = run.splitlines()
+        for number, (line, item) in enumerate(itertools.zip_longest(lines, want), 1):
+            pattern = isinstance(item, re.Pattern)
+            if line is None or not (item.fullmatch(line) if pattern else item == line):
+                shown = f"a match of {item.pattern!r}" if pattern else repr(item)
+                rows.append(f"{label}.run line {number} must be {shown}, got {line!r}")
+                return
 
-    def named_step(steps, label, name):
+    def named_step(steps, label, name, *keys):
         found = [index for index, step in enumerate(steps) if step.get("name") == name]
         if len(found) != 1:
             rows.append(f"the {label} must exist once in jobs.shard, found {len(found)} (name {name!r})")
             return None
-        absent(label, steps[found[0]], "if", "continue-on-error", "shell")
+        step = steps[found[0]]
+        absent(label, step, *sorted(str(key) for key in step.keys() - {"name", "run", *keys}))
         return found[0]
 
     shard = job("shard")
@@ -761,31 +835,25 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
         strategy = shard.get("strategy")
         exact("jobs.shard.strategy", strategy, "fail-fast", False)
         exact("jobs.shard.strategy", strategy, "matrix", {"shard": list(shards)})
-        absent("jobs.shard", shard, "if", "needs", "continue-on-error", "defaults")
+        absent("jobs.shard", shard, "if", "needs", "continue-on-error", "defaults", "container")
+        env = shard.get("env", {})
+        if isinstance(env, dict):
+            # Not `SHELLOPTS`, `BASH_ENV`, `PATH` or `MOON_*`: they can change what a step does.
+            absent("jobs.shard.env", env, *sorted(str(key) for key in env if not str(key).startswith("CARGO_")))
+        else:
+            rows.append(f"jobs.shard.env must be a mapping, got {env!r}")
         steps = steps_of("shard", shard)
         if steps is not None:
             check_at = named_step(steps, "shard check step", CHECK_STEP_NAME)
-            moon_at = named_step(steps, "moon step", MOON_STEP_NAME)
+            moon_at = named_step(steps, "moon step", MOON_STEP_NAME, "id", "env")
             if check_at is not None and moon_at is not None and check_at > moon_at:
                 rows.append("the shard check step must be before the moon step")
             if moon_at is not None:
-                exact("moon step.env", steps[moon_at].get("env"), "SHARD", "${{ matrix.shard }}")
-                # A local text control: this check runs outside the Moon plan.
-                lines = [line.strip() for line in lines_of(steps[moon_at])]
-                lines = [line for line in lines if line and not line.startswith("#")]
-                if not any(line.startswith("T=(") for line in lines):
-                    rows.append("moon step.run has no line that starts with `T=(`")
-                rows.extend(f"moon step.run must have the line `{want}` once" for want in MOON_STEP_LINES if lines.count(want) != 1)
-                rows.extend(
-                    f"moon step.run has the extra line `{line}`"
-                    for line in lines
-                    if line not in MOON_STEP_LINES and ("shards.py" in line or re.match(r"moon\s", line))
-                )
-                if lines[-1:] != ['exit "$rc"']:
-                    rows.append('moon step.run must end with `exit "$rc"`')
+                exact("moon step", steps[moon_at], "id", "moon_ci")
+                exact("moon step", steps[moon_at], "env", MOON_STEP_ENV)
+                exact_run("moon step", steps[moon_at], MOON_STEP_LINES)
             if check_at is not None:
-                lines = lines_of(steps[check_at])
-                rows.extend(f"shard check step.run has no line `{want}`" for want in CHECK_STEP_LINES if want not in lines)
+                exact_run("shard check step", steps[check_at], CHECK_STEP_LINES)
             for step in steps:
                 name = step.get("name")
                 if name in SHARD_IF_STEPS:
@@ -805,7 +873,7 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
     for job_id, value in jobs.items():
         if job_id != "ci" and isinstance(value, dict) and value.get("name") == "moon ci":
             rows.append(f"jobs.{job_id}.name: only the job `ci` can have the name `moon ci`")
-    absent("ci.yml", doc, "defaults")
+    absent("ci.yml", doc, "defaults", "env")
 
     final = job("ci")
     if final is not None:
@@ -813,7 +881,7 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
         if final.get("needs") not in (["shard"], "shard"):
             rows.append(f"jobs.ci.needs must be ['shard'], got {final.get('needs')!r}")
         exact("jobs.ci", final, "if", "always()")
-        absent("jobs.ci", final, "continue-on-error", "defaults")
+        absent("jobs.ci", final, "continue-on-error", "defaults", "env", "container")
         steps = steps_of("ci", final)
         if steps is not None and len(steps) != 1:
             rows.append(f"jobs.ci.steps must have exactly one step, found {len(steps)}")
@@ -917,6 +985,9 @@ def write_plan(path: str, shard: str, args: list[str], base: str | None = None, 
     # First all rules on the full table, then the filter.
     full = build_jobs(_eligibility(payload()), [arg[1:] for arg in args])
     jobs = full if base is None else filter_jobs(full, affected_tasks(base, run))
+    # repo:actionlint has the input `**/*`, so each change selects a task of `rest`.
+    if base is not None and not jobs[list(SHARDS).index("rest")] and has_change(base, run):
+        raise PlanError(f"git shows a change from {base} to HEAD, but the affected query selects no task of `rest`")
     plan = render_plan(jobs, shard)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
