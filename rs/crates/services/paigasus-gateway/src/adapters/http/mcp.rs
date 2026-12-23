@@ -175,7 +175,7 @@ fn render(answer: Result<McpAnswer, GatewayError>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_gateway_core::mcp::JsonRpcError;
+    use paigasus_gateway_core::mcp::{CAPABILITY_REMOVED, JsonRpcError};
     use paigasus_proto::paigasus::common::v1::ErrorReason;
 
     /// Every reason that this route puts on the wire: the envelope errors and the JSON-RPC
@@ -198,6 +198,8 @@ mod tests {
         for e in [JsonRpcError::UPSTREAM_UNAVAILABLE, JsonRpcError::PROTOCOL_UNSUPPORTED] {
             codes.push(e.reason.expect("a gateway JSON-RPC error carries a reason"));
         }
+        // The reason that the gateway adds to an upstream `-32021` answer (SMA-934).
+        codes.push(CAPABILITY_REMOVED);
         // The set this route puts on the wire, pinned, so a new refusal has to be added here.
         assert_eq!(
             codes,
@@ -210,6 +212,7 @@ mod tests {
                 "rate-limited",
                 "mcp-upstream-unavailable",
                 "mcp-protocol-unsupported",
+                "mcp-capability-removed",
             ]
         );
         for code in codes {

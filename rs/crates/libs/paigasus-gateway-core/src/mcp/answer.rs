@@ -159,23 +159,12 @@ mod tests {
             JsonRpcError::PROTOCOL_UNSUPPORTED,
             JsonRpcError::HEADER_MISMATCH,
         ];
-        let reasons: Vec<&str> = all.iter().filter_map(|e| e.reason).collect();
-        assert_eq!(reasons.len(), 2, "the loop must cover the reasons: {reasons:?}");
+        let mut reasons: Vec<&str> = all.iter().filter_map(|e| e.reason).collect();
+        reasons.push(CAPABILITY_REMOVED);
+        assert_eq!(reasons.len(), 3, "the loop must cover the reasons: {reasons:?}");
         for r in reasons {
             assert!(ErrorReason::from_wire_reason(r).is_some(), "{r} is not declared in common/v1/error.proto");
         }
-    }
-
-    // Task 8 adds the reason to `error.proto`. Then move it into the test above and delete this one.
-    // It is separate because `repo:error-code-single-site` counts an ignored guard test as absent.
-    #[test]
-    #[ignore = "SMA-934 Task 8"]
-    fn the_capability_removed_reason_is_declared_in_the_canonical_registry() {
-        use paigasus_proto::paigasus::common::v1::ErrorReason;
-        assert!(
-            ErrorReason::from_wire_reason(CAPABILITY_REMOVED).is_some(),
-            "{CAPABILITY_REMOVED} is not declared in common/v1/error.proto"
-        );
     }
 
     #[test]
