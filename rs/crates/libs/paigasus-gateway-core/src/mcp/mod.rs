@@ -23,7 +23,7 @@ pub use initialize::{
     ALL_VERSIONS, LEGACY_VERSIONS, MODERN_VERSION, MODERN_VERSIONS, NEWEST_LEGACY_VERSION, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result,
 };
 pub use message::{Kind, MalformedMcp, Message, parse_message, parse_modern_message, parse_null_id_error};
-pub use modern::{ModernHeaders, ModernMethod, ModernRefusal, ModernRequest, check_modern_request, rewrite_modern_request};
+pub use modern::{META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION, ModernHeaders, ModernMethod, ModernRefusal, ModernRequest, check_modern_request, rewrite_modern_request};
 pub use modern_result::{CallResultKind, DiscoverOutcome, call_result_kind, clamp_ttl, mark_complete, rewrite_discover_result, rewrite_list_result};
 pub use result::{ResultScan, scan_error, scan_modern_result, scan_result};
 pub use tools::{CallRequest, ListItem, call_invocation, call_request, collisions, filter_list, list_items, notice_result, qualified, valid_call_name};

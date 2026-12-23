@@ -13,9 +13,9 @@ use super::message::{Kind, Message, parse_modern_message};
 use super::tools::{CallRequest, call_request};
 
 /// The `_meta` key that names the protocol version.
-const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+pub const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 /// The `_meta` key that holds the client capabilities.
-const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+pub const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 /// The `_meta` key that asks the server for log notifications.
 const META_LOG_LEVEL: &str = "io.modelcontextprotocol/logLevel";
 
