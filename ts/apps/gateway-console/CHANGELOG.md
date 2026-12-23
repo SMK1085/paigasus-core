@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.6.0] - 2026-12-23
+
+Deploy IAM 0.9.0 before this version. The key test needs gateway 0.7.0.
+
+### Added
+
+- The Models tab for each organization, team and project (SMA-1019, #713). An administrator adds,
+  replaces, disables, enables and deletes vendor keys. The console never shows a clear key. An
+  administrator also adds, edits, disables, enables and deletes models, and gives a model to a team or a
+  project. A normal member sees the models, but no vendor keys and no controls. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 12.
+- The key test. The console tests a key after "Add a key" and "Replace key", and with the button "Test".
+  It needs the capability `gateway.credential.test` of the gateway. Without it, the button is absent.
+- Without the capability `iam.models`, the tab says that IAM has no gateway public key.
+- A page for each team, and tabs on the organization, team and project pages.
+
+### Changed
+
+- A confirmation step moves the keyboard focus to its buttons, and a cancel moves it back. A screen
+  reader reads the question. This applies also to the pages for service accounts, tool grants and
+  people.
+
+### Security
+
+- The login redirect of the approval page does not put the approval token in the login URL (SMA-974,
+  #703). The proxy keeps the return target in the cookie `__Host-pgs_rt` for 30 seconds. The "Sign in
+  again" link still holds the target in its query.
+
 ## [0.5.1] - 2026-12-22
 
 ### Fixed

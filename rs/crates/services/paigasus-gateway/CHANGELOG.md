@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.7.0] - 2026-12-23
+
+### Added
+
+- The route `POST /v1/model-credentials/test` (SMA-995, #705). It tests a stored vendor key: the
+  gateway opens the key one time, sends `GET /v1/models` to the server of the key and reads only the
+  status. The answer holds an outcome, for example `accepted`, `rejected` or `unreachable`, and no key
+  and no vendor text. Only a person with a `Bearer` sign-in token and `ManageModels` at the scope of the
+  key can use it. An API key and the `DPoP` scheme are refused. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 11.
+- Each gateway process runs at most 2 tests at the same time for each organization, and at most 8 in
+  total. More tests get 429 `rate-limited`.
+- The capability `gateway.credential.test` (18). The gateway always reports it.
+- The error codes `model-credential-test-not-found` (404) and
+  `model-credential-test-caller-unsupported` (401 or 403).
+- The metric `gateway_model_credential_tests_total{provider,outcome}`, and the log line
+  `model credential test finished`.
+
 ## [0.6.0] - 2026-12-22
 
 ### Changed

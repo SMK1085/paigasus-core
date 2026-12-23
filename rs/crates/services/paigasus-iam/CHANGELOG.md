@@ -8,10 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- `ListModelGrants` accepts the new subject `owner_scope_prn` (SMA-995, #705). It lists every grant of
+  the models that one organization, team or project owns. It needs `ReadModels` at that scope. The
+  HTTP form is `GET /v1/{level}/{id}/model-grants/given`.
+- Each answer of `ListModelGrants` has the new field `models`: the name, the provider, the owner, the
+  state and the key state of each granted model. It holds no base URL, no key name, no key hint and no
+  vendor model name.
 
 ### Changed
 
+- **Behaviour change.** The role `org_member` holds `ReadModels` (SMA-1019, #705). A normal member can
+  read the models, the grants and the metadata of the vendor keys of the organization, its teams and
+  its projects. The metadata is the name, the provider, the base URL and the last 4 characters. No call
+  returns a clear key. The starter policy has the revision 16, and IAM loads it at the next start.
 - **Behaviour change.** `LookupUserForMembership` (gRPC, and `POST /v1/users/lookup-for-membership`)
   answers only for a user in the organization that holds `node_prn` (SMA-974). The organization is the
   node itself, or the organization of the team or the project. A user is in the organization when the

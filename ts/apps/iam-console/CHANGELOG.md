@@ -8,7 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-23
+
+Deploy IAM 0.9.0 before this version. The member picker describes the lookup of IAM 0.9.0.
+
+### Security
+
+- The login redirect of the invite page does not put the invite token in the login URL (SMA-974, #703).
+  The proxy keeps the return target in the cookie `__Host-pgs_rt` for 30 seconds. The "Try again" link
+  of a 503 page of the login callback still holds the target in its query.
 
 ### Changed
 
