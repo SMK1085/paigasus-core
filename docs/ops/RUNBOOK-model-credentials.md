@@ -89,8 +89,12 @@ with no `subPath`, so the kubelet updates the file after an in-place change of t
 update can take some time. To use a new public key at once, change
 `iam.modelCredentials.secretVersion`. The IAM pod then restarts.
 
-When IAM has no public key, IAM does not offer the capability `iam.models`. Each write of a
-vendor key then fails with `internal`, and IAM logs an error.
+When IAM has no public key setting, IAM does not offer the capability `iam.models`. Each
+`ModelService` call then fails with `capability-disabled` (gRPC `UNIMPLEMENTED`, HTTP 501).
+
+When the setting is present but IAM cannot use the file, IAM still offers the capability. Each write
+of a vendor key then fails with `internal`. IAM logs the line `cannot read the recipient public key
+file of the model credentials`.
 
 ### 3.2 The gateways: the private key
 
@@ -276,9 +280,11 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-scope-invalid` | 403 | The key scope is root or another service. A root key cannot call a model. | Use an org, team or project key. |
 | `model-not-configured` | 404 | The caller has no model with this name, or the model is disabled. The message names the model. | Make the model, enable it, or ask for a grant. Check the name in `GET /v1/models`. |
 | `model-protocol-mismatch` | 400 | The provider of the model does not fit the endpoint. `/v1/messages` and `/v1/messages/count_tokens` need `anthropic`. `/v1/chat/completions` and `/v1/responses` need `openai` or `openai_compatible`. | Call the endpoint of the model's provider. |
-| `model-credential-disabled` | 403 | The vendor key of the model is disabled. | Enable the key in IAM. |
+| `model-credential-disabled` | 403 | The vendor key of the model is disabled. The key test (section 11) also sends this code. | Enable the key in IAM. |
 | `model-credential-unavailable` | 503 | The gateway cannot use the vendor key: the blob does not open, IAM sent no blob, or the address rules refuse the base URL. | Read the gateway log (section 8.2). Check the key ids, the AAD and the private targets. |
-| `model-registry-unavailable` | 503 | IAM does not answer, and the gateway has no routes of the organization that are younger than 300 s. Also from the agent host. | Check IAM, the gateway service credential and the network to IAM. |
+| `model-registry-unavailable` | 503 | IAM does not answer, and the gateway has no routes of the organization that are younger than 300 s. Also from the agent host. The key test (section 11) sends it when the test cannot load the key from IAM. | Check IAM, the gateway service credential and the network to IAM. |
+| `model-credential-test-not-found` | 404 | The key test did not find the `credential_id` in the scope. | Take the `id` from the key list of that scope. |
+| `model-credential-test-caller-unsupported` | 403 or 401 | 403: the caller of the key test used an API key. 401: the caller used the `DPoP` scheme. | Use the `Bearer` sign-in token of a person. |
 
 ### 7.3 Agent host
 
@@ -299,6 +305,7 @@ No label holds a secret, an organization or a model name.
 |---|---|---|---|
 | `gateway_model_route_lookups_total` | counter | `outcome` | One count for each model route lookup of a gateway call. |
 | `gateway_model_credential_open_failures_total` | counter | `reason` | One count for each sealed blob that did not open. |
+| `gateway_model_credential_tests_total` | counter | `provider`, `outcome` | One count for each key test that gave an outcome (section 11). |
 
 The values of `outcome`:
 
@@ -318,6 +325,10 @@ The values of `reason`:
 - `format`: the blob is not a valid blob, or the secret is not UTF-8.
 - `internal`: aws-lc could not make a context or a key, for example because of an allocation
   failure. This reason says nothing about the blob.
+
+The values of `provider` are `anthropic`, `openai` and `openai_compatible`. The values of `outcome`
+for the key test are the 11 outcomes of section 11.3. A refused request adds nothing to
+`gateway_model_credential_tests_total`.
 
 The gateway sets each series to 0 at boot, so a rate query works from the first scrape.
 
@@ -343,7 +354,8 @@ vendor key or a blob.
 | `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
 | `the model routes could not be loaded` | `org`, `kind` (`unavailable`, `decode`, `timeout`) | IAM did not answer, the answer was not valid, or the call took too long. |
 | `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open (`unknown_key_id`, `aad_mismatch`, `format`, `internal`), IAM sent no blob (`missing`), or the gateway has no key resolver (`no_resolver`). |
-| `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`) | The address rules refused the base URL (section 6). |
+| `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`, `provider_off`) | The gateway made no client for a model call. For `scheme` and `address`, see section 6. |
+| `model credential test finished` | See section 11.5. | The end of one key test. |
 
 A `decode` kind after an upgrade can mean that IAM is older than the gateway (section 4).
 
@@ -364,3 +376,165 @@ last change of the body, after the tool policy.
 - For each model whose name is the vendor model id, existing policies do not change.
 - A policy that names a vendor model id does not match a model with a different name. Tell the
   organization admins to check their policies when they choose such a name.
+
+---
+
+## 10. Read models, keys and grants
+
+A person with `ReadModels` at a scope can read these items of the scope:
+
+- the models and the available models,
+- the metadata of the vendor keys (name, provider, base URL and last 4 characters),
+- the grants.
+
+No IAM response contains a key.
+
+The role `org_member` has `ReadModels`. So an organization member can read the models and the key
+metadata of the organization. The member can also read them for each team and each project of the
+organization. `ReadModels` gives no right to call a model. That right is `InvokeModel`.
+
+IAM applies this role change at its next start. No migration is necessary.
+
+### 10.1 The grants
+
+`ListModelGrants` takes one of three subjects. Each subject has an HTTP form:
+
+| Subject | HTTP path | The answer holds | Authorization |
+|---|---|---|---|
+| `model_id` | `GET /v1/models/{model_id}/grants` | The grants of one model. | `ReadModels` at the owner scope of the model. |
+| `grantee_prn` | `GET /v1/{teams\|projects}/{id}/model-grants` | The grants that a team or a project received. | `ReadModels` at the grantee. |
+| `owner_scope_prn` | `GET /v1/{organizations\|teams\|projects}/{id}/model-grants/given` | The grants of the models that the scope owns. | `ReadModels` at the owner scope. |
+
+A project owns no grants, so its `/model-grants/given` list is empty.
+
+Each answer has `grants` and `models`. An entry of `models` has `id`, `name`, `provider`,
+`owner_scope_prn`, `state` and `credential_state`. It has no `vendor_model`, base URL, key name or
+key hint. So a member of a grantee can see that a granted model is disabled.
+
+---
+
+## 11. Test a key
+
+The gateway can test a stored vendor key. It opens the key one time and sends one model list request
+(`GET /v1/models`) to the server of the key. It reads only the status of the answer.
+
+The gateway reads the key from IAM at the time of the test. It does not use its route cache. A gateway
+that has this route reports the capability `gateway.credential.test`.
+
+### 11.1 Who can test
+
+- A person with a `Bearer` sign-in token and `ManageModels` at the scope of the key.
+- An API key gets 403 `model-credential-test-caller-unsupported`. This includes the `x-api-key`
+  header.
+- The `DPoP` scheme gets 401 `model-credential-test-caller-unsupported`.
+
+The gateway does not read the `paigasus-org` header for this route.
+
+### 11.2 The request
+
+Take `scope_prn` and the `id` of the key from the key list of IAM. The scope is an organization, a
+team or a project. Put the sign-in token in the variable `TOKEN`. Do not write the token into a file
+or a ticket.
+
+```bash
+curl -sS -X POST "$GATEWAY_URL/v1/model-credentials/test" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  --data "{\"scope_prn\": \"$SCOPE_PRN\", \"credential_id\": \"$CREDENTIAL_ID\"}"
+```
+
+An answer of a test that ran is 200 with `cache-control: no-store`:
+
+```json
+{ "outcome": "accepted", "vendor_status": 200, "generation": 3 }
+```
+
+`vendor_status` is absent when the vendor gave no answer. `generation` is the generation of the key
+that the gateway tested. A 4xx or 5xx answer of the gateway means that the test did not run.
+
+### 11.3 The outcomes
+
+| `outcome` | Meaning | What you do |
+|---|---|---|
+| `accepted` | 2xx from `https://api.anthropic.com` for `anthropic`, or from `https://api.openai.com` for `openai`. | Nothing. |
+| `answered` | 2xx from another server. | Read the text below the table. Make one model call to make sure that the key works. |
+| `rejected` | The server answered 401. | Enter a correct key (`ReplaceModelCredentialSecret`). |
+| `restricted` | The server answered 403. It can refuse only the model list, for example for a key with few rights. | Check the rights of the key at the vendor. Make one model call. |
+| `rate_limited` | The server answered 429. | Test again later. Check the limits of the account at the vendor. |
+| `unverified` | Another 3xx or 4xx, for example 404 from a server with no model list. | Check the base URL. Make one model call. |
+| `vendor_error` | The server answered 5xx. | Test again later. Check the status page of the vendor. |
+| `unreachable` | No answer. | Read the `cause` in the log (section 11.5). |
+| `address_refused` | The gateway refuses the scheme of the base URL, or the IP address in it. | Correct the base URL, or add a private target (section 6). |
+| `provider_off` | The gateway has no client for the provider. The Anthropic client exists only with `[messages] enabled = true`. | Set `[messages] enabled = true`, or use another provider. |
+| `key_unreadable` | The gateway cannot open the sealed key, or the key is not a valid header value. | Read the `cause` in the log. For `open_failed`, check the key ids (section 8.2). For `invalid_header_value`, enter the key again. |
+
+`accepted` proves that the vendor took the key for a model list request at the time of the test. It
+does not prove that a model call succeeds. The key can have no right to a model, or the account can
+have no credit. The `vendor_model` of a model can also be wrong.
+
+`answered` proves only that a server answered 2xx. It does not prove that the server checked the key,
+because such a server can send its list with no key check. An `openai_compatible` key can never get
+`accepted`.
+
+A key with no base URL uses the operator default (`upstream.openai.base_url` or
+`upstream.anthropic.base_url`). When that default is not the vendor, the outcome of a 2xx is
+`answered`.
+
+The outcome `rate_limited` is the answer of the vendor. The code `rate-limited` (429) is a limit of
+the gateway (section 11.4).
+
+### 11.4 The limits
+
+- Each gateway process runs at most 2 tests at the same time for each organization.
+- Each gateway process runs at most 8 tests at the same time in total.
+- Above a limit, the answer is 429 `rate-limited` with `Retry-After: 10`.
+- The load of the key from IAM has a limit of 5 s. After that, the answer is 503
+  `model-registry-unavailable`.
+- The request to the vendor has a limit of 10 s. After that, the outcome is `unreachable`.
+- The request body has a limit of 4096 bytes.
+
+### 11.5 The log line
+
+The gateway writes one line `model credential test finished` for each test. A request that fails the
+authentication or the body checks (size, JSON and fields) writes no such line.
+
+| Field | Value |
+|---|---|
+| `principal_prn` | The person. |
+| `scope_prn` | The scope, or `-` when the `scope_prn` text is not a valid scope. |
+| `credential_id` | The key. |
+| `generation` | The generation of the key, or 0 when the gateway found no key. |
+| `outcome` | An outcome of section 11.3, `cancelled`, `panicked`, or the error code of a refused request. |
+| `cause` | A fixed word from the table below, or `-`. |
+| `correlation_id` | The correlation id of the request, or `-`. |
+
+The line holds no key, no key name, no URL and no text of the vendor.
+
+`cancelled` means that the caller stopped the request before the test ended. `panicked` means that
+the test stopped with a panic. These two values are only in the log. They are not an answer and not a
+metric value.
+
+A refused request has its error code in `outcome`, for example `insufficient-permissions`,
+`model-credential-test-not-found`, `model-credential-disabled`, `rate-limited`,
+`model-registry-unavailable`, `iam-unavailable` or `invalid-request-schema`.
+
+The values of `cause`:
+
+| `cause` | With | Meaning |
+|---|---|---|
+| `dns` | `unreachable` | The name of the server does not resolve. |
+| `connect` | `unreachable` | The connection failed. |
+| `tls` | `unreachable` | The TLS handshake failed, for example for an unknown CA. |
+| `timeout` | `unreachable` | No answer in time. |
+| `address_refused` | `unreachable` | The name resolves to an address that the gateway refuses (section 6). |
+| `transport` | `unreachable` | Another network error. |
+| `open_failed` | `key_unreadable` | The sealed key did not open. A second line gives the reason (section 8.2). |
+| `invalid_header_value` | `key_unreadable` | The key has a character that an HTTP header cannot hold. |
+| `load_unavailable` | `model-registry-unavailable` | IAM did not answer. |
+| `load_decode` | `model-registry-unavailable` | The gateway could not read the answer of IAM. |
+| `load_timeout` | `model-registry-unavailable` | The load took more than 5 s. |
+| `key_absent` | `model-registry-unavailable` | The key was not in the loaded data. A person changed it at the same time. |
+| `lower_generation` | `model-registry-unavailable` | The loaded key is older than the listed key. Test again. |
+| `no_sealed_key` | `model-registry-unavailable` | IAM sent no sealed key for an active key. |
+
+The answer to the caller does not show the `cause`. Otherwise a caller could find internal names.
