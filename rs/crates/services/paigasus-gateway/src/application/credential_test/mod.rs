@@ -243,8 +243,9 @@ struct Facts {
     cause: &'static str,
 }
 
-/// The one log line of a run. A run that ends writes it with [`RunLog::write`]. A run that the
-/// caller drops writes it from `Drop`, with the outcome `cancelled`.
+/// The one log line of a run. A run that ends writes it with [`RunLog::write`]. A run that does
+/// not end writes it from `Drop`: with the outcome `cancelled` when the caller drops it, and with
+/// `panicked` when a panic unwinds it.
 struct RunLog {
     principal_prn: String,
     /// The canonical scope, never the text of the request: a caller can put anything into it.
@@ -275,7 +276,7 @@ impl RunLog {
 impl Drop for RunLog {
     fn drop(&mut self) {
         if !self.written {
-            self.write("cancelled");
+            self.write(if std::thread::panicking() { "panicked" } else { "cancelled" });
         }
     }
 }

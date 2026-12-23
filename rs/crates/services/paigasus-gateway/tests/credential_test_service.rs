@@ -772,3 +772,37 @@ async fn a_dropped_run_writes_one_cancelled_line_and_is_not_counted() {
     assert_eq!(lines.len(), 2, "{text}");
     assert_fields(lines[1], &["outcome=\"answered\""]);
 }
+
+/// A probe that panics, as a defect in the run would.
+struct PanicProbe;
+
+#[async_trait]
+impl VendorProbe for PanicProbe {
+    async fn probe(&self, _: Uuid, _: ModelProvider, _: Option<&str>, _: &UpstreamKey) -> ProbeResult {
+        panic!("a defect in the run")
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_panics_is_logged_as_panicked_and_not_as_cancelled() {
+    let (logs, _guard) = capture_logs();
+    let fakes = Fakes::new();
+    let svc = Arc::new(CredentialTest::new(
+        fakes.iam.clone(),
+        fakes.source.clone(),
+        fakes.opener.clone(),
+        Arc::new(PanicProbe),
+        TestLimits::default(),
+    ));
+    let handle = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        async move { run(&svc).await }
+    });
+    assert!(handle.await.expect_err("a panic").is_panic());
+    assert_eq!(svc.orgs_in_flight(), 0, "the slot is free");
+
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 1, "{text}");
+    assert_fields(lines[0], &["outcome=\"panicked\"", "generation=3"]);
+}

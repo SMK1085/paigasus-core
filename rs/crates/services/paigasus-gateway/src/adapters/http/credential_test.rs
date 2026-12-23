@@ -75,7 +75,8 @@ pub async fn post_credential_test(State(state): State<AppState>, request: Reques
         return StatusCode::NOT_FOUND.into_response();
     };
     let headers = request.headers().clone();
-    let person = match authenticate_person(state.iam.as_ref(), &headers, state.dpop_enabled).await {
+    // No refusal of this route has a `WWW-Authenticate` header.
+    let person = match authenticate_person(state.iam.as_ref(), &headers).await {
         Ok(person) => person,
         Err(err) => return err.into_response(),
     };

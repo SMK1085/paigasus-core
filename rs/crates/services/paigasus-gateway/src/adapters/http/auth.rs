@@ -344,18 +344,20 @@ pub async fn authenticate_export_caller(iam: &dyn Iam, headers: &HeaderMap, dpop
 }
 
 /// Authenticate the caller of the vendor key test (SMA-995): a signed-in person with a Bearer
-/// OIDC token, and no `InvokeModel` ask. DPoP is refused (401, no IAM call). An API key is refused
+/// OIDC token, and no `InvokeModel` ask. The DPoP scheme is refused (401, no IAM call), also with
+/// gateway DPoP off: the scheme is recognised always, so the caller gets the code of this route
+/// and not "no credential". An API key is refused
 /// (403): an `x-api-key` header names one with no IAM call, and a Bearer value takes the API-key
 /// leg first, as on every route, because only IAM can tell an API key from a token.
 ///
 /// # Errors
 ///
 /// The [`GatewayError`] of the first failed step.
-pub async fn authenticate_person(iam: &dyn Iam, headers: &HeaderMap, dpop_enabled: bool) -> Result<Person, GatewayError> {
+pub async fn authenticate_person(iam: &dyn Iam, headers: &HeaderMap) -> Result<Person, GatewayError> {
     if headers.contains_key(X_API_KEY_HEADER) {
         return Err(GatewayError::CredentialTestCallerUnsupported);
     }
-    let token = match credentials(headers, dpop_enabled, false) {
+    let token = match credentials(headers, true, false) {
         None => return Err(GatewayError::MissingBearer),
         Some(Credentials::Dpop { .. }) => return Err(GatewayError::CredentialTestDpopUnsupported),
         Some(Credentials::Bearer(token)) => token,

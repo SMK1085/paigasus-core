@@ -61,6 +61,12 @@ impl CallerIam {
     }
 }
 
+/// Both IAM calls of a test carry the token of the person. A failed assert fails the request of
+/// the test, so the test sees it.
+fn assert_person(caller: &CallerCredential) {
+    assert!(matches!(caller, CallerCredential::Bearer(token) if token == PERSON_TOKEN), "not the token of the person");
+}
+
 #[async_trait]
 impl Iam for CallerIam {
     async fn health(&self) -> Result<IamHealth, IamError> {
@@ -92,12 +98,20 @@ impl Iam for CallerIam {
             ..IntrospectResponse::default()
         })
     }
-    async fn is_authorized_self(&self, _: &CallerCredential, _: &str, _: &str, _: &str) -> Result<bool, IamError> {
+    async fn is_authorized_self(&self, caller: &CallerCredential, principal: &str, action: &str, resource: &str) -> Result<bool, IamError> {
         self.record("is_authorized_self");
+        // The one other call of this file: the model call of the cache test, with the API key.
+        if action == "InvokeModel" {
+            return Ok(true);
+        }
+        assert_person(caller);
+        assert_eq!((principal, action, resource), (PRINCIPAL, "ManageModels", team_prn(ORG, TEAM).as_str()));
         Ok(true)
     }
-    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<CredentialSummary>, IamError> {
+    async fn list_model_credentials(&self, caller: &CallerCredential, scope_prn: &str) -> Result<Vec<CredentialSummary>, IamError> {
         self.record("list_model_credentials");
+        assert_person(caller);
+        assert_eq!(scope_prn, team_prn(ORG, TEAM));
         Ok(self.listed.lock().unwrap().clone())
     }
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>) -> Result<bool, IamError> {
@@ -303,11 +317,17 @@ async fn an_api_key_is_403_and_dpop_is_401() {
         assert_eq!((got.status, got.code().as_str()), (StatusCode::FORBIDDEN, code), "{}", got.text);
     }
 
-    let dpop = gw.request(Method::POST).header("authorization", format!("DPoP {PERSON_TOKEN}")).header("dpop", "a-proof");
-    let got = answer(dpop.body(body(id))).await;
-    assert_eq!((got.status, got.code().as_str()), (StatusCode::UNAUTHORIZED, code), "{}", got.text);
-    assert_eq!(got.header("www-authenticate"), None);
-    assert_eq!(gw.iam.calls(), Vec::<&str>::new(), "no IAM call for `x-api-key` or DPoP");
+    assert_eq!(gw.iam.calls(), Vec::<&str>::new(), "no IAM call for `x-api-key`");
+    // The DPoP scheme gets the code of this route with gateway DPoP on and off.
+    for dpop_enabled in [true, false] {
+        let gw = Gateway::start(&mock.base_url, dpop_enabled).await;
+        let (_, id) = gw.add_team_key(Some(&mock.base_url));
+        let dpop = gw.request(Method::POST).header("authorization", format!("DPoP {PERSON_TOKEN}")).header("dpop", "a-proof");
+        let got = answer(dpop.body(body(id))).await;
+        assert_eq!((got.status, got.code().as_str()), (StatusCode::UNAUTHORIZED, code), "DPoP on: {dpop_enabled}: {}", got.text);
+        assert_eq!(got.header("www-authenticate"), None, "DPoP on: {dpop_enabled}");
+        assert_eq!(gw.iam.calls(), Vec::<&str>::new(), "DPoP on: {dpop_enabled}");
+    }
     assert_eq!(mock.request_count(), 0);
 }
 
@@ -318,7 +338,7 @@ async fn no_bearer_is_401() {
     let gw = Gateway::start(&mock.base_url, true).await;
     let (_, id) = gw.add_team_key(Some(&mock.base_url));
     let got = answer(gw.request(Method::POST).body(body(id))).await;
-    assert_eq!(got.status, StatusCode::UNAUTHORIZED, "{}", got.text);
+    assert_eq!((got.status, got.code().as_str()), (StatusCode::UNAUTHORIZED, "missing-authorization"), "{}", got.text);
     assert_eq!(got.header("www-authenticate"), None);
     assert_eq!(gw.iam.calls(), Vec::<&str>::new());
     assert_eq!(mock.request_count(), 0);
