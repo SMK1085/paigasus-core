@@ -59,12 +59,10 @@ impl ModelRouteSource for IamModelRouteSource {
             .map_err(|detail| SourceError::Unavailable(format!("service credential file: {detail}")))?;
         let mut req = with_correlation(Request::new(pb::GetScopeModelRoutesRequest { scope_prn: key.prn() }));
         req.metadata_mut().insert("authorization", bearer);
-        let resp = self
-            .client
-            .clone()
-            .get_scope_model_routes(req)
-            .await
-            .map_err(|status| SourceError::Unavailable(format!("iam {:?}", status.code())))?;
+        let resp = self.client.clone().get_scope_model_routes(req).await.map_err(|status| match status.code() {
+            tonic::Code::Unimplemented => SourceError::Unsupported,
+            code => SourceError::Unavailable(format!("iam {code:?}")),
+        })?;
         routes_from_response(key, resp.into_inner())
     }
 }

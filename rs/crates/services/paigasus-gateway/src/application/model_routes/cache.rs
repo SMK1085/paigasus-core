@@ -6,6 +6,10 @@
 //! - An entry is fresh for `refresh`. A read of a stale entry loads it again.
 //! - A load runs in a task that the cache spawns, so a waiter that goes away does not cancel it. All
 //!   waiters of one scope share one load. Each waiter waits at most `load_timeout`.
+//! - At most [`MAX_LOADS`] calls of the source run at the same time. The other loads wait for a
+//!   permit. The `load_timeout` of a load starts when it has its permit. A waiter counts its time in
+//!   the queue too.
+//! - A refresh pass runs at most [`REFRESH_CONCURRENCY`] loads, so requests can use the other permits.
 //! - [`Invalidate::invalidate_all`] marks every entry stale. It does not drop it: when the next load
 //!   fails, the old entry is served while it is younger than `max_stale`. After that the lookup fails
 //!   closed with [`RegistryUnavailable`]. A first load that fails fails at once.
@@ -23,15 +27,18 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use super::RegistryUnavailable;
 use crate::application::tool_policy::Invalidate;
 use crate::domain::limits::Clock;
 use crate::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SourceError};
 
-/// How many reloads one refresh pass runs at the same time.
-const REFRESH_CONCURRENCY: usize = 16;
+/// How many calls of the source run at the same time, for the refresh pass and the requests together.
+const MAX_LOADS: usize = 8;
+
+/// How many reloads one refresh pass runs at the same time. This is less than [`MAX_LOADS`].
+const REFRESH_CONCURRENCY: usize = 4;
 
 /// The cache timings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +49,8 @@ pub struct ModelRouteSettings {
     pub max_stale: Duration,
     /// How long an entry that no request reads stays before the refresh drops it.
     pub idle_evict: Duration,
-    /// How long one lookup waits for a load.
+    /// How long one lookup waits for a load, and how long a load waits for the source after it
+    /// has its permit.
     pub load_timeout: Duration,
 }
 
@@ -98,6 +106,8 @@ struct Inner {
     /// The running load of each scope, with the flush generation it started in.
     loads: Mutex<HashMap<ScopeKey, (u64, Load)>>,
     generation: AtomicU64,
+    /// Limits the calls of the source that run at the same time. It is never closed.
+    permits: Semaphore,
 }
 
 /// The model routes of each caller scope.
@@ -132,9 +142,16 @@ impl Inner {
         shared
     }
 
-    /// The load itself: read from the source, store the entry, tell the observer.
+    /// The load itself: read from the source, store the entry, tell the observer. `generation` is
+    /// the one of the request for this load, so a flush while the load waits for its permit makes
+    /// it old.
     async fn run_load(self: Arc<Self>, key: ScopeKey, generation: u64) -> Option<Arc<ScopeRoutes>> {
-        let result = tokio::time::timeout(self.settings.load_timeout, self.source.routes(key)).await;
+        let result = {
+            // The cache never closes the semaphore, so `ok()?` does not return here. A panic of the
+            // source drops the permit too.
+            let _permit = self.permits.acquire().await.ok()?;
+            tokio::time::timeout(self.settings.load_timeout, self.source.routes(key)).await
+        };
         let out = match result {
             Ok(Ok(routes)) => {
                 let now = self.clock.now();
@@ -164,6 +181,7 @@ impl Inner {
                 let kind = match e {
                     SourceError::Unavailable(_) => "unavailable",
                     SourceError::Decode(_) => "decode",
+                    SourceError::Unsupported => "unsupported",
                 };
                 tracing::warn!(org = %key.org, scope = %key.label(), kind, "the model routes could not be loaded");
                 None
@@ -221,6 +239,7 @@ impl ModelRouteCache {
                 entries: Mutex::default(),
                 loads: Mutex::default(),
                 generation: AtomicU64::new(0),
+                permits: Semaphore::new(MAX_LOADS),
             }),
         })
     }
@@ -763,6 +782,241 @@ mod tests {
             t.await.expect("join").expect("loaded");
         }
         assert_eq!(source.calls.load(Ordering::SeqCst), 1, "one IAM call");
+    }
+
+    /// The n-th scope of a test with many scopes.
+    fn scope_n(n: usize) -> ScopeKey {
+        ScopeKey {
+            org: ORG,
+            caller: CallerScope::Team(Uuid::from_u128(0x1000 + n as u128)),
+        }
+    }
+
+    /// A source that counts its running calls. A call waits for one permit of `gate`, then for the
+    /// delay of its scope.
+    struct SlowSource {
+        gate: tokio::sync::Semaphore,
+        delays: Mutex<HashMap<ScopeKey, Duration>>,
+        panics: Mutex<std::collections::HashSet<ScopeKey>>,
+        /// Every call, in the order of its start.
+        started: Mutex<Vec<ScopeKey>>,
+        running: AtomicUsize,
+        max_running: AtomicUsize,
+    }
+
+    /// Counts one call out, also when the cache drops the call at its timeout.
+    struct Running<'a>(&'a AtomicUsize);
+
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl SlowSource {
+        const OPEN: usize = 100_000;
+
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                gate: tokio::sync::Semaphore::new(Self::OPEN),
+                delays: Mutex::default(),
+                panics: Mutex::default(),
+                started: Mutex::default(),
+                running: AtomicUsize::new(0),
+                max_running: AtomicUsize::new(0),
+            })
+        }
+
+        /// Each call from now on waits until [`Self::release`].
+        fn close(&self) {
+            self.gate.forget_permits(usize::MAX);
+        }
+
+        /// Let `n` waiting calls go, in the order of their arrival.
+        fn release(&self, n: usize) {
+            self.gate.add_permits(n);
+        }
+
+        fn delay(&self, key: ScopeKey, d: Duration) {
+            self.delays.lock().unwrap().insert(key, d);
+        }
+
+        fn running(&self) -> usize {
+            self.running.load(Ordering::SeqCst)
+        }
+
+        fn calls_of(&self, key: ScopeKey) -> usize {
+            self.started.lock().unwrap().iter().filter(|k| **k == key).count()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ModelRouteSource for SlowSource {
+        async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            self.started.lock().unwrap().push(key);
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_running.fetch_max(now, Ordering::SeqCst);
+            let _running = Running(&self.running);
+            assert!(!self.panics.lock().unwrap().contains(&key), "the source panics for this scope");
+            self.gate.acquire().await.expect("open").forget();
+            let delay = self.delays.lock().unwrap().get(&key).copied();
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            Ok(ScopeRoutes::default())
+        }
+    }
+
+    fn limited() -> (Arc<ModelRouteCache>, Arc<SlowSource>, ManualClock, Arc<Recorder>) {
+        let source = SlowSource::new();
+        let clock = ManualClock::new();
+        let rec = Arc::new(Recorder::default());
+        let cache = ModelRouteCache::new(source.clone(), ModelRouteSettings::default(), Arc::new(clock.clone()), rec.clone());
+        (cache, source, clock, rec)
+    }
+
+    fn lookup(cache: &Arc<ModelRouteCache>, key: ScopeKey) -> tokio::task::JoinHandle<Result<Arc<ScopeRoutes>, RegistryUnavailable>> {
+        let cache = Arc::clone(cache);
+        tokio::spawn(async move { cache.scope(key).await })
+    }
+
+    /// Let every task run until it waits. The tests that call this use paused time, so the sleep
+    /// ends only when no task can run.
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    /// Start one load for each of the scopes `0..n` and let them reach the source.
+    async fn start_loads(cache: &Arc<ModelRouteCache>, n: usize) -> Vec<tokio::task::JoinHandle<Result<Arc<ScopeRoutes>, RegistryUnavailable>>> {
+        let tasks = (0..n).map(|i| lookup(cache, scope_n(i))).collect();
+        settle().await;
+        tasks
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_most_eight_loads_run_at_the_same_time() {
+        let (cache, source, _, rec) = limited();
+        for i in 0..500 {
+            cache.scope(scope_n(i)).await.expect("the first load");
+        }
+        cache.invalidate_all();
+        source.close();
+        let tasks = start_loads(&cache, 500).await;
+        assert_eq!(source.running(), 8);
+        source.release(SlowSource::OPEN);
+        for t in tasks {
+            t.await.expect("join").expect("routes");
+        }
+        assert_eq!(source.max_running.load(Ordering::SeqCst), 8);
+        assert_eq!(rec.loaded.lock().unwrap().len(), 1000, "every scope loaded again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_pass_leaves_four_permits_for_requests() {
+        let (cache, source, _, _) = limited();
+        for i in 0..20 {
+            cache.scope(scope_n(i)).await.expect("the first load");
+        }
+        source.close();
+        let pass = tokio::spawn({
+            let cache = Arc::clone(&cache);
+            async move { cache.refresh_now().await }
+        });
+        settle().await;
+        assert_eq!(source.running(), 4, "the refresh pass");
+        let new = lookup(&cache, scope_n(100));
+        settle().await;
+        assert_eq!(source.calls_of(scope_n(100)), 1, "the request reached the source");
+        assert_eq!(source.running(), 5);
+        source.release(SlowSource::OPEN);
+        new.await.expect("join").expect("routes");
+        pass.await.expect("the pass ends");
+    }
+
+    /// The load waits 900 ms for its permit and then takes 500 ms. Its lookup leaves at 1000 ms.
+    #[tokio::test(start_paused = true)]
+    async fn the_load_timeout_starts_with_the_permit() {
+        let (cache, source, _, _) = limited();
+        for i in 0..8 {
+            source.delay(scope_n(i), Duration::from_millis(900));
+        }
+        source.delay(scope_n(8), Duration::from_millis(500));
+        let holders: Vec<_> = (0..8).map(|i| lookup(&cache, scope_n(i))).collect();
+        // The holders take their permits first.
+        settle().await;
+        let started = tokio::time::Instant::now();
+        assert_eq!(cache.scope(scope_n(8)).await.err(), Some(RegistryUnavailable));
+        assert_eq!(started.elapsed(), Duration::from_millis(1000), "a lookup waits at most 1000 ms in total");
+        tokio::time::sleep(Duration::from_millis(401)).await;
+        cache.scope(scope_n(8)).await.expect("the load stored its entry");
+        assert_eq!(source.calls_of(scope_n(8)), 1);
+        for t in holders {
+            t.await.expect("join").expect("routes");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_that_leaves_does_not_hold_a_permit() {
+        let (cache, source, _, _) = limited();
+        source.close();
+        let holders = start_loads(&cache, 8).await;
+        let waiter = lookup(&cache, scope_n(8));
+        settle().await;
+        assert_eq!(source.calls_of(scope_n(8)), 0, "the load is in the queue");
+        waiter.abort();
+        assert!(waiter.await.expect_err("aborted").is_cancelled());
+        source.release(SlowSource::OPEN);
+        for t in holders {
+            t.await.expect("join").expect("routes");
+        }
+        settle().await;
+        assert_eq!(source.calls_of(scope_n(8)), 1, "the load ran");
+        assert_eq!(cache.inner.permits.available_permits(), 8);
+        cache.scope(scope_n(8)).await.expect("the entry");
+        assert_eq!(source.calls_of(scope_n(8)), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_or_a_panic_of_the_source_releases_the_permit() {
+        let (cache, source, _, _) = limited();
+        source.close();
+        for t in start_loads(&cache, 8).await {
+            assert_eq!(t.await.expect("join").err(), Some(RegistryUnavailable), "the source hangs");
+        }
+        assert_eq!(cache.inner.permits.available_permits(), 8, "after a timeout");
+        for i in 10..18 {
+            source.panics.lock().unwrap().insert(scope_n(i));
+            assert_eq!(cache.scope(scope_n(i)).await.err(), Some(RegistryUnavailable));
+        }
+        assert_eq!(cache.inner.permits.available_permits(), 8, "after a panic");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flush_during_the_queue_does_not_store_an_old_generation() {
+        let (cache, source, _, rec) = limited();
+        source.close();
+        let holders = start_loads(&cache, 8).await;
+        let key = scope_n(8);
+        let old = lookup(&cache, key);
+        settle().await;
+        assert_eq!(source.calls_of(key), 0, "the load is in the queue");
+        cache.invalidate_all();
+        let new = lookup(&cache, key);
+        settle().await;
+        // The holders end. The two loads of `key` then get permits and wait in the source.
+        source.release(8);
+        settle().await;
+        assert_eq!(source.calls_of(key), 2, "the lookup after the flush started its own load");
+        source.release(1);
+        old.await.expect("join").expect("the old waiter gets its answer");
+        assert!(rec.loaded.lock().unwrap().is_empty(), "the old load stored nothing");
+        assert!(!lock(&cache.inner.entries).contains_key(&key));
+        source.release(1);
+        new.await.expect("join").expect("routes");
+        assert_eq!(*rec.loaded.lock().unwrap(), [key]);
+        for t in holders {
+            t.await.expect("join").expect("routes");
+        }
     }
 
     #[derive(Default)]

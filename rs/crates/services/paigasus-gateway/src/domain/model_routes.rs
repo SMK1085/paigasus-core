@@ -94,6 +94,9 @@ pub enum SourceError {
     /// IAM answered, but the answer has a wrong shape.
     #[error("model route source answer is malformed: {0}")]
     Decode(String),
+    /// IAM does not know the call (gRPC `UNIMPLEMENTED`): IAM is older than the gateway.
+    #[error("model route source does not support the call")]
+    Unsupported,
 }
 
 /// Supplies the model routes of one caller scope.

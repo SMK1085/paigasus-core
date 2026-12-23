@@ -3,7 +3,12 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_ROUTES_DECODE_LIMIT};
+use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
+use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, SourceError};
 use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, parse_price};
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -166,6 +171,35 @@ async fn a_failing_iam_is_unavailable_and_the_error_holds_no_credential() {
     let err = IamModelRouteSource::new(iam.channel(), &missing).routes(org_key()).await.expect_err("unavailable");
     assert!(matches!(err, SourceError::Unavailable(_)), "{err:?}");
     assert_eq!(iam.call_count(), 1, "no call without a credential");
+}
+
+/// An IAM that does not have `GetScopeModelRoutes` answers `UNIMPLEMENTED`. The log line says so,
+/// so an old IAM does not look like a stopped IAM.
+#[tokio::test]
+async fn an_old_iam_logs_unsupported() {
+    let iam = FakeModelIam::start().await;
+    iam.fail_with(Status::unimplemented("unknown method"));
+    let (_dir, path) = credential_file("K");
+    let source = Arc::new(IamModelRouteSource::new(iam.channel(), &path));
+    let project = id(60);
+    let scope = key(CallerScope::Project(project));
+    let err = source.routes(scope).await.expect_err("unsupported");
+    assert!(matches!(err, SourceError::Unsupported), "{err:?}");
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_json("warn", None);
+    // A long load timeout: a slow host must not change the kind to `timeout`.
+    let settings = ModelRouteSettings {
+        load_timeout: Duration::from_secs(60),
+        ..ModelRouteSettings::default()
+    };
+    let cache = ModelRouteCache::new(source, settings, Arc::new(SystemClock), Arc::new(NoopObserver));
+    assert!(cache.scope(scope).await.is_err());
+    let text = logs.text();
+    let line = text.lines().find(|l| l.contains("the model routes could not be loaded")).unwrap_or_else(|| panic!("no line: {text}"));
+    let v: serde_json::Value = serde_json::from_str(line).expect("json");
+    assert_eq!(v["fields"]["kind"], "unsupported", "{line}");
+    assert_eq!(v["fields"]["org"], org().to_string(), "{line}");
+    assert_eq!(v["fields"]["scope"], format!("project/{project}"), "{line}");
 }
 
 /// The answer of one caller scope can be larger than the tonic default of 4 MiB: the source decodes
