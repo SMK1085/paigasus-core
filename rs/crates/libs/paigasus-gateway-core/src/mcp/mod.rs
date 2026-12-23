@@ -12,6 +12,7 @@ mod modern;
 mod modern_result;
 mod result;
 mod tools;
+mod upstream;
 
 pub use answer::{CAPABILITY_REMOVED, JsonRpcError, error_response, ping_result, unsupported_version_response, with_capability_removed};
 pub use classify::{Class, Direction, Route, classify, classify_in};
@@ -26,3 +27,4 @@ pub use modern::{ModernHeaders, ModernMethod, ModernRefusal, ModernRequest, chec
 pub use modern_result::{CallResultKind, DiscoverOutcome, call_result_kind, clamp_ttl, mark_complete, rewrite_discover_result, rewrite_list_result};
 pub use result::{ResultScan, scan_error, scan_modern_result, scan_result};
 pub use tools::{CallRequest, ListItem, call_invocation, call_request, collisions, filter_list, list_items, notice_result, qualified, valid_call_name};
+pub use upstream::{EraSignal, upstream_era};
