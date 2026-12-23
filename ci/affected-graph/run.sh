@@ -421,7 +421,8 @@ run_suite() {
   # tasks that key on `rs/Cargo.lock` are listed below, so a fourth one appearing shows up here as an
   # `unexpected` row rather than passing silently. Add it if intended; do not widen the filter.
   # The rs `:test` rows (2026-12-23) come from the inherited `test` inputs in .moon/tasks/rust.yml.
-  # Before, a Dependabot Cargo PR ran no Rust suite, except `paigasus-tls-rs:test` (SMA-912 G5).
+  # Before, a Dependabot Cargo PR ran only `paigasus-tls-rs:test` (SMA-912 G5) and
+  # `paigasus-agent-host-rs:sandbox-e2e` of the Rust suites.
   # `paigasus-policy-compiler-rs` is absent: it is another cargo workspace with its own lock.
   #
   # The py CONFIGURATION ROOT's tasks (py:test/lint/fmt/typecheck) are deliberately absent. They do

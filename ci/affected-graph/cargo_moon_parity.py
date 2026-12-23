@@ -807,6 +807,9 @@ def check_prebuild_inputs(projects, floor=PREBUILD_FLOOR):
         files, globs = proj.get("task_inputs") or {}, proj.get("task_input_globs") or {}
         if "test-build" not in files:
             continue
+        if "test" not in files:
+            rows.append(f"{pid} has `test-build` but no `test` task")
+            continue
         buckets = [bucket.get(name) for name in ("test", "test-build") for bucket in (files, globs)]
         if None in buckets:
             rows.append(f"{pid}: moon reported no `inputFiles`/`inputGlobs` for test or test-build")
@@ -4628,16 +4631,17 @@ def self_test():
         failures.append("A4 did not fire when moon reported no inputFiles")
 
     # A4 for `test`: collect_findings must read the `test` task, not `lint` a second time. `lint` is
-    # complete in this fixture and `test` lacks one file.
+    # complete in this fixture and `test` has no input, so the row must name every required file.
     broken = json.loads(json.dumps(ok))
     for pid in ("a-rs", "b-rs"):
-        broken[pid]["task_inputs"]["test"] = [f for f in complete_inputs if f != "rs/Cargo.lock"]
+        broken[pid]["task_inputs"]["test"] = []
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "rs").mkdir()
         (Path(tmp) / "rs" / "Dockerfile").write_text("RUN cargo build --release --locked\n")
         (Path(tmp) / "rs" / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/libs/a", "crates/libs/b"]\n')
         rows = {key: found for key, found, _ in collect_findings(broken, crates, Path(tmp), frozenset())}
-    for row in ("a-rs:test inputs omit rs/Cargo.lock", "b-rs:test inputs omit rs/Cargo.lock",
+    every = "rs/Cargo.lock, rs/Cargo.toml, rs/rust-toolchain.toml, rs/.cargo/config.toml"
+    for row in (f"a-rs:test inputs omit {every}", f"b-rs:test inputs omit {every}",
                 f"FLOOR: {PREBUILD_FLOOR}:test-build is not in the graph"):
         if row not in rows.get("a4-test", []):
             failures.append(f"A4-test did not report {row!r}")
@@ -4662,6 +4666,10 @@ def self_test():
     broken["p-rs"]["task_inputs"]["test-build"] = None
     if not any("inputFiles" in row for row in check_prebuild_inputs(broken, floor="p-rs")):
         failures.append("A4-prebuild did not fire when moon reported no inputFiles")
+    broken = json.loads(json.dumps(pre))
+    del broken["p-rs"]["task_inputs"]["test"], broken["p-rs"]["task_input_globs"]["test"]
+    if check_prebuild_inputs(broken, floor="p-rs") != ["p-rs has `test-build` but no `test` task"]:
+        failures.append("A4-prebuild did not name a project with `test-build` but no `test`")
 
     # A5 (SMA-546): the FFI build tasks must key on the workspace files. Fixture mirrors the real
     # shape — a ts project whose `build` shells out to napi + wasm-pack.

@@ -84,9 +84,10 @@ It also runs several checks that the per-case project sets structurally **cannot
   why no *project* case changes and this one is needed at all. Before SMA-534 that touch scheduled
   no crate task whatsoever, so every Dependabot Cargo PR was unlinted; before SMA-546 it still
   scheduled nothing that LINKS a cdylib or compiles `wasm32`, which clippy never does. The `test`
-  rows are from 2026-12-23. Before, such a PR could be green without the Rust suites, and a later
-  unrelated change was red. The cost is a run of every suite on each Dependabot Cargo PR. The name is
-  a deliberate misnomer — renaming it would break the `CLAUDE.md` procedure that greps for it.
+  rows are from 2026-12-23. Before, of the inherited tasks only `lint` had these inputs. Such a PR
+  ran only `paigasus-tls-rs:test` and `paigasus-agent-host-rs:sandbox-e2e` of the Rust suites, so it
+  could be green and a later unrelated change was red. The cost is a run of every suite
+  on each Dependabot Cargo PR. The name is a deliberate misnomer — renaming it would break the `CLAUDE.md` procedure that greps for it.
   Its `_ci` twin, **`lockfile->all-lint-ci`**, asserts the same expected set under the no-flags
   traversal `moon ci` actually uses — expected to equal the `deep` set, since a `rs/Cargo.lock`
   touch reaches every row through task **inputs**, not `dependsOn`, so neither traversal-specific
