@@ -103,9 +103,10 @@ tasks:
   # mutex holder ran about 4.5 minutes of compilation in CI while the two console e2e tasks
   # waited. `nextest run --no-run` calls cargo with the same arguments as `nextest run`, so `test`
   # finds every binary fresh. The inputs are the full input list of `test`, so the two tasks are
-  # affected together. `cache: false`: a moon cache hit would skip this task while
-  # `rs/target` can be cold, and `test` would then compile under the lock again. A run with
-  # fresh binaries costs only the cargo freshness check.
+  # affected together.
+  # SMA-1016: moon caches this task (it was `cache: false`). It has the inputs of `test`, so a hit
+  # here is a hit for `test` too, and a PR run that skips `test` does not compile for nothing. If
+  # only this task hits, `test` compiles under the lock: that run is slower, not wrong.
   test-build:
     command: 'cargo nextest run --locked --no-run'
     deps: ['^:build']
@@ -126,5 +127,3 @@ tasks:
       # SMA-793 — `the_agent_policy_fixtures_match_iam_output` compares these files with the answers
       # of IAM. They belong to the agent host project, so they are inputs here.
       - '/rs/crates/services/paigasus-agent-host/tests/fixtures/agent_policies/**/*'
-    options:
-      cache: false

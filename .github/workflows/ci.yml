@@ -174,10 +174,13 @@ jobs:
           # exists to save. The older prefixes are dropped for that reason, as `line-tables-only`
           # dropped the full-debuginfo entries. The first runs after the merge start with no Rust
           # cache, until a green push to main saves the first `strip-debuginfo` entry.
-          key: rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
+          # SMA-1016 adds `deps-only`, and EVERY restore key carries it. The save step now prunes the
+          # artifacts of the workspace crates, and rs/Cargo.toml changes the profile of `serde`, so
+          # an older entry is mostly files that no new build can use. The first runs after the merge
+          # start with no Rust cache, until a green push to main saves the first `deps-only` entry.
+          key: rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
           restore-keys: |
-            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-lint-deps-upstream-inputs-no-incremental-
-            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-
+            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-
 
       - name: Cache Moon task cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -521,11 +524,19 @@ jobs:
       # when a build needs it. rs/target/sandbox-e2e is the own target dir of
       # paigasus-agent-host-rs:sandbox-e2e (SMA-925): a second full debug tree that would double
       # the cache. Its JUnit report is already uploaded above, so the prune drops the whole dir.
+      #
+      # SMA-1016: the prune also drops the artifacts of the workspace crates. `actions/checkout`
+      # gives each source file a new mtime, so cargo compiles these crates again in every run, also
+      # after an exact cache hit (READ in the logs of runs 51012283549 and 51044952957). Their
+      # linked test binaries made the entry 8.8 GB of the 10 GB budget, and an entry of that size
+      # is evicted often: 4 of 8 runs on 2026-12-22 found no Rust cache.
       - name: Prune the Rust cache before the save
         if: github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf rs/target/*/incremental rs/target/*/*/incremental rs/target/sandbox-e2e \
             rs/tools/paigasus-policy-compiler/target/*/incremental ~/.cargo/registry/src
+          bash ci/rust-cache/prune-workspace.sh rs
+          bash ci/rust-cache/prune-workspace.sh rs/tools/paigasus-policy-compiler
           du -sh ~/.cargo/registry ~/.cargo/git rs/target rs/tools/paigasus-policy-compiler/target \
             2>/dev/null || true
 
