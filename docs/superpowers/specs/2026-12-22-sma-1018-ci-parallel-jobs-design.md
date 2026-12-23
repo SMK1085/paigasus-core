@@ -1,6 +1,7 @@
 # SMA-1018: split the `moon ci` job into parallel jobs
 
-Status: reviewed by an adversarial reviewer, waits for approval by Sven. Date: 2026-12-22. Depends on PR 696 (SMA-1016).
+Status: approved by Sven on 2026-12-22. Amendment 1 (section 8, 2026-12-23) waits for approval.
+Date: 2026-12-22. Depends on PR 696 (SMA-1016).
 
 ## 1. Intent
 
@@ -34,7 +35,7 @@ Measured on moon 2.6.6 in a throwaway workspace on 2026-12-22, unless marked REA
 
 | # | Fact |
 |---|---|
-| F1 | `moon ci --plan p.json --job N` runs only the affected tasks of `targets.jobs[N]`, and their dependencies. `--base`, `--stdin` and `--include-relations` work with it. |
+| F1 | **Incomplete, see A1 in section 8.** `moon ci --plan p.json --job N` runs only the affected tasks of `targets.jobs[N]`, and their dependencies. `--base`, `--stdin` and `--include-relations` work with it. |
 | F2 | `moon run --plan p.json --job N` runs all tasks of the job. |
 | F3 | The plan needs `pipeline.jobTotal`, or the `--job-total` option. Without it, Moon exits 1. |
 | F4 | An unknown project, an unknown task, or a job index out of range makes Moon exit 1. |
@@ -201,5 +202,45 @@ options in the gates) is a separate PR.
 - R3. `rest` can become the slowest job. If it does, the clippy tasks are the next split.
 - R4. The job limit of the GitHub account can make shards wait when several PRs run at once.
 - R5. The rollback is one revert, because the required check name does not change.
+
+## 8. Amendment 1 (2026-12-23): filter the plan, then run exactly the plan
+
+The final review of the branch found that F1 is incomplete. The new facts are measured on moon
+2.6.6 with a copy of the real task graph and `echo` commands. No real CI run is measured yet.
+
+| # | Fact |
+|---|---|
+| A1 | `moon ci` also adds the direct dependents of affected tasks, when they are not in the job's own list. For a change of `paigasus-kernel/src/lib.rs`, `rest` runs 74 of 75 tasks, 5 of the 6 heavy tasks included. Coverage is correct. G1 and G2 fail. |
+| A2 | `--downstream none` is not a fix. It loses 52 of 58 tasks for a change of `agents.proto`. |
+| A3 | `moon query tasks --affected --downstream direct`, cut to the CI list and with dependencies added, gives the unsplit task set in 300 of 301 change sets. The exception is `.moon/tasks/rust.yml`: the build helper `paigasus-gateway-rs:e2e-bin`, which is not in `T`, runs only where a selected task needs it. |
+| A4 | `moon exec --plan P --on-failure continue --ci` runs exactly the plan and its dependencies. It uses the Moon cache, continues after a failure and then exits 1. In 8 of 8 real runs the union was equal to the unsplit set, with no heavy task in `rest`. |
+| A5 | `moon exec` with an empty job exits 1. It writes `runReport.json`, not `ciReport.json`. |
+| A6 | The query reads the base only from `MOON_BASE`. An unknown base gives exit 1. An empty base gives exit 0 with a wrong answer. |
+| A7 | READ: in v3, `moon ci` no longer adds direct dependents by default, its affected depth is `deep`, and the query option `--downstream` becomes `--dependents`. |
+
+Changes to the design:
+
+- **Script (5.2).** `--write-plan` gets `--base REV`. The script first checks the full table with
+  the rules of 5.2. Then it cuts each job to the affected tasks of the query. It exits 2 on an
+  empty base, a query error, or an answer without the key `tasks`. A missing `--base` means the
+  full list, for the first push of a branch only.
+- **Moon step (5.3).** The pull request path uses the base `origin/main`, and the push path uses
+  `$BEFORE`. All paths run `moon exec --plan … --on-failure continue --ci`. When the job has no
+  affected task, the step prints that and passes, and Moon does not start.
+- **Run control (new).** After Moon, the same step compares the tasks in the report with the plan
+  and its dependencies. A difference in either direction fails the step. It also runs after a
+  failed Moon run, and the exit code of Moon is kept. Measured cost: 0.03 seconds. This control
+  finds A1, a lost task, and a changed default in a later Moon version.
+- **Reports.** The `rm` line, the diagnostics upload and the procedure in `CLAUDE.md` use
+  `runReport.json` for CI runs. A local `moon ci` still writes `ciReport.json`.
+- **Pins (5.4).** Checks 8b and 8d, `MOON_CI_BRANCH_BLOCK` and `ci-include-relations` follow the
+  new block. The exit code lines of `ci/ci-shards/run.sh` and `shards.py` get a content pin in
+  `repo:actionlint`, because one edit there can turn off the shard check.
+- **Moon v3 (5.5).** The upgrade changes one option name in the script. `--include-relations` is
+  no longer in `ci.yml`.
+- **Proof (6).** The comparison also counts the heavy tasks in `rest`. The number must be 0.
+
+Alternatives: `moon ci --force` runs exactly the plan, but it does not use the Moon cache. Leaving
+the design as it is keeps the slow case for every change of a shared Rust crate.
 
 <!-- moon-diagnosis:ok -->
