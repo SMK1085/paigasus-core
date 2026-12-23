@@ -4,7 +4,7 @@
 //! in-process mock OIDC IdP, plus the axum-`oneshot` HTTP test harness (`app`/`send`).
 //!
 //! `start_migrated_postgres` runs against an ephemeral Postgres in Docker, which one nextest run
-//! shares (`tests/support/shared_pg.rs`); the Docker-unavailable
+//! shares (`paigasus_test_docker::postgres`); the Docker-unavailable
 //! skip-versus-panic decision lives once, in `tests/support/docker.rs`'s `start_or_skip`
 //! (SMA-538), rather than being restated here. Used by every integration test file that needs a
 //! real database. `start_raw_postgres` starts a container for one test, and skips the
@@ -51,15 +51,14 @@ use paigasus_iam_core::{
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::{DpopContext, IntrospectRequest};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
+use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ImageExt;
-use testcontainers_modules::testcontainers::{ContainerAsync, ContainerRequest};
+use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -73,11 +72,17 @@ pub mod docker;
 /// `docker` above: the test binaries reach it as `support::race::*` (SMA-660).
 pub mod race;
 
-/// One Postgres server for a nextest run, one database for each test — see `support/shared_pg.rs`.
-#[allow(dead_code)]
-pub mod shared_pg;
+use paigasus_test_docker::postgres::{PG_READY_BUDGET, Suite, postgres_image, start_container, url_of_port};
 #[allow(unused_imports)]
-pub use shared_pg::TestPostgres;
+pub use paigasus_test_docker::postgres::{TestPostgres, connect_when_ready};
+
+/// The Postgres server that the tests of this crate share in a nextest run, with one database for
+/// each test.
+#[allow(dead_code)]
+pub const SHARED_POSTGRES: Suite = Suite {
+    name: "iam",
+    migrate: |db| Box::pin(async move { Migrator::up(db, None).await.expect("migrate the template database") }),
+};
 
 /// A migrated Postgres database for this test only, and a pool on it.
 ///
@@ -92,7 +97,7 @@ pub use shared_pg::TestPostgres;
 /// at the `OidcAuthenticator` seam so it stays Docker-free — so this is unused there.
 #[allow(dead_code)]
 pub async fn start_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
-    let Some(shared) = shared_pg::database().await else {
+    let Some(shared) = SHARED_POSTGRES.database().await else {
         return start_own_migrated_postgres().await;
     };
     let pg = shared?;
@@ -111,14 +116,6 @@ pub async fn start_own_migrated_postgres() -> Option<(TestPostgres, DatabaseConn
     Some((TestPostgres::own(node, url), db))
 }
 
-/// The most containers that one [`start_postgres`] starts.
-const PG_START_ATTEMPTS: usize = 3;
-
-/// How long one start waits for the host port. Three of these are 90 s, the budget of
-/// `docker::mapped_port`, so the port waits take no longer than one wait without a retry. The
-/// container starts and the connect waits come on top.
-const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Starts a Postgres container and connects with the options that `options` makes from its URL.
 /// `docker::StartFailure` tells which failures get a new container. Each failed container is
 /// removed before the next start. Panics with every cause when no start succeeds.
@@ -126,36 +123,6 @@ const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 pub async fn start_postgres(what: &str, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
     let (node, _, db) = start_container(what, postgres_image, options).await?;
     Some((node, db))
-}
-
-fn postgres_image() -> ContainerRequest<Postgres> {
-    Postgres::default().with_tag("16-alpine")
-}
-
-/// [`start_postgres`] for any `image`. It also returns the URL of the server.
-#[allow(dead_code)]
-async fn start_container(what: &str, image: impl Fn() -> ContainerRequest<Postgres>, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
-    let start = || async {
-        let Some(node) = docker::start_or_skip(image(), what).await else {
-            return Ok(None);
-        };
-        let failure = match docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await {
-            Ok(port) => match connect_when_ready(options(url_of_port(port)), PG_READY_BUDGET).await {
-                Ok(db) => return Ok(Some((node, url_of_port(port), db))),
-                Err(failure) => failure,
-            },
-            Err(cause) => docker::StartFailure::PortNotPublished(cause),
-        };
-        if let Err(e) = node.rm().await {
-            eprintln!("{what}: the failed container was not removed: {e}");
-        }
-        Err(failure)
-    };
-    docker::start_with_retry(what, PG_START_ATTEMPTS, start).await.unwrap_or_else(|causes| panic!("{causes}"))
-}
-
-fn url_of_port(port: u16) -> String {
-    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
 }
 
 /// Something that knows its `postgres://` URL: a [`TestPostgres`] or a container.
@@ -187,45 +154,6 @@ impl PostgresUrl for ContainerAsync<Postgres> {
 #[allow(dead_code)]
 pub async fn connection_url(pg: &impl PostgresUrl) -> String {
     pg.postgres_url().await
-}
-
-/// How long [`connect_when_ready`] waits for a freshly-started Postgres to accept connections.
-/// A LOAD BUDGET, not an expectation — it returns on the first successful connect, which on an
-/// idle machine is immediate.
-const PG_READY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Connects to a just-started Postgres container, retrying until it actually accepts.
-///
-/// **Why this is not a bare `Database::connect(..).unwrap()`** (which is what it replaced): the
-/// `testcontainers` Postgres ready-condition is log-based, and the official image logs
-/// "ready to accept connections" *twice* — once at the end of its `initdb`/init-scripts phase,
-/// then again after the real startup that follows. A container matched on the first line is
-/// therefore reported ready while the server is still about to restart, so an immediate connect
-/// races that restart and fails with a connection-refused/reset.
-///
-/// The race is old and pre-existing, but it is load-sensitive: it fires when many containers
-/// start concurrently, and SMA-471 added twelve more Docker-backed tests to this crate, which
-/// makes it fire measurably more often (observed here: `api_key_auth` failing 1 run in 3 at
-/// `Database::connect`). Retrying is the standard fix and costs nothing on the happy path.
-///
-/// A protocol error means that another server answers on the host port, for example an HTTP server
-/// of another process. A wait does not help then, so the function returns at once.
-#[allow(dead_code)]
-pub async fn connect_when_ready(opts: ConnectOptions, budget: std::time::Duration) -> Result<DatabaseConnection, docker::StartFailure> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        let e = match Database::connect(opts.clone()).await {
-            Ok(db) => return Ok(db),
-            Err(e) => e,
-        };
-        if matches!(&e, DbErr::Conn(RuntimeErr::SqlxError(cause)) if matches!(**cause, sea_orm::SqlxError::Protocol(_))) {
-            return Err(docker::StartFailure::WrongServer(e.to_string()));
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(docker::StartFailure::NotReady(format!("postgres did not accept connections within {budget:?}: {e}")));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
 }
 
 /// The number of registered migrations after `keep`: `Migrator::down(&db, Some(n))` with this `n`

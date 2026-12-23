@@ -2,6 +2,8 @@
 
 //! One Postgres server for a whole nextest run, and one database for each test.
 //!
+//! The migrations and the names come from a [`Suite`], one for each crate.
+//!
 //! nextest runs each test in its own process, so a `static` cannot share a container. The
 //! processes of one run share a directory instead, keyed by `NEXTEST_RUN_ID`. The first test
 //! takes a file lock, starts the server, migrates a template database and writes the server URL to
@@ -9,27 +11,41 @@
 //!
 //! - Without `NEXTEST_RUN_ID` (`cargo test`, an IDE), or with `PAIGASUS_TEST_POSTGRES=own`, each
 //!   test starts its own container.
-//! - The server starts through `docker::start_or_skip`. A missing Docker is thus a hard error in
+//! - The server starts through [`start_or_skip`]. A missing Docker is thus a hard error in
 //!   CI, as for a container of one test. A failed start writes no URL, so the next test tries again.
 //! - No process outlives the run, so nothing can stop the server at the end. The container stops
 //!   itself after [`IDLE_STOP_SECS`] without a client, and Docker then removes it. This also
 //!   covers a run that was killed.
 //! - If the server is gone, or another server has its port, the next test starts a new one. The
-//!   template name holds the run id, so a test never uses the server of something else.
+//!   template name holds the crate and the run id, so a test never uses the server of something
+//!   else. One run of the workspace has one run id for all crates, and each crate has its server.
 //!
 //! Roles, settings, `pg_stat_activity` and `pg_locks` belong to the whole server. A test that reads
-//! those views must filter on `current_database()`, and `tests/server_wide_sql.rs` checks it. A test that changes the server, or that stops
-//! or pauses it, must call `start_own_migrated_postgres` or `start_raw_postgres`.
+//! those views must filter on `current_database()`; each crate checks its tests with
+//! [`crate::server_wide_sql`]. A test that changes the server, or that stops or pauses it, must
+//! start its own container.
 
-use super::{PG_READY_BUDGET, connect_when_ready, start_container};
-use paigasus_iam::adapters::persistence::Migrator;
+use crate::{StartFailure, start_or_skip, start_with_retry, try_mapped_port};
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbErr, RuntimeErr, SqlxError};
-use sea_orm_migration::MigratorTrait;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
+use testcontainers::{ContainerAsync, ContainerRequest, ImageExt};
 use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::{ContainerAsync, ContainerRequest, ImageExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The most containers that one [`start_container`] starts.
+const PG_START_ATTEMPTS: usize = 3;
+
+/// How long one start waits for the host port. Three of these are 90 s, the budget of
+/// [`crate::mapped_port`], so the port waits take no longer than one wait without a retry. The
+/// container starts and the connect waits come on top.
+const PG_PORT_BUDGET: Duration = Duration::from_secs(30);
+
+/// How long [`connect_when_ready`] waits for a freshly-started Postgres to accept connections.
+/// A LOAD BUDGET, not an expectation — it returns on the first successful connect, which on an
+/// idle machine is immediate.
+pub const PG_READY_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long the first try waits for the server. A slow server gets [`ADMIN_LIMIT`] on the second try.
 const FIRST_LIMIT: Duration = Duration::from_secs(2);
@@ -50,6 +66,18 @@ const CRASH_LOG_SECS: u32 = 600;
 /// time, and a pool holds at most 10 connections.
 const MAX_CONNECTIONS: u32 = 500;
 
+/// Brings an empty database to the schema of the tests. It panics on an error.
+pub type Migrate = for<'a> fn(&'a DatabaseConnection) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// The shared server of the tests of one crate.
+pub struct Suite {
+    /// The name of the crate, from the characters a-z, 0-9 and `_`, at most 12. It is a part of the
+    /// directory and of the template name.
+    pub name: &'static str,
+    /// The migrations of the template database.
+    pub migrate: Migrate,
+}
+
 /// The database of one test. Keep it until the test ends: a drop removes the database or the
 /// container.
 pub struct TestPostgres {
@@ -65,7 +93,8 @@ enum Server {
 }
 
 impl TestPostgres {
-    pub(super) fn own(node: ContainerAsync<Postgres>, url: String) -> Self {
+    /// The database of a container that serves this test only.
+    pub fn own(node: ContainerAsync<Postgres>, url: String) -> Self {
         Self {
             url,
             server: Server::Own { _node: Box::new(node) },
@@ -73,7 +102,6 @@ impl TestPostgres {
     }
 
     /// The `postgres://` URL of the database of this test.
-    #[allow(dead_code)]
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -111,20 +139,6 @@ fn run_id() -> Option<String> {
     std::env::var("NEXTEST_RUN_ID").ok()
 }
 
-/// The directory of the run files. The user name keeps two users of one host apart.
-fn run_dir() -> PathBuf {
-    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default();
-    let user: String = user.chars().filter(char::is_ascii_alphanumeric).collect();
-    std::env::temp_dir().join(format!("paigasus-iam-test-postgres-{user}"))
-}
-
-/// The migrated database that each test database is a copy of. The name holds the run id, so a copy
-/// succeeds only on the server of this run. Postgres cuts a name after 63 bytes.
-fn template_name(run: &str) -> String {
-    let id: String = run.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
-    format!("iam_template_{}", id.to_ascii_lowercase())
-}
-
 /// Whether a Postgres server answers at `address`. The port of a crashed server can stay open while
 /// its container waits, so a TCP connect is not enough. The request is the `SSLRequest` of the
 /// Postgres protocol, and the answer is one byte.
@@ -147,33 +161,52 @@ async fn admin(url: &str, limit: Duration) -> Result<DatabaseConnection, DbErr> 
     Database::connect(opts).await
 }
 
-/// A new database on the server of this run, copied from the migrated template. The outer `None`
-/// means that no server is shared here. The inner `None` means that Docker is missing and the
-/// policy of `docker::start_or_skip` allows a skip.
-pub(super) async fn database() -> Option<Option<TestPostgres>> {
-    let run = run_id()?;
-    Some(database_of_run(&run, &run_dir()).await)
-}
-
-/// [`database`] for the run `run`, with the run files in `dir`. The tests of this module call it
-/// with a run of their own.
-pub async fn database_of_run(run: &str, dir: &Path) -> Option<TestPostgres> {
-    std::fs::create_dir_all(dir).expect("create the directory of the shared Postgres");
-    let url_file = dir.join(format!("{run}.url"));
-    let template = template_name(run);
-
-    // The fast path takes no lock.
-    if let Some(pg) = copy(&url_file, &template, FIRST_LIMIT).await {
-        return Some(pg);
+impl Suite {
+    /// A new database on the server of this run, copied from the migrated template. The outer `None`
+    /// means that no server is shared here. The inner `None` means that Docker is missing and the
+    /// policy of [`start_or_skip`] allows a skip.
+    pub async fn database(&self) -> Option<Option<TestPostgres>> {
+        let run = run_id()?;
+        Some(self.database_of_run(&run, &self.run_dir()).await)
     }
-    let _lock = lock(dir.join(format!("{run}.lock"))).await;
-    // Another test can have started the server while this one waited for the lock.
-    if let Some(pg) = copy(&url_file, &template, ADMIN_LIMIT).await {
-        return Some(pg);
+
+    /// [`Self::database`] for the run `run`, with the run files in `dir`. The tests of this module
+    /// call it with a run of their own.
+    pub async fn database_of_run(&self, run: &str, dir: &Path) -> Option<TestPostgres> {
+        std::fs::create_dir_all(dir).expect("create the directory of the shared Postgres");
+        let url_file = dir.join(format!("{run}.url"));
+        let template = self.template_name(run);
+
+        // The fast path takes no lock.
+        if let Some(pg) = copy(&url_file, &template, FIRST_LIMIT).await {
+            return Some(pg);
+        }
+        let _lock = lock(dir.join(format!("{run}.lock"))).await;
+        // Another test can have started the server while this one waited for the lock.
+        if let Some(pg) = copy(&url_file, &template, ADMIN_LIMIT).await {
+            return Some(pg);
+        }
+        remove_old_files(dir);
+        start_server(&url_file, &template, self.migrate).await?;
+        Some(copy(&url_file, &template, ADMIN_LIMIT).await.expect("the shared Postgres stopped right after its start"))
     }
-    remove_old_files(dir);
-    start_server(&url_file, &template).await?;
-    Some(copy(&url_file, &template, ADMIN_LIMIT).await.expect("the shared Postgres stopped right after its start"))
+
+    /// The directory of the run files. The user name keeps two users of one host apart.
+    fn run_dir(&self) -> PathBuf {
+        let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default();
+        let user: String = user.chars().filter(char::is_ascii_alphanumeric).collect();
+        std::env::temp_dir().join(format!("paigasus-{}-test-postgres-{user}", self.name))
+    }
+
+    /// The migrated database that each test database is a copy of. The name holds the crate and the
+    /// run id, so a copy succeeds only on the server of this suite in this run. Postgres cuts a name
+    /// after 63 bytes.
+    fn template_name(&self, run: &str) -> String {
+        let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        assert!(self.name.len() <= 12 && self.name.chars().all(ok), "the suite name {:?} is not a short SQL name", self.name);
+        let id: String = run.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
+        format!("{}_template_{}", self.name, id.to_ascii_lowercase())
+    }
 }
 
 /// Takes the file lock of the run. The system releases it when the file closes, also when the
@@ -246,13 +279,13 @@ fn database_url(admin_url: &str, database: &str) -> String {
 /// Starts the server, migrates the template and writes the URL to `url_file`. Call it with the
 /// lock held. If a migration fails, the panic drops the container, so a broken migration does
 /// not leave one server for each test.
-async fn start_server(url_file: &Path, template: &str) -> Option<()> {
+async fn start_server(url_file: &Path, template: &str, migrate: Migrate) -> Option<()> {
     let (node, admin_url, db) = start_container("the shared Postgres", server_image, ConnectOptions::new).await?;
     db.execute_unprepared(&format!("CREATE DATABASE {template}")).await.expect("create the template database");
     let pool = connect_when_ready(ConnectOptions::new(database_url(&admin_url, template)), PG_READY_BUDGET)
         .await
         .expect("connect to the template database");
-    Migrator::up(&pool, None).await.expect("migrate the template database");
+    migrate(&pool).await;
     pool.close().await.expect("close the template pool");
     // A copy fails while a session is connected to the template. This refuses every new session.
     db.execute_unprepared(&format!("ALTER DATABASE {template} WITH ALLOW_CONNECTIONS false"))
@@ -284,10 +317,75 @@ while kill -0 $server 2>/dev/null; do
 done
 wait $server || sleep {CRASH_LOG_SECS}"#
     );
-    Postgres::default()
-        .with_tag("16-alpine")
+    postgres_image()
         .with_cmd(["sh", "-c", &script])
         .with_label("dev.paigasus.test", "shared-postgres")
         .with_shm_size(256 * 1024 * 1024)
         .with_host_config_modifier(|host| host.auto_remove = Some(true))
+}
+
+/// The Postgres image of the tests.
+pub fn postgres_image() -> ContainerRequest<Postgres> {
+    Postgres::default().with_tag("16-alpine")
+}
+
+/// Starts a Postgres container of `image` and connects with the options that `options` makes from
+/// its URL. It also returns that URL. [`StartFailure`] tells which failures get a new container. Each
+/// failed container is removed before the next start. Panics with every cause when no start succeeds.
+pub async fn start_container(what: &str, image: impl Fn() -> ContainerRequest<Postgres>, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
+    let start = || async {
+        let Some(node) = start_or_skip(image(), what).await else {
+            return Ok(None);
+        };
+        let failure = match try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await {
+            Ok(port) => match connect_when_ready(options(url_of_port(port)), PG_READY_BUDGET).await {
+                Ok(db) => return Ok(Some((node, url_of_port(port), db))),
+                Err(failure) => failure,
+            },
+            Err(cause) => StartFailure::PortNotPublished(cause),
+        };
+        if let Err(e) = node.rm().await {
+            eprintln!("{what}: the failed container was not removed: {e}");
+        }
+        Err(failure)
+    };
+    start_with_retry(what, PG_START_ATTEMPTS, start).await.unwrap_or_else(|causes| panic!("{causes}"))
+}
+
+/// The URL of the `postgres` database behind the host port `port`.
+pub fn url_of_port(port: u16) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
+}
+
+/// Connects to a just-started Postgres container, retrying until it actually accepts.
+///
+/// **Why this is not a bare `Database::connect(..).unwrap()`** (which is what it replaced): the
+/// `testcontainers` Postgres ready-condition is log-based, and the official image logs
+/// "ready to accept connections" *twice* — once at the end of its `initdb`/init-scripts phase,
+/// then again after the real startup that follows. A container matched on the first line is
+/// therefore reported ready while the server is still about to restart, so an immediate connect
+/// races that restart and fails with a connection-refused/reset.
+///
+/// The race is old and pre-existing, but it is load-sensitive: it fires when many containers
+/// start concurrently, and SMA-471 added twelve more Docker-backed tests to `paigasus-iam`, which
+/// makes it fire measurably more often (observed here: `api_key_auth` failing 1 run in 3 at
+/// `Database::connect`). Retrying is the standard fix and costs nothing on the happy path.
+///
+/// A protocol error means that another server answers on the host port, for example an HTTP server
+/// of another process. A wait does not help then, so the function returns at once.
+pub async fn connect_when_ready(opts: ConnectOptions, budget: Duration) -> Result<DatabaseConnection, StartFailure> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let e = match Database::connect(opts.clone()).await {
+            Ok(db) => return Ok(db),
+            Err(e) => e,
+        };
+        if matches!(&e, DbErr::Conn(RuntimeErr::SqlxError(cause)) if matches!(**cause, SqlxError::Protocol(_))) {
+            return Err(StartFailure::WrongServer(e.to_string()));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(StartFailure::NotReady(format!("postgres did not accept connections within {budget:?}: {e}")));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

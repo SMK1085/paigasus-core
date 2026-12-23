@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finds SQL in the test sources that reads or changes the whole Postgres server. The tests share
-//! one server (`support/shared_pg.rs`), so such SQL can see or break another test.
+//! one server ([`crate::postgres`]), so such SQL can see or break another test.
 //!
 //! The scan reads every string literal of every `.rs` file. It skips comments. It splits a literal
 //! at `;`, and each part with a server-wide item must contain `current_database()`. SQL that is
-//! built from several literals is judged for each literal alone. This file names no crate, so
-//! another crate can use it with its own directory and its own list of exceptions.
+//! built from several literals is judged for each literal alone. Each crate
+//! scans its own `tests` directory with its own list of exceptions.
 
 use std::path::{Path, PathBuf};
 

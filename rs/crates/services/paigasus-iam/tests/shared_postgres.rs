@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The isolation of the test databases that share one Postgres server (`support/shared_pg.rs`).
+//! The isolation of the test databases that share one Postgres server (`paigasus_test_docker::postgres`).
 //! Each test also passes when `PAIGASUS_TEST_POSTGRES=own` gives every database its own container.
 
 mod support;
@@ -19,7 +19,7 @@ fn server(url: &str) -> &str {
     url.rsplit_once('/').unwrap().0
 }
 
-/// Whether this process shares a server, by the rule of `support/shared_pg.rs`. CI must share: with
+/// Whether this process shares a server, by the rule of `paigasus_test_docker::postgres`. CI must share: with
 /// a container for each test the suite is correct but slow, and nothing else would show it.
 fn is_shared() -> bool {
     let shared = std::env::var_os("NEXTEST_RUN_ID").is_some() && std::env::var("PAIGASUS_TEST_POSTGRES").as_deref() != Ok("own");
@@ -34,17 +34,19 @@ async fn stop_server(url: &str) {
     let _ = db.execute_unprepared("COPY (SELECT 1) TO PROGRAM 'kill -INT $(head -n1 $PGDATA/postmaster.pid)'").await;
 }
 
-/// Runs `shared_pg` for a run whose URL file already names `url`. The result must be on another,
+/// Asks for a database of a run whose URL file already names `url`. The result must be on another,
 /// migrated server.
 async fn a_new_server_replaces(url: &str) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("another-run.url"), url).unwrap();
-    let Some(pg) = support::shared_pg::database_of_run("another-run", dir.path()).await else { return };
+    let Some(pg) = support::SHARED_POSTGRES.database_of_run("another-run", dir.path()).await else {
+        return;
+    };
     assert_ne!(server(pg.url()), server(url));
     let db = sea_orm::Database::connect(pg.url()).await.unwrap();
     assert_eq!(support::unpublished_count(&db).await, 0);
     // The next test of that run uses the new server.
-    let second = support::shared_pg::database_of_run("another-run", dir.path()).await.unwrap();
+    let second = support::SHARED_POSTGRES.database_of_run("another-run", dir.path()).await.unwrap();
     assert_eq!(server(second.url()), server(pg.url()));
     let url = pg.url().to_string();
     drop((pg, second));
