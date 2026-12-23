@@ -209,9 +209,11 @@ gateway. The refresh pass uses at most 4 of them (today 16), so requests always 
 1000 ms of a load start when it gets a permit. A request still waits at most 1000 ms in total. Then it
 uses the old entry, or gets 503 when it has none.
 
-A queued load does not call IAM when a flush overtook it and it waited 1000 ms or longer for its
-permit. Its answer cannot be stored, and the requests that started it have left. A load of the
-current flush generation always calls IAM.
+A queued load does not call IAM when a flush overtook it before it got its permit. Its answer cannot
+be stored. A request that waits for this load joins or starts the load of the current flush
+generation. Its total wait stays at most 1000 ms. A load that holds its permit at the flush finishes:
+its requests get the answer, and the gateway stores nothing. The refresh pass does not repeat a
+skipped load.
 
 The target is 300 active scopes for each gateway at the default limits **[Decision: Sven,
 2026-12-23]**. The first target was 500, but section 6 measured 1397 to 1644 ms for 500 loads. At the
