@@ -576,6 +576,14 @@ The answer to the caller does not show the `cause`. Otherwise a caller could fin
 The gateway console shows the vendor keys, the models and the grants. You do not need the API for
 these tasks.
 
+**Versions.** Deploy in this order: IAM, the gateway, the gateway console.
+
+| Image | Needed version | With an older version |
+|---|---|---|
+| `paigasus-gateway-console` | `0.6.0` or later | There is no Models tab. |
+| `paigasus-iam` | `0.9.0` or later | A normal member cannot read the models. The console cannot read the grants that a level gave. |
+| `paigasus-gateway` | `0.7.0` or later | There is no "Test" button. |
+
 ### 12.1 The pages
 
 Each organization, team and project has a tab with the name "Models".
