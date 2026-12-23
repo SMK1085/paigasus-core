@@ -635,3 +635,31 @@ describe('the place of the grants panel', () => {
     }
   });
 });
+
+describe('the fields of the grant form during a save', () => {
+  it('are locked, and keep their values after a refusal', async () => {
+    const user = userEvent.setup();
+    let release: (state: GrantChangeState) => void = () => undefined;
+    const put = () =>
+      new Promise<GrantChangeState>((resolve) => {
+        release = resolve;
+      });
+    await open(user, { load: () => Promise.resolve(data({ complete: false })), put });
+    await screen.findByText(INCOMPLETE);
+    await user.type(screen.getByLabelText('PRN'), NAMELESS.prn);
+    await grant(user);
+    const prn = screen.getByLabelText<HTMLInputElement>('PRN');
+    const list = screen.getByLabelText<HTMLSelectElement>('Team or project');
+    expect(prn.disabled).toBe(true);
+    expect(list.disabled).toBe(true);
+    await act(async () => {
+      release({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_GRANT_INVALID) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => {
+      expect(prn.disabled).toBe(false);
+    });
+    expect(list.disabled).toBe(false);
+    expect(prn.value).toBe(NAMELESS.prn);
+  });
+});

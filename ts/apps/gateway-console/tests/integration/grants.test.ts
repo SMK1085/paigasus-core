@@ -32,18 +32,23 @@ type Tenancy = IamClients['tenancy'];
 type PageRequest = { limit?: number; offset?: bigint };
 
 /** A tenancy double that pages as IAM does, and records each call. */
-function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[], over: { listTeams?: () => Promise<never>; listProjects?: (teamPrn: string) => Promise<void> } = {}) {
+function tenancyOf(
+  teams: readonly TeamNode[],
+  projects: readonly ProjectNode[],
+  over: { listTeams?: (offset: bigint) => Promise<void>; listProjects?: (teamPrn: string, offset: bigint) => Promise<void>; getTeam?: () => Promise<never> } = {},
+) {
   const calls: string[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   let running = 0;
   let most = 0;
   const page = <T>(rows: readonly T[], request: PageRequest): T[] => rows.slice(Number(request.offset ?? 0n), Number(request.offset ?? 0n) + (request.limit ?? 50));
   const tenancy = {
-    listTeams: (request: PageRequest & { orgPrn: string }, options?: { signal?: AbortSignal }) => {
+    listTeams: async (request: PageRequest & { orgPrn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('listTeams');
       signals.push(options?.signal);
       // The teams are those of ORG, so a wrong organization gets none.
-      return over.listTeams?.() ?? Promise.resolve({ teams: page(request.orgPrn === ORG ? teams : [], request) });
+      await over.listTeams?.(request.offset ?? 0n);
+      return { teams: page(request.orgPrn === ORG ? teams : [], request) };
     },
     listProjects: async (request: PageRequest & { teamPrn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('listProjects');
@@ -52,7 +57,7 @@ function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[],
       most = Math.max(most, running);
       try {
         await new Promise((resolve) => setImmediate(resolve));
-        await over.listProjects?.(request.teamPrn);
+        await over.listProjects?.(request.teamPrn, request.offset ?? 0n);
         return {
           projects: page(
             projects.filter((node) => node.teamPrn === request.teamPrn),
@@ -66,7 +71,7 @@ function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[],
     getTeam: (request: { prn: string }, options?: { signal?: AbortSignal }) => {
       calls.push('getTeam');
       signals.push(options?.signal);
-      return Promise.resolve({ team: teams.find((node) => node.prn === request.prn) });
+      return over.getTeam?.() ?? Promise.resolve({ team: teams.find((node) => node.prn === request.prn) });
     },
   } as unknown as Pick<Tenancy, 'listTeams' | 'listProjects' | 'getTeam'>;
   return { tenancy, calls, signals, mostAtOnce: () => most };
@@ -163,6 +168,70 @@ describe('loadGrantPanel: the choices', () => {
   it('gives no choice and an incomplete list when the list of the teams fails', async () => {
     const { tenancy } = tenancyOf([], [], { listTeams: () => Promise.reject(denial()) });
     expect(await loaded(tenancy)).toEqual({ complete: false, choices: [] });
+  });
+
+  describe('a session that ends during the load of the choices', () => {
+    const ended = () => Promise.reject(denial({ code: Code.Unauthenticated, reason: 'invalid-token' }));
+    const RELOGIN = { ok: false, error: { presentation: 'relogin' } };
+    const many = <T>(node: (index: number) => T): T[] => Array.from({ length: 201 }, (_, index) => node(index));
+    const teamScope = { kind: 'team', prn: team(1) };
+    const laterProjects = (fail: () => Promise<never>) =>
+      tenancyOf(
+        [teamNode(1, 'Search')],
+        many((index) => projectNode(index, 1)),
+        { listProjects: (_prn, offset) => (offset === 0n ? Promise.resolve() : fail()) },
+      ).tenancy;
+    const laterTeams = (fail: () => Promise<never>) =>
+      tenancyOf(
+        many((index) => teamNode(index)),
+        [],
+        { listTeams: (offset) => (offset === 0n ? Promise.resolve() : fail()) },
+      ).tenancy;
+
+    it.each([
+      ['the projects of a team scope', laterProjects, teamScope],
+      ['the teams of an organization', laterTeams, ORG_SCOPE],
+    ])('gives relogin from a later page of %s', async (_label, tenancy, scope) => {
+      expect(await panelOf(tenancy(ended), scope)).toMatchObject(RELOGIN);
+    });
+
+    it.each([
+      ['the projects of a team scope', laterProjects, teamScope, 200],
+      // The call limit stops the project lists, so only the teams of the first page are choices.
+      ['the teams of an organization', laterTeams, ORG_SCOPE, 200],
+    ])('keeps the first page when a later page of %s fails for another reason', async (_label, tenancy, scope, count) => {
+      const answer = await loaded(
+        tenancy(() => Promise.reject(denial())),
+        scope,
+      );
+      expect(answer.complete).toBe(false);
+      expect(answer.choices).toHaveLength(count);
+    });
+
+    const twoTeams = (fail: () => Promise<never>) =>
+      tenancyOf([teamNode(1, 'Search'), teamNode(2, 'Ads')], [projectNode(1, 1, 'Atlas')], {
+        listProjects: (prn) => (prn === team(2) ? fail() : Promise.resolve()),
+      }).tenancy;
+
+    // Another failure of this read: "shows the other teams when the list of one team fails".
+    it('gives relogin from the projects of one team of an organization', async () => {
+      expect(await panelOf(twoTeams(ended))).toMatchObject(RELOGIN);
+    });
+
+    const noTeam = (getTeam: () => Promise<never>) => tenancyOf([teamNode(1, 'Search')], [projectNode(1, 1, 'Atlas')], { getTeam }).tenancy;
+
+    it('gives relogin from the read of the team in a team scope', async () => {
+      expect(await panelOf(noTeam(ended), teamScope)).toMatchObject(RELOGIN);
+    });
+
+    it('keeps the list complete, with no team name, when the read of the team fails for another reason', async () => {
+      expect(
+        await loaded(
+          noTeam(() => Promise.reject(denial())),
+          teamScope,
+        ),
+      ).toEqual({ complete: true, choices: [{ prn: project(1), kind: 'project', label: 'Atlas' }] });
+    });
   });
 
   describe('the time limit', () => {

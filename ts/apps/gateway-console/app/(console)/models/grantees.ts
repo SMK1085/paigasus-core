@@ -67,14 +67,14 @@ async function load(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamRe
     return abort.signal.aborted ? null : answer;
   }
 
-  /** Each page of one list, up to the bounds. An error only when the FIRST page fails. */
+  /** Each page of one list, up to the bounds. An error when the FIRST page fails, or the session ends. */
   async function list<T extends Node>(page: (offset: bigint) => Promise<readonly T[]>): Promise<IamResult<T[]>> {
     const rows: T[] = [];
     for (let offset = 0; ; offset += GRANTEE_PAGE_SIZE) {
       const answer = nodes >= GRANTEE_NODE_LIMIT ? null : await call(() => page(BigInt(offset)));
       if (answer === null) break;
       if (!answer.ok) {
-        if (offset === 0) return answer;
+        if (offset === 0 || answer.error.presentation === 'relogin') return answer;
         break;
       }
       const kept = answer.value.slice(0, GRANTEE_NODE_LIMIT - nodes);
@@ -100,10 +100,14 @@ async function load(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamRe
     for (const project of projects) add('project', project, teamName === null ? project.name : `${project.name} (team ${teamName})`);
   };
 
+  /** A refused session from a read that otherwise only makes the answer smaller. */
+  let ended: Extract<IamResult<never>, { ok: false }> | null = null;
+
   try {
     if (scope.kind === 'team') {
       // The team is read only for its name. With no name, the labels are the project names.
       const [projects, team] = await Promise.all([projectsOf(scope.prn), call(() => tenancy.getTeam({ prn: scope.prn }, options))]);
+      if (team?.ok === false && team.error.presentation === 'relogin') return team;
       if (!projects.ok) return projects;
       addProjects(projects.value, team?.ok === true ? (team.value.team?.name ?? null) : null);
     } else {
@@ -113,12 +117,14 @@ async function load(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamRe
       await mapWithLimit(teams.value.filter(isActive), GRANTEE_CALLS_IN_FLIGHT, async (team) => {
         const projects = await projectsOf(team.prn);
         if (projects.ok) addProjects(projects.value, team.name);
+        else if (projects.error.presentation === 'relogin') ended = projects;
         else complete = false;
       });
     }
   } finally {
     clearTimeout(timer);
   }
+  if (ended !== null) return ended;
   choices.sort((a, b) => (a.kind === b.kind ? byLabel(a, b) : a.kind === 'team' ? -1 : 1));
   return { ok: true, value: { choices, labels, complete } };
 }

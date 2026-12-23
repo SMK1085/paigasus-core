@@ -12,6 +12,9 @@
 //
 // The fields are uncontrolled, and the submit handler stops the default submit, so React does not
 // reset the form after an error.
+//
+// DURING A SAVE the text fields are read only and the select is disabled, because a later edit would
+// be lost. The submit handler reads FormData before the select is disabled.
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
@@ -122,12 +125,13 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
       <input type="hidden" name="scopePrn" value={scopePrn} />
       {target === null ? null : <input type="hidden" name="modelId" value={target.id} />}
       <Field label={MODELS_COPY.nameLabel} htmlFor={`${id}-name`} {...errorAt('name')}>
-        <Input name="name" required autoComplete="off" readOnly={target !== null} defaultValue={target?.name ?? ''} />
+        <Input name="name" required autoComplete="off" readOnly={target !== null || busy} defaultValue={target?.name ?? ''} />
       </Field>
       <Field label={MODELS_COPY.modelKeyLabel} htmlFor={`${id}-key`} {...errorAt('credentialId')}>
         <select
           name="credentialId"
           required
+          disabled={busy}
           value={keys.some((key) => key.id === credentialId) ? credentialId : ''}
           onChange={(event) => {
             setCredentialId(event.currentTarget.value);
@@ -143,19 +147,19 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
         </select>
       </Field>
       <Field label={MODELS_COPY.vendorModelLabel} htmlFor={`${id}-vendor-model`} description={MODELS_COPY.vendorModelHelp} {...errorAt('vendorModel')}>
-        <Input name="vendorModel" required autoComplete="off" defaultValue={target?.vendorModel ?? ''} />
+        <Input name="vendorModel" required autoComplete="off" readOnly={busy} defaultValue={target?.vendorModel ?? ''} />
       </Field>
       <Field label={MODELS_COPY.maxOutputLabel} htmlFor={`${id}-max-output`} description={MODELS_COPY.maxOutputHelp} {...errorAt('maxOutputTokens')}>
-        <Input name="maxOutputTokens" required inputMode="numeric" autoComplete="off" defaultValue={target === null ? '' : String(target.maxOutputTokens)} />
+        <Input name="maxOutputTokens" required inputMode="numeric" autoComplete="off" readOnly={busy} defaultValue={target === null ? '' : String(target.maxOutputTokens)} />
       </Field>
       <Field label={MODELS_COPY.contextWindowLabel} htmlFor={`${id}-context-window`} description={MODELS_COPY.contextWindowHelp} {...errorAt('contextWindowTokens')}>
-        <Input name="contextWindowTokens" required inputMode="numeric" autoComplete="off" defaultValue={target === null ? '' : String(target.contextWindowTokens)} />
+        <Input name="contextWindowTokens" required inputMode="numeric" autoComplete="off" readOnly={busy} defaultValue={target === null ? '' : String(target.contextWindowTokens)} />
       </Field>
       <fieldset className="flex flex-col gap-3">
         <legend className="text-muted-foreground mb-2 text-sm">{MODELS_COPY.pricesLegend}</legend>
         {PRICES.map(({ input, key, label }) => (
           <Field key={input} label={label} htmlFor={`${id}-${input}`} {...errorAt(input)}>
-            <Input name={input} inputMode="decimal" autoComplete="off" defaultValue={target?.prices[key] ?? ''} />
+            <Input name={input} inputMode="decimal" autoComplete="off" readOnly={busy} defaultValue={target?.prices[key] ?? ''} />
           </Field>
         ))}
       </fieldset>

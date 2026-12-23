@@ -606,3 +606,75 @@ describe('an open form when no key is left', () => {
     expect(field('Vendor model').value).toBe('typed');
   });
 });
+
+describe('the fields during a save', () => {
+  const PRICE_LABELS = ['Input price', 'Output price', 'Cache read price', 'Cache write price'];
+  const LABELS = ['Name', 'Vendor model', 'Max output tokens', 'Context window tokens', ...PRICE_LABELS];
+  const select = (): HTMLSelectElement => screen.getByLabelText<HTMLSelectElement>('Vendor key');
+  const refused: ModelSaveState = { ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_FIELD_INVALID, { field: 'credential_id' }) };
+  const pending = () => {
+    let release: (state: ModelSaveState) => void = () => undefined;
+    const sent: Record<string, FormDataEntryValue>[] = [];
+    const action = (_previous: unknown, form: FormData) => {
+      sent.push(Object.fromEntries(form));
+      return new Promise<ModelSaveState>((resolve) => {
+        release = resolve;
+      });
+    };
+    const answer = (state: ModelSaveState) =>
+      act(async () => {
+        release(state);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    return { sent, action, answer };
+  };
+
+  it('are locked in "Add a model"', async () => {
+    const user = userEvent.setup();
+    const { sent, action, answer } = pending();
+    panel({ add: action });
+    await fillAdd(user, { 'Input price': '3.50' });
+    await save(user);
+    for (const label of LABELS) {
+      expect(field(label).readOnly, label).toBe(true);
+      // Not disabled: the field keeps the focus and stays in FormData.
+      expect(field(label).disabled, label).toBe(false);
+    }
+    expect(select().disabled).toBe(true);
+    // The form data was read before the select was disabled.
+    expect(sent[0]).toMatchObject({ name: 'new-model', credentialId: 'key-1', priceInput: '3.50' });
+    await answer(refused);
+  });
+
+  it('can be changed again after a refusal, with the values, and the focus goes to the select with the error', async () => {
+    const user = userEvent.setup();
+    const { action, answer } = pending();
+    panel({ add: action });
+    await fillAdd(user, { 'Input price': '3.50' });
+    await save(user);
+    loseFocus();
+    await answer(refused);
+    for (const label of LABELS) expect(field(label).readOnly, label).toBe(false);
+    expect(select().disabled).toBe(false);
+    expect(select().value).toBe('key-1');
+    expect(field('Name').value).toBe('new-model');
+    expect(field('Vendor model').value).toBe('vendor-c');
+    expect(field('Input price').value).toBe('3.50');
+    expect(select().getAttribute('aria-invalid')).toBe('true');
+    expect(focusedElement()).toBe(select());
+  });
+
+  it('are locked in "Edit", and the name stays read only after a refusal', async () => {
+    const user = userEvent.setup();
+    const { action, answer } = pending();
+    panel({ edit: action });
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await save(user);
+    for (const label of LABELS) expect(field(label).readOnly, label).toBe(true);
+    expect(select().disabled).toBe(true);
+    await answer(refused);
+    expect(field('Name').readOnly).toBe(true);
+    for (const label of LABELS.slice(1)) expect(field(label).readOnly, label).toBe(false);
+    expect(select().disabled).toBe(false);
+  });
+});

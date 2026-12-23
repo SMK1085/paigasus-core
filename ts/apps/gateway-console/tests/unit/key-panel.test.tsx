@@ -781,3 +781,74 @@ describe('the result message of a used key with no name', () => {
     expect(alert.textContent).not.toContain('The key ""');
   });
 });
+
+describe('the fields during a save', () => {
+  const pending = () => {
+    let release: (state: KeySaveState) => void = () => undefined;
+    const sent: Record<string, FormDataEntryValue>[] = [];
+    const action = (_previous: unknown, form: FormData) => {
+      sent.push(Object.fromEntries(form));
+      return new Promise<KeySaveState>((resolve) => {
+        release = resolve;
+      });
+    };
+    const answer = (state: KeySaveState) =>
+      act(async () => {
+        release(state);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    return { sent, action, answer };
+  };
+  const provider = (): HTMLSelectElement => screen.getByLabelText<HTMLSelectElement>('Provider');
+  const save = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('button', { name: 'Save' }));
+  const refused: KeySaveState = { ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'provider' }) };
+
+  it('are locked in "Add a key", and an empty key field is read only too', async () => {
+    const user = userEvent.setup();
+    const { sent, action, answer } = pending();
+    panel({ add: action });
+    await fillAdd(user);
+    await save(user);
+    for (const label of ['Name', 'Base URL', 'Key']) {
+      expect(field(label).readOnly, label).toBe(true);
+      // Not disabled: the field keeps the focus and stays in FormData.
+      expect(field(label).disabled, label).toBe(false);
+    }
+    expect(provider().disabled).toBe(true);
+    expect(secretField().value).toBe('');
+    // The form data was read before the select was disabled.
+    expect(sent).toEqual([{ scopePrn: SCOPE, name: 'openai-main', provider: 'openai', baseUrl: 'https://llm.example.test', secret: SECRET }]);
+    await answer(refused);
+  });
+
+  it('can be changed again after a refusal, with the values, and the focus goes to the select with the error', async () => {
+    const user = userEvent.setup();
+    const { action, answer } = pending();
+    panel({ add: action });
+    await fillAdd(user);
+    await save(user);
+    loseFocus();
+    await answer(refused);
+    for (const label of ['Name', 'Base URL', 'Key']) expect(field(label).readOnly, label).toBe(false);
+    expect(provider().disabled).toBe(false);
+    expect(field('Name').value).toBe('openai-main');
+    expect(field('Base URL').value).toBe('https://llm.example.test');
+    expect(provider().value).toBe('openai');
+    expect(provider().getAttribute('aria-invalid')).toBe('true');
+    expect(document.activeElement).toBe(provider());
+  });
+
+  it('are locked in "Replace key"', async () => {
+    const user = userEvent.setup();
+    const { sent, action, answer } = pending();
+    panel({ replace: action });
+    await user.click(screen.getByRole('button', { name: `Replace key ${ROW.name}` }));
+    await user.type(secretField(), SECRET);
+    await save(user);
+    for (const label of ['Base URL', 'Key']) expect(field(label).readOnly, label).toBe(true);
+    expect(provider().disabled).toBe(true);
+    expect(sent[0]).toMatchObject({ provider: 'openai-compatible', baseUrl: ROW.baseUrl, secret: SECRET });
+    await answer(refused);
+    for (const label of ['Base URL', 'Key']) expect(field(label).readOnly, label).toBe(false);
+  });
+});

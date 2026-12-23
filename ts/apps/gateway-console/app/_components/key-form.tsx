@@ -8,6 +8,10 @@
 // hydration. The field is uncontrolled, and the submit handler empties it, so it is empty after an
 // error. The other fields keep their values: the handler stops the default submit, so React does
 // not reset the form.
+//
+// DURING A SAVE the text fields are read only and the select is disabled, because a later edit would
+// be lost. Not `disabled` for a text field: it keeps the focus and stays in FormData. The submit
+// handler reads FormData before the select is disabled.
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
@@ -63,7 +67,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, 
       <input type="hidden" name="scopePrn" value={scopePrn} />
       {target === null ? (
         <Field label={MODELS_COPY.nameLabel} htmlFor={`${id}-name`} {...errorAt('name')}>
-          <Input name="name" required autoComplete="off" />
+          <Input name="name" required autoComplete="off" readOnly={busy} />
         </Field>
       ) : (
         <>
@@ -75,6 +79,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, 
         <select
           name="provider"
           required
+          disabled={busy}
           value={provider}
           onChange={(event) => {
             setProvider(event.currentTarget.value);
@@ -95,11 +100,11 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, 
         description={target === null ? MODELS_COPY.baseUrlHelp : `${MODELS_COPY.baseUrlHelp} ${MODELS_COPY.baseUrlClearHelp}`}
         {...errorAt('baseUrl')}
       >
-        <Input name="baseUrl" type="text" inputMode="url" required={provider === 'openai-compatible'} autoComplete="off" defaultValue={target?.baseUrl ?? ''} />
+        <Input name="baseUrl" type="text" inputMode="url" required={provider === 'openai-compatible'} autoComplete="off" readOnly={busy} defaultValue={target?.baseUrl ?? ''} />
       </Field>
       {hydrated ? (
         <Field label={MODELS_COPY.secretLabel} htmlFor={`${id}-secret`} {...errorAt('secret')}>
-          <Input name="secret" type="password" required autoComplete="off" />
+          <Input name="secret" type="password" required autoComplete="off" readOnly={busy} />
         </Field>
       ) : null}
       <div className="flex flex-wrap gap-2">
