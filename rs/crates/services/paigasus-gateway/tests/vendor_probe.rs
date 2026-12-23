@@ -291,6 +291,11 @@ async fn the_probe_logs_no_key_and_no_url() {
     probe.probe(ORG_GLOBAL, ModelProvider::OpenAi, Some("https://internal.test"), &key(SECRET)).await;
     let text = logs.text();
     assert!(!text.contains(SECRET), "{text}");
+    // Libraries can log the address at a low level. The gateway itself must not.
+    let address = server.addr.to_string();
+    for line in text.lines().filter(|line| line.contains("paigasus_gateway")) {
+        assert!(!line.contains(&address) && !line.contains("internal.test"), "{line}");
+    }
     let debug = format!("{probe:?}");
     assert!(!debug.contains("127.0.0.1"), "{debug}");
 }

@@ -249,6 +249,15 @@ mod tests {
         UpstreamKey::new(Zeroizing::new("sk-ant-x".to_owned()))
     }
 
+    #[test]
+    fn the_api_key_value_is_sensitive_and_a_bad_key_is_refused_without_the_key() {
+        let value = api_key_value(&key()).expect("a header value");
+        assert!(value.is_sensitive());
+        assert_eq!(value.as_bytes(), b"sk-ant-x");
+        let err = api_key_value(&UpstreamKey::new(Zeroizing::new("sk-\r\nx-SECRET".to_owned()))).expect_err("a CR LF is not a header value");
+        assert!(!format!("{err} {err:?}").contains("SECRET"));
+    }
+
     fn client_at(base_url: &str, idle: Duration) -> AnthropicClient {
         let http = build_client(Provider::Anthropic, None, Duration::from_secs(10), idle.max(Duration::from_secs(600))).expect("client builds");
         AnthropicClient::new(base_url, http, HeaderValue::from_static("2023-06-01"), Duration::from_secs(600), idle)

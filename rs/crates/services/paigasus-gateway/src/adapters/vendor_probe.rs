@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::ModelProvider;
-use reqwest::Url;
+use reqwest::{StatusCode, Url};
 use uuid::Uuid;
 
 use crate::adapters::egress_guard::refused_by_resolver;
@@ -37,13 +37,18 @@ impl VendorProbe for ModelClientsProbe {
         match client.probe_models(key, self.timeout).await {
             // The base URL of the client is the effective one: with no `base_url`, it is the
             // operator's default.
-            Ok(status) => ProbeResult::Answered {
-                status: status.as_u16(),
-                vendor_address: vendor_address(provider, client.base_url()),
-            },
+            Ok(status) => answered(provider, client.base_url(), status),
             Err(UpstreamError::InvalidHeaderValue { .. }) => ProbeResult::KeyInvalid,
             Err(e) => ProbeResult::Unreachable { cause: cause(&e) },
         }
+    }
+}
+
+/// The result for an answer of the server at `base`, the effective base URL of the client.
+fn answered(provider: ModelProvider, base: &str, status: StatusCode) -> ProbeResult {
+    ProbeResult::Answered {
+        status: status.as_u16(),
+        vendor_address: vendor_address(provider, base),
     }
 }
 
@@ -88,7 +93,7 @@ fn cause(error: &UpstreamError) -> &'static str {
         "timeout"
     } else if in_chain(source, is_tls) {
         "tls"
-    } else if in_chain(source, |e| e.to_string() == "dns error") {
+    } else if source.is_dns() {
         "dns"
     } else if source.is_connect() {
         "connect"
@@ -126,11 +131,39 @@ fn is_tls(error: &(dyn Error + 'static)) -> bool {
 mod tests {
     use super::*;
 
+    use crate::adapters::upstream_pool::UpstreamTimeouts;
+    use crate::config::OpenAiConfig;
+
     #[test]
     fn a_client_refusal_is_a_probe_result() {
         assert_eq!(refused(ClientRefused::Scheme), ProbeResult::AddressRefused);
         assert_eq!(refused(ClientRefused::Address), ProbeResult::AddressRefused);
         assert_eq!(refused(ClientRefused::ProviderOff), ProbeResult::ProviderOff);
+    }
+
+    /// The clients with no `base_url` of a credential, for the default URLs of the vendors, count
+    /// as the vendor's address. The test builds clients and sends nothing.
+    #[test]
+    fn the_default_vendor_clients_answer_from_the_vendor_address() {
+        let openai = OpenAiConfig {
+            base_url: "https://api.openai.com".to_owned(),
+            extra_ca_bundle_path: None,
+        };
+        let timeouts = UpstreamTimeouts {
+            connect: Duration::from_secs(5),
+            first_byte: Duration::from_secs(30),
+            stream_idle: Duration::from_secs(30),
+        };
+        // No `[upstream.anthropic]` table: the pool uses its own default URL.
+        let clients = ModelClients::operator(&openai, None, timeouts).expect("clients build");
+        for provider in [ModelProvider::Anthropic, ModelProvider::OpenAi] {
+            let client = clients.client_for(Uuid::from_u128(1), provider, None).expect("a client");
+            assert_eq!(
+                answered(provider, client.base_url(), StatusCode::OK),
+                ProbeResult::Answered { status: 200, vendor_address: true },
+                "{provider:?}"
+            );
+        }
     }
 
     #[test]
