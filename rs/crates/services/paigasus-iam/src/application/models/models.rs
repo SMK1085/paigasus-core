@@ -211,8 +211,7 @@ mod tests {
     };
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CallerScope, SealedBlobs};
-    use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet};
+    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet, SealedBlobs};
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
     use paigasus_iam_core::{RepositoryError, Transaction};
     use std::collections::HashMap;

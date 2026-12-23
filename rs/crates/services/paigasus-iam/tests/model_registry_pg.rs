@@ -947,6 +947,105 @@ async fn scope_route_set_omits_blobs_on_request() {
     }
 }
 
+/// A second active organization 0x02, with team 0x33 and project 0x44. It has one org credential
+/// (0xd1) and one org model (0xe1) with the name `shared`. The team and the project have a grant.
+async fn seed_second_org(db: &DatabaseConnection, repo: &PgModelRegistryRepository) {
+    let (org, team, project) = (uid(0x02), uid(0x33), uid(0x44));
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "organization" (id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{org}', 'prn:pgs:iam:::organization/{org}', 'globex', 'Globex', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "team" (id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{team}', '{org}', 'prn:pgs:iam:::team/{team}', 'core', 'Core', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{project}', '{team}', '{org}', 'prn:pgs:iam:::project/{project}', 'svc', 'Svc', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    let org = id(0x02);
+    let credential = CredentialRow {
+        org,
+        ..cred_row(0xd1, OwnerScope::Org, "main", RecordState::Active)
+    };
+    put_credential(db, repo, &credential).await;
+    let model = ModelRow {
+        org,
+        ..model_row(0xe1, OwnerScope::Org, "shared", 0xd1, RecordState::Active)
+    };
+    put_model(db, repo, &model).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    for (n, grantee) in [(0xf1, Grantee::Team(id(0x33))), (0xf2, Grantee::Project(id(0x44)))] {
+        let grant = GrantRow {
+            id: id(n),
+            org,
+            model_id: id(0xe1),
+            grantee,
+            created_at: Utc::now(),
+            created_by: "u".to_string(),
+        };
+        assert!(repo.insert_grant_in(&*tx, &grant).await.unwrap());
+    }
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn scope_route_set_reads_only_the_rows_of_the_organization() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    seed_second_org(&db, &repo).await;
+    let second = id(0x02);
+    for (org, models, credentials, blob_ids) in [(org_id(), &[0xa1, 0xa2, 0xa3][..], &[0xc1, 0xc2][..], &[0xc1][..]), (second, &[0xe1][..], &[0xd1][..], &[0xd1][..])] {
+        let (set, blobs) = scoped(&repo, org, CallerScope::Org).await;
+        assert_eq!(model_ids(&set), ids(models), "models of {org}");
+        assert_eq!(sorted(set.credentials.iter().map(|c| c.id)), ids(credentials), "credentials of {org}");
+        assert_eq!(sorted(blobs.keys().copied()), ids(blob_ids), "blobs of {org}");
+    }
+    // A team or a project of the second organization, with the id of the first organization.
+    for caller in [CallerScope::Team(id(0x33)), CallerScope::Project(id(0x44))] {
+        assert_eq!(model_ids(&scoped(&repo, second, caller).await.0), ids(&[0xe1]), "control: {caller:?}");
+        assert_eq!(scoped(&repo, org_id(), caller).await, (empty_set(org_id()), HashMap::new()), "{caller:?}");
+    }
+}
+
+/// `[model_grant_team_idx, model_grant_project_idx]`: true when the index exists.
+async fn grantee_indexes(db: &DatabaseConnection) -> [bool; 2] {
+    let mut out = [false; 2];
+    for (i, name) in ["model_grant_team_idx", "model_grant_project_idx"].into_iter().enumerate() {
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "SELECT 1 AS one FROM pg_indexes WHERE tablename = 'model_grant' AND indexname = $1", [name.into()]);
+        out[i] = db.query_one_raw(stmt).await.unwrap().is_some();
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_migration_creates_and_drops_the_two_grantee_indexes() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    assert_eq!(grantee_indexes(&db).await, [true; 2]);
+    Migrator::down(&db, Some(support::steps_down_to("m0024_model_registry"))).await.expect("m0025 down");
+    assert_eq!(grantee_indexes(&db).await, [false; 2]);
+    Migrator::up(&db, None).await.expect("m0025 up again");
+    assert_eq!(grantee_indexes(&db).await, [true; 2]);
+}
+
 /// Allows every action. The registry tests below check the commit, not the policy.
 struct AllowAllAuthorizer;
 
