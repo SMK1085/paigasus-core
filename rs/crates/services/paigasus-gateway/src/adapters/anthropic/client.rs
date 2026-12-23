@@ -126,6 +126,33 @@ impl AnthropicClient {
         Forward::pick(headers, query, &self.default_version)
     }
 
+    /// The configured base URL, with no trailing slash. It can hold user info: do not log it.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Ask for the model list with `key` and give the status only (SMA-995). The answer body is
+    /// not read, and a `3xx` is a status like each other one: the client follows no redirect.
+    /// `anthropic-version` is the default version of the model calls.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value, or a
+    /// transport or timeout error.
+    pub async fn probe_models(&self, key: &UpstreamKey, timeout: Duration) -> Result<StatusCode, UpstreamError> {
+        let response = self
+            .http
+            .get(format!("{}{}", self.base_url, AnthropicRoute::Models.path()))
+            .header("x-api-key", api_key_value(key)?)
+            .header(ACCEPT, "application/json")
+            .header("anthropic-version", self.default_version.clone())
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| classify(Provider::Anthropic, e))?;
+        // The drop of `response` here cancels the body.
+        Ok(response.status())
+    }
+
     /// Send one request upstream. `body` is the caller's raw body. `read` picks the SSE path
     /// (no total timeout) or the buffered path (`non_stream_timeout`). A [`Read::Full`] read stops
     /// when the body passes its cap (SMA-759). `key` goes in `x-api-key`, marked sensitive.
@@ -134,12 +161,7 @@ impl AnthropicClient {
     /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value (the error
     /// never holds the key), or a transport, timeout, redirect or cap error.
     pub async fn send(&self, route: AnthropicRoute, key: &UpstreamKey, method: Method, body: Bytes, read: Read, fwd: &Forward) -> Result<UpstreamResponse, UpstreamError> {
-        // The header value is the only copy of the key that this call makes (ruling F10).
-        let mut api_key = HeaderValue::from_str(key.expose()).map_err(|_| UpstreamError::InvalidHeaderValue {
-            provider: Provider::Anthropic,
-            setting: "api_key",
-        })?;
-        api_key.set_sensitive(true);
+        let api_key = api_key_value(key)?;
         let stream = matches!(read, Read::Stream);
         let mut url = format!("{}{}", self.base_url, route.path());
         if let Some(q) = fwd.query.as_deref().filter(|q| !q.is_empty()) {
@@ -185,6 +207,17 @@ impl AnthropicClient {
             }
         }
     }
+}
+
+/// The `x-api-key` value for `key`, marked sensitive. It is the only copy of the key that a call
+/// makes (ruling F10).
+fn api_key_value(key: &UpstreamKey) -> Result<HeaderValue, UpstreamError> {
+    let mut value = HeaderValue::from_str(key.expose()).map_err(|_| UpstreamError::InvalidHeaderValue {
+        provider: Provider::Anthropic,
+        setting: "api_key",
+    })?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 /// Wrap a stream body so that each next chunk must arrive within `idle` (§ 5).
