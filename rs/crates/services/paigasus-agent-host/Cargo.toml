@@ -69,11 +69,11 @@ base64 = { workspace = true }
 # Exact pin (SMA-786 §6.9): the facade re-exports the core, and one facade release
 # can move the core to a new minor (0.8 to 0.9 in 0.12.0). A facade bump re-checks §6.9 of the spec.
 # tools-os-sandbox: the Bash tool of SMA-925.
-paigasus-helikon = { version = "=0.14.0", default-features = false, features = ["runtime-tokio", "tools-os-sandbox"] }
+paigasus-helikon = { version = "=0.14.2", default-features = false, features = ["runtime-tokio", "tools-os-sandbox"] }
 # `adapters::helikon::gateway_model` — the Anthropic Messages provider (SMA-851). No default
 # features: its `rustls-aws-lc` feature selects the aws-lc-rs rustls provider, the one provider
 # of the workspace (SMA-912, ADR-0029). The client constructor installs no provider.
-paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = false, features = ["rustls-aws-lc"] }
+paigasus-helikon-providers-anthropic = { version = "=0.5.11", default-features = false, features = ["rustls-aws-lc"] }
 # `application::lease_keeper` — the cancellation token. It is the type that Helikon re-exports.
 # `adapters::egress::sidecar_sealer` — the length-delimited codec of the control socket.
 tokio-util = { workspace = true, features = ["codec"] }
@@ -169,7 +169,7 @@ paigasus-agent-host-core = { workspace = true, features = ["test-support"] }
 # `tests/run_session_pg.rs` runs the Helikon sessions conformance suite against `PgRunSession`
 # and a write-through wrapper of `write_session` (spec §6.6). Exact pin: a testkit release can
 # add a sub-test or move the core requirement.
-paigasus-helikon-sessions-testkit = "=0.4.5"
+paigasus-helikon-sessions-testkit = "=0.4.8"
 
 # `adapters::memory_s3::client` tests write a throwaway CA bundle (SMA-829), as the gateway does.
 tempfile = "3"
