@@ -33,9 +33,9 @@
 # [iam]
 # grpc_addr = "https://127.0.0.1:9090"   # default shown
 # SMA-775: the file that holds the gateway service credential, an IAM API key with the
-# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on three IAM calls
-# only: GetModelRoutes (always), and GetCompiledFloorPolicies and GetCompiledToolPolicies (with
-# tool_policy.source kind = "iam"). It reads the file again on every fetch, so a rotation needs no
+# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on four IAM calls
+# only: GetScopeModelRoutes (always), GetRouteCredential (the vendor key test), and
+# GetCompiledFloorPolicies and GetCompiledToolPolicies (with tool_policy.source kind = "iam"). It reads the file again on every fetch, so a rotation needs no
 # restart. A trailing newline in the file is ignored. The value is never logged.
 # service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
 # The time limit of one IAM call of the authentication and authorization path, in milliseconds.

@@ -242,9 +242,12 @@ old IAM does not look like a stopped IAM. No log contains a blob or a key.
   `GetModelRoutes` **[Call]**, because the fallback would keep the unbounded path.
 - An old gateway with a new IAM works, because `GetModelRoutes` stays. It keeps its size problem.
 - With an old IAM, the key test of a new gateway gives 503 with the cause `load_unsupported`.
+- An older IAM does not boot on a database with `m0025`. An IAM rollback must first undo this
+  migration. The runbook gives the steps.
 - `GetModelRoutes` and its messages stay in the proto permanently, because `contracts:breaking`
   refuses the removal. After one IAM release, a later change can make the server answer
-  `UNIMPLEMENTED`, and can remove the HTTP path and `route_set`. That change must replace the
+  `UNIMPLEMENTED`, and can remove the HTTP path and `route_set`. A new gateway has no call of
+  `GetModelRoutes`, so this later step stays possible. That change must replace the
   equality test of section 7 with fixed expected results.
 
 ### 5.7 One stored credential for the key test
@@ -452,5 +455,6 @@ a key.
 |---|---|
 | A flush causes one IAM call for each active scope at almost the same time. | The limit of 8 parallel loads (section 5.5). |
 | With more than about 300 active scopes, a load after a flush can wait more than 1000 ms. | The scope uses its old entry for at most 300 s. A scope with no entry gets 503. The runbook names the limit. |
+| Flushes repeat for minutes, faster than one round of loads, and requests come in a fixed order. Some scopes then never get a load. | These scopes get 503 after 300 s. The runbook names the limit and tells the operator to spread bulk changes. |
 | The scoped SQL and `route_set` disagree. | The raw output test and the equality test of section 7. |
 | More memory for org models that many scopes share. | Each grant can add one copy of a model and a credential, about 11 KB. This is about 11 MB for one org at the default of 1000 grants, and about 1.1 GB at the ceiling of 100000 **[Calculated]**. Entries go away after 3600 s with no request. |
