@@ -23,6 +23,8 @@ export type UserPickerProps = {
   readonly onReadyChange?: (ready: boolean) => void;
   /** Called with what the form would post now: the chosen PRN, the typed PRN, or `''`. */
   readonly onSelectionChange?: (key: string) => void;
+  /** True when the dialog offers "Invite by email". The not-found text then names it for a person outside the organization. */
+  readonly inviteAvailable?: boolean;
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -30,16 +32,18 @@ const MIN_CHARS = 2;
 const DEBOUNCE_MS = 250;
 const SEARCH_FAILED = 'The search failed. Try again.';
 const FIND_PREFIX = 'find:';
-// IAM answers NOT_FOUND for a missing user AND for a node that does not exist. The two answers carry the
-// same reason and the same details, so the console cannot tell them apart. The text names both causes.
-const NOT_FOUND_TEXT = 'No user has this email, or this organization, team or project no longer exists.';
+// IAM answers NOT_FOUND for a missing user, for a user of another organization (SMA-974) AND for a node that
+// does not exist. The three answers carry the same reason and the same details, so the console cannot tell
+// them apart. The text names the causes.
+const NOT_FOUND_TEXT = 'No user in this organization has this email, or this organization, team or project no longer exists.';
+const INVITE_HINT = ' To add a person outside this organization, use Invite by email.';
 
 /** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
 type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
 
 const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
 
-export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, onSelectionChange }: UserPickerProps): ReactElement {
+export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, onSelectionChange, inviteAvailable = false }: UserPickerProps): ReactElement {
   const [mode, setMode] = useState<'search' | 'prn'>('search');
   const [chosen, setChosen] = useState<PickerUser | null>(null);
   const [text, setText] = useState('');
@@ -135,7 +139,7 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
             setInputText(labelOf(result.value));
             setAnswer(null);
           } else if (result.error.reason === ErrorReason.NOT_FOUND || result.error.presentation === 'not-found') {
-            setMessage(NOT_FOUND_TEXT);
+            setMessage(inviteAvailable ? `${NOT_FOUND_TEXT}${INVITE_HINT}` : NOT_FOUND_TEXT);
           } else {
             setMessage(formMessage(result.error));
           }

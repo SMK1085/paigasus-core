@@ -113,6 +113,65 @@ pub async fn wait_until_blocked_by<T>(db: &DatabaseConnection, blocker_pid: i32,
     }
 }
 
+/// Counts backends that wait on a row lock, run a statement that starts with `$2`, and wait on `$1` DIRECTLY or
+/// through one other waiter. Two racers on one row need the second term: Postgres queues the second racer on the
+/// tuple lock of the first, so `pg_blocking_pids` names the first racer for the second, not the holder.
+#[allow(dead_code)]
+const CHAINED_BLOCKED_STATEMENTS_SQL: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity a \
+     WHERE a.wait_event_type = 'Lock' AND a.wait_event IN ('transactionid', 'tuple') \
+     AND btrim(a.query) ILIKE $2 \
+     AND ($1 = ANY(pg_blocking_pids(a.pid)) \
+          OR EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(a.pid)) AS b(pid) WHERE $1 = ANY(pg_blocking_pids(b.pid))))";
+
+/// Like [`wait_until_blocked_by`], for TWO OR MORE racers that wait on one holder (SMA-974 sweep).
+/// `expected` lists `(query_prefix, minimum count)` pairs. The wait returns `Ok` when every pair
+/// holds at once: each racer is inside its own statement and blocked by `blocker_pid`. Two accepts
+/// of one invite need `("select%for update of i", 2)`. An accept and a cancel need one pair each.
+/// `racer_finished` says that a racer ended early, because a blocked racer cannot end while the
+/// holder is open. A poll that finds all pairs wins over `racer_finished`, as in
+/// [`wait_until_blocked_by`].
+#[allow(dead_code)]
+pub async fn wait_until_all_blocked_by(db: &DatabaseConnection, blocker_pid: i32, expected: &[(&str, i64)], racer_finished: impl Fn() -> bool, budget: Duration) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let mut all = true;
+        for (prefix, minimum) in expected {
+            let blocked = db
+                .query_one_raw(Statement::from_sql_and_values(
+                    DbBackend::Postgres,
+                    CHAINED_BLOCKED_STATEMENTS_SQL,
+                    [blocker_pid.into(), (*prefix).into()],
+                ))
+                .await
+                .unwrap_or_else(|e| panic!("observer query failed: {e}"))
+                .expect("count(*) always returns a row")
+                .try_get::<i64>("", "n")
+                .unwrap_or_else(|e| panic!("observer query failed: {e}"));
+            if blocked < *minimum {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return Ok(());
+        }
+        if racer_finished() {
+            return Err(format!("a racer finished before every racer blocked on the holder (pid {blocker_pid}), so the race never happened"));
+        }
+        if std::time::Instant::now() >= deadline {
+            let dump = match db.query_one_raw(Statement::from_string(DbBackend::Postgres, NON_IDLE_BACKENDS_SQL)).await {
+                Ok(Some(row)) => row.try_get::<String>("", "dump").unwrap_or_else(|e| format!("(dump unreadable: {e})")),
+                Ok(None) => "(dump returned no row)".to_string(),
+                Err(e) => format!("(dump failed: {e})"),
+            };
+            return Err(format!(
+                "the racers did not all block on the holder (pid {blocker_pid}) within {budget:?}; wanted {expected:?}; non-idle backends: {dump}"
+            ));
+        }
+        tokio::time::sleep(RACER_BLOCK_POLL).await;
+    }
+}
+
 /// The race tests' call site for [`wait_until_blocked_by`] with [`RACER_BLOCK_BUDGET`]: panics
 /// with the wait's reason when the racer does not block, so the test stops HERE and never reaches
 /// a verdict that would be meaningless without the race. When the racer has already finished, its

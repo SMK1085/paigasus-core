@@ -71,7 +71,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   nextest resolves a profile's report path relative to the shared workspace `target/`, so `moon
   ci`'s 15+ concurrent nextest runs would clobber a report left on `default`. It lives on a
   dedicated `[profile.iam]` instead, selected only by `paigasus-iam-rs:test`'s `args: ['--profile',
-  'iam']` — CI uploads it as the `nextest-junit` artifact, but a bare `cargo nextest run -p
+  'iam']` — CI uploads it as the `nextest-junit-<shard>` artifact, but a bare `cargo nextest run -p
   paigasus-iam` writes no report at all. The agent host has the same setup: `[profile.agent-host]`,
   selected only by `paigasus-agent-host-rs:test`. A new report profile needs a path in both the
   delete step and the upload step of `ci.yml`.

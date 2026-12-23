@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claimsPrincipalResolver } from '../../src/adapters/claims-resolver.js';
 import { MemorySessionStore } from '../../src/adapters/memory-store.js';
 import { createOidcClient } from '../../src/adapters/oidc.js';
-import { SESSION_COOKIE, TXN_COOKIE_PREFIX, txnCookieName } from '../../src/http/cookies.js';
+import { RETURN_TO_COOKIE, SESSION_COOKIE, TXN_COOKIE_PREFIX, txnCookieName } from '../../src/http/cookies.js';
 import { createAuthRoutes } from '../../src/http/routes.js';
 import type { AuthEventFields, AuthEventName, AuthLogger } from '../../src/ports/logger.js';
 import type { AuthRuntime } from '../../src/runtime.js';
@@ -177,6 +177,103 @@ describe('GET /auth/login', () => {
     const state3 = new URL(res3.headers.get('location') ?? '').searchParams.get('state') ?? '';
     const tx3 = await store.takeTransaction(state3);
     expect(tx3?.returnTo).toBe(`${runtime.basePath}/`);
+  });
+
+  // SMA-974 sweep: the returnTo can arrive in the short `__Host-pgs_rt` cookie, so a path that holds a
+  // bearer token stays out of the login URL. The query form stays valid for a login that a link started.
+  describe('the returnTo cookie', () => {
+    const rt = (path: string): string => `${RETURN_TO_COOKIE}=${encodeURIComponent(path)}`;
+
+    async function storedFor(res: Response): Promise<string | undefined> {
+      const state = new URL(res.headers.get('location') ?? '').searchParams.get('state') ?? '';
+      return (await store.takeTransaction(state))?.returnTo;
+    }
+
+    it('stores the returnTo from the cookie when the query has none', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/TOKEN?x=1') }));
+      expect(res.status).toBe(302);
+      await expect(storedFor(res)).resolves.toBe('/iam/invite/TOKEN?x=1');
+    });
+
+    it('never sends the cookie value to the identity provider', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/SECRET-TOKEN') }));
+      expect(res.headers.get('location')).not.toContain('SECRET-TOKEN');
+    });
+
+    it('clears the cookie in the 302', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/TOKEN') }));
+      const cleared = setCookiesOf(res).find((c) => c.startsWith(`${RETURN_TO_COOKIE}=`));
+      expect(cleared).toMatch(/Max-Age=0/);
+    });
+
+    it('prefers the query over the cookie', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('?returnTo=%2Fiam%2Fdashboard', { cookie: rt('/iam/invite/TOKEN') }));
+      await expect(storedFor(res)).resolves.toBe('/iam/dashboard');
+    });
+
+    it.each([
+      ['an off-origin URL', 'https://evil.com'],
+      ['a protocol-relative URL', '//evil.com'],
+      ['a path under the auth routes', '/iam/auth/login'],
+      ['a path with dot segments into the auth routes', '/iam/x/../auth/callback'],
+    ])('applies the returnTo safety rules to the cookie: %s falls back to the zone root', async (_label, value) => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt(value) }));
+      await expect(storedFor(res)).resolves.toBe('/iam/');
+    });
+
+    it('falls back to the zone root for a cookie with a broken percent escape', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: `${RETURN_TO_COOKIE}=%E0%A4%A` }));
+      expect(res.status).toBe(302);
+      await expect(storedFor(res)).resolves.toBe('/iam/');
+    });
+
+    // The cookie is ONE slot per browser, shared by every zone on the origin. A target of another zone must not win.
+    it.each([
+      ['another zone', '/gateway/overview'],
+      ['a path that only starts like this zone', '/iamx/orgs'],
+      ['the origin root', '/'],
+    ])('ignores a cookie for %s: it gives the zone root and the cookie is cleared', async (_label, value) => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt(value) }));
+      expect(res.status).toBe(302);
+      await expect(storedFor(res)).resolves.toBe('/iam/');
+      expect(setCookiesOf(res).find((c) => c.startsWith(`${RETURN_TO_COOKIE}=`))).toMatch(/Max-Age=0/);
+    });
+
+    it.each(['/iam', '/iam?tab=1', '/iam/invite/TOKEN'])('accepts a cookie target %s under this zone', async (value) => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt(value) }));
+      await expect(storedFor(res)).resolves.toBe(value);
+    });
+
+    it('lets two logins of two zones each keep their own target when each has its own cookie value in turn', async () => {
+      // Zone iam reads its own value. A value of the gateway zone in the jar is ignored by iam and cleared.
+      const gatewayValue = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/gateway/approvals/T') }));
+      await expect(storedFor(gatewayValue)).resolves.toBe('/iam/');
+      const own = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/T') }));
+      await expect(storedFor(own)).resolves.toBe('/iam/invite/T');
+    });
+
+    it('clears a duplicated cookie too, although it uses the zone root', async () => {
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: `${rt('/iam/a')}; ${rt('/iam/b')}` }));
+      expect(setCookiesOf(res).find((c) => c.startsWith(`${RETURN_TO_COOKIE}=`))).toMatch(/Max-Age=0/);
+    });
+
+    it('ignores a duplicated cookie (cookie tossing)', async () => {
+      const cookie = `${rt('/iam/a')}; ${rt('/iam/b')}`;
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie }));
+      await expect(storedFor(res)).resolves.toBe('/iam/');
+    });
+
+    it('keeps the cookie and builds a retry link without the returnTo when the store is down', async () => {
+      const down = new Error('down') as Error & { code: string };
+      down.code = 'session_store_unavailable';
+      vi.spyOn(store, 'putTransaction').mockRejectedValue(down);
+      const res = await createAuthRoutes(runtime).handle(loginRequest('', { cookie: rt('/iam/invite/SECRET-TOKEN') }));
+      expect(res.status).toBe(503);
+      const body = await res.text();
+      expect(body).toContain('href="/iam/auth/login"');
+      expect(body).not.toContain('SECRET-TOKEN');
+      expect(res.headers.getSetCookie()).toEqual([]);
+    });
   });
 
   // I3 (final fix wave): this is the root-zone test deferred at task 7 and never written — the

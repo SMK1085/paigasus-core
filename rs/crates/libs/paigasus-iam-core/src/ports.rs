@@ -235,6 +235,12 @@ pub trait UserDirectory: Send + Sync {
     /// in scope and whose stored `principal.prn` equals `PrincipalId::canonical()`. Every other
     /// PRN is left out with no error. The order is not defined.
     async fn get_many(&self, query: &UserBatchQuery) -> Result<Vec<UserSummary>, RepositoryError>;
+    /// The candidates of a member lookup (SMA-974), in ONE query. A candidate is a USER in `org`
+    /// (a membership or a role grant on the organization or below it) whose email is `email`, or
+    /// whose match key (`lower(email COLLATE "C")`) is `email_key`. The exact email comes first.
+    /// At most two rows come back, enough to tell one match from several. A user outside `org`
+    /// is never read, so the other organizations cannot change the result.
+    async fn find_for_lookup(&self, org: &OrganizationId, email: &str, email_key: &str) -> Result<Vec<UserSummary>, RepositoryError>;
 }
 
 /// Persistence port for organizations.

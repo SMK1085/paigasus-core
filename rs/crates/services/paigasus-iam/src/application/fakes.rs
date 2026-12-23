@@ -2086,9 +2086,15 @@ pub struct InMemoryUserDirectory {
     pub store: TenancyStore,
     users: Arc<Mutex<Vec<(User, PrincipalStatus)>>>,
     service_accounts: Arc<Mutex<HashSet<Uuid>>>,
+    lookups: Arc<AtomicUsize>,
 }
 
 impl InMemoryUserDirectory {
+    /// How many times `find_for_lookup` ran.
+    pub fn lookup_calls(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+
     pub fn seed_user(&self, user: User, status: PrincipalStatus) {
         self.users.lock().unwrap().push((user, status));
     }
@@ -2186,6 +2192,28 @@ impl UserDirectory for InMemoryUserDirectory {
                 status: *status,
             })
             .collect())
+    }
+
+    async fn find_for_lookup(&self, org: &OrganizationId, email: &str, email_key: &str) -> Result<Vec<UserSummary>, RepositoryError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        let scope = TenancyNodeRef::Organization(org.clone());
+        let service_accounts = self.service_accounts.lock().unwrap().clone();
+        let users = self.users.lock().unwrap().clone();
+        let mut found: Vec<UserSummary> = users
+            .iter()
+            .filter(|(u, _)| !service_accounts.contains(&u.principal_id.uuid()))
+            .filter(|(u, _)| u.email.as_str() == email || u.email.match_key() == email_key)
+            .filter(|(u, _)| self.in_scope(&scope, &u.principal_id))
+            .map(|(u, status)| UserSummary {
+                principal_id: u.principal_id.clone(),
+                email: u.email.as_str().to_string(),
+                display_name: u.display_name.clone(),
+                status: *status,
+            })
+            .collect();
+        found.sort_by_key(|u| (u.email != email, u.principal_id.canonical()));
+        found.truncate(2);
+        Ok(found)
     }
 }
 

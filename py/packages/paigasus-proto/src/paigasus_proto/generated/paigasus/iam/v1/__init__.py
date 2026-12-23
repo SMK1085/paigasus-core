@@ -5965,8 +5965,10 @@ class UserSummary(betterproto2.Message):
     User search (SMA-928). SearchUsers needs SearchUsers at Root when
     scope_prn is empty, else ListMemberships on the scope node.
     LookupUserForMembership needs AttachMembership on node_prn and writes one
-    audit record. An empty scope_prn means unset (the sentinel rule of this
-    file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
+    audit record. It answers only for a user in the organization that holds
+    node_prn (SMA-974). A user of another organization gets NOT_FOUND, as an
+    email with no account does. No caller is an exception. An empty scope_prn
+    means unset (the sentinel rule of this file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
     is set only when the page came back full.
     """
 
