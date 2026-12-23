@@ -811,6 +811,48 @@ async fn a_failure_after_the_first_modern_page_does_not_fall_back() {
     assert_eq!(sequence(&h), ["tools/list", "tools/list"]);
 }
 
+/// A first page whose `nextCursor` is not a non-empty string is not a valid modern list (P-7).
+#[tokio::test]
+async fn a_first_modern_page_with_a_bad_cursor_falls_back() {
+    for cursor in [json!(7), json!("")] {
+        let bad = cursor.clone();
+        let h = harness(modern_opts(), move |r: &McpRecorded| {
+            if is_modern(r) {
+                return rpc_result(r, json!({"resultType": "complete", "tools": [tool("modern_only")], "nextCursor": bad.clone()}));
+            }
+            three_pages(r)
+        })
+        .await;
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::OK, "{cursor}: {}", sent.text());
+        assert_eq!(sent.json(), json!({"tools": [tool("search"), tool("bad name"), tool("outside_catalog"), tool("read")]}), "{cursor}");
+        assert_eq!(sequence(&h), PROBE_THEN_PHASE_1, "{cursor}");
+        assert_eq!(export_outcomes(&snapshotter), ["ok"], "{cursor}");
+    }
+}
+
+/// A bad `nextCursor` on a later modern page is a failure (P-7).
+#[tokio::test]
+async fn a_later_modern_page_with_a_bad_cursor_does_not_fall_back() {
+    for cursor in [json!(7), json!("")] {
+        let bad = cursor.clone();
+        let h = harness(modern_opts(), move |r: &McpRecorded| {
+            if r.json()["params"]["cursor"].is_string() {
+                return rpc_result(r, json!({"tools": [tool("read")], "nextCursor": bad.clone()}));
+            }
+            modern_only(r)
+        })
+        .await;
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{cursor}: {}", sent.text());
+        assert_eq!(code(&sent), "mcp-upstream-unavailable", "{cursor}");
+        assert_eq!(sequence(&h), ["tools/list", "tools/list"], "{cursor}");
+    }
+}
+
 #[tokio::test]
 async fn an_sse_answer_to_the_probe_is_read() {
     let h = harness(modern_opts(), |r: &McpRecorded| {

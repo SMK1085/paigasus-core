@@ -57,6 +57,16 @@ impl From<GatewayError> for Failed {
     }
 }
 
+/// The cursor of the page after `result`: `Ok(None)` when `nextCursor` is absent or null. `Err` when
+/// it is anything else than a non-empty string.
+fn next_cursor(result: &Value) -> Result<Option<&str>, ()> {
+    match result.get("nextCursor") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(next)) if !next.is_empty() => Ok(Some(next)),
+        Some(_) => Err(()),
+    }
+}
+
 /// The pages of one export, in either era: the tools so far and the bytes of the answers.
 #[derive(Default)]
 struct Pages {
@@ -77,10 +87,9 @@ impl Pages {
             return Err(GatewayError::McpUpstreamUnavailable.into());
         };
         self.tools.extend(items.iter().cloned());
-        match reply["result"].get("nextCursor") {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(next)) if !next.is_empty() => Ok(Some(next.clone())),
-            Some(_) => Err(GatewayError::McpUpstreamUnavailable.into()),
+        match next_cursor(&reply["result"]) {
+            Ok(next) => Ok(next.map(str::to_owned)),
+            Err(()) => Err(GatewayError::McpUpstreamUnavailable.into()),
         }
     }
 }
@@ -210,6 +219,11 @@ impl McpProxy {
         let mut cursor: Option<String> = None;
         for page in 0..max_pages {
             let (reply, wire) = match self.list_modern(up, u64::from(page) + 1, cursor.as_deref()).await {
+                // A first page with a bad cursor is not a valid list (P-7).
+                Ok((reply, _)) if page == 0 && next_cursor(&reply["result"]).is_err() => {
+                    tracing::debug!(target_url = %redact_url(up.url.as_str()), "bad nextCursor in the first MCP 2026-07-28 page; the export uses initialize");
+                    return Ok(None);
+                }
                 Ok(answer) => answer,
                 // The first page decides (P-7): no answer of the probe is a failure of the export.
                 Err(Failed::Error(err)) if page == 0 => {
