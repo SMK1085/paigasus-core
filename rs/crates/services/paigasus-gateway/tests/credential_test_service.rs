@@ -102,6 +102,7 @@ enum Load {
     /// The credentials with no blob.
     NoBlob(Vec<RouteCredential>),
     Fail,
+    Decode,
     Hang,
 }
 
@@ -118,6 +119,7 @@ impl ModelRouteSource for FakeSource {
             Load::Serve(c) => (c.clone(), true),
             Load::NoBlob(c) => (c.clone(), false),
             Load::Fail => return Err(SourceError::Unavailable("scripted".into())),
+            Load::Decode => return Err(SourceError::Decode("scripted".into())),
             Load::Hang => (Vec::new(), false),
         };
         if matches!(*self.load.lock().unwrap(), Load::Hang) {
@@ -485,6 +487,9 @@ async fn a_root_or_foreign_prn_is_a_bad_request() {
         format!("prn:pgs:iam:::user/{TEAM}"),
         "not-a-prn".to_owned(),
         String::new(),
+        // A region is free text of the caller, and the scope goes to the log.
+        format!("prn:pgs:iam:sk-leakmark-123456::organization/{ORG}"),
+        format!("prn:pgs:iam:eu-west-1:{ORG}:team/{TEAM}"),
     ];
     for scope in scopes {
         assert_eq!(svc.run(&person(), request(&scope)).await.expect_err("no test ran"), GatewayError::InvalidRequestSchema, "{scope}");
@@ -650,4 +655,120 @@ async fn the_log_and_the_report_hold_no_key() {
     for field in ["scope_prn=- ", "outcome=\"invalid-request-schema\"", "generation=0"] {
         assert!(lines[1].contains(field), "{field} not in {}", lines[1]);
     }
+}
+
+/// The log lines of the finished and dropped runs.
+fn run_lines(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| l.contains("model credential test finished")).collect()
+}
+
+fn assert_fields(line: &str, fields: &[&str]) {
+    for field in fields {
+        assert!(line.contains(field), "{field} not in {line}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_does_not_open_has_a_fixed_cause_in_the_log() {
+    let (logs, _guard) = capture_logs();
+    let fakes = Fakes::new();
+    let svc = fakes.service();
+    *fakes.opener.fail.lock().unwrap() = true;
+    run(&svc).await.expect("a report");
+    *fakes.opener.fail.lock().unwrap() = false;
+    *fakes.probe.result.lock().unwrap() = ProbeResult::KeyInvalid;
+    run(&svc).await.expect("a report");
+
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_fields(lines[0], &["outcome=\"key_unreadable\"", "cause=\"open_failed\""]);
+    assert_fields(lines[1], &["outcome=\"key_unreadable\"", "cause=\"invalid_header_value\""]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cause_of_a_failed_load_names_the_kind() {
+    let (logs, _guard) = capture_logs();
+    let fakes = Fakes::new();
+    let svc = fakes.service();
+    for load in [Load::Fail, Load::Decode, Load::Hang] {
+        *fakes.source.load.lock().unwrap() = load;
+        assert_err(run(&svc).await, GatewayError::ModelRegistryUnavailable);
+    }
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 3, "{text}");
+    for (line, cause) in lines.iter().zip(["load_unavailable", "load_decode", "load_timeout"]) {
+        // The key was listed, so its generation is known with no load.
+        assert_fields(line, &[&format!("cause=\"{cause}\""), "generation=3"]);
+    }
+}
+
+#[tokio::test]
+async fn the_log_has_the_listed_generation_then_the_loaded_one() {
+    let (logs, _guard) = capture_logs();
+    let fakes = Fakes::new();
+    let svc = fakes.service();
+    *fakes.iam.listed.lock().unwrap() = Ok(vec![summary(RecordState::Disabled, 7)]);
+    assert_err(run(&svc).await, GatewayError::ModelCredentialDisabled);
+    // Listed at 2, loaded at 3.
+    *fakes.iam.listed.lock().unwrap() = Ok(vec![summary(RecordState::Active, 2)]);
+    run(&svc).await.expect("a report");
+    *fakes.iam.listed.lock().unwrap() = Ok(Vec::new());
+    assert_err(run(&svc).await, GatewayError::CredentialTestNotFound);
+
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_fields(lines[0], &["generation=7"]);
+    assert_fields(lines[1], &["generation=3"]);
+    assert_fields(lines[2], &["generation=0"]);
+}
+
+#[tokio::test]
+async fn a_dropped_run_writes_one_cancelled_line_and_is_not_counted() {
+    let recorder = DebuggingRecorder::new();
+    let _recorder = metrics::set_default_local_recorder(&recorder);
+    let (logs, _guard) = capture_logs();
+    let ids = paigasus_observability::RequestIds {
+        request_id: Uuid::from_u128(5),
+        correlation_id: Uuid::from_u128(6),
+    };
+    let fakes = Fakes::new();
+    let svc = fakes.service();
+    *fakes.probe.held.lock().unwrap() = true;
+    let handle = tokio::spawn({
+        let svc = Arc::clone(&svc);
+        paigasus_observability::correlation::scope_for_test(ids, async move { run(&svc).await })
+    });
+    fakes.probe.entered.acquire().await.expect("a probe").forget();
+    assert_eq!(run_lines(&logs.text()).len(), 0, "a running test has no line yet");
+    handle.abort();
+    assert!(handle.await.expect_err("aborted").is_cancelled());
+    assert_eq!(svc.orgs_in_flight(), 0, "the slot is free at once");
+
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 1, "{text}");
+    assert_fields(
+        lines[0],
+        &[
+            " INFO ",
+            &format!("principal_prn={PRINCIPAL}"),
+            &format!("scope_prn={}", team_prn(ORG)),
+            &format!("credential_id={CRED}"),
+            "generation=3",
+            "outcome=\"cancelled\"",
+            &format!("correlation_id=\"{}\"", Uuid::from_u128(6)),
+        ],
+    );
+    assert_eq!(series(&recorder), BTreeMap::new());
+
+    // A finished run has one line too, and no `cancelled` line.
+    *fakes.probe.held.lock().unwrap() = false;
+    run(&svc).await.expect("a report");
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_fields(lines[1], &["outcome=\"answered\""]);
 }

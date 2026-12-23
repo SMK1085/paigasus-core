@@ -28,7 +28,7 @@ use crate::adapters::http::auth::{authorize_self_for, authz_error};
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::model_routes::{ResolveError, UpstreamKey};
-use crate::domain::model_routes::{ModelRouteSource, SealedSecret, caller_scope_of};
+use crate::domain::model_routes::{ModelRouteSource, SealedSecret, SourceError, caller_scope_of};
 
 /// The IAM action of a person who may manage the models of a scope.
 const ACTION: &str = "ManageModels";
@@ -75,8 +75,8 @@ pub struct Person {
     pub credential: CallerCredential,
 }
 
-/// Which key to test.
-#[derive(Clone, Debug)]
+/// Which key to test. It has no `Debug`: the scope is the text of the caller.
+#[derive(Clone)]
 pub struct TestRequest {
     /// The organization, team or project that owns the key, as the caller sent it.
     pub scope_prn: String,
@@ -215,9 +215,14 @@ struct Scope {
 }
 
 impl Scope {
-    /// `None` for a text that is not the PRN of an organization, a team or a project.
+    /// `None` for a text that is not the PRN of an organization, a team or a project. A PRN with
+    /// a region is refused too: the region is free text of the caller, and the PRN goes to the log.
     fn parse(text: &str) -> Option<Self> {
-        let prn = Prn::parse(text).ok()?.canonical();
+        let parsed = Prn::parse(text).ok()?;
+        if !parsed.region().is_empty() {
+            return None;
+        }
+        let prn = parsed.canonical();
         let (org, caller) = caller_scope_of(&prn)?;
         let owner = match caller {
             CallerScope::Org => OwnerScope::Org,
@@ -231,10 +236,48 @@ impl Scope {
 /// What the run learned, for the metric and the log.
 struct Facts {
     provider: Option<ModelProvider>,
-    /// The loaded generation. 0 when no key was found: a generation starts at 1.
+    /// The listed generation, then the loaded one. 0 when no key was found: a generation starts
+    /// at 1.
     generation: i64,
     /// A short fixed word for the operator. It never goes to the caller.
     cause: &'static str,
+}
+
+/// The one log line of a run. A run that ends writes it with [`RunLog::write`]. A run that the
+/// caller drops writes it from `Drop`, with the outcome `cancelled`.
+struct RunLog {
+    principal_prn: String,
+    /// The canonical scope, never the text of the request: a caller can put anything into it.
+    scope_prn: Option<String>,
+    credential_id: Uuid,
+    /// Read at the start: a drop can run outside the task of the request.
+    correlation_id: Option<String>,
+    facts: Facts,
+    written: bool,
+}
+
+impl RunLog {
+    fn write(&mut self, outcome: &str) {
+        self.written = true;
+        info!(
+            principal_prn = %self.principal_prn,
+            scope_prn = %self.scope_prn.as_deref().unwrap_or("-"),
+            credential_id = %self.credential_id,
+            generation = self.facts.generation,
+            outcome,
+            cause = self.facts.cause,
+            correlation_id = self.correlation_id.as_deref().unwrap_or("-"),
+            "model credential test finished"
+        );
+    }
+}
+
+impl Drop for RunLog {
+    fn drop(&mut self) {
+        if !self.written {
+            self.write("cancelled");
+        }
+    }
 }
 
 /// The test use case.
@@ -267,23 +310,30 @@ impl CredentialTest {
         lock(&self.slots).per_org.len()
     }
 
-    /// Test one key for `person`. Each call writes one log line. A call that tested the key also
-    /// counts in the metric.
+    /// Test one key for `person`. Each call writes one log line, also a call that the caller
+    /// drops. A call that tested the key also counts in the metric.
     ///
     /// # Errors
     /// The [`GatewayError`] of the step that stopped the run. A vendor that refuses the key is not
     /// an error: it is the [`Outcome`] of the report.
     pub async fn run(&self, person: &Person, req: TestRequest) -> Result<TestReport, GatewayError> {
         let scope = Scope::parse(&req.scope_prn);
-        let mut facts = Facts {
-            provider: None,
-            generation: 0,
-            cause: "-",
+        let mut log = RunLog {
+            principal_prn: person.principal_prn.clone(),
+            scope_prn: scope.as_ref().map(|s| s.prn.clone()),
+            credential_id: req.credential_id,
+            correlation_id: paigasus_observability::current_ids().map(|ids| ids.correlation_id.to_string()),
+            facts: Facts {
+                provider: None,
+                generation: 0,
+                cause: "-",
+            },
+            written: false,
         };
-        let result = self.steps(person, scope.as_ref(), req.credential_id, &mut facts).await;
+        let result = self.steps(person, scope.as_ref(), req.credential_id, &mut log.facts).await;
         let outcome = match &result {
             Ok(report) => {
-                if let Some(provider) = facts.provider {
+                if let Some(provider) = log.facts.provider {
                     counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "provider" => provider.as_str(), "outcome" => report.outcome.as_str()).increment(1);
                 }
                 report.outcome.as_str()
@@ -291,18 +341,7 @@ impl CredentialTest {
             // The error code. Each case of the gateway has one.
             Err(e) => e.parts().2.unwrap_or("-"),
         };
-        let correlation_id = paigasus_observability::current_ids().map(|ids| ids.correlation_id.to_string());
-        info!(
-            principal_prn = %person.principal_prn,
-            // Never the text of the request: a caller can put anything into it.
-            scope_prn = %scope.as_ref().map_or("-", |s| s.prn.as_str()),
-            credential_id = %req.credential_id,
-            generation = facts.generation,
-            outcome,
-            cause = facts.cause,
-            correlation_id = correlation_id.as_deref().unwrap_or("-"),
-            "model credential test finished"
-        );
+        log.write(outcome);
         result
     }
 
@@ -314,6 +353,7 @@ impl CredentialTest {
         // self-query does not check.
         let listed = self.iam.list_model_credentials(&person.credential, &scope.prn).await.map_err(list_error)?;
         let listed = listed.into_iter().find(|c| c.id == credential_id).ok_or(GatewayError::CredentialTestNotFound)?;
+        facts.generation = listed.generation;
         if listed.state != RecordState::Active {
             return Err(GatewayError::ModelCredentialDisabled);
         }
@@ -326,7 +366,8 @@ impl CredentialTest {
         };
         let routes = match tokio::time::timeout(self.limits.load_timeout, self.source.routes(scope.org)).await {
             Ok(Ok(routes)) => routes,
-            Ok(Err(_)) => return Err(unavailable(facts, "load_failed")),
+            Ok(Err(SourceError::Unavailable(_))) => return Err(unavailable(facts, "load_unavailable")),
+            Ok(Err(SourceError::Decode(_))) => return Err(unavailable(facts, "load_decode")),
             Err(_) => return Err(unavailable(facts, "load_timeout")),
         };
         // A key that is not as listed changed in this moment: the person tries again.
@@ -349,12 +390,17 @@ impl CredentialTest {
         let (outcome, vendor_status) = match self.opener.open_once(scope.org, credential, sealed) {
             Ok(key) => {
                 let result = self.probe.probe(scope.org, credential.provider, credential.base_url.as_deref(), &key).await;
-                if let ProbeResult::Unreachable { cause } = result {
-                    facts.cause = cause;
+                match result {
+                    ProbeResult::Unreachable { cause } => facts.cause = cause,
+                    ProbeResult::KeyInvalid => facts.cause = "invalid_header_value",
+                    _ => {}
                 }
                 outcome_of(&result)
             }
-            Err(_) => (Outcome::KeyUnreadable, None),
+            Err(_) => {
+                facts.cause = "open_failed";
+                (Outcome::KeyUnreadable, None)
+            }
         };
         Ok(TestReport {
             outcome,
@@ -418,4 +464,13 @@ pub fn prime_credential_test_metrics() {
             counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "provider" => provider.as_str(), "outcome" => outcome.as_str()).increment(0);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug_guard::assert_no_debug;
+
+    // The scope is the text of the caller: a `{:?}` must not print it.
+    assert_no_debug!(TestRequest);
 }
