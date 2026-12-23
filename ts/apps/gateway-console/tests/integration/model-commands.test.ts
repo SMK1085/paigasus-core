@@ -16,6 +16,10 @@ const ORG = organizationPrn(IDS.orgA);
 const id = (n: number): string => `0190a1f0-0000-7000-8000-${String(n).padStart(12, '0')}`;
 const KEY = id(1);
 const KEY_2 = id(2);
+const MODEL = id(11);
+const ODD_MODEL = id(12);
+/** The id that an old page holds after another admin deleted the model and added the name again. */
+const OLD_ID = id(99);
 /** A name with each character that a URL would break. */
 const ODD_NAME = 'org/model:v1@beta';
 const ALL_PRICES = { input: '3.5', output: '15', cacheRead: '0', cacheWrite: '0.075' };
@@ -26,8 +30,8 @@ const SEED: ModelWorldSeed = {
     { id: KEY_2, scopePrn: ORG, name: 'second', provider: ModelProvider.ANTHROPIC },
   ],
   models: [
-    { id: id(11), scopePrn: ORG, name: 'claude-main', credentialId: KEY, vendorModel: 'vendor-a', maxOutputTokens: 100, contextWindowTokens: 200, prices: ALL_PRICES },
-    { id: id(12), scopePrn: ORG, name: ODD_NAME, credentialId: KEY_2, vendorModel: 'vendor-b', state: ModelState.DISABLED, maxOutputTokens: 10, contextWindowTokens: 20, prices: { output: '0' } },
+    { id: MODEL, scopePrn: ORG, name: 'claude-main', credentialId: KEY, vendorModel: 'vendor-a', maxOutputTokens: 100, contextWindowTokens: 200, prices: ALL_PRICES },
+    { id: ODD_MODEL, scopePrn: ORG, name: ODD_NAME, credentialId: KEY_2, vendorModel: 'vendor-b', state: ModelState.DISABLED, maxOutputTokens: 10, contextWindowTokens: 20, prices: { output: '0' } },
   ],
 };
 
@@ -71,7 +75,9 @@ const FIELDS = {
   priceCacheWrite: '',
 };
 const addInput = (over: Partial<typeof FIELDS> = {}) => addModelForm.parse({ ...FIELDS, ...over });
-const editInput = (over: Partial<typeof FIELDS> = {}) => editModelForm.parse({ ...FIELDS, name: 'claude-main', ...over });
+const editInput = (over: Partial<typeof FIELDS & { modelId: string }> = {}) => editModelForm.parse({ ...FIELDS, name: 'claude-main', modelId: over.name === ODD_NAME ? ODD_MODEL : MODEL, ...over });
+const stateInput = (name: string, modelId: string, state = 'disabled') => modelStateForm.parse({ scopePrn: ORG, name, modelId, state });
+const deleteInput = (name: string, modelId: string) => deleteModelForm.parse({ scopePrn: ORG, name, modelId });
 /** The prices of a record or a request, without the type name of the message. */
 const prices = (model: unknown): object => Object.fromEntries(Object.entries((model as { prices?: object } | undefined)?.prices ?? {}).filter(([name]) => name !== '$typeName'));
 
@@ -98,8 +104,29 @@ describe('the form schemas', () => {
 
   it('refuses an empty name, key or vendor model, and an unknown state', () => {
     for (const field of ['name', 'credentialId', 'vendorModel'] as const) expect(addModelForm.safeParse({ ...FIELDS, [field]: ' ' }).success).toBe(false);
-    expect(modelStateForm.safeParse({ scopePrn: ORG, name: 'a', state: 'gone' }).success).toBe(false);
-    expect(deleteModelForm.safeParse({ scopePrn: ORG, name: '' }).success).toBe(false);
+    expect(modelStateForm.safeParse({ scopePrn: ORG, name: 'a', modelId: MODEL, state: 'gone' }).success).toBe(false);
+    expect(deleteModelForm.safeParse({ scopePrn: ORG, name: '', modelId: MODEL }).success).toBe(false);
+  });
+
+  it('needs the id of the model for edit, state and delete, and not for add', () => {
+    expect(addModelForm.parse({ ...FIELDS, modelId: MODEL })).not.toHaveProperty('modelId');
+    expect(editModelForm.safeParse(FIELDS).success).toBe(false);
+    expect(modelStateForm.safeParse({ scopePrn: ORG, name: 'a', state: 'active' }).success).toBe(false);
+    expect(deleteModelForm.safeParse({ scopePrn: ORG, name: 'a' }).success).toBe(false);
+  });
+
+  it.each([
+    ['name', 'x'.repeat(257), ErrorReason.MODEL_NAME_INVALID, 'name'],
+    ['credentialId', 'x'.repeat(129), ErrorReason.MODEL_FIELD_INVALID, 'credential_id'],
+    ['vendorModel', 'x'.repeat(1025), ErrorReason.MODEL_FIELD_INVALID, 'vendor_model'],
+    ['priceInput', '1'.repeat(65), ErrorReason.MODEL_FIELD_INVALID, 'prices.input'],
+    ['priceOutput', '1'.repeat(65), ErrorReason.MODEL_FIELD_INVALID, 'prices.output'],
+    ['priceCacheRead', '1'.repeat(65), ErrorReason.MODEL_FIELD_INVALID, 'prices.cache_read'],
+    ['priceCacheWrite', '1'.repeat(65), ErrorReason.MODEL_FIELD_INVALID, 'prices.cache_write'],
+  ])('refuses a %s over its bound at its field', (name, value, reason, field) => {
+    const parsed = addModelForm.safeParse({ ...FIELDS, [name]: value });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(modelFormFailure(parsed.error)).toMatchObject({ ok: false, error: { reason, metadata: { field } } });
   });
 });
 
@@ -199,15 +226,23 @@ describe('editModel', () => {
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND, presentation: 'not-found' } });
     expect(result).not.toHaveProperty('unknownResult', true);
   });
+
+  it('gives not-found for the same name with a different id, with no write', async () => {
+    const calls = callsSince(iam);
+    const result = await editModel(deps(), editInput({ modelId: OLD_ID }));
+    expect(calls('models.putModel')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND } });
+    expect(await stored('claude-main')).toMatchObject({ vendorModel: 'vendor-a' });
+  });
 });
 
 describe('setModelState', () => {
   it.each([
-    ['claude-main', 'disabled', ModelState.DISABLED, KEY, 'vendor-a', 100, 200, ALL_PRICES],
-    [ODD_NAME, 'active', ModelState.ACTIVE, KEY_2, 'vendor-b', 10, 20, { output: '0' }],
-  ] as const)('sends all fields and prices of the stored model (%s)', async (name, state, wire, credentialId, vendorModel, maxOutputTokens, contextWindowTokens, stated) => {
+    ['claude-main', MODEL, 'disabled', ModelState.DISABLED, KEY, 'vendor-a', 100, 200, ALL_PRICES],
+    [ODD_NAME, ODD_MODEL, 'active', ModelState.ACTIVE, KEY_2, 'vendor-b', 10, 20, { output: '0' }],
+  ] as const)('sends all fields and prices of the stored model (%s)', async (name, modelId, state, wire, credentialId, vendorModel, maxOutputTokens, contextWindowTokens, stated) => {
     const calls = callsSince(iam);
-    expect(await setModelState(deps(), modelStateForm.parse({ scopePrn: ORG, name, state }))).toEqual({ ok: true });
+    expect(await setModelState(deps(), stateInput(name, modelId, state))).toEqual({ ok: true });
     const put = calls('models.putModel')[0]?.request;
     expect(put).toMatchObject({ name, credentialId, vendorModel, maxOutputTokens, contextWindowTokens, state: wire });
     expect(prices(put)).toEqual(stated);
@@ -216,20 +251,58 @@ describe('setModelState', () => {
 
   it('gives not-found for a model that is gone, with no write', async () => {
     const calls = callsSince(iam);
-    const result = await setModelState(deps(), modelStateForm.parse({ scopePrn: ORG, name: 'gone', state: 'disabled' }));
+    const result = await setModelState(deps(), stateInput('gone', MODEL));
     expect(calls('models.putModel')).toHaveLength(0);
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND } });
+  });
+
+  it('gives not-found for the same name with a different id, with no write', async () => {
+    const calls = callsSince(iam);
+    const result = await setModelState(deps(), stateInput('claude-main', OLD_ID));
+    expect(calls('models.putModel')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND } });
+    expect(await stored('claude-main')).toMatchObject({ state: ModelState.ACTIVE });
   });
 });
 
 describe('deleteModel', () => {
-  it.each(['claude-main', ODD_NAME])('deletes %s', async (name) => {
-    expect(await deleteModel(deps(), deleteModelForm.parse({ scopePrn: ORG, name }))).toEqual({ ok: true });
+  it.each([
+    ['claude-main', MODEL],
+    [ODD_NAME, ODD_MODEL],
+  ])('deletes %s', async (name, modelId) => {
+    expect(await deleteModel(deps(), deleteInput(name, modelId))).toEqual({ ok: true });
     expect(await stored(name)).toBeUndefined();
   });
 
-  it('is a success for a model that is already gone', async () => {
-    expect(await deleteModel(deps(), deleteModelForm.parse({ scopePrn: ORG, name: 'gone' }))).toEqual({ ok: true });
+  it('is a success with no write for a model that is already gone', async () => {
+    const calls = callsSince(iam);
+    expect(await deleteModel(deps(), deleteInput('gone', OLD_ID))).toEqual({ ok: true });
+    expect(calls('models.deleteModel')).toHaveLength(0);
+  });
+
+  it.each([
+    ['the name belongs to a different id', 'claude-main', OLD_ID],
+    ['the id has a different name', 'gone', MODEL],
+    ['the name and the id belong to two models', 'claude-main', ODD_MODEL],
+  ])('gives not-found with no write when %s', async (_label, name, modelId) => {
+    const calls = callsSince(iam);
+    const result = await deleteModel(deps(), deleteInput(name, modelId));
+    expect(calls('models.deleteModel')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND } });
+    expect(await stored('claude-main')).toBeDefined();
+  });
+
+  it('writes nothing when the list fails', async () => {
+    script({
+      'models.listModels': () => {
+        throw denial();
+      },
+    });
+    const calls = callsSince(iam);
+    const result = await deleteModel(deps(), deleteInput('claude-main', MODEL));
+    expect(calls('models.deleteModel')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
+    expect(result).not.toHaveProperty('unknownResult', true);
   });
 
   it('says that the result is unknown after a lost answer', async () => {
@@ -238,6 +311,6 @@ describe('deleteModel', () => {
         throw new ConnectError('lost', Code.Unavailable);
       },
     });
-    expect(await deleteModel(deps(), deleteModelForm.parse({ scopePrn: ORG, name: 'claude-main' }))).toMatchObject({ ok: false, unknownResult: true });
+    expect(await deleteModel(deps(), deleteInput('claude-main', MODEL))).toMatchObject({ ok: false, unknownResult: true });
   });
 });

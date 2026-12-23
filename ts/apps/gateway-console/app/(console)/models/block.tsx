@@ -96,7 +96,7 @@ export async function modelsBlock({
         title: MODELS_COPY.modelsTitle,
         deniedText: MODELS_COPY.modelsDenied,
         data: view.models,
-        body: (rows) => (view.canManage ? <ModelPanel scopePrn={scopePrn} rows={rows} keys={keyRows} actions={MODEL_ACTIONS} /> : <ModelsSection rows={rows} />),
+        body: (rows) => (view.canManage ? <ModelPanel scopePrn={scopePrn} rows={rows} keys={keyRows} canHaveGrants={kind !== 'project'} actions={MODEL_ACTIONS} /> : <ModelsSection rows={rows} />),
       })}
       {view.granted === null
         ? null

@@ -70,8 +70,8 @@ const zoned = (node: ReactNode) => (
   </ZoneProvider>
 );
 
-const panel = (over: Partial<ModelActions> = {}, rows: readonly ModelRowView[] = [ROW], keys: readonly KeyRow[] | null = [KEY, OFF_KEY]) =>
-  render(zoned(<ModelPanel scopePrn={SCOPE} rows={rows} keys={keys} actions={actions(over)} />));
+const panel = (over: Partial<ModelActions> = {}, rows: readonly ModelRowView[] = [ROW], keys: readonly KeyRow[] | null = [KEY, OFF_KEY], canHaveGrants = true) =>
+  render(zoned(<ModelPanel scopePrn={SCOPE} rows={rows} keys={keys} canHaveGrants={canHaveGrants} actions={actions(over)} />));
 
 const field = (label: string): HTMLInputElement => screen.getByLabelText<HTMLInputElement>(label);
 type User = ReturnType<typeof userEvent.setup>;
@@ -101,7 +101,7 @@ const NO_PRICES = { priceInput: '', priceOutput: '', priceCacheRead: '', priceCa
 
 describe('the server render', () => {
   it('has no control', () => {
-    const html = renderToStaticMarkup(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[KEY]} actions={actions()} />);
+    const html = renderToStaticMarkup(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[KEY]} canHaveGrants actions={actions()} />);
     expect(html).toContain(ROW.name);
     expect(html).not.toContain('<button');
   });
@@ -206,6 +206,21 @@ describe('add', () => {
   });
 
   it.each([
+    ['Max output tokens', 'Enter a number from 1 to 128000.'],
+    ['Context window tokens', 'Enter a number from max output tokens + 2 to 2000000.'],
+  ])('gives the range at "%s" for a whole number of 10 digits, with no action call', async (label, text) => {
+    const user = userEvent.setup();
+    const { action } = recorder();
+    panel({ add: action });
+    await fillAdd(user, { [label]: '1000000000' });
+    await save(user);
+    expect(field(label).getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText(/Enter a whole number, with no point/)).toBeNull();
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ['max_output_tokens', 'Max output tokens', 'Enter a number from 1 to 128000.'],
     ['context_window_tokens', 'Context window tokens', 'Enter a number from max output tokens + 2 to 2000000.'],
     ['prices.cache_write', 'Cache write price', 'Enter a price such as 3.50: no sign, and at most 6 decimal places.'],
@@ -293,6 +308,7 @@ describe('edit', () => {
     expect(sent).toEqual([
       {
         scopePrn: SCOPE,
+        modelId: ROW.id,
         name: ROW.name,
         credentialId: 'key-1',
         vendorModel: 'vendor-a',
@@ -331,7 +347,7 @@ describe('the row controls', () => {
     );
     await user.click(screen.getByRole('button', { name: label }));
     await screen.findByText(message);
-    expect(sent).toEqual([{ scopePrn: SCOPE, name: ROW.name, state }]);
+    expect(sent).toEqual([{ scopePrn: SCOPE, modelId: ROW.id, name: ROW.name, state }]);
   });
 
   it.each([
@@ -352,7 +368,16 @@ describe('the row controls', () => {
     expect(remove).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
     await screen.findByText('Model deleted.');
-    expect(sent).toEqual([{ scopePrn: SCOPE, name: ROW.name }]);
+    expect(sent).toEqual([{ scopePrn: SCOPE, modelId: ROW.id, name: ROW.name }]);
+  });
+
+  it('say nothing about grants where a model cannot have one', async () => {
+    const user = userEvent.setup();
+    panel({}, [{ ...ROW, grantCount: null }], [KEY], false);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    const confirm = screen.getByRole('form', { name: 'Confirm delete' });
+    expect(confirm.textContent).toContain(`Delete the model "${ROW.name}"? You cannot undo this.`);
+    expect(confirm.textContent).not.toContain('grant');
   });
 
   it('show an unknown result of a delete', async () => {
@@ -387,5 +412,18 @@ describe('the block', () => {
     const section = screen.getByTestId('models');
     expect(section.textContent).toContain(ROW.name);
     expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+  });
+
+  it.each([
+    ['organization', true],
+    ['team', true],
+    ['project', false],
+  ] as const)('speaks of the grants in a delete for a %s: %s', async (kind, speaks) => {
+    const user = userEvent.setup();
+    const base = view(true) as Extract<ModelsView, { kind: 'ok' }>;
+    const unknown: ModelsView = { ...base, models: { kind: 'ok', rows: [{ ...ROW, grantCount: null }] } };
+    render(zoned(await modelsBlock({ view: unknown, kind, scopePrn: SCOPE, archived: false })));
+    await user.click(within(screen.getByTestId('models')).getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('form', { name: 'Confirm delete' }).textContent.includes('This also removes its grants.')).toBe(speaks);
   });
 });

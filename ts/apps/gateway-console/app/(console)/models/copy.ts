@@ -58,8 +58,11 @@ export const MODELS_COPY = {
   enableModel: 'Enable',
   deleteModel: 'Delete',
   confirmDeleteModel: 'Confirm delete',
-  deleteModelQuestion: (name: string, grants: number | null): string =>
-    `Delete the model "${name}"? ${grants === null ? 'This also removes its grants.' : `This also removes ${String(grants)} grant${grants === 1 ? '' : 's'}.`} You cannot undo this.`,
+  /** `grants` is null when the count is not known, and 'none' for a model that cannot have grants. */
+  deleteModelQuestion: (name: string, grants: number | null | 'none'): string => {
+    const removed = grants === 'none' ? '' : grants === null ? ' This also removes its grants.' : ` This also removes ${String(grants)} grant${grants === 1 ? '' : 's'}.`;
+    return `Delete the model "${name}"?${removed} You cannot undo this.`;
+  },
   addKeyFirst: 'Add a key first.',
   keysNotLoaded: 'The keys did not load, so you cannot add or edit a model. Reload the page.',
   modelKeyLabel: 'Vendor key',

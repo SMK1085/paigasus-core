@@ -74,7 +74,7 @@ export async function addModelAction(_previous: ModelSaveState, form: FormData):
 export async function editModelAction(_previous: ModelSaveState, form: FormData): Promise<ModelSaveState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = editModelForm.safeParse(formFields(form, MODEL_FIELDS));
+  const parsed = editModelForm.safeParse(formFields(form, [...MODEL_FIELDS, 'modelId']));
   if (!parsed.success) return modelFormFailure(parsed.error);
   const result = await editModel({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');
@@ -84,7 +84,7 @@ export async function editModelAction(_previous: ModelSaveState, form: FormData)
 export async function setModelStateAction(_previous: ModelChangeState, form: FormData): Promise<ModelChangeState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = modelStateForm.safeParse(formFields(form, ['scopePrn', 'name', 'state']));
+  const parsed = modelStateForm.safeParse(formFields(form, ['scopePrn', 'modelId', 'name', 'state']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await setModelState({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');
@@ -94,7 +94,7 @@ export async function setModelStateAction(_previous: ModelChangeState, form: For
 export async function deleteModelAction(_previous: ModelChangeState, form: FormData): Promise<ModelChangeState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = deleteModelForm.safeParse(formFields(form, ['scopePrn', 'name']));
+  const parsed = deleteModelForm.safeParse(formFields(form, ['scopePrn', 'modelId', 'name']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await deleteModel({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');

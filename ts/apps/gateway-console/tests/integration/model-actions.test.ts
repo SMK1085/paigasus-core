@@ -9,7 +9,7 @@ import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { ModelProvider } from '@paigasus/sdk/iam/types';
 import { addModelAction, deleteModelAction, editModelAction, setModelStateAction } from '../../app/(console)/models/actions';
 import { revalidatedPaths } from '../support/next-cache';
-import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { IDS, clientsFor, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
 const ORG = organizationPrn(IDS.orgA);
 const KEY = '0190a1f0-0000-7000-8000-000000000001';
@@ -51,9 +51,10 @@ describe('the model actions', () => {
   it('add, edit, disable and delete a model, and refresh the settings pages after each', async () => {
     await installSession();
     expect(await addModelAction(null, form(MODEL))).toEqual({ ok: true, replacedExisting: false });
-    expect(await editModelAction(null, form({ ...MODEL, vendorModel: 'vendor-b' }))).toEqual({ ok: true, replacedExisting: false });
-    expect(await setModelStateAction(null, form({ scopePrn: ORG, name: MODEL.name, state: 'disabled' }))).toEqual({ ok: true });
-    expect(await deleteModelAction(null, form({ scopePrn: ORG, name: MODEL.name }))).toEqual({ ok: true });
+    const modelId = (await clientsFor(env.iam).models.listModels({ scopePrn: ORG })).models[0]!.id;
+    expect(await editModelAction(null, form({ ...MODEL, modelId, vendorModel: 'vendor-b' }))).toEqual({ ok: true, replacedExisting: false });
+    expect(await setModelStateAction(null, form({ scopePrn: ORG, name: MODEL.name, modelId, state: 'disabled' }))).toEqual({ ok: true });
+    expect(await deleteModelAction(null, form({ scopePrn: ORG, name: MODEL.name, modelId }))).toEqual({ ok: true });
     expect(revalidatedPaths).toEqual([PAGES, PAGES, PAGES, PAGES]);
   });
 
@@ -62,20 +63,28 @@ describe('the model actions', () => {
     ['edit', editModelAction],
   ])('%s refuses a token limit with a comma at its field, with no refresh', async (_label, action) => {
     await installSession();
-    const result = await action(null, form({ ...MODEL, maxOutputTokens: '64,000' }));
+    const result = await action(null, form({ ...MODEL, modelId: KEY, maxOutputTokens: '64,000' }));
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_FIELD_INVALID, metadata: { field: 'max_output_tokens' } } });
+    expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('refuses an edit, state and delete form with no id', async () => {
+    await installSession();
+    expect(await editModelAction(null, form(MODEL))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(await setModelStateAction(null, form({ scopePrn: ORG, name: 'main', state: 'disabled' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(await deleteModelAction(null, form({ scopePrn: ORG, name: 'main' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
     expect(revalidatedPaths).toEqual([]);
   });
 
   it('refuses a state form and a delete form with no name', async () => {
     await installSession();
-    expect(await setModelStateAction(null, form({ scopePrn: ORG, state: 'disabled' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
-    expect(await deleteModelAction(null, form({ scopePrn: ORG }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(await setModelStateAction(null, form({ scopePrn: ORG, modelId: KEY, state: 'disabled' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(await deleteModelAction(null, form({ scopePrn: ORG, modelId: KEY }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
     expect(revalidatedPaths).toEqual([]);
   });
 
   it('answers relogin with no session, with no refresh', async () => {
-    const result = await deleteModelAction(null, form({ scopePrn: ORG, name: 'main' }));
+    const result = await deleteModelAction(null, form({ scopePrn: ORG, name: 'main', modelId: KEY }));
     expect(result).toMatchObject({ ok: false, error: { presentation: 'relogin' } });
     expect(revalidatedPaths).toEqual([]);
   });

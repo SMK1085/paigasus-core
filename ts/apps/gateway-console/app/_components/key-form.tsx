@@ -16,7 +16,7 @@ import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, type KeyFailure, type KeyRow, type ProviderName } from '../(console)/models/view';
 import { formMessage } from './error-copy';
 import { FormError } from './form-error';
-import { fieldOf } from './panel-action';
+import { fieldOf, messageOf } from './panel-action';
 
 const PROVIDERS: readonly ProviderName[] = ['anthropic', 'openai', 'openai-compatible'];
 
@@ -110,7 +110,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
           {MODELS_COPY.cancel}
         </button>
       </div>
-      {failure === null || fieldWithInput !== undefined ? null : <FormError error={failure.error} message={failure.unknownResult === true ? MODELS_COPY.unknownResult : undefined} />}
+      {failure === null || fieldWithInput !== undefined ? null : <FormError error={failure.error} message={messageOf(failure)} />}
     </form>
   );
 }

@@ -21,7 +21,7 @@ import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
 import { formMessage } from './error-copy';
 import { FormError } from './form-error';
-import { fieldOf } from './panel-action';
+import { fieldOf, messageOf } from './panel-action';
 
 type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite';
 
@@ -66,7 +66,12 @@ function localErrors(form: FormData): FieldErrors {
     const value = form.get(name);
     return typeof value === 'string' ? value.trim() : '';
   };
-  for (const name of TOKENS) if (!/^[0-9]{1,9}$/.test(text(name))) errors[name] = MODELS_COPY.wholeNumber;
+  for (const name of TOKENS) {
+    const value = text(name);
+    if (!/^[0-9]+$/.test(value)) errors[name] = MODELS_COPY.wholeNumber;
+    // Ten digits and more do not fit the request. The number is whole, so the text is the range.
+    else if (value.length > 9) errors[name] = INVALID_VALUE[name]!;
+  }
   for (const { input } of PRICES) if (text(input).includes(',')) errors[input] = MODELS_COPY.usePoint;
   return errors;
 }
@@ -113,6 +118,7 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onC
     >
       <h3 className="text-sm font-medium">{title}</h3>
       <input type="hidden" name="scopePrn" value={scopePrn} />
+      {target === null ? null : <input type="hidden" name="modelId" value={target.id} />}
       <Field label={MODELS_COPY.nameLabel} htmlFor={`${id}-name`} {...errorAt('name')}>
         <Input name="name" required autoComplete="off" readOnly={target !== null} defaultValue={target?.name ?? ''} />
       </Field>
@@ -159,7 +165,7 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onC
           {MODELS_COPY.cancel}
         </button>
       </div>
-      {failure === null || at !== undefined ? null : <FormError error={failure.error} message={failure.unknownResult === true ? MODELS_COPY.unknownResult : undefined} />}
+      {failure === null || at !== undefined ? null : <FormError error={failure.error} message={messageOf(failure)} />}
     </form>
   );
 }

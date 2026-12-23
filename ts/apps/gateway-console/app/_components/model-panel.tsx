@@ -29,12 +29,15 @@ export function ModelPanel({
   scopePrn,
   rows,
   keys,
+  canHaveGrants,
   actions,
 }: {
   readonly scopePrn: string;
   readonly rows: readonly ModelRowView[];
   /** The keys of this level, or null when they did not load. */
   readonly keys: readonly KeyRow[] | null;
+  /** False for a project: IAM permits no grant of its models. */
+  readonly canHaveGrants: boolean;
   readonly actions: ModelActions;
 }): ReactElement {
   const hydrated = useHydrated();
@@ -89,6 +92,7 @@ export function ModelPanel({
         onClick={() => {
           const form = new FormData();
           form.set('scopePrn', scopePrn);
+          form.set('modelId', row.id);
           form.set('name', row.name);
           form.set('state', row.active ? 'disabled' : 'active');
           change(actions.setState, row.active ? MODELS_COPY.modelDisabled : MODELS_COPY.modelEnabled, form);
@@ -100,8 +104,8 @@ export function ModelPanel({
         testId="delete-model"
         label={MODELS_COPY.deleteModel}
         confirmLabel={MODELS_COPY.confirmDeleteModel}
-        confirmation={MODELS_COPY.deleteModelQuestion(row.name, row.grantCount)}
-        hidden={{ scopePrn, name: row.name }}
+        confirmation={MODELS_COPY.deleteModelQuestion(row.name, canHaveGrants ? row.grantCount : 'none')}
+        hidden={{ scopePrn, modelId: row.id, name: row.name }}
         disabled={busy}
         onConfirm={(form) => {
           change(actions.remove, MODELS_COPY.modelDeleted, form);
