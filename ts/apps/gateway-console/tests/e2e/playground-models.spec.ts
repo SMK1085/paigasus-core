@@ -6,9 +6,10 @@
 // that the gateway opened the blob, and with that the AAD of model-routes.ts. The mock is not the
 // vendor, so a good key gives `answered`. The fake IAM is not Cedar: these rows prove the wiring.
 import type { Locator, Page } from '@playwright/test';
-import { startResponseScan } from '@paigasus/console-core/testing/playwright';
+import { describeUnread } from '@paigasus/console-core/testing';
+import { scanned, startResponseScan } from '@paigasus/console-core/testing/playwright';
 import { signIn, waitForHydration } from './support/login';
-import { E2E_TYPED_KEY, E2E_WRONG_KEY } from './support/mock-openai';
+import { E2E_SECOND_KEY, E2E_TYPED_KEY, E2E_WRONG_KEY } from './support/mock-openai';
 import { E2E_CREDENTIAL_NAME } from './support/model-routes';
 import { expect, test, type PlaygroundHarness } from './support/playground-harness';
 import { ORG_ID, PROJECT_ID, TEAM_ID, TEAM_NAME } from './support/world';
@@ -36,12 +37,25 @@ async function addKey(page: Page, name: string, secret: string, baseUrl = ''): P
   await form.getByRole('button', { name: 'Save' }).click();
 }
 
+/**
+ * The base64 forms that each text holds when it encodes `needle`, at each of the three byte
+ * positions, without the characters that the neighbour bytes change. With the URL alphabet too.
+ */
+function base64Forms(needle: string): string[] {
+  const length = Buffer.byteLength(needle);
+  return [0, 1, 2].flatMap((offset) => {
+    const encoded = Buffer.concat([Buffer.alloc(offset), Buffer.from(needle)]).toString('base64');
+    const form = encoded.slice(Math.ceil((offset * 4) / 3), Math.floor(((offset + length) * 4) / 3));
+    return [form, form.replaceAll('+', '-').replaceAll('/', '_')];
+  });
+}
+
 async function open(page: Page, harness: PlaygroundHarness, path: string): Promise<void> {
   await page.goto(harness.url(path));
   await waitForHydration(page);
 }
 
-test('an admin adds a key, a model and a grant', async ({ page, harness }) => {
+test('R35: an admin adds a key, a model and a grant', async ({ page, harness }) => {
   await signIn(page, harness, ORG_MODELS);
   const before = harness.mock.modelListRequests.length;
 
@@ -75,7 +89,7 @@ test('an admin adds a key, a model and a grant', async ({ page, harness }) => {
   await expect(page.getByTestId('models-available').getByTestId('available-row').filter({ hasText: 'gpt-team' })).toBeVisible();
 });
 
-test('a wrong key shows the vendor refusal, and the key stays saved', async ({ page, harness }) => {
+test('R36: a wrong key shows the vendor refusal, and the key stays saved', async ({ page, harness }) => {
   await signIn(page, harness, ORG_MODELS);
   const before = harness.mock.modelListRequests.length;
 
@@ -88,7 +102,7 @@ test('a wrong key shows the vendor refusal, and the key stays saved', async ({ p
   await expect(keyRow(page, 'wrong-openai')).toContainText('Active');
 });
 
-test('a key of a team and a key of a project can be tested', async ({ page, harness }) => {
+test('R37: a key of a team and a key of a project can be tested', async ({ page, harness }) => {
   await signIn(page, harness, TEAM_MODELS);
   await addKey(page, 'of-the-team', E2E_TYPED_KEY);
   await expect(keyRow(page, 'of-the-team')).toContainText(ANSWERED);
@@ -105,8 +119,10 @@ test('a key of a team and a key of a project can be tested', async ({ page, harn
   expect(harness.mock.modelListRequests).toHaveLength(before);
 });
 
-test('a key test that runs does not hold back other changes', async ({ page, harness }) => {
+test('R38: a key test that runs does not hold back other changes', async ({ page, harness }) => {
   await signIn(page, harness, ORG_MODELS);
+  // The gateway ends the key test after 10 s. A run that is slower than that before release() fails
+  // here with "No answer from the server", not with a timeout of Playwright.
   const release = harness.mock.holdModelList();
   const before = harness.mock.modelListRequests.length;
 
@@ -126,9 +142,12 @@ test('a key test that runs does not hold back other changes', async ({ page, har
   await expect(keyRow(page, 'slow-openai')).toContainText(ANSWERED);
 });
 
-test('the key never comes back', async ({ page, harness }) => {
+test('R39: the key never comes back', async ({ page, harness }) => {
   const scan = await startResponseScan(page, (url) => url.origin === harness.origin && (url.pathname.startsWith('/gateway/orgs/') || url.searchParams.has('_rsc')));
   const urls: string[] = [];
+  // The gateway writes to one output for all specs of the worker. The control reads only the part
+  // of this spec. The leak search reads all of it.
+  const gatewayStart = harness.gatewayOutput().length;
   page.on('request', (request) => urls.push(request.url()));
   await signIn(page, harness, ORG_MODELS);
   const documents: string[] = [];
@@ -140,6 +159,15 @@ test('the key never comes back', async ({ page, harness }) => {
 
   // Success.
   await addKey(page, 'leak-good', E2E_TYPED_KEY);
+  await expect(keyRow(page, 'leak-good')).toContainText(ANSWERED);
+  await snapshot();
+  // A replace sends a second typed key.
+  await page.getByRole('button', { name: 'Replace key leak-good', exact: true }).click();
+  const replace = page.getByRole('form', { name: 'Replace key "leak-good"' });
+  await replace.getByLabel('Key', { exact: true }).fill(E2E_SECOND_KEY);
+  await replace.getByRole('button', { name: 'Save' }).click();
+  await expect(replace).toHaveCount(0);
+  await expect.poll(() => harness.mock.modelListRequests.length).toBe(modelListBefore + 2);
   await expect(keyRow(page, 'leak-good')).toContainText(ANSWERED);
   await snapshot();
   // The vendor refuses the key.
@@ -170,9 +198,19 @@ test('the key never comes back', async ({ page, harness }) => {
 
   const { seen, quiesced } = await scan.finish();
   expect(quiesced).toBe(true);
+  // A body that was not read is not in the search, so it must be of a class that the scan knows.
+  expect(seen.filter((response) => response.expectsBody && !response.bodyRead && !response.prefetchRsc && !response.redirect).map(describeUnread)).toEqual([]);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/html') && scanned(response)),
+    'the scan read no HTML document with a body',
+  ).toBe(true);
+  expect(
+    seen.some((response) => response.contentType.startsWith('text/x-component') && !response.action && scanned(response)),
+    'the scan read no RSC payload with a body',
+  ).toBe(true);
 
-  // Both keys reached the vendor, so there was something to leak.
-  expect(harness.mock.modelListRequests.slice(modelListBefore).map((request) => request.authorization)).toEqual([`Bearer ${E2E_TYPED_KEY}`, `Bearer ${E2E_WRONG_KEY}`]);
+  // Each key reached the vendor, so there was something to leak.
+  expect(harness.mock.modelListRequests.slice(modelListBefore).map((request) => request.authorization)).toEqual([`Bearer ${E2E_TYPED_KEY}`, `Bearer ${E2E_SECOND_KEY}`, `Bearer ${E2E_WRONG_KEY}`]);
 
   const sources: readonly (readonly [string, string])[] = [
     ...seen.map((response) => [`response ${response.method} ${response.url}`, response.text] as const),
@@ -181,19 +219,31 @@ test('the key never comes back', async ({ page, harness }) => {
     ['console server output', harness.serverOutput()],
     ['gateway output', harness.gatewayOutput()],
   ];
-  /** The names of the sources that hold `needle`, as it is or URL-encoded. */
-  const holding = (needle: string): string[] => sources.filter(([, text]) => text.includes(needle) || text.includes(encodeURIComponent(needle))).map(([name]) => name);
+  /** The names of the sources that hold `needle`: as it is, URL-encoded, in base64 or in hex. */
+  const holding = (needle: string, searched: typeof sources = sources): string[] => {
+    const exact = [needle, encodeURIComponent(needle), ...base64Forms(needle).flatMap((form) => [form, encodeURIComponent(form)])];
+    const hex = Buffer.from(needle).toString('hex');
+    return searched.filter(([, text]) => exact.some((form) => text.includes(form)) || text.toLowerCase().includes(hex)).map(([name]) => name);
+  };
 
-  expect(holding(E2E_TYPED_KEY)).toEqual([]);
-  expect(holding(E2E_WRONG_KEY)).toEqual([]);
+  for (const key of [E2E_TYPED_KEY, E2E_SECOND_KEY, E2E_WRONG_KEY]) {
+    expect(holding(key)).toEqual([]);
+    // The controls of the encoded forms: each one is found inside a longer encoded text.
+    for (const prefix of ['', 'x', 'xy']) {
+      const around = Buffer.from(`${prefix}${key}:end`);
+      expect(holding(key, [['base64', `data ${around.toString('base64')} data`]])).toEqual(['base64']);
+      expect(holding(key, [['base64url', around.toString('base64url')]])).toEqual(['base64url']);
+      expect(holding(key, [['hex', `data ${around.toString('hex').toUpperCase()}`]])).toEqual(['hex']);
+    }
+  }
 
   // The controls: the same function finds what really is there, in each kind of source.
   expect(holding('leak-wrong').some((name) => name.startsWith('response POST'))).toBe(true);
   expect(holding('leak-wrong')).toContain('page');
   expect(holding(ORG_ID)).toContain('request URL');
   expect(holding('model-base-url-invalid')).toContain('console server output');
-  expect(holding('model credential test finished')).toContain('gateway output');
+  expect(harness.gatewayOutput().slice(gatewayStart)).toContain('model credential test finished');
   // The key test answers are in the scan, with their bodies.
-  expect(seen.filter((response) => new URL(response.url).pathname === TEST_PATH && response.bodyRead && response.body.includes('outcome'))).toHaveLength(2);
-  expect(seen.filter((response) => response.action && response.bodyRead && response.body.length > 0).length).toBeGreaterThanOrEqual(4);
+  expect(seen.filter((response) => new URL(response.url).pathname === TEST_PATH && response.bodyRead && response.body.includes('outcome'))).toHaveLength(3);
+  expect(seen.filter((response) => response.action && response.bodyRead && response.body.length > 0).length).toBeGreaterThanOrEqual(5);
 });

@@ -26,7 +26,9 @@ export type MockRequest = { readonly authorization: string | null; readonly body
 export const E2E_TYPED_KEY = 'e2e-typed-vendor-key-7Qm4Zx';
 /** A vendor key that this server refuses. */
 export const E2E_WRONG_KEY = 'e2e-wrong-vendor-key-3Hb8Ld';
-const ACCEPTED_KEYS: ReadonlySet<string> = new Set([E2E_TYPED_KEY]);
+/** A second accepted key, for "Replace key". */
+export const E2E_SECOND_KEY = 'e2e-second-vendor-key-9Tn2Pq';
+const ACCEPTED_KEYS: ReadonlySet<string> = new Set([E2E_TYPED_KEY, E2E_SECOND_KEY]);
 
 export type MockOpenAi = {
   readonly url: string;
@@ -70,7 +72,10 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
       await modelListGate;
       const accepted = seen.authorization !== null && seen.authorization.startsWith('Bearer ') && ACCEPTED_KEYS.has(seen.authorization.slice('Bearer '.length));
       res.writeHead(accepted ? 200 : 401, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(accepted ? { object: 'list', data: [] } : { error: { message: 'incorrect API key' } }));
+      // As a real vendor can do, the refusal repeats the key that it got. So the leak row also proves
+      // that the gateway and the console drop the text of the vendor.
+      const received = seen.authorization?.replace(/^Bearer /, '') ?? '';
+      res.end(JSON.stringify(accepted ? { object: 'list', data: [] } : { error: { message: `incorrect API key: ${received}` } }));
       return;
     }
     if (req.method !== 'POST' || path !== '/v1/chat/completions') {

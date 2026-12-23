@@ -16,6 +16,7 @@
 // The key pair is a throwaway test key that each run makes in memory. No key is in the repository.
 // This file imports no other support file: world.ts imports it.
 import { createCipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from 'node:crypto';
+import { Code, ConnectError } from '@connectrpc/connect';
 import type { FakeIamHandlers, FakeIamMethod } from '@paigasus/console-core/testing';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 
@@ -214,7 +215,10 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
   const orgId = idOf(nodes.orgPrn);
 
   return {
-    'models.getModelRoutes': () => {
+    // It refuses another organization. It does not check the caller: IAM permits this call only to
+    // the service identity of the gateway.
+    'models.getModelRoutes': (request) => {
+      if ((request as { readonly orgPrn: string }).orgPrn !== nodes.orgPrn) throw new ConnectError('resource not found', Code.NotFound);
       const teams = nodes.teams.filter((team) => team.archived !== true);
       const projects = nodes.projects.filter((project) => project.archived !== true && teams.some((team) => team.prn === project.teamPrn));
       const scopes = [nodes.orgPrn, ...teams.map((team) => team.prn), ...projects.map((project) => project.prn)];
@@ -225,6 +229,8 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
       const grants = [nodes.orgPrn, ...teams.map((team) => team.prn)]
         .flatMap((value) => call<{ grants: ListedGrant[] }>('models.listModelGrants', { subject: { case: 'ownerScopePrn', value } }).grants)
         .filter((grant) => grantees.has(grant.granteePrn));
+      // IAM sends the parent team only of a project that owns a model or receives a grant.
+      const named = new Set([...models.map((model) => model.scopePrn), ...grants.map((grant) => grant.granteePrn)]);
 
       return {
         credentials: credentials.map((credential) => {
@@ -263,7 +269,7 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
           contextWindowTokens: model.contextWindowTokens,
         })),
         grants: grants.map((grant) => ({ modelId: grant.modelId, granteePrn: grant.granteePrn })),
-        projectParents: projects.map((project) => ({ projectId: idOf(project.prn), teamId: idOf(project.teamPrn) })),
+        projectParents: projects.filter((project) => named.has(project.prn)).map((project) => ({ projectId: idOf(project.prn), teamId: idOf(project.teamPrn) })),
       };
     },
   };
