@@ -2,9 +2,12 @@
 
 The AI Gateway zone of the Paigasus console. It is a Next.js 16 app, mounted at `/gateway`, that
 runs as a standalone server, beside `@paigasus/iam-console` (mounted at `/iam`) in a multi-zone
-deployment. It has the login, the console shell, the zone overview, and the organization and
-project settings pages (SMA-636). Design: `docs/superpowers/specs/2026-09-13-sma-512-gateway-console-design.md`
-and `docs/superpowers/specs/2026-09-18-sma-636-gateway-org-project-settings-design.md`.
+deployment. It has the login, the console shell, the zone overview, the organization and project
+settings pages (SMA-636), and the team page. Each organization, team and project also has a Models
+tab for vendor keys, models and grants (SMA-1019). `docs/ops/RUNBOOK-model-credentials.md` section
+12 says how to use it. Design: `docs/superpowers/specs/2026-09-13-sma-512-gateway-console-design.md`,
+`docs/superpowers/specs/2026-09-18-sma-636-gateway-org-project-settings-design.md` and
+`docs/superpowers/specs/2026-12-22-sma-1019-models-page-design.md`.
 
 ## Run it locally
 
@@ -102,11 +105,11 @@ instead of reporting green having proved nothing.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM and a fake gateway and a fake `ApprovalService` (`@paigasus/console-core`'s `testing/fake-iam.ts`, `testing/fake-gateway.ts` and `startFakeAgents` from `@paigasus/console-core/testing`).
 - **Browser** (`tests/e2e`, Playwright). `gateway-console-ts:test-e2e` runs three Playwright projects, selected by file name:
-  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the settings pages of SMA-636, row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917.
+  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the settings pages of SMA-636, row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917. `models.spec.ts` covers the Models tab without the real gateway (SMA-1019).
   - **`two-zone`** (SMA-512 pull request 4) — a worker fixture starts a `redis:8-alpine` container (the first container this repository starts this way), both apps' standalone servers (`iam-console` and `gateway-console`), and one TLS terminator that path-routes to both. The session store is `redis`, so a session set on one zone is visible on the other. It covers rows R8 through R12, and row R21 for the settings pages of SMA-636. Together they prove the cross-zone session, the gateway zone's isolation from an IAM-only session, and that the two apps' static chunks do not collide under one origin.
-  - **`playground`** (SMA-635) — the REAL `paigasus-gateway` binary, built from the commit under test by `paigasus-gateway-rs:e2e-bin` (never cached), configured only through `GATEWAY_*` variables, with its own fake IAM and a mock OpenAI server that the test controls step by step. No container. It covers rows R22 through R28: chunk-by-chunk streaming with the gateway's own `auth=oidc` log line, Stop, the `insufficient-permissions` deny, the self-query wiring, the 401 without a session, a failure inside a record, and the token-leak scan of the chat route, and row R30 for the model-access grant of SMA-676. The fake IAM is not Cedar: the rows prove the wiring, not the decision.
+  - **`playground`** (SMA-635) — the REAL `paigasus-gateway` binary, built from the commit under test by `paigasus-gateway-rs:e2e-bin` (never cached), configured only through `GATEWAY_*` variables, with its own fake IAM and a mock OpenAI server that the test controls step by step. No container. It covers rows R22 through R28: chunk-by-chunk streaming with the gateway's own `auth=oidc` log line, Stop, the `insufficient-permissions` deny, the self-query wiring, the 401 without a session, a failure inside a record, and the token-leak scan of the chat route, and row R30 for the model-access grant of SMA-676. `playground-models.spec.ts` covers the Models tab with the key test, and the leak scan of the vendor key (SMA-1019). The fake IAM is not Cedar: the rows prove the wiring, not the decision.
 
-  Each row is one test. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project). It fails when a row is missing, duplicated, or renamed.
+  Each row is one test. The Models tab specs have no row ids. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project). It fails when a row is missing, duplicated, or renamed.
 
 ## Known limits
 

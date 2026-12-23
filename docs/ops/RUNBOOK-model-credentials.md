@@ -15,6 +15,7 @@ settings are in `rs/crates/services/paigasus-iam/iam.toml.example`. The Helm val
 
 - An organization admin makes a vendor key (a model credential) and a model in IAM
   (`ModelService`). A team admin and a project admin can do this for a team or a project.
+  They can use the gateway console (section 12) or the `ModelService` API.
 - IAM seals the vendor key to the public key of the gateways (HPKE, X25519). IAM keeps only the
   sealed blob. No IAM response contains the clear key.
 - The gateway reads the model routes of an organization from IAM (`GetModelRoutes`). It opens
@@ -131,7 +132,8 @@ Do the steps in this order (spec § 6).
 2. **Make the key pair** (section 2). Give IAM the public key and the gateways the private key
    (section 3). Do not deploy the new gateway yet.
 3. **Make the credentials and the models of each organization.** Each organization admin makes
-   a vendor key and the models in IAM. Do this step for each organization that calls models.
+   a vendor key and the models in IAM. They can use the gateway console (section 12) or the
+   `ModelService` API. Do this step for each organization that calls models.
 4. **Deploy the new gateway.**
 5. **Deploy the new agent host.** Remove `[[models]]` from `agent-host.toml` first (section 4.3).
 
@@ -212,7 +214,8 @@ with both keys opens old and new blobs.
 >
 > - Keep the old key in `private_key_files` for an unlimited time.
 > - Ask the organization admins to enter their vendor keys again
->   (`ReplaceModelCredentialSecret`). IAM then seals them to the new key.
+>   (`ReplaceModelCredentialSecret`, or "Replace key" in the gateway console). IAM then seals them
+>   to the new key. The admins of each team and project must do the same for their keys.
 >
 > Do not remove the old key while a blob still uses it. A blob with an unknown key id does not
 > open: the call fails with 503 `model-credential-unavailable`, and the counter
@@ -565,3 +568,130 @@ The values of `cause`:
 | `no_sealed_key` | `model-registry-unavailable` | IAM sent no sealed key for an active key. |
 
 The answer to the caller does not show the `cause`. Otherwise a caller could find internal names.
+
+---
+
+## 12. Use the gateway console
+
+The gateway console shows the vendor keys, the models and the grants. You do not need the API for
+these tasks.
+
+### 12.1 The pages
+
+Each organization, team and project has a tab with the name "Models".
+
+| Level | Path |
+|---|---|
+| Organization | `/gateway/orgs/<org>/models` |
+| Team | `/gateway/orgs/<org>/teams/<team>/models` |
+| Project | `/gateway/orgs/<org>/projects/<project>/models` |
+
+The tab has these sections:
+
+- **Vendor keys.** The keys of this level. A person who cannot manage models does not see it.
+- **Models.** The models that this level owns.
+- **Granted to this team** or **Granted to this project.** The models that another level gave to
+  this one. An organization has no such section.
+- **Models that this team can use** (or "organization", or "project"). The active models that a
+  call at this level can use.
+
+The page shows no sections when IAM has no public key (section 3.1). It then tells the reader to
+ask an operator. When IAM does not answer, the page says that IAM is degraded.
+
+### 12.2 The rights of each role
+
+A role at a level also applies to the levels below it.
+
+| Role | See models | Manage keys and models | Give and remove grants |
+|---|---|---|---|
+| `org_admin` | Yes | Yes | Yes |
+| `team_admin` | Yes, in its team | Yes, in its team | Yes, for the models of the team |
+| `project_admin` | Yes, in its project | Yes, in its project | No |
+| `org_member`, `team_member`, `project_member` | Yes | No | No |
+
+A team admin cannot grant a model of the organization. Only an organization admin can do that. A
+project model cannot have a grant.
+
+A normal member sees the models, their vendor model names, their prices and their limits. The
+console does not show the member the vendor keys, and does not read them. This is a rule of the
+console only. IAM lets each person with `ReadModels` read the name, the provider, the base URL and
+the last 4 characters of a key with the API (section 10). No person can read the clear key.
+
+On an archived level, or below one, the page shows the lists with no controls. A person with the
+restore right of that level still sees the list of keys.
+
+### 12.3 Add a key, a model and a grant
+
+1. Open the Models tab of the level.
+2. Click "Add a key". Give a name, the provider and the key. Give a base URL only for another
+   server. An `openai_compatible` key needs one.
+3. Click "Save". The console saves the key, and then it tests the key.
+4. Click "Add a model". Give a name, a key of the same level and the vendor model name. Give the
+   token limits. The prices are optional.
+5. Click "Grants" on the model row. Select a team or a project, and click "Grant".
+
+Obey these rules:
+
+- A call uses the model name. Agents can use only Anthropic models.
+- **A grant to a team does not include the projects of that team.** Give each project its own
+  grant.
+- A team or a project gets no organization model without a grant.
+- A model of a team or a project takes the place of a granted model with the same name. This
+  applies also when the own model is disabled.
+- The list of teams and projects in "Grants" can be incomplete. The panel then says so, and you can
+  enter a PRN.
+- "Replace key" sets a new key. You can also change the provider and the base URL. You must enter
+  the key again. A disabled key stays disabled.
+- IAM does not delete a key that a model uses. The console shows the names of those models.
+- A delete of a model also removes its grants.
+
+A gateway refreshes its routes every 30 s, or at once with `[iam_events.nats]`. When IAM fails,
+it can use old routes for 300 s (section 1).
+
+**Two administrators who change the same model at the same time overwrite each other.** The last
+write wins, and IAM does not warn. "Edit", "Disable" and "Enable" send all fields of the model.
+Before you edit a model, reload the page.
+
+### 12.4 The key test
+
+The console tests a key after "Add a key" and after "Replace key". The "Test" button tests it
+again. A disabled key cannot be tested. The test needs a gateway that reports
+`gateway.credential.test`. Without it, the console shows no "Test" button.
+
+The console does not store a result. After you load the page again, the result is not there.
+
+| Text on the page | Outcome (section 11.3) |
+|---|---|
+| The vendor accepted the key. | `accepted` |
+| The server answered. It may not check the key for this test. | `answered` |
+| The vendor rejected the key. | `rejected` |
+| The vendor knows the key but refused this test. | `restricted` |
+| The vendor has too many requests for this key now. | `rate_limited` |
+| The key is saved, but this server did not give a usable answer to the test. | `unverified` |
+| The vendor has a problem now. | `vendor_error` |
+| No answer from the server, or the gateway does not permit its address. | `unreachable` |
+| The gateway does not permit this address. | `address_refused` |
+| This provider is not enabled in the gateway. | `provider_off` |
+| The gateway cannot open this key. | `key_unreadable` |
+
+- "The vendor accepted the key" proves that the vendor took the key for a model list request at
+  that time. It does not prove that a model call succeeds.
+- "The server answered" proves only that a server answered. It does not prove that the server
+  checked the key.
+- "The test did not run" says nothing about the key.
+
+A failed test does not remove the key. The key stays saved. Correct it with "Replace key".
+
+### 12.5 The tasks of the operator
+
+The console cannot do these tasks:
+
+- Make the gateway key pair, and give the keys to IAM and to the gateways (sections 2 and 3).
+- Rotate the gateway key (section 5).
+- Permit a private address or plain `http` for a base URL (section 6).
+- Set the operator base URLs and the extra CA bundle of `[upstream.*]`.
+- Set `[messages] enabled = true`. The gateway needs it for Anthropic keys.
+- Change the limits of section 7.1, for example `models.max_models`.
+
+An administrator gives the roles of section 12.2 in IAM, not on the Models tab. A person also needs
+`gateway_user` to call a model.
