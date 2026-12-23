@@ -16,6 +16,7 @@ import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, type KeyFailure, type KeyRow, type ProviderName } from '../(console)/models/view';
 import { formMessage } from './error-copy';
 import { FormError } from './form-error';
+import { fieldOf } from './panel-action';
 
 const PROVIDERS: readonly ProviderName[] = ['anthropic', 'openai', 'openai-compatible'];
 
@@ -39,7 +40,7 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
   const title = target === null ? MODELS_COPY.addKey : `${MODELS_COPY.replaceKey} "${target.name}"`;
 
   // A field of IAM puts the text at that input. An unknown result has its own text below.
-  const at = failure === null || failure.unknownResult === true ? undefined : FIELDS[failure.error.metadata['field'] ?? ''];
+  const at = fieldOf(failure, FIELDS);
   // The name of a stored key has no input, so its text goes below the form.
   const fieldWithInput = at === 'name' && target !== null ? undefined : at;
   const errorAt = (name: string): { readonly error?: string } => (failure !== null && fieldWithInput === name ? { error: formMessage(failure.error) } : {});

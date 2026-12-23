@@ -2,7 +2,8 @@
 //
 // The rows of the four sections of the Models tab (SMA-1019 spec § 5.2). Each section is its own
 // component, so a control can be added to its rows: the key rows take their controls from KeyPanel
-// (./key-panel.tsx). The others are read only now. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
+// (./key-panel.tsx), and the model rows from ModelPanel (./model-panel.tsx). The others are read
+// only. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
 import type { ReactElement, ReactNode } from 'react';
 import { EmptyState } from '@paigasus/ui';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
@@ -69,7 +70,14 @@ function priceLine(prices: ModelRowView['prices']): string {
   return `${main}${cacheRead}${cacheWrite} per 1M tokens`;
 }
 
-export function ModelsSection({ rows }: { readonly rows: readonly ModelRowView[] }): ReactElement {
+export function ModelsSection({
+  rows,
+  controls,
+}: {
+  readonly rows: readonly ModelRowView[];
+  /** The controls of one row. Absent for a person who cannot change a model. */
+  readonly controls?: (row: ModelRowView) => ReactNode;
+}): ReactElement {
   if (rows.length === 0) return <EmptyState title={MODELS_COPY.noModels} />;
   return (
     <Rows>
@@ -89,6 +97,7 @@ export function ModelsSection({ rows }: { readonly rows: readonly ModelRowView[]
             <span>{`context ${count(row.contextWindowTokens)}`}</span>
             {row.grantCount === null ? null : <span>{plural(row.grantCount, 'grant')}</span>}
           </p>
+          {controls?.(row)}
         </li>
       ))}
     </Rows>

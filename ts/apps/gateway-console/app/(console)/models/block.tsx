@@ -8,9 +8,10 @@ import type { ReactElement } from 'react';
 import { EmptyState, ErrorState } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { KeyPanel, type KeyActions } from '../../_components/key-panel';
+import { ModelPanel, type ModelActions } from '../../_components/model-panel';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../_components/model-sections';
 import { SectionError } from '../../_components/section-error';
-import { addKeyAction, deleteKeyAction, replaceKeyAction, setKeyStateAction } from './actions';
+import { addKeyAction, addModelAction, deleteKeyAction, deleteModelAction, editModelAction, replaceKeyAction, setKeyStateAction, setModelStateAction } from './actions';
 import { MODELS_COPY, type NodeKindWord } from './copy';
 import type { ModelsView, Section } from './view';
 
@@ -42,6 +43,7 @@ async function modelSection<T>({
 }
 
 const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction };
+const MODEL_ACTIONS: ModelActions = { add: addModelAction, edit: editModelAction, setState: setModelStateAction, remove: deleteModelAction };
 
 export async function modelsBlock({
   view,
@@ -66,6 +68,8 @@ export async function modelsBlock({
     );
   }
   const modelsLoaded = view.models.kind === 'ok';
+  // The form of a model offers the keys of this level. null when they did not load.
+  const keyRows = view.keys?.kind === 'ok' ? view.keys.rows : null;
   return (
     <div className="flex flex-col gap-6">
       {archived ? (
@@ -87,7 +91,13 @@ export async function modelsBlock({
                 <KeysSection rows={rows} showUsedBy={modelsLoaded} />
               ),
           })}
-      {await modelSection({ id: 'models', title: MODELS_COPY.modelsTitle, deniedText: MODELS_COPY.modelsDenied, data: view.models, body: (rows) => <ModelsSection rows={rows} /> })}
+      {await modelSection({
+        id: 'models',
+        title: MODELS_COPY.modelsTitle,
+        deniedText: MODELS_COPY.modelsDenied,
+        data: view.models,
+        body: (rows) => (view.canManage ? <ModelPanel scopePrn={scopePrn} rows={rows} keys={keyRows} actions={MODEL_ACTIONS} /> : <ModelsSection rows={rows} />),
+      })}
       {view.granted === null
         ? null
         : await modelSection({

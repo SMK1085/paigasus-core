@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The form that adds a model, or edits one (SMA-1019 spec § 5.3). CLIENT component. It holds no
+// result: the panel (./model-panel.tsx) runs the action and gives the failure back.
+//
+// NO DEFAULT VALUES for a new model: a guessed token limit or price can be wrong. An edit starts
+// with the stored values. The name of a stored model is read only, and the form has no state field.
+//
+// TEXT INPUTS for the numbers. A number input changes or drops a value with a comma. A price stays
+// the decimal text of the person. Before a submit, the form refuses a price with a comma and a token
+// limit that is not a whole number. IAM checks all other rules.
+//
+// The fields are uncontrolled, and the submit handler stops the default submit, so React does not
+// reset the form after an error.
+'use client';
+
+import { useId, useState, type ReactElement } from 'react';
+import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { ErrorReason } from '@paigasus/sdk/errors/types';
+import { MODELS_COPY } from '../(console)/models/copy';
+import { PROVIDER_LABEL, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
+import { formMessage } from './error-copy';
+import { FormError } from './form-error';
+import { fieldOf } from './panel-action';
+
+type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite';
+
+/** `metadata.field` of IAM, and the input of the form that it names. */
+const FIELDS: Readonly<Record<string, InputName>> = {
+  name: 'name',
+  credential_id: 'credentialId',
+  vendor_model: 'vendorModel',
+  max_output_tokens: 'maxOutputTokens',
+  context_window_tokens: 'contextWindowTokens',
+  'prices.input': 'priceInput',
+  'prices.output': 'priceOutput',
+  'prices.cache_read': 'priceCacheRead',
+  'prices.cache_write': 'priceCacheWrite',
+};
+
+const TOKENS = ['maxOutputTokens', 'contextWindowTokens'] as const;
+
+const PRICES = [
+  { input: 'priceInput', key: 'input', label: MODELS_COPY.priceInputLabel },
+  { input: 'priceOutput', key: 'output', label: MODELS_COPY.priceOutputLabel },
+  { input: 'priceCacheRead', key: 'cacheRead', label: MODELS_COPY.priceCacheReadLabel },
+  { input: 'priceCacheWrite', key: 'cacheWrite', label: MODELS_COPY.priceCacheWriteLabel },
+] as const;
+
+/** The texts of IAM's "this value is not valid" that say what the field accepts. */
+const INVALID_VALUE: Partial<Record<InputName, string>> = {
+  maxOutputTokens: MODELS_COPY.maxOutputRange,
+  contextWindowTokens: MODELS_COPY.contextWindowRange,
+  priceInput: MODELS_COPY.priceFormat,
+  priceOutput: MODELS_COPY.priceFormat,
+  priceCacheRead: MODELS_COPY.priceFormat,
+  priceCacheWrite: MODELS_COPY.priceFormat,
+};
+
+type FieldErrors = Partial<Record<InputName, string>>;
+
+/** The errors that the form finds itself. */
+function localErrors(form: FormData): FieldErrors {
+  const errors: FieldErrors = {};
+  const text = (name: InputName): string => {
+    const value = form.get(name);
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  for (const name of TOKENS) if (!/^[0-9]{1,9}$/.test(text(name))) errors[name] = MODELS_COPY.wholeNumber;
+  for (const { input } of PRICES) if (text(input).includes(',')) errors[input] = MODELS_COPY.usePoint;
+  return errors;
+}
+
+export type ModelFormProps = {
+  readonly scopePrn: string;
+  /** The model to edit, or null for a new model. */
+  readonly target: ModelRowView | null;
+  /** The keys of this level. */
+  readonly keys: readonly KeyRow[];
+  readonly busy: boolean;
+  readonly failure: WriteFailure | null;
+  readonly onSubmit: (form: FormData) => void;
+  readonly onCancel: () => void;
+};
+
+export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onCancel }: ModelFormProps): ReactElement {
+  const id = useId();
+  const [local, setLocal] = useState<FieldErrors>({});
+  // Controlled, so the choice survives a new key list. A key that is not in the list gives no choice.
+  const [credentialId, setCredentialId] = useState(target?.keyId ?? '');
+  const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
+  const at = fieldOf(failure, FIELDS);
+
+  const errorAt = (name: InputName): { readonly error?: string } => {
+    const own = local[name];
+    if (own !== undefined) return { error: own };
+    if (failure === null || at !== name) return {};
+    const invalid = failure.error.reason === ErrorReason.MODEL_FIELD_INVALID ? INVALID_VALUE[name] : undefined;
+    return { error: invalid ?? formMessage(failure.error) };
+  };
+
+  return (
+    <form
+      aria-label={title}
+      className="border-input rounded-pgs flex max-w-md flex-col gap-3 border p-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const errors = localErrors(form);
+        setLocal(errors);
+        if (Object.keys(errors).length === 0) onSubmit(form);
+      }}
+    >
+      <h3 className="text-sm font-medium">{title}</h3>
+      <input type="hidden" name="scopePrn" value={scopePrn} />
+      <Field label={MODELS_COPY.nameLabel} htmlFor={`${id}-name`} {...errorAt('name')}>
+        <Input name="name" required autoComplete="off" readOnly={target !== null} defaultValue={target?.name ?? ''} />
+      </Field>
+      <Field label={MODELS_COPY.modelKeyLabel} htmlFor={`${id}-key`} {...errorAt('credentialId')}>
+        <select
+          name="credentialId"
+          required
+          value={keys.some((key) => key.id === credentialId) ? credentialId : ''}
+          onChange={(event) => {
+            setCredentialId(event.currentTarget.value);
+          }}
+          className="border-input rounded-pgs border px-2 py-1 text-sm"
+        >
+          <option value="">{MODELS_COPY.selectKey}</option>
+          {keys.map((key) => (
+            <option key={key.id} value={key.id}>
+              {MODELS_COPY.keyOption(key.name, PROVIDER_LABEL[key.provider], key.active)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label={MODELS_COPY.vendorModelLabel} htmlFor={`${id}-vendor-model`} description={MODELS_COPY.vendorModelHelp} {...errorAt('vendorModel')}>
+        <Input name="vendorModel" required autoComplete="off" defaultValue={target?.vendorModel ?? ''} />
+      </Field>
+      <Field label={MODELS_COPY.maxOutputLabel} htmlFor={`${id}-max-output`} description={MODELS_COPY.maxOutputHelp} {...errorAt('maxOutputTokens')}>
+        <Input name="maxOutputTokens" required inputMode="numeric" autoComplete="off" defaultValue={target === null ? '' : String(target.maxOutputTokens)} />
+      </Field>
+      <Field label={MODELS_COPY.contextWindowLabel} htmlFor={`${id}-context-window`} description={MODELS_COPY.contextWindowHelp} {...errorAt('contextWindowTokens')}>
+        <Input name="contextWindowTokens" required inputMode="numeric" autoComplete="off" defaultValue={target === null ? '' : String(target.contextWindowTokens)} />
+      </Field>
+      <fieldset className="flex flex-col gap-3">
+        <legend className="text-muted-foreground mb-2 text-sm">{MODELS_COPY.pricesLegend}</legend>
+        {PRICES.map(({ input, key, label }) => (
+          <Field key={input} label={label} htmlFor={`${id}-${input}`} {...errorAt(input)}>
+            <Input name={input} inputMode="decimal" autoComplete="off" defaultValue={target?.prices[key] ?? ''} />
+          </Field>
+        ))}
+      </fieldset>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+          {MODELS_COPY.save}
+        </button>
+        <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={onCancel}>
+          {MODELS_COPY.cancel}
+        </button>
+      </div>
+      {failure === null || at !== undefined ? null : <FormError error={failure.error} message={failure.unknownResult === true ? MODELS_COPY.unknownResult : undefined} />}
+    </form>
+  );
+}

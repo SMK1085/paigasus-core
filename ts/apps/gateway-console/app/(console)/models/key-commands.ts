@@ -5,14 +5,14 @@
 //
 // THE CLEAR KEY. It goes from the form to the request of IAM, and nowhere else. No command logs a
 // line, and callIam logs only the reason and the ids of a failed call. Each error that leaves a
-// command goes through `failed`, which drops the message of the error and each metadata entry but
-// `field` and `models`: an answer that repeats the request cannot reach the browser.
+// command goes through `failed` (./write-failure.ts): it holds no message of IAM.
 import 'server-only';
 import { z } from 'zod';
-import { callIam, invalidFormInput, nameField, neverReachedIam, prnField, resultUnknown, type IamClients, type IamResult } from '@paigasus/console-core';
-import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
+import { callIam, invalidFormInput, nameField, neverReachedIam, prnField, type IamClients, type IamResult } from '@paigasus/console-core';
+import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import type { KeyChangeState, KeyFailure, KeySaveState } from './view';
+import { failed, refused, writeFailed } from './write-failure';
 
 type Models = IamClients['models'];
 type StoredKey = Awaited<ReturnType<Models['listModelCredentials']>>['credentials'][number];
@@ -39,25 +39,6 @@ export type AddKeyInput = z.infer<typeof addKeyForm>;
 export type ReplaceKeyInput = z.infer<typeof replaceKeyForm>;
 export type KeyStateInput = z.infer<typeof keyStateForm>;
 export type DeleteKeyInput = z.infer<typeof deleteKeyForm>;
-
-function failed(error: PaigasusError, unknownResult = false): KeyFailure {
-  const { field, models } = error.metadata;
-  const safe: PaigasusError = {
-    ...error,
-    message: 'The request failed.',
-    metadata: { ...(field !== undefined && { field }), ...(models !== undefined && { models }) },
-  };
-  return unknownResult ? { ok: false, error: safe, unknownResult: true } : { ok: false, error: safe };
-}
-
-/** The failure of a WRITE: the answer can be lost after IAM did the change. */
-const writeFailed = (error: PaigasusError): KeyFailure => failed(error, resultUnknown(error));
-
-/** An answer that the console itself gives, with the reason that IAM would give. It made no write. */
-function refused(reason: ErrorReason, presentation: PaigasusError['presentation'], metadata: Record<string, string> = {}): KeyFailure {
-  const error = neverReachedIam({ presentation, message: 'The request failed.', transport: { kind: 'http', status: 409 } });
-  return { ok: false, error: { ...error, reason, metadata } };
-}
 
 /**
  * The answer to an add or replace form that the schema refused. A key over the bound gets the text of

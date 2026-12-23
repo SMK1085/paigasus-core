@@ -4,12 +4,8 @@
 // "Test", "Replace key", "Disable" or "Enable" and "Delete" on each row. CLIENT component. The block renders
 // it only when the view says canManage. Each control exists only after hydration.
 //
-// ONE ACTION AT A TIME. A ref, not the pending state, refuses a second submit: two submits can
-// arrive before React renders again, and the second add would answer "name exists" for the person's
-// own save. A row result goes to one result region, because a row can go away with its action.
-//
-// HOW AN ACTION RUNS. Directly in a transition, with `null` as the previous state, as
-// ./service-account-frame.tsx does. A rejected promise (a lost connection) is an unknown result.
+// ONE ACTION AT A TIME, run as ./panel-action.tsx says. A row result goes to one result region,
+// because a row can go away with its action.
 //
 // THE KEY TEST is not one of these actions, and no Server Action: Next runs the actions of a tab one
 // at a time, and a test can take 25 s. It goes to a route (../(console)/models/key-test-request.ts).
@@ -20,9 +16,8 @@
 // starts no test.
 'use client';
 
-import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
-import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
 import { requestKeyTest } from '../(console)/models/key-test-request';
@@ -31,6 +26,7 @@ import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
 import { KeyForm } from './key-form';
 import { KeysSection } from './model-sections';
+import { ResultMessage, runAction, useOneAction, type PanelResult } from './panel-action';
 
 type SaveAction = (previous: KeySaveState, form: FormData) => Promise<KeySaveState>;
 type ChangeAction = (previous: KeyChangeState, form: FormData) => Promise<KeyChangeState>;
@@ -42,51 +38,6 @@ type KeyTest = 'running' | Exclude<KeyTestState, null>;
 
 /** The open form. A replace keeps the row as it was when the form opened. */
 type OpenForm = { readonly target: KeyRow | null; readonly failure: KeyFailure | null } | null;
-
-type Result = { readonly kind: 'done'; readonly message: string } | { readonly kind: 'failed'; readonly failure: KeyFailure } | null;
-
-/** A client-built error for a rejected action. It can have run on the server. */
-function unreached(): KeyFailure {
-  const error: PaigasusError = {
-    presentation: 'generic',
-    domain: null,
-    reason: null,
-    rawReason: null,
-    rawDomain: null,
-    message: MODELS_COPY.unknownResult,
-    correlationId: null,
-    requestId: null,
-    retryable: null,
-    metadata: {},
-    transport: { kind: 'transport', cause: 'network' },
-  };
-  return { ok: false, error, unknownResult: true };
-}
-
-/** The text that replaces the text of the reason, or undefined. */
-function messageOf(failure: KeyFailure): string | undefined {
-  if (failure.unknownResult === true) return MODELS_COPY.unknownResult;
-  return failure.changedElsewhere === true ? MODELS_COPY.changedElsewhere : undefined;
-}
-
-function ResultMessage({ result }: { readonly result: Result }): ReactElement | null {
-  if (result === null) return null;
-  if (result.kind === 'done') {
-    return (
-      <p role="status" className="text-sm">
-        {result.message}
-      </p>
-    );
-  }
-  const { failure } = result;
-  const models = failure.error.metadata['models'];
-  return (
-    <>
-      <FormError error={failure.error} message={messageOf(failure)} />
-      {models === undefined ? null : <p className="text-destructive text-sm break-all">{MODELS_COPY.usedByModels(models.split(',').join(', '))}</p>}
-    </>
-  );
-}
 
 function TestMessage({ test }: { readonly test: KeyTest | undefined }): ReactElement | null {
   if (test === undefined) return null;
@@ -124,9 +75,8 @@ export function KeyPanel({
 }): ReactElement {
   const hydrated = useHydrated();
   const [open, setOpen] = useState<OpenForm>(null);
-  const [result, setResult] = useState<Result>(null);
-  const [busy, startWork] = useTransition();
-  const runningRef = useRef(false);
+  const [result, setResult] = useState<PanelResult>(null);
+  const { busy, run: runOne } = useOneAction();
   const [tests, setTests] = useState<ReadonlyMap<string, KeyTest>>(() => new Map());
   /** The number of the last test or change of each key. */
   const testNumberRef = useRef(new Map<string, number>());
@@ -170,28 +120,15 @@ export function KeyPanel({
   }
 
   function run(work: () => Promise<void>): void {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    // Outside the transition, so the old messages go away when the action starts.
-    setResult(null);
-    setOpen((current) => (current === null ? null : { ...current, failure: null }));
-    startWork(async () => {
-      try {
-        await work();
-      } finally {
-        runningRef.current = false;
-      }
-    });
+    runOne(() => {
+      setResult(null);
+      setOpen((current) => (current === null ? null : { ...current, failure: null }));
+    }, work);
   }
 
   function save(target: KeyRow | null, form: FormData): void {
     run(async () => {
-      let state: KeySaveState;
-      try {
-        state = await (target === null ? actions.add : actions.replace)(null, form);
-      } catch {
-        state = unreached();
-      }
+      const state = await runAction(target === null ? actions.add : actions.replace, form);
       if (state === null) return;
       if (state.ok) {
         forgetTest(state.keyId);
@@ -208,12 +145,7 @@ export function KeyPanel({
 
   function change(keyId: string, action: ChangeAction, message: string, form: FormData): void {
     run(async () => {
-      let state: KeyChangeState;
-      try {
-        state = await action(null, form);
-      } catch {
-        state = unreached();
-      }
+      const state = await runAction(action, form);
       if (state === null) return;
       if (state.ok || changedKey(state)) forgetTest(keyId);
       setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });

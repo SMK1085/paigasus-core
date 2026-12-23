@@ -85,13 +85,16 @@ export type AvailableRow = {
 export type KeySaved = { readonly ok: true; readonly keyId: string; readonly active: boolean };
 
 /**
- * A key action that failed. `unknownResult` is true when the write went to IAM and no readable answer
- * came back: the change can be saved or not. `error` holds no message of IAM and no clear key.
+ * A write of the tab that failed. `unknownResult` is true when the write went to IAM and no readable
+ * answer came back: the change can be saved or not. `error` holds no message of IAM and no clear key.
  */
-export type KeyFailure = {
+export type WriteFailure = {
   readonly ok: false;
   readonly error: PaigasusError;
   readonly unknownResult?: boolean;
+};
+
+export type KeyFailure = WriteFailure & {
   /** True when IAM refused a state change two times: another person changed the key at that time. */
   readonly changedElsewhere?: boolean;
 };
@@ -100,6 +103,12 @@ export type KeySaveState = null | KeySaved | KeyFailure;
 
 /** The result of "disable", "enable" and "delete". It is an ActionState with `unknownResult`. */
 export type KeyChangeState = null | { readonly ok: true } | KeyFailure;
+
+/** The result of "add a model" and "edit". `replacedExisting`: "add" replaced a model with the name. */
+export type ModelSaveState = null | { readonly ok: true; readonly replacedExisting: boolean } | WriteFailure;
+
+/** The result of "disable", "enable" and "delete" of a model. It is an ActionState with `unknownResult`. */
+export type ModelChangeState = null | { readonly ok: true } | WriteFailure;
 
 export type ModelsView =
   | { readonly kind: 'off' }
