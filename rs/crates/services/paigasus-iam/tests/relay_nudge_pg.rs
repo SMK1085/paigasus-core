@@ -191,10 +191,10 @@ async fn row(db: &DatabaseConnection, id: Uuid) -> event_outbox::Model {
 async fn listening_backends(db: &DatabaseConnection) -> i64 {
     db.query_one_raw(sea_orm::Statement::from_string(
         sea_orm::DbBackend::Postgres,
-        "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE application_name = 'paigasus-iam-outbox-listener' AND pid <> pg_backend_pid()",
+        "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'paigasus-iam-outbox-listener' AND pid <> pg_backend_pid()",
     ))
     .await
-    .expect("query pg_stat_activity")
+    .expect("count the listeners")
     .expect("count() always returns a row")
     .try_get::<i64>("", "n")
     .expect("bigint count")
@@ -480,9 +480,11 @@ async fn a_killed_listener_backend_reconnects_and_still_delivers() {
     // channel name means this can ONLY ever hit `PgOutboxListener`'s own session, even once a
     // second listener (of any kind) exists in this file — see `listening_backends` above for the
     // full reasoning, which applies identically here.
-    db.execute_unprepared("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'paigasus-iam-outbox-listener' AND pid <> pg_backend_pid()")
-        .await
-        .expect("terminate listener backend");
+    db.execute_unprepared(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'paigasus-iam-outbox-listener' AND pid <> pg_backend_pid()",
+    )
+    .await
+    .expect("terminate listener backend");
 
     // Give the listener time to notice and re-establish.
     tokio::time::sleep(Duration::from_secs(3)).await;

@@ -18,7 +18,7 @@ use support::{MockIdp, provision, provision_platform_admin, send};
 use uuid::Uuid;
 
 struct Harness {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     app: Router,
     state: AppState,
     idp: MockIdp,

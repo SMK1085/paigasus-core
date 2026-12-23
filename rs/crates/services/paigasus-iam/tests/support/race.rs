@@ -37,7 +37,7 @@ const RACER_BLOCK_POLL: Duration = Duration::from_millis(10);
 /// can land on either. The `'tuple'` half is NOT verified by any test — see spec D5.
 #[allow(dead_code)]
 const BLOCKED_STATEMENTS_SQL: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity \
-     WHERE wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple') \
+     WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple') \
      AND btrim(query) ILIKE $2 AND $1 = ANY(pg_blocking_pids(pid))";
 
 /// Every non-idle client backend but the one running this query, for a deadline message: a stuck
@@ -48,7 +48,7 @@ const BLOCKED_STATEMENTS_SQL: &str = "SELECT count(*)::bigint AS n FROM pg_stat_
 const NON_IDLE_BACKENDS_SQL: &str = "SELECT coalesce(string_agg(format('pid=%s state=%s wait=%s/%s query=%s', \
      pid, state, wait_event_type, wait_event, left(query, 200)), '; ' ORDER BY pid), '(none)') AS dump \
      FROM pg_stat_activity \
-     WHERE backend_type = 'client backend' AND state IS DISTINCT FROM 'idle' AND pid <> pg_backend_pid()";
+     WHERE datname = current_database() AND backend_type = 'client backend' AND state IS DISTINCT FROM 'idle' AND pid <> pg_backend_pid()";
 
 /// The backend pid of the connection that runs `conn` — for a transaction, the backend that holds
 /// its locks.
@@ -62,6 +62,9 @@ pub async fn backend_pid(conn: &impl ConnectionTrait) -> i32 {
         .expect("pg_backend_pid() is an integer")
 }
 
+/// `db` must be on the same DATABASE as the racer, not only on the same server: the query counts
+/// the backends of `current_database()` only. A second pool on that database is fine.
+///
 /// Waits until the racer is inside a statement matching `query_prefix` and blocked by
 /// `blocker_pid`, which replaces a fixed sleep that only HOPED it had got there. Each poll is an
 /// autocommit statement on `db`: `pg_stat_activity` is a per-transaction snapshot, so a poll
@@ -118,7 +121,7 @@ pub async fn wait_until_blocked_by<T>(db: &DatabaseConnection, blocker_pid: i32,
 /// tuple lock of the first, so `pg_blocking_pids` names the first racer for the second, not the holder.
 #[allow(dead_code)]
 const CHAINED_BLOCKED_STATEMENTS_SQL: &str = "SELECT count(*)::bigint AS n FROM pg_stat_activity a \
-     WHERE a.wait_event_type = 'Lock' AND a.wait_event IN ('transactionid', 'tuple') \
+     WHERE a.datname = current_database() AND a.wait_event_type = 'Lock' AND a.wait_event IN ('transactionid', 'tuple') \
      AND btrim(a.query) ILIKE $2 \
      AND ($1 = ANY(pg_blocking_pids(a.pid)) \
           OR EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(a.pid)) AS b(pid) WHERE $1 = ANY(pg_blocking_pids(b.pid))))";
