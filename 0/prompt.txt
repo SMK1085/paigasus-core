@@ -1,0 +1,9 @@
+Check that all hooks are still working after the entire update
+
+---
+
+step 1 is done
+
+---
+
+okay then go ahead and make a small PR
