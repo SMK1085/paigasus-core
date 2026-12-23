@@ -26,7 +26,19 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(approval)/approvals/[token]/actions.ts': ['decideApprovalAction'],
-  '(console)/models/actions.ts': ['addKeyAction', 'addModelAction', 'deleteKeyAction', 'deleteModelAction', 'editModelAction', 'replaceKeyAction', 'setKeyStateAction', 'setModelStateAction'],
+  '(console)/models/actions.ts': [
+    'addKeyAction',
+    'addModelAction',
+    'deleteGrantAction',
+    'deleteKeyAction',
+    'deleteModelAction',
+    'editModelAction',
+    'loadGrantPanelAction',
+    'putGrantAction',
+    'replaceKeyAction',
+    'setKeyStateAction',
+    'setModelStateAction',
+  ],
   '(console)/people-model-access/actions.ts': ['grantModelAccessAction', 'revokeModelAccessAction'],
   '(console)/tool-grants/actions.ts': ['inheritToolGrantAction', 'saveToolGrantAction'],
   '(console)/service-accounts/actions.ts': ['allowModelCallsAction', 'archiveServiceAccountAction', 'createServiceAccountAction', 'issueApiKeyAction', 'revokeApiKeyAction'],
@@ -113,6 +125,50 @@ function namesIdentifier(node: ts.Node, name: string): boolean {
   return found;
 }
 
+// THE FULL ORDER of a form action of the console: iamClientsForAction() first, then a zod check of
+// the named form fields, then the command, then revalidatePath(). One export only is a READ
+// (SMA-1019): code calls loadGrantPanelAction with an object, not a form, and it changes nothing. So
+// it has no formFields and no revalidatePath. It still gets its client first and checks its input.
+const READ_ACTIONS: ReadonlySet<string> = new Set(['(console)/models/actions.ts#loadGrantPanelAction']);
+const FORM_READERS: readonly string[] = ['formFields', 'toolGrantFormInput'];
+
+/** The names of the calls in the action's own body, in source order. */
+function callNames(node: ts.Node): string[] {
+  const names: string[] = [];
+  const visit = (child: ts.Node): void => {
+    if (ts.isCallExpression(child)) {
+      if (ts.isIdentifier(child.expression)) names.push(child.expression.text);
+      else if (ts.isPropertyAccessExpression(child.expression)) names.push(child.expression.name.text);
+    }
+    if (ts.isFunctionLike(child)) return;
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/** The rule of the order that `key` (file#export) breaks, or null. */
+function orderViolation(key: string, body: ts.Node): string | null {
+  const calls = callNames(body);
+  const client = calls.indexOf('iamClientsForAction');
+  const parse = calls.indexOf('safeParse');
+  const refresh = calls.indexOf('revalidatePath');
+  const readsForm = calls.some((name) => FORM_READERS.includes(name));
+  if (client !== 0) return 'does not call iamClientsForAction() first';
+  if (parse < 0) return 'does not check its input with zod';
+  if (READ_ACTIONS.has(key)) return refresh >= 0 || readsForm ? 'is a read, but reads a form or calls revalidatePath()' : null;
+  if (!readsForm) return 'does not read its form through formFields()';
+  return refresh > parse ? null : 'does not call revalidatePath() after the check';
+}
+
+function orderViolations(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  return exportedValues(source).flatMap((value) => {
+    const violation = value.body === undefined ? 'has no body' : orderViolation(`${file}#${value.name}`, value.body);
+    return violation === null ? [] : [`${file}: export ${value.name} ${violation}`];
+  });
+}
+
 function checkActionsSource(file: string, text: string): { names: string[]; violations: string[] } {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
   const violations: string[] = [];
@@ -149,6 +205,40 @@ describe('every Server Action gets its client through iamClientsForAction() or a
   it('reports no violation in any actions.ts', () => {
     const violations = files.flatMap((file) => checkActionsSource(file, readFileSync(path.join(APP_DIR, file), 'utf8')).violations);
     expect(violations).toEqual([]);
+  });
+
+  it('holds each console action to the full order, with one read as the only exception', () => {
+    const violations = files.filter((file) => file.startsWith('(console)/')).flatMap((file) => orderViolations(file, readFileSync(path.join(APP_DIR, file), 'utf8')));
+    expect(violations).toEqual([]);
+  });
+
+  describe('the order check fails on each broken shape (negative controls)', () => {
+    const client = 'const c = await iamClientsForAction();';
+    const parse = "const p = s.safeParse(formFields(f, ['a']));";
+    const read = 'const p = s.safeParse(input);';
+    const refresh = "revalidatePath('/x');";
+    const models = '(console)/models/actions.ts';
+    const action = (name: string, body: string): string => `export async function ${name}(f: FormData, input: unknown) { ${body} }`;
+
+    it.each([
+      ['no client', models, 'a', `${parse} ${refresh}`, 'does not call iamClientsForAction() first'],
+      ['a check before the client', models, 'a', `${parse} ${client} ${refresh}`, 'does not call iamClientsForAction() first'],
+      ['no zod check', models, 'a', `${client} ${refresh}`, 'does not check its input with zod'],
+      ['no formFields', models, 'a', `${client} ${read} ${refresh}`, 'does not read its form through formFields()'],
+      ['no refresh', models, 'a', `${client} ${parse}`, 'does not call revalidatePath() after the check'],
+      ['a refresh before the check', models, 'a', `${client} ${refresh} ${parse}`, 'does not call revalidatePath() after the check'],
+      ['a second read in the same file', models, 'loadOtherAction', `${client} ${read}`, 'does not read its form through formFields()'],
+      ['the read name in another file', '(console)/tool-grants/actions.ts', 'loadGrantPanelAction', `${client} ${read}`, 'does not read its form through formFields()'],
+      ['the read with a refresh', models, 'loadGrantPanelAction', `${client} ${read} ${refresh}`, 'is a read'],
+      ['the read with no check', models, 'loadGrantPanelAction', client, 'does not check its input with zod'],
+    ])('%s', (_label, file, name, body, message) => {
+      expect(orderViolations(file, action(name, body)).join('\n')).toContain(message);
+    });
+
+    it('accepts the full order, and the one read', () => {
+      expect(orderViolations(models, action('a', `${client} ${parse} ${refresh}`))).toEqual([]);
+      expect(orderViolations(models, action('loadGrantPanelAction', `${client} ${read}`))).toEqual([]);
+    });
   });
 
   describe('the checker fails on each broken shape (negative controls)', () => {

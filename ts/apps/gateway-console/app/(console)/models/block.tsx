@@ -11,7 +11,20 @@ import { KeyPanel, type KeyActions } from '../../_components/key-panel';
 import { ModelPanel, type ModelActions } from '../../_components/model-panel';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../_components/model-sections';
 import { SectionError } from '../../_components/section-error';
-import { addKeyAction, addModelAction, deleteKeyAction, deleteModelAction, editModelAction, replaceKeyAction, setKeyStateAction, setModelStateAction } from './actions';
+import type { GrantActions } from '../../_components/grant-panel';
+import {
+  addKeyAction,
+  addModelAction,
+  deleteGrantAction,
+  deleteKeyAction,
+  deleteModelAction,
+  editModelAction,
+  loadGrantPanelAction,
+  putGrantAction,
+  replaceKeyAction,
+  setKeyStateAction,
+  setModelStateAction,
+} from './actions';
 import { MODELS_COPY, type NodeKindWord } from './copy';
 import type { ModelsView, Section } from './view';
 
@@ -44,6 +57,7 @@ async function modelSection<T>({
 
 const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction };
 const MODEL_ACTIONS: ModelActions = { add: addModelAction, edit: editModelAction, setState: setModelStateAction, remove: deleteModelAction };
+const GRANT_ACTIONS: GrantActions = { load: loadGrantPanelAction, put: putGrantAction, remove: deleteGrantAction };
 
 export async function modelsBlock({
   view,
@@ -96,7 +110,20 @@ export async function modelsBlock({
         title: MODELS_COPY.modelsTitle,
         deniedText: MODELS_COPY.modelsDenied,
         data: view.models,
-        body: (rows) => (view.canManage ? <ModelPanel scopePrn={scopePrn} rows={rows} keys={keyRows} canHaveGrants={kind !== 'project'} actions={MODEL_ACTIONS} /> : <ModelsSection rows={rows} />),
+        body: (rows) =>
+          view.canManage || view.canGrant ? (
+            <ModelPanel
+              scopePrn={scopePrn}
+              rows={rows}
+              keys={keyRows}
+              canHaveGrants={kind !== 'project'}
+              canManage={view.canManage}
+              actions={MODEL_ACTIONS}
+              {...(view.canGrant && { grants: GRANT_ACTIONS })}
+            />
+          ) : (
+            <ModelsSection rows={rows} />
+          ),
       })}
       {view.granted === null
         ? null

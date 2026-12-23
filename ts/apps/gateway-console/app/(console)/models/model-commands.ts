@@ -35,7 +35,7 @@ const tokenField = z
 /** '' is "no price". IAM checks the syntax; this bound only limits the request. */
 const priceField = z.string().trim().max(64);
 /** The id of the model that the page showed. */
-const modelIdField = z.string().trim().min(1).max(128);
+export const modelIdField = z.string().trim().min(1).max(128);
 
 export const addModelForm = z.object({
   scopePrn: prnField,

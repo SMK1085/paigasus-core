@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The "Grants" panel of one model (SMA-1019 spec § 5.3): the teams and projects that have a grant,
+// "Revoke" on each one, and a form that adds a grant. CLIENT component. ./model-panel.tsx renders it
+// when the person opens it, so nothing loads before that.
+//
+// IT LOADS with an action, when it opens and after each write. Each load has a number, and only the
+// answer of the last number is kept, so an old answer cannot replace a newer one. A closed panel
+// keeps no answer. A load that failed shows its error, never "no grants".
+//
+// ONE WRITE AT A TIME, run as ./panel-action.tsx says. The write and the next load are one piece of
+// work, so no second write starts from a list that is old.
+'use client';
+
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { MODELS_COPY } from '../(console)/models/copy';
+import type { GrantChangeState, GrantPanelData, GranteeChoice, WriteFailure } from '../(console)/models/view';
+import { ConfirmButton } from './confirm-button';
+import { FormError } from './form-error';
+import { ResultMessage, messageOf, runAction, useOneAction, type PanelResult } from './panel-action';
+
+type ChangeAction = (previous: GrantChangeState, form: FormData) => Promise<GrantChangeState>;
+
+export type GrantActions = {
+  readonly load: (input: { readonly scopePrn: string; readonly modelId: string }) => Promise<GrantPanelData>;
+  readonly put: ChangeAction;
+  readonly remove: ChangeAction;
+};
+
+/** The shape of a PRN only: prn:partition:service:region:account:resource. IAM decides the rest. */
+const PRN_SHAPE = /^prn:[^:\s]+:[^:\s]+:[^:\s]*:[^:\s]*:\S+$/;
+
+/** As the select of ./model-form.tsx. */
+const SELECT_CLASS = 'border-input rounded-pgs border px-2 py-1 text-sm';
+
+/** The answer of the last load. null before the first one, and 'unreached' for a rejected action. */
+type Loaded = GrantPanelData | 'unreached' | null;
+
+/** Which field the person used last: the list, or the PRN field. */
+type Field = 'choice' | 'prn';
+type AddFailure = { readonly field: Field; readonly failure: WriteFailure | null; readonly text: string | null };
+
+function Choices({ choices }: { readonly choices: readonly GranteeChoice[] }): ReactElement {
+  const group = (kind: GranteeChoice['kind'], label: string): ReactElement | null => {
+    const entries = choices.filter((choice) => choice.kind === kind);
+    if (entries.length === 0) return null;
+    return (
+      <optgroup label={label}>
+        {entries.map((choice) => (
+          <option key={choice.prn} value={choice.prn}>
+            {choice.label}
+          </option>
+        ))}
+      </optgroup>
+    );
+  };
+  return (
+    <>
+      <option value="">{MODELS_COPY.selectGrantee}</option>
+      {group('team', MODELS_COPY.granteeTeams)}
+      {group('project', MODELS_COPY.granteeProjects)}
+    </>
+  );
+}
+
+export function GrantPanel({
+  scopePrn,
+  modelId,
+  modelName,
+  actions,
+  onClose,
+}: {
+  readonly scopePrn: string;
+  readonly modelId: string;
+  readonly modelName: string;
+  readonly actions: GrantActions;
+  readonly onClose: () => void;
+}): ReactElement {
+  // The first function is kept: a refresh of the page can give a new reference to the same action,
+  // and that must not start one more load.
+  const [load] = useState(() => actions.load);
+  const [loaded, setLoaded] = useState<Loaded>(null);
+  const [choice, setChoice] = useState('');
+  const [prn, setPrn] = useState('');
+  const [addFailure, setAddFailure] = useState<AddFailure | null>(null);
+  const [result, setResult] = useState<PanelResult>(null);
+  const { busy, run } = useOneAction();
+  const loadNumberRef = useRef(0);
+  const id = useId();
+
+  const reload = useCallback(async (): Promise<void> => {
+    loadNumberRef.current += 1;
+    const number = loadNumberRef.current;
+    let answer: Loaded;
+    try {
+      answer = await load({ scopePrn, modelId });
+    } catch {
+      answer = 'unreached';
+    }
+    if (loadNumberRef.current === number) setLoaded(answer);
+  }, [load, scopePrn, modelId]);
+
+  useEffect(() => {
+    void reload();
+    return () => {
+      // A load that runs now keeps no answer.
+      loadNumberRef.current += 1;
+    };
+  }, [reload]);
+
+  const answer = loaded !== null && loaded !== 'unreached' && loaded.ok ? loaded : null;
+  const held = new Set(answer?.granted.map((entry) => entry.prn));
+  const choices = answer?.choices.filter((entry) => !held.has(entry.prn)) ?? [];
+  /** A reload can take the selected node out of the list. */
+  const selected = choices.some((entry) => entry.prn === choice) ? choice : '';
+
+  const start = (): void => {
+    setResult(null);
+    setAddFailure(null);
+  };
+
+  function formOf(granteePrn: string): FormData {
+    const form = new FormData();
+    form.set('modelId', modelId);
+    form.set('granteePrn', granteePrn);
+    return form;
+  }
+
+  function add(event: FormEvent): void {
+    event.preventDefault();
+    const typed = prn.trim();
+    const field: Field = typed === '' ? 'choice' : 'prn';
+    const granteePrn = field === 'prn' ? typed : selected;
+    if (granteePrn === '') {
+      setResult(null);
+      setAddFailure({ field: 'choice', failure: null, text: answer?.complete === false ? MODELS_COPY.noGranteeOrPrn : MODELS_COPY.noGrantee });
+      return;
+    }
+    if (field === 'prn' && !PRN_SHAPE.test(granteePrn)) {
+      setResult(null);
+      setAddFailure({ field, failure: null, text: MODELS_COPY.prnShape });
+      return;
+    }
+    run(start, async () => {
+      const state = await runAction(actions.put, formOf(granteePrn));
+      if (state === null) return;
+      if (state.ok) {
+        setChoice('');
+        setPrn('');
+        setResult({ kind: 'done', message: MODELS_COPY.grantAdded });
+      } else if (state.unknownResult === true) {
+        // Not at the field: the form goes away when the grant was made after all.
+        setResult({ kind: 'failed', failure: state });
+      } else {
+        setAddFailure({ field, failure: state, text: null });
+      }
+      await reload();
+    });
+  }
+
+  function revoke(form: FormData): void {
+    run(start, async () => {
+      const state = await runAction(actions.remove, form);
+      if (state === null) return;
+      setResult(state.ok ? { kind: 'done', message: MODELS_COPY.grantRemoved } : { kind: 'failed', failure: state });
+      await reload();
+    });
+  }
+
+  const errorId = `${id}-error`;
+  const invalid = (field: Field): { 'aria-invalid'?: true; 'aria-describedby'?: string } => (addFailure?.field === field ? { 'aria-invalid': true, 'aria-describedby': errorId } : {});
+  const error = (field: Field): ReactElement | null => {
+    if (addFailure?.field !== field) return null;
+    return (
+      <div id={errorId}>
+        {addFailure.failure === null ? (
+          <p role="alert" className="text-destructive text-sm">
+            {addFailure.text}
+          </p>
+        ) : (
+          <FormError error={addFailure.failure.error} message={messageOf(addFailure.failure)} />
+        )}
+      </div>
+    );
+  };
+
+  function body(): ReactElement {
+    if (loaded === null) {
+      return (
+        <p role="status" className="text-muted-foreground text-sm">
+          {MODELS_COPY.grantsLoading}
+        </p>
+      );
+    }
+    if (loaded === 'unreached' || !loaded.ok) {
+      return (
+        <div className="flex flex-col items-start gap-2">
+          {loaded === 'unreached' ? (
+            <p role="alert" className="text-destructive text-sm">
+              {MODELS_COPY.grantsNotLoaded}
+            </p>
+          ) : (
+            <FormError error={loaded.error} />
+          )}
+          <button
+            type="button"
+            className={SECONDARY_BUTTON_CLASS}
+            onClick={() => {
+              setLoaded(null);
+              void reload();
+            }}
+          >
+            {MODELS_COPY.retryGrants}
+          </button>
+        </div>
+      );
+    }
+
+    const { granted, complete } = loaded;
+    return (
+      <>
+        {granted.length === 0 ? (
+          <p className="text-muted-foreground text-sm">{MODELS_COPY.noGrants}</p>
+        ) : (
+          <ul className="divide-border flex flex-col divide-y">
+            {granted.map((entry) => (
+              <li key={entry.prn} data-testid="grant-row" className="flex flex-wrap items-start gap-3 py-2">
+                <span className="text-muted-foreground">{MODELS_COPY.granteeKind[entry.kind]}</span>
+                <span className="font-medium break-all">{entry.label}</span>
+                <ConfirmButton
+                  testId="revoke-grant"
+                  label={MODELS_COPY.revokeGrant}
+                  confirmLabel={MODELS_COPY.confirmRevokeGrant}
+                  confirmation={MODELS_COPY.revokeGrantQuestion(entry.label)}
+                  hidden={{ modelId, granteePrn: entry.prn }}
+                  disabled={busy}
+                  onConfirm={revoke}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {complete && choices.length === 0 ? (
+          <p className="text-muted-foreground text-sm">{MODELS_COPY.noGrantChoices}</p>
+        ) : (
+          <form aria-label={MODELS_COPY.addGrant} noValidate className="flex flex-col items-start gap-2" onSubmit={add}>
+            <label htmlFor={`${id}-choice`} className="text-sm font-medium">
+              {MODELS_COPY.granteeLabel}
+            </label>
+            <select
+              id={`${id}-choice`}
+              className={SELECT_CLASS}
+              value={selected}
+              disabled={busy}
+              {...invalid('choice')}
+              onChange={(event) => {
+                setChoice(event.target.value);
+                setPrn('');
+              }}
+            >
+              <Choices choices={choices} />
+            </select>
+            {error('choice')}
+            {complete ? null : (
+              <>
+                <p className="text-sm">{MODELS_COPY.grantsIncomplete}</p>
+                <label htmlFor={`${id}-prn`} className="text-sm font-medium">
+                  {MODELS_COPY.prnLabel}
+                </label>
+                <Input
+                  id={`${id}-prn`}
+                  type="text"
+                  autoComplete="off"
+                  value={prn}
+                  disabled={busy}
+                  {...invalid('prn')}
+                  onChange={(event) => {
+                    setPrn(event.target.value);
+                    setChoice('');
+                  }}
+                />
+                {error('prn')}
+              </>
+            )}
+            <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+              {MODELS_COPY.addGrant}
+            </button>
+          </form>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <section aria-labelledby={`${id}-title`} className="border-input rounded-pgs flex w-full max-w-md flex-col gap-2 border p-3">
+      <h3 id={`${id}-title`} className="font-semibold break-all">
+        {MODELS_COPY.grantsTitle(modelName)}
+      </h3>
+      <p className="text-muted-foreground text-sm">{MODELS_COPY.grantsTeamNote}</p>
+      <div data-testid="grant-result" className="flex flex-col gap-2">
+        <ResultMessage result={result} />
+      </div>
+      {body()}
+      <button type="button" className={`${SECONDARY_BUTTON_CLASS} self-start`} onClick={onClose}>
+        {MODELS_COPY.closeGrants}
+      </button>
+    </section>
+  );
+}

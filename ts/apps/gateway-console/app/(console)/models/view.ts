@@ -110,6 +110,20 @@ export type ModelSaveState = null | { readonly ok: true; readonly replacedExisti
 /** The result of "disable", "enable" and "delete" of a model. It is an ActionState with `unknownResult`. */
 export type ModelChangeState = null | { readonly ok: true } | WriteFailure;
 
+/** The result of "Grant" and "Revoke". It is an ActionState with `unknownResult`. */
+export type GrantChangeState = null | { readonly ok: true } | WriteFailure;
+
+/** A team or project of the "Grants" panel. `label` is its PRN when no name is known. */
+export type GranteeChoice = { readonly prn: string; readonly kind: 'team' | 'project'; readonly label: string };
+
+/**
+ * What the "Grants" panel of a model shows. `granted` holds the grantees of the model. `choices` holds
+ * each team and project that the loader found, also a granted one. `complete` is false when a bound
+ * or a failed call left nodes out of `choices`.
+ */
+export type GrantPanelData =
+  { readonly ok: true; readonly granted: readonly GranteeChoice[]; readonly choices: readonly GranteeChoice[]; readonly complete: boolean } | { readonly ok: false; readonly error: PaigasusError };
+
 export type ModelsView =
   | { readonly kind: 'off' }
   | { readonly kind: 'degraded' }

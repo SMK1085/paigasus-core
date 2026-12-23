@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The models of a person who can change them (SMA-1019 spec § 5.2, § 5.3): "Add a model", and "Edit",
-// "Disable" or "Enable" and "Delete" on each row. CLIENT component. The block renders it only when
-// the view says canManage. Each control exists only after hydration.
+// The models of a person who can change them or their grants (SMA-1019 spec § 5.2, § 5.3): with
+// canManage "Add a model", and "Edit", "Disable" or "Enable" and "Delete" on each row. With `grants`
+// "Grants" on each row, which opens one panel (./grant-panel.tsx). CLIENT component. The block
+// renders it only when the view says canManage or canGrant. Each control exists only after hydration.
 //
 // ONE ACTION AT A TIME, run as ./panel-action.tsx says. A row result goes to one result region,
 // because a row can go away with its action. A model name goes in a form field, never in a URL.
@@ -13,6 +14,7 @@ import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paig
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { KeyRow, ModelChangeState, ModelRowView, ModelSaveState, WriteFailure } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
+import { GrantPanel, type GrantActions } from './grant-panel';
 import { ModelForm } from './model-form';
 import { ModelsSection } from './model-sections';
 import { ResultMessage, runAction, useOneAction, type PanelResult } from './panel-action';
@@ -31,6 +33,8 @@ export function ModelPanel({
   keys,
   canHaveGrants,
   actions,
+  canManage = true,
+  grants,
 }: {
   readonly scopePrn: string;
   readonly rows: readonly ModelRowView[];
@@ -39,11 +43,17 @@ export function ModelPanel({
   /** False for a project: IAM permits no grant of its models. */
   readonly canHaveGrants: boolean;
   readonly actions: ModelActions;
+  /** False for a person who can only change grants. */
+  readonly canManage?: boolean;
+  /** The grant actions, for a person who can change grants. */
+  readonly grants?: GrantActions;
 }): ReactElement {
   const hydrated = useHydrated();
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
   const { busy, run } = useOneAction();
+  /** The id of the model whose "Grants" panel is open. */
+  const [grantsFor, setGrantsFor] = useState<string | null>(null);
   /** A model needs a key. */
   const usableKeys = keys !== null && keys.length > 0 ? keys : null;
 
@@ -78,8 +88,8 @@ export function ModelPanel({
     setOpen({ target, failure: null });
   };
 
-  const controls = (row: ModelRowView): ReactElement => (
-    <div className="flex flex-wrap items-start gap-2 pt-1">
+  const manageControls = (row: ModelRowView): ReactElement => (
+    <>
       {usableKeys === null ? null : (
         <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={() => show(row)}>
           {MODELS_COPY.editModel}
@@ -111,12 +121,24 @@ export function ModelPanel({
           change(actions.remove, MODELS_COPY.modelDeleted, form);
         }}
       />
+    </>
+  );
+
+  const controls = (row: ModelRowView): ReactElement => (
+    <div className="flex flex-wrap items-start gap-2 pt-1">
+      {grants === undefined ? null : (
+        <button type="button" aria-expanded={grantsFor === row.id} className={SECONDARY_BUTTON_CLASS} onClick={() => setGrantsFor((current) => (current === row.id ? null : row.id))}>
+          {MODELS_COPY.grants(row.grantCount)}
+        </button>
+      )}
+      {canManage ? manageControls(row) : null}
+      {grants === undefined || grantsFor !== row.id ? null : <GrantPanel scopePrn={scopePrn} modelId={row.id} modelName={row.name} actions={grants} onClose={() => setGrantsFor(null)} />}
     </div>
   );
 
   return (
     <div className="flex flex-col gap-3">
-      {usableKeys === null ? (
+      {!canManage ? null : usableKeys === null ? (
         <p className="text-muted-foreground text-sm">{keys === null ? MODELS_COPY.keysNotLoaded : MODELS_COPY.addKeyFirst}</p>
       ) : hydrated && open === null ? (
         <button type="button" disabled={busy} className={`${PRIMARY_BUTTON_CLASS} self-start`} onClick={() => show(null)}>
