@@ -100,8 +100,10 @@ impl Iam for CallerIam {
     }
     async fn is_authorized_self(&self, caller: &CallerCredential, principal: &str, action: &str, resource: &str) -> Result<bool, IamError> {
         self.record("is_authorized_self");
-        // The one other call of this file: the model call of the cache test, with the API key.
-        if action == "InvokeModel" {
+        // The one other call of this file: the model call of the cache test, with the API key. The
+        // exception depends on the caller and not on the action: a test run that asks for another
+        // action must reach the assert.
+        if matches!(caller, CallerCredential::ApiKey(token) if token == API_KEY) {
             return Ok(true);
         }
         assert_person(caller);

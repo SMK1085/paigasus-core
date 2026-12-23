@@ -33,7 +33,7 @@ struct Env {
     _dir: TempDir,
     app: Router,
     state: AppState,
-    _idp: MockIdp,
+    idp: MockIdp,
     admin: String,
     admin_prn: String,
     org: String,
@@ -64,7 +64,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         _dir: dir,
         app,
         state,
-        _idp: idp,
+        idp,
         admin,
         admin_prn,
         org,
@@ -284,6 +284,7 @@ async fn the_routes_answer_capability_disabled_without_the_key_file() {
         ("GET", format!("{base}/model-credentials"), None),
         ("GET", format!("{base}/models"), None),
         ("GET", format!("{base}/model-routes"), None),
+        ("GET", format!("{base}/model-grants/given"), None),
     ] {
         let (status, body) = env.call(method, &uri, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {body}");
@@ -446,4 +447,10 @@ async fn grants_by_owner_name_the_models_and_no_key_detail() {
         let (status, empty) = env.call("GET", &uri, None).await;
         assert_eq!((status, &empty), (StatusCode::OK, &json!({"grants": [], "models": []})), "{uri}");
     }
+
+    // A person with no role has no `ReadModels` at the organization.
+    let outsider = env.idp.bearer("model-outsider", Some("model-outsider@example.com"), "paigasus", 3600);
+    support::provision(&env.state, &outsider).await;
+    let (status, denied) = send(&env.app, "GET", &format!("{base}/model-grants/given"), None, Some(&outsider)).await;
+    assert_eq!((status, denied["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{denied}");
 }

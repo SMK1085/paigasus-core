@@ -11,9 +11,10 @@
 //! stored node and authorizes at the stored PRN.
 //!
 //! **A2.** `model_by_id` and `grants_with_models` do not limit their rows to the org of the
-//! caller. So the service checks the org and the owner of every row it reads before it uses the
-//! row. A put reads the model
-//! again in its transaction, after `lock_org`.
+//! caller. So the service checks them before it uses them. A model that it loads by id gets the
+//! organization and owner scope check. A grant row and a listed model get the organization check.
+//! For a list by owner, the `Owner` filter limits the rows to the stored organization and scope.
+//! A put reads the model again in its transaction, after `lock_org`.
 //!
 //! **A grantee.** The grantee is loaded from storage. A grantee that does not exist, has another
 //! org or another team than the rules allow, or has a PRN that differs from the stored PRN, is
