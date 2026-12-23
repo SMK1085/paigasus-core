@@ -97,7 +97,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   it to a skip, since that hatch is checked before any classification happens. A stray `CI=false` still counts as "CI present" (the
   check is presence-based, not value-based) — clear it with `env -u CI cargo nextest run -p
   paigasus-iam`.
-- **The Postgres tests of `paigasus-iam` and `paigasus-agent-host` share one
+- **The Postgres tests of `paigasus-iam`, `paigasus-agent-host` and `paigasus-egress-proxy` share one
   server for each crate in a nextest run** (`paigasus_test_docker::postgres`, feature `postgres`). Each
   test gets its own database, a copy of a migrated template. The key is `NEXTEST_RUN_ID`. `cargo test`,
   or `PAIGASUS_TEST_POSTGRES=own`, gives each test its own container. `pg_stat_activity`, `pg_locks`,

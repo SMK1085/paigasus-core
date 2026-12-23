@@ -17,6 +17,9 @@ use paigasus_egress_proxy::proxy::ProxyDeps;
 use paigasus_egress_proxy::registry::RegistryDeps;
 use paigasus_egress_proxy::store::EgressStore;
 use paigasus_egress_proxy::upstream::client_tls;
+use paigasus_test_docker::postgres::Suite;
+#[allow(unused_imports, reason = "used by the binaries that hold a database in a struct")]
+pub use paigasus_test_docker::postgres::TestPostgres;
 use sea_orm::{Database, DatabaseConnection};
 use testcontainers::{ContainerAsync, ImageExt as _};
 use testcontainers_modules::postgres::Postgres;
@@ -111,26 +114,56 @@ const PG_READY_BUDGET: Duration = Duration::from_secs(90);
 /// How long the start waits for the host port of Postgres.
 const PG_PORT_BUDGET: Duration = Duration::from_secs(30);
 
-/// `start_postgres`, then the real agent-host migrations (decision D1, ruling F8). The agent host
-/// owns the lock-guarded runner, so the sidecar tests use that and not `Migrator::up`.
+/// The Postgres server that the tests of this crate share in a nextest run. The template has the real
+/// agent-host migrations (decision D1, ruling F8). The agent host owns the lock-guarded runner, so
+/// the sidecar tests use that and not `Migrator::up`.
+#[allow(dead_code, reason = "used by the Postgres-backed binaries")]
+const SHARED_POSTGRES: Suite = Suite {
+    name: "egress_proxy",
+    migrate: |db| {
+        Box::pin(async move {
+            paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock(db, Duration::from_secs(60))
+                .await
+                .expect("migrate");
+        })
+    },
+};
+
+/// A database with the agent-host schema for this test, and a pool on it. In a nextest run it is a
+/// copy of a template on the shared server. Outside nextest it is a container of its own.
 #[allow(dead_code, reason = "used by the binaries that need the agent-host schema")]
-pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let (node, db, _) = migrated_postgres_with_url().await?;
-    Some((node, db))
+pub async fn migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    if let Some(shared) = SHARED_POSTGRES.connected().await {
+        return shared;
+    }
+    let (node, db, url) = start_postgres_with_url().await?;
+    (SHARED_POSTGRES.migrate)(&db).await;
+    Some((TestPostgres::own(node, url), db))
 }
 
 /// As [`migrated_postgres`], with the URL of the database, for a test that opens its own pool.
 #[allow(dead_code, reason = "used by the binaries that open a second pool")]
-pub async fn migrated_postgres_with_url() -> Option<(ContainerAsync<Postgres>, DatabaseConnection, String)> {
-    let (node, db, url) = start_postgres_with_url().await?;
-    paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock(&db, Duration::from_secs(60))
-        .await
-        .expect("migrate");
-    Some((node, db, url))
+pub async fn migrated_postgres_with_url() -> Option<(TestPostgres, DatabaseConnection, String)> {
+    let (pg, db) = migrated_postgres().await?;
+    let url = pg.url().to_owned();
+    Some((pg, db, url))
 }
 
-/// An empty Postgres and a connection to it, or `None` when the Docker policy skips. It returns
-/// once the server accepts a connection: the image logs "ready" once before a restart.
+/// An empty database for this test and a pool on it, on the shared server or in a container as
+/// [`migrated_postgres`].
+#[allow(dead_code, reason = "used by the binaries that make their own schema")]
+pub async fn empty_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    if let Some(shared) = SHARED_POSTGRES.empty_database().await {
+        let pg = shared?;
+        let db = Database::connect(pg.url()).await.expect("connect to the empty database");
+        return Some((pg, db));
+    }
+    let (node, db, url) = start_postgres_with_url().await?;
+    Some((TestPostgres::own(node, url), db))
+}
+
+/// A container with an empty Postgres and a connection to it, or `None` when the Docker policy
+/// skips. It returns once the server accepts a connection: the image logs "ready" once before a restart.
 #[allow(dead_code, reason = "used by the Postgres-backed binaries")]
 pub async fn start_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
     let (node, db, _) = start_postgres_with_url().await?;
