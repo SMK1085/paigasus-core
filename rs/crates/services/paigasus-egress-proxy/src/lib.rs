@@ -30,3 +30,11 @@ pub mod sampler;
 pub mod store;
 pub mod tunnel;
 pub mod upstream;
+
+#[cfg(test)]
+mod scratch_red {
+    #[test]
+    fn scratch_must_fail() {
+        assert_eq!(1, 2, "scratch: this test must fail");
+    }
+}
