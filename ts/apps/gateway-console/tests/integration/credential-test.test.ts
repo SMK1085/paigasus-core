@@ -153,6 +153,33 @@ describe('the answer', () => {
   });
 });
 
+describe('the error of a test that did not run', () => {
+  it('holds the reason, the correlation id, the presentation and the status, and nothing else of the answer', async () => {
+    const headers = { 'paigasus-request-id': 'SECRET-request', 'paigasus-retryable': 'true' };
+    const { fetch } = fakeFetch(() => json(403, { error: { message: 'SECRET text', type: 'SECRET', param: 'SECRET', code: 'insufficient-permissions' } }, headers));
+    expect(errorOf(await run(fetch))).toEqual({
+      presentation: 'forbidden',
+      domain: null,
+      reason: ErrorReason.INSUFFICIENT_PERMISSIONS,
+      rawReason: null,
+      rawDomain: null,
+      message: 'The key test failed.',
+      correlationId: CORRELATION,
+      requestId: null,
+      retryable: null,
+      metadata: {},
+      transport: { kind: 'http', status: 403 },
+    });
+  });
+
+  it('drops a reason code that this build does not know', async () => {
+    const { fetch } = fakeFetch(() => json(502, { error: { message: 'x', code: 'SECRET-code' } }));
+    const error = errorOf(await run(fetch));
+    expect(error.reason).toBeNull();
+    expect(JSON.stringify(error)).not.toContain('SECRET');
+  });
+});
+
 describe('the words of a test that did not run', () => {
   const WITH_OWN_TEXT = [
     'MODEL_CREDENTIAL_TEST_NOT_FOUND',

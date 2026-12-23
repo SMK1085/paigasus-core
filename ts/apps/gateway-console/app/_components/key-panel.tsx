@@ -16,7 +16,8 @@
 // It has its own state for each key and takes no lock: "Saved." stays next to its result, and the
 // other controls stay usable. Each start and each change of a key gives the key a new number, and
 // only the answer of the last number is kept. A result of an older generation of the key, or of a
-// disabled key, is not shown. Leaving the page aborts the calls.
+// disabled key, is not shown. Leaving the page aborts the calls, and a save that ends after that
+// starts no test.
 'use client';
 
 import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
@@ -131,10 +132,15 @@ export function KeyPanel({
   const testNumberRef = useRef(new Map<string, number>());
   /** The calls that run now. */
   const callsRef = useRef(new Set<AbortController>());
+  /** True after the cleanup. A save that runs then can still end, and must start no call. */
+  const unmountedRef = useRef(false);
 
   useEffect(() => {
+    // Set here too: StrictMode runs the effect, its cleanup and the effect again.
+    unmountedRef.current = false;
     const calls = callsRef.current;
     return () => {
+      unmountedRef.current = true;
       for (const call of calls) call.abort();
     };
   }, []);
@@ -152,6 +158,7 @@ export function KeyPanel({
   }
 
   async function runTest(keyId: string): Promise<void> {
+    if (unmountedRef.current) return;
     const number = nextNumber(keyId);
     setTests((current) => new Map(current).set(keyId, 'running'));
     const call = new AbortController();

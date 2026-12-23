@@ -5,7 +5,7 @@
 // with scripted actions.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { StrictMode, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
@@ -495,6 +495,39 @@ describe('the key test', () => {
     await within(rowOf(0)).findByText(`Test: ${KEY_TEST_COPY.accepted}`);
     view.rerender(panelNode({}, [{ ...ROW, generation: rowGeneration, active }], true));
     expect(rowOf(0).textContent?.includes('Test:')).toBe(shown);
+  });
+
+  it('starts no test when a save ends after the person left the page', async () => {
+    const user = userEvent.setup();
+    const calls = route(() => ran('accepted'));
+    let release: (state: KeySaveState) => void = () => undefined;
+    const view = panel(
+      {
+        add: () =>
+          new Promise<KeySaveState>((resolve) => {
+            release = resolve;
+          }),
+      },
+      [ROW],
+      true,
+    );
+    await fillAdd(user);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    view.unmount();
+    await act(async () => {
+      release({ ok: true, keyId: ROW.id, active: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('still tests after the two effect runs of StrictMode', async () => {
+    const user = userEvent.setup();
+    const calls = route(() => ran('accepted'));
+    render(<StrictMode>{panelNode({}, [ROW], true)}</StrictMode>);
+    await user.click(testButton(0));
+    await within(rowOf(0)).findByText(`Test: ${KEY_TEST_COPY.accepted}`);
+    expect(calls).toHaveLength(1);
   });
 
   it('aborts the call when the person leaves the page', async () => {

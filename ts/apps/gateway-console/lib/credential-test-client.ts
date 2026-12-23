@@ -4,7 +4,9 @@
 // § 5.3). It lives here and not in @paigasus/sdk: only this console calls it. The request holds two
 // identifiers and never a key.
 //
-// NOTHING OF THE ANSWER PASSES THROUGH but the outcome, the reason code and the correlation id. The
+// NOTHING OF THE ANSWER PASSES THROUGH but these: for a test that ran, the outcome and the generation;
+// for one that did not run, the reason code that this build knows and the correlation id. `failed`
+// also keeps the presentation and the transport, which the console derives from the HTTP status. The
 // message and the param of an error, and `vendor_status`, stop here. This module logs nothing.
 import 'server-only';
 import { mapError, type PaigasusError, type TransportCause } from '@paigasus/sdk/errors';
@@ -27,8 +29,22 @@ export type CredentialTestRequest = {
 
 const MESSAGE = 'The key test failed.';
 
+/** Built from named fields: a field that PaigasusError gets later does not pass by itself. */
 function failed(error: PaigasusError, correlationId: string | null): Exclude<KeyTestState, null> {
-  return { ok: false, error: { ...error, message: MESSAGE, metadata: {}, correlationId: error.correlationId ?? correlationId } };
+  const safe: PaigasusError = {
+    presentation: error.presentation,
+    domain: null,
+    reason: error.reason,
+    rawReason: null,
+    rawDomain: null,
+    message: MESSAGE,
+    correlationId: error.correlationId ?? correlationId,
+    requestId: null,
+    retryable: null,
+    metadata: {},
+    transport: error.transport,
+  };
+  return { ok: false, error: safe };
 }
 
 /** An answer that this console cannot read. */
