@@ -32,7 +32,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
-use paigasus_gateway_core::mcp::{Class, Direction, JsonRpcError, Kind, Message, Route, classify, error_response, parse_message, ping_result};
+use paigasus_gateway_core::mcp::{Class, Direction, Era, JsonRpcError, Kind, Message, Route, classify, error_response, parse_message, ping_result};
 use paigasus_gateway_core::sse::{SseItem, SseSplitter, frame};
 use paigasus_net_guard::redact_url;
 use reqwest::header::HeaderValue;
@@ -228,16 +228,16 @@ where
     async fn step(&mut self, expected: Option<&Value>) -> Step {
         while let Some(item) = self.next_item().await {
             let SseItem::Record(record) = item else {
-                count(Direction::ToClient, MALFORMED, "dropped");
+                count(Era::Legacy, Direction::ToClient, MALFORMED, "dropped");
                 tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE event over max_event_bytes; stream ended");
                 return Step::End(Failure::TooLarge);
             };
             if record.event.as_deref().is_some_and(|e| e != MESSAGE_EVENT) {
-                count(Direction::ToClient, MALFORMED, "dropped");
+                count(Era::Legacy, Direction::ToClient, MALFORMED, "dropped");
                 continue;
             }
             let Ok(message) = parse_message(&record.data) else {
-                count(Direction::ToClient, MALFORMED, "dropped");
+                count(Era::Legacy, Direction::ToClient, MALFORMED, "dropped");
                 // On a call stream the bad message may be the response: fail closed (§ 5.4.1).
                 if expected.is_some() {
                     return Step::End(Failure::Malformed);
@@ -252,15 +252,15 @@ where
                     if expected.is_some_and(|id| message.id.as_ref() == Some(id)) {
                         return Step::Response(message, record.data);
                     }
-                    count(Direction::ToClient, class.as_str(), "dropped");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                 }
                 (Route::Forward, _) if self.forward => {
-                    count(Direction::ToClient, class.as_str(), "forwarded");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "forwarded");
                     return Step::Client(frame(None, &record.data));
                 }
                 (Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer, _) => {
                     if self.server_requests >= MAX_SERVER_REQUESTS {
-                        count(Direction::ToClient, class.as_str(), "dropped");
+                        count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                         tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream over {MAX_SERVER_REQUESTS} server requests; ended");
                         return Step::End(Failure::Unavailable);
                     }
@@ -271,9 +271,9 @@ where
                         error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)
                     };
                     answer_server(&self.ctx, &answer, self.deadline).await;
-                    count(Direction::ToClient, class.as_str(), "answered");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "answered");
                 }
-                _ => count(Direction::ToClient, class.as_str(), "dropped"),
+                _ => count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped"),
             }
         }
         Step::End(Failure::Unavailable)
@@ -319,11 +319,11 @@ where
                 let call = call?;
                 let bytes = match (call.decide)(&message).await {
                     ResultDecision::Pass => {
-                        count(Direction::ToClient, Class::Response.as_str(), "forwarded");
+                        count(Era::Legacy, Direction::ToClient, Class::Response.as_str(), "forwarded");
                         frame(None, &raw)
                     }
                     ResultDecision::Replace(value) => {
-                        count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                        count(Era::Legacy, Direction::ToClient, Class::Response.as_str(), "rewritten");
                         frame(None, value.to_string().as_bytes())
                     }
                 };
@@ -338,7 +338,7 @@ where
                 let decided = call.fail.is_some();
                 let answer = call.failed(failure);
                 if decided && is_upstream_unavailable(&answer) {
-                    count(Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
+                    count(Era::Legacy, Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
                 }
                 Some((frame(None, answer.to_string().as_bytes()), None))
             }

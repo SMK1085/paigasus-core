@@ -1822,7 +1822,7 @@ server label, a tool name, an organization or a principal.
 
 | Metric | Labels | Use |
 |---|---|---|
-| `gateway_mcp_messages_total` | `direction`, `class`, `outcome` | Every classified message. |
+| `gateway_mcp_messages_total` | `era`, `direction`, `class`, `outcome` | Every classified message. |
 | `gateway_mcp_upstream_duration_seconds` | `outcome` | The time to the response headers of one upstream request. `outcome` is `ok`, `address`, `redirect`, `status`, `connect` or `timeout`. A cap applies to the body read after the sample, so no sample has the outcome `cap`. A request that the gateway cancels before the headers records no sample. |
 | `gateway_mcp_upstream_refusals_total` | `reason` | `address`, `redirect`, `cap` or `status`. A connect failure and a time limit count only in the duration histogram. |
 | `gateway_mcp_tools_hidden_total` | `mode`, `reason` | Hidden tools, by `policy` or `invalid_name`. |

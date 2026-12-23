@@ -26,7 +26,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, Route, call_request, check_version_header, classify, error_response, filter_list, parse_message,
+    Class, Direction, Era, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, Route, call_request, check_version_header, classify, error_response, filter_list, parse_message,
     parse_null_id_error, rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
@@ -51,6 +51,9 @@ use crate::domain::tool_policy::McpRoute;
 pub(super) const MALFORMED: &str = "malformed";
 /// The `outcome` of `gateway_mcp_messages_total` for a `tools/call` that the gateway answered with `mcp-upstream-unavailable`.
 pub(super) const UPSTREAM_UNAVAILABLE: &str = "upstream_unavailable";
+/// The `outcome` of `gateway_mcp_messages_total` for the legacy answer to a modern request (SMA-934 § 5.10).
+/// It is not `upstream_unavailable`, so the upstream alert does not count it.
+pub(super) const LEGACY_UPSTREAM: &str = "legacy_upstream";
 pub(super) const APPLICATION_JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 /// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
@@ -229,7 +232,7 @@ impl McpProxy {
             check_version(&headers)?;
         }
         let Ok(message) = parsed else {
-            count(Direction::ToServer, MALFORMED, "refused");
+            count(Era::Legacy, Direction::ToServer, MALFORMED, "refused");
             return Ok(McpAnswer::json_rpc(400, &error_response(&Value::Null, &JsonRpcError::INVALID_REQUEST)));
         };
         let id = message.id.clone().unwrap_or(Value::Null);
@@ -243,7 +246,7 @@ impl McpProxy {
                 if class == Class::ToolsList {
                     held = Some(Held::List(Arc::new(self.decisions.context(call, headers.session.as_ref()).await)));
                 }
-                count(Direction::ToServer, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "forwarded");
                 body
             }
             // `tools/call`: the decision comes before any byte goes upstream (§ 5.5.3).
@@ -251,13 +254,13 @@ impl McpProxy {
                 let request = match call_request(&message) {
                     Ok(request) => request,
                     Err(e) => {
-                        count(Direction::ToServer, class.as_str(), "answered");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                         return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
                     }
                 };
                 let ctx = self.decisions.context(call, headers.session.as_ref()).await;
                 if let Some(notice) = self.decisions.refuse_invalid_name(&ctx, &request) {
-                    count(Direction::ToServer, class.as_str(), "refused");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
                     return Ok(McpAnswer::json_rpc(200, &notice));
                 }
                 // The slot comes before the decision, so a 429 never follows a recorded call. An
@@ -265,13 +268,13 @@ impl McpProxy {
                 call_slot = Some(self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?);
                 match self.decisions.decide_call(&ctx, &request).await {
                     CallOutcome::Notice(notice) => {
-                        count(Direction::ToServer, class.as_str(), "refused");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
                         return Ok(McpAnswer::json_rpc(200, &notice));
                     }
                     // The result is held for its decision (§ 5.5.4), which links the observed
                     // result to the call event of this decision.
                     CallOutcome::Forward { pending } => {
-                        count(Direction::ToServer, class.as_str(), "forwarded");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "forwarded");
                         held = Some(Held::Call(Arc::new(HeldCall { ctx, request, pending })));
                         body
                     }
@@ -279,26 +282,26 @@ impl McpProxy {
             }
             Route::Rewrite => match rewrite_initialize_request(&message) {
                 Ok(value) => {
-                    count(Direction::ToServer, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "rewritten");
                     Bytes::from(value.to_string())
                 }
                 Err(e) => {
-                    count(Direction::ToServer, class.as_str(), "answered");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                     return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
                 }
             },
             Route::AnswerMethodNotFound => {
-                count(Direction::ToServer, class.as_str(), "answered");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                 return Ok(McpAnswer::json_rpc(200, &error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)));
             }
             Route::Accept202 => {
-                count(Direction::ToServer, class.as_str(), "accepted");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "accepted");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
             // The routes of a server message, and of the modern table, never come back for a legacy client
             // message; fail closed.
             Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop | Route::AnswerInvalidRequest | Route::EndCall => {
-                count(Direction::ToServer, class.as_str(), "dropped");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "dropped");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
         };
@@ -342,7 +345,7 @@ impl McpProxy {
         // A `tools/call` that the gateway answers with `mcp-upstream-unavailable` as an HTTP 502
         // (the other answers of it are counted where they are made: `json_answer` and the relay).
         if class == Class::ToolsCall && matches!(result, Err(GatewayError::McpUpstreamUnavailable)) {
-            count(Direction::ToClient, class.as_str(), UPSTREAM_UNAVAILABLE);
+            count(Era::Legacy, Direction::ToClient, class.as_str(), UPSTREAM_UNAVAILABLE);
         }
         result
     }
@@ -452,13 +455,13 @@ impl McpProxy {
                         id => id.is_some() && id.as_ref() == expected,
                     };
                 if !is_error_of_request {
-                    count(Direction::ToClient, class.as_str(), "dropped");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                     return Ok(McpAnswer::Empty { status, session });
                 }
                 if let Some(held) = held
                     && let ResultDecision::Replace(notice) = self.decisions.decide_result(held, &reply).await
                 {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     return Ok(McpAnswer::json_rpc(200, &notice));
                 }
                 Ok(McpAnswer::Body { status, content_type, body, session })
@@ -539,7 +542,7 @@ impl McpProxy {
         let expected = sent.id.as_ref().filter(|_| sent.kind == Kind::Request);
         if is_event_stream(content_type.as_ref()) {
             let Some(expected) = expected else {
-                count(Direction::ToClient, sent_class.as_str(), "dropped");
+                count(Era::Legacy, Direction::ToClient, sent_class.as_str(), "dropped");
                 return Ok(McpAnswer::Empty { status: 202, session });
             };
             let is_initialize = sent_class == Class::Initialize;
@@ -596,14 +599,14 @@ impl McpProxy {
             Err(refusal) => {
                 // § 5.5.4: a call result over the cap cannot be scanned; it gets the notice.
                 if let (Refusal::Cap, Some(Held::Call(held))) = (&refusal, &held) {
-                    count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, Class::Response.as_str(), "rewritten");
                     return Ok(McpAnswer::json_rpc(200, &self.decisions.result_failure(held, Failure::TooLarge)));
                 }
                 return Err(refusal_error(refusal));
             }
         };
         let Some(expected) = expected else {
-            count(Direction::ToClient, sent_class.as_str(), "dropped");
+            count(Era::Legacy, Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
         self.json_answer(sent_class, expected, session, content_type, bytes, held).await
@@ -639,17 +642,17 @@ impl McpProxy {
     ) -> Result<McpAnswer, GatewayError> {
         let unavailable = || {
             if sent_class == Class::ToolsCall {
-                count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+                count(Era::Legacy, Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
             }
             McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))
         };
         let Ok(reply) = parse_message(&bytes) else {
-            count(Direction::ToClient, MALFORMED, "dropped");
+            count(Era::Legacy, Direction::ToClient, MALFORMED, "dropped");
             // § 5.4.1: a malformed answer to a call is never forwarded.
             if let Some(Held::Call(held)) = &held {
                 let answer = self.decisions.result_failure(held, Failure::Malformed);
                 if is_upstream_unavailable(&answer) {
-                    count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+                    count(Era::Legacy, Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
                 }
                 return Ok(McpAnswer::json_rpc(200, &answer));
             }
@@ -659,14 +662,14 @@ impl McpProxy {
         // The id match is the service's job: a response with another id, or a server message that
         // is not a response, is not the answer to this request (P-4: compared as JSON values).
         if reply.kind != Kind::Response || reply.id.as_ref() != Some(expected) {
-            count(Direction::ToClient, class.as_str(), "dropped");
+            count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
             return Ok(unavailable());
         }
         match route {
             Route::Rewrite if reply.value.get("error").is_some() => {
                 // A server error to `initialize` is not a result: it passes unchanged. A session id
                 // that came with it has no use, so the guard of `answer` ends that session.
-                count(Direction::ToClient, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "forwarded");
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
@@ -676,7 +679,7 @@ impl McpProxy {
             }
             Route::Rewrite => match rewrite_initialize_result(&reply) {
                 Ok(value) => {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     Ok(McpAnswer::Body {
                         status: 200,
                         content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -686,7 +689,7 @@ impl McpProxy {
                 }
                 Err(_) => {
                     // § 5.3: the server chose a version that the gateway does not support.
-                    count(Direction::ToClient, class.as_str(), "refused");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "refused");
                     Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::PROTOCOL_UNSUPPORTED)))
                 }
             },
@@ -700,7 +703,7 @@ impl McpProxy {
                     None => None,
                 };
                 if let Some(filtered) = replaced {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     return Ok(McpAnswer::Body {
                         status: 200,
                         content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -708,7 +711,7 @@ impl McpProxy {
                         session,
                     });
                 }
-                count(Direction::ToClient, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "forwarded");
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
@@ -717,7 +720,7 @@ impl McpProxy {
                 })
             }
             _ => {
-                count(Direction::ToClient, class.as_str(), "dropped");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                 Ok(unavailable())
             }
         }
@@ -831,12 +834,12 @@ pub(super) fn is_upstream_unavailable(answer: &Value) -> bool {
 }
 
 /// Add 1 to `gateway_mcp_messages_total`. No label carries a server label, a tool, an org or a principal.
-pub(super) fn count(direction: Direction, class: &'static str, outcome: &'static str) {
+pub(super) fn count(era: Era, direction: Direction, class: &'static str, outcome: &'static str) {
     let direction = match direction {
         Direction::ToServer => "to_server",
         Direction::ToClient => "to_client",
     };
-    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "direction" => direction, "class" => class, "outcome" => outcome).increment(1);
+    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "era" => era.as_str(), "direction" => direction, "class" => class, "outcome" => outcome).increment(1);
 }
 
 #[cfg(test)]
