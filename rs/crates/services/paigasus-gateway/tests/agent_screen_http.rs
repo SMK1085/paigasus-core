@@ -118,6 +118,10 @@ impl Iam for FakeIam {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _c: &CallerCredential, _p: &str, _a: &str, _r: &str, _d: &BTreeMap<String, String>) -> Result<bool, IamError> {
         panic!("the screen route never asks an audited authorization");
     }
@@ -263,6 +267,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: screen,
         iam,
         clients: support::limits::clients(upstream, Duration::from_secs(10)),

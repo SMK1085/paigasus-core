@@ -18,12 +18,11 @@ use paigasus_iam_core::PrincipalId;
 use paigasus_iam_core::model_registry::{ModelProvider, RecordState};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
+use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use prost::Message;
 use support::MockIdp;
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -190,7 +189,7 @@ fn the_response_walk_refuses_a_nested_bytes_field_a_nested_secret_name_and_an_un
 // --- the Docker harness --------------------------------------------------------------------------
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     state: AppState,
     idp: MockIdp,
@@ -199,6 +198,7 @@ struct Env {
     admin: String,
     admin_prn: String,
     org_prn: String,
+    org_uuid: uuid::Uuid,
 }
 
 impl Env {
@@ -247,6 +247,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         .await
         .expect("create the organization");
     let org_prn = out.organization.id.canonical();
+    let org_uuid = out.organization.id.uuid();
     Some(Env {
         _node: node,
         _dir: dir,
@@ -257,6 +258,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         admin,
         admin_prn,
         org_prn,
+        org_uuid,
     })
 }
 
@@ -294,6 +296,12 @@ fn put_model(scope: &str, name: &str, credential_id: &str) -> pb::PutModelReques
         max_output_tokens: 1024,
         context_window_tokens: 8192,
         prices: None,
+    }
+}
+
+fn grants_by_owner(scope: &str) -> pb::ListModelGrantsRequest {
+    pb::ListModelGrantsRequest {
+        subject: Some(pb::list_model_grants_request::Subject::OwnerScopePrn(scope.to_owned())),
     }
 }
 
@@ -454,14 +462,106 @@ async fn every_rpc_denies_an_org_admin_of_another_org() {
         .await
         .unwrap_err(),
         c.list_available_models(authed(pb::ListAvailableModelsRequest { scope_prn: org.clone() }, &foreign)).await.unwrap_err(),
+        c.list_model_grants(authed(grants_by_owner(&org), &foreign)).await.unwrap_err(),
         c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &foreign)).await.unwrap_err(),
     ];
-    assert_eq!(answers.len(), 12);
+    assert_eq!(answers.len(), 13);
     for status in &answers {
         assert_status(status, Code::PermissionDenied, "forbidden");
     }
     let listed = c.list_models(authed(pb::ListModelsRequest { scope_prn: org }, &env.admin)).await.unwrap().into_inner();
     assert_eq!(listed.models.len(), 1, "nothing changed");
+}
+
+/// `org_member` holds `ReadModels` at its organization and below it, and no more.
+#[tokio::test]
+async fn org_member_reads_models_at_each_level_and_writes_none() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let cred = c.put_model_credential(authed(put_cred(&org, "main"), &env.admin)).await.unwrap().into_inner().credential.unwrap();
+    let model = c.put_model(authed(put_model(&org, "claude", &cred.id), &env.admin)).await.unwrap().into_inner().model.unwrap();
+    let admin_id = PrincipalId::from_prn(Prn::parse(&env.admin_prn).unwrap());
+    let team = env.state.teams.create(env.org_uuid, "platform", "Platform", &admin_id).await.expect("create the team");
+    let project = env.state.projects.create(team.node.id.uuid(), "live", "Live", &admin_id).await.expect("create the project");
+    let team_prn = team.node.id.canonical();
+    let project_prn = project.node.id.canonical();
+
+    let member = env.principal_with("model-org-member", "org_member", &org).await;
+    let member_prn = support::provision(&env.state, &member).await;
+
+    for scope in [&org, &team_prn, &project_prn] {
+        c.list_models(authed(pb::ListModelsRequest { scope_prn: scope.clone() }, &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListModels at {scope}: {e:?}"));
+        c.list_available_models(authed(pb::ListAvailableModelsRequest { scope_prn: scope.clone() }, &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListAvailableModels at {scope}: {e:?}"));
+        c.list_model_credentials(authed(pb::ListModelCredentialsRequest { scope_prn: scope.clone() }, &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListModelCredentials at {scope}: {e:?}"));
+        c.list_model_grants(authed(grants_by_owner(scope), &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListModelGrants at {scope}: {e:?}"));
+    }
+
+    let grantee = team_prn.clone();
+    let mut denied = Vec::new();
+    for scope in [&org, &team_prn, &project_prn] {
+        denied.push(c.put_model(authed(put_model(scope, "evil", &cred.id), &member)).await.unwrap_err());
+        denied.push(c.put_model_credential(authed(put_cred(scope, "evil"), &member)).await.unwrap_err());
+    }
+    denied.push(
+        c.put_model_grant(authed(
+            pb::PutModelGrantRequest {
+                model_id: model.id.clone(),
+                grantee_prn: grantee,
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(
+        c.delete_model(authed(
+            pb::DeleteModelRequest {
+                scope_prn: org.clone(),
+                name: "claude".into(),
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(
+        c.delete_model_credential(authed(
+            pb::DeleteModelCredentialRequest {
+                scope_prn: org.clone(),
+                name: "main".into(),
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &member)).await.unwrap_err());
+    for status in &denied {
+        assert_status(status, Code::PermissionDenied, "forbidden");
+    }
+
+    let mut authz = AuthorizationServiceClient::new(env.ch.clone());
+    for scope in [&org, &team_prn, &project_prn] {
+        for (action, expected) in [("ReadModels", true), ("InvokeModel", false)] {
+            let request = pb::IsAuthorizedRequest {
+                principal_prn: member_prn.clone(),
+                action: action.to_owned(),
+                resource_prn: scope.clone(),
+                context: Default::default(),
+            };
+            let decision = authz.is_authorized(authed(request, &member)).await.expect("IsAuthorized").into_inner();
+            assert_eq!(decision.allowed, expected, "{action} at {scope}: {decision:?}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -574,4 +674,58 @@ async fn a_credential_in_use_names_its_models_in_the_error_metadata() {
     names.sort_unstable();
     assert_eq!(names, ["alpha", "beta"]);
     assert!(!status.message().contains("alpha"), "the message holds no model name");
+}
+
+/// The owner subject gives the grants of the models of a scope, with the models. The answer names
+/// no key and no vendor detail.
+#[tokio::test]
+async fn list_model_grants_by_owner_names_the_models_and_no_key_detail() {
+    const BASE_URL: &str = "https://upstream.example.test/private-prefix";
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let request = pb::PutModelCredentialRequest {
+        base_url: Some(BASE_URL.to_owned()),
+        ..put_cred(&org, "quartz-key")
+    };
+    let cred = c.put_model_credential(authed(request, &env.admin)).await.unwrap().into_inner().credential.unwrap();
+    let request = pb::PutModelRequest {
+        vendor_model: "vendor-secret-model".to_owned(),
+        ..put_model(&org, "claude", &cred.id)
+    };
+    let model = c.put_model(authed(request, &env.admin)).await.unwrap().into_inner().model.unwrap();
+    let admin_id = PrincipalId::from_prn(Prn::parse(&env.admin_prn).unwrap());
+    let team = env.state.teams.create(env.org_uuid, "platform", "Platform", &admin_id).await.expect("create the team");
+    let team_prn = team.node.id.canonical();
+    c.put_model_grant(authed(
+        pb::PutModelGrantRequest {
+            model_id: model.id.clone(),
+            grantee_prn: team_prn.clone(),
+        },
+        &env.admin,
+    ))
+    .await
+    .unwrap();
+
+    let got = c.list_model_grants(authed(grants_by_owner(&org), &env.admin)).await.expect("by owner").into_inner();
+    assert_eq!(got.grants.len(), 1);
+    assert_eq!((got.grants[0].model_id.as_str(), got.grants[0].grantee_prn.as_str()), (model.id.as_str(), team_prn.as_str()));
+    assert_eq!(
+        got.models,
+        vec![pb::GrantedModel {
+            id: model.id.clone(),
+            name: "claude".to_owned(),
+            provider: pb::ModelProvider::Anthropic as i32,
+            owner_scope_prn: org.clone(),
+            state: pb::ModelState::Active as i32,
+            credential_state: pb::ModelState::Active as i32,
+        }]
+    );
+    let bytes = got.encode_to_vec();
+    for hidden in [BASE_URL, "private-prefix", "quartz-key", "WXYZ", "vendor-secret-model"] {
+        assert!(!contains(&bytes, hidden.as_bytes()), "the answer holds {hidden}");
+    }
+    // A team with no model of its own gives two empty lists.
+    let empty = c.list_model_grants(authed(grants_by_owner(&team_prn), &env.admin)).await.expect("team owner").into_inner();
+    assert!(empty.grants.is_empty() && empty.models.is_empty());
 }

@@ -119,7 +119,7 @@ fn provider_of(raw: i32) -> Result<ModelProvider, SourceError> {
     }
 }
 
-fn state_of(raw: i32) -> Result<RecordState, SourceError> {
+pub(crate) fn state_of(raw: i32) -> Result<RecordState, SourceError> {
     match pb::ModelState::try_from(raw) {
         Ok(pb::ModelState::Active) => Ok(RecordState::Active),
         Ok(pb::ModelState::Disabled) => Ok(RecordState::Disabled),

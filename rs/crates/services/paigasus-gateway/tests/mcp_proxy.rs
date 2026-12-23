@@ -87,6 +87,10 @@ impl Iam for McpIam {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
         unreachable!("the MCP routes never export")
     }
@@ -258,6 +262,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp,
         iam: iam.clone(),

@@ -18,7 +18,7 @@
 # lock through a green required check.
 #
 # It also carries A4 (SMA-534), which is about task INPUTS rather than edges: every crate's `lint`
-# must key on the workspace-level files (Cargo.lock, Cargo.toml, rust-toolchain.toml and, since
+# and `test` must key on the workspace-level files (Cargo.lock, Cargo.toml, rust-toolchain.toml and, since
 # SMA-594, .cargo/config.toml), since `rs/` has no Moon project for a dependency edge to point at. A4 reads moon's RESOLVED `inputFiles`, so
 # it stays inside the "never parse YAML" rule above.
 #
@@ -106,8 +106,8 @@ ALLOW_NO_CARGO_BACKING: dict[tuple[str, str], str] = {}
 # keys on its sources, manifest and lock through its own `inputs`.
 NON_CARGO_PARENTS = {"contracts", "paigasus-policy-compiler-rs"}
 
-# SMA-534 — the workspace-level files `lint` must key on. `rs/` has no Moon project, so without
-# these declared on the inherited lint task a Cargo.lock-only change (every Dependabot Cargo PR)
+# SMA-534 — the workspace-level files `lint` must key on, and since 2026-12-23 `test` too. `rs/` has
+# no Moon project, so without these declared on the inherited tasks a Cargo.lock-only change (every Dependabot Cargo PR)
 # schedules no crate task at all. Paths are workspace-relative, exactly as Moon RESOLVES them:
 # the YAML says `/rs/Cargo.lock`, `moon query projects` reports `rs/Cargo.lock`.
 #
@@ -130,6 +130,10 @@ WORKSPACE_LINT_INPUTS = (
 # — which pins `wasm-pack` and is therefore the OTHER half of the rs/Cargo.toml:90-97 invariant
 # ("the pinned wasm-pack must support that 0.2.z — bump the two together").
 FFI_TASK_INPUTS = (*WORKSPACE_LINT_INPUTS, ".prototools")
+
+# A4 for the compile step of a suite: `test-build` compiles the test binaries that `test` runs, so it
+# must have the same inputs. This task must exist, or the comparison asserts nothing.
+PREBUILD_FLOOR = "paigasus-iam-rs"
 
 # SMA-537 — what every crate's `fmt` must key on. The two globs come from the shared fileGroups
 # and land in moon's `inputGlobs`; the two literals land in `inputFiles`. check_task_inputs spans
@@ -789,6 +793,35 @@ def check_task_inputs(projects, crates, task, required):
         if missing:
             a4.append(f"{mid}:{task} inputs omit {', '.join(missing)}")
     return a4
+
+
+def check_prebuild_inputs(projects, floor=PREBUILD_FLOOR):
+    """Return a row for each project whose `test-build` and `test` have different inputs (A4).
+
+    The `.moon/` files are ignored: Moon adds the file that declares an inherited task.
+    """
+    rows = []
+    if "test-build" not in ((projects.get(floor) or {}).get("task_inputs") or {}):
+        rows.append(f"FLOOR: {floor}:test-build is not in the graph")
+    for pid, proj in sorted(projects.items()):
+        files, globs = proj.get("task_inputs") or {}, proj.get("task_input_globs") or {}
+        if "test-build" not in files:
+            continue
+        if "test" not in files:
+            rows.append(f"{pid} has `test-build` but no `test` task")
+            continue
+        buckets = [bucket.get(name) for name in ("test", "test-build") for bucket in (files, globs)]
+        if None in buckets:
+            rows.append(f"{pid}: moon reported no `inputFiles`/`inputGlobs` for test or test-build")
+            continue
+        want, got = (
+            {i for i in (*buckets[n], *buckets[n + 1]) if not i.startswith(".moon/")} for n in (0, 2)
+        )
+        if want - got:
+            rows.append(f"{pid}:test-build inputs omit {', '.join(sorted(want - got))}")
+        if got - want:
+            rows.append(f"{pid}:test inputs omit {', '.join(sorted(got - want))}, which test-build has")
+    return rows
 
 
 def derive_ffi_tasks(projects):
@@ -4597,6 +4630,47 @@ def self_test():
     ):
         failures.append("A4 did not fire when moon reported no inputFiles")
 
+    # A4 for `test`: collect_findings must read the `test` task, not `lint` a second time. `lint` is
+    # complete in this fixture and `test` has no input, so the row must name every required file.
+    broken = json.loads(json.dumps(ok))
+    for pid in ("a-rs", "b-rs"):
+        broken[pid]["task_inputs"]["test"] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "rs").mkdir()
+        (Path(tmp) / "rs" / "Dockerfile").write_text("RUN cargo build --release --locked\n")
+        (Path(tmp) / "rs" / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/libs/a", "crates/libs/b"]\n')
+        rows = {key: found for key, found, _ in collect_findings(broken, crates, Path(tmp), frozenset())}
+    every = "rs/Cargo.lock, rs/Cargo.toml, rs/rust-toolchain.toml, rs/.cargo/config.toml"
+    for row in (f"a-rs:test inputs omit {every}", f"b-rs:test inputs omit {every}",
+                f"FLOOR: {PREBUILD_FLOOR}:test-build is not in the graph"):
+        if row not in rows.get("a4-test", []):
+            failures.append(f"A4-test did not report {row!r}")
+
+    # A4 for `test-build`: equal lists pass, and a difference on either side is a row.
+    pre = {"p-rs": {
+        "task_inputs": {"test": [".moon/tasks/rust.yml", "rs/Cargo.lock"], "test-build": ["rs/Cargo.lock"]},
+        "task_input_globs": {"test": ["src/**/*"], "test-build": ["src/**/*"]},
+    }}
+    if check_prebuild_inputs(pre, floor="p-rs"):
+        failures.append("A4-prebuild reported violations on the clean fixture")
+    for task, bucket, needle in (
+        ("test-build", "task_inputs", "p-rs:test-build inputs omit rs/Cargo.lock"),
+        ("test-build", "task_input_globs", "p-rs:test-build inputs omit src/**/*"),
+        ("test", "task_inputs", "p-rs:test inputs omit rs/Cargo.lock"),
+    ):
+        broken = json.loads(json.dumps(pre))
+        broken["p-rs"][bucket][task] = []
+        if not any(row.startswith(needle) for row in check_prebuild_inputs(broken, floor="p-rs")):
+            failures.append(f"A4-prebuild did not report {needle!r}")
+    broken = json.loads(json.dumps(pre))
+    broken["p-rs"]["task_inputs"]["test-build"] = None
+    if not any("inputFiles" in row for row in check_prebuild_inputs(broken, floor="p-rs")):
+        failures.append("A4-prebuild did not fire when moon reported no inputFiles")
+    broken = json.loads(json.dumps(pre))
+    del broken["p-rs"]["task_inputs"]["test"], broken["p-rs"]["task_input_globs"]["test"]
+    if check_prebuild_inputs(broken, floor="p-rs") != ["p-rs has `test-build` but no `test` task"]:
+        failures.append("A4-prebuild did not name a project with `test-build` but no `test`")
+
     # A5 (SMA-546): the FFI build tasks must key on the workspace files. Fixture mirrors the real
     # shape — a ts project whose `build` shells out to napi + wasm-pack.
     ffi_ok = {
@@ -6709,7 +6783,7 @@ def self_test():
 # rather than a bare count.
 #
 # Adding a check means adding its key here AND its tuple there, in the same order.
-EXPECTED_FINDING_KEYS = ("a1", "a2", "a3", "a4-lint", "a4-fmt", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12a", "a12b", "a13", "a14")
+EXPECTED_FINDING_KEYS = ("a1", "a2", "a3", "a4-lint", "a4-test", "a4-fmt", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12a", "a12b", "a13", "a14")
 
 
 def collect_findings(projects, crates, root, tracked):
@@ -6769,6 +6843,15 @@ def collect_findings(projects, crates, root, tracked):
              "    Fix: the inputs are declared once for ALL crates in .moon/tasks/rust.yml —\n"
              "    restore them there, not per-crate.\n"
              f"    Expected: {want_lint_inputs}."),
+        ("a4-test", check_task_inputs(projects, crates, "test", WORKSPACE_LINT_INPUTS)
+             + check_prebuild_inputs(projects),
+             "`test` does not key on the workspace-level files, so a dependency bump is green\n"
+             "    without the suites of this crate, and a later unrelated change is red.\n"
+             "    Fix: the inputs are declared once for ALL crates in .moon/tasks/rust.yml —\n"
+             "    restore them there, not per-crate.\n"
+             f"    Expected: {want_lint_inputs}.\n"
+             "    A `test-build` row: give that task the same inputs as `test`, in the crate's own\n"
+             "    moon.yml. A `FLOOR:` row: update PREBUILD_FLOOR if the task moved."),
         ("a4-fmt", check_task_inputs(projects, crates, "fmt", FMT_TASK_INPUTS),
              "`fmt` does not key on everything `cargo fmt --check` actually reads, so a\n"
              "    rustfmt.toml edit, a toolchain bump or a misformatted tests/ file schedules\n"
@@ -6951,7 +7034,7 @@ def main():
         print(
             f"PASS  {'cargo-moon-parity':<18} -> "
             f"{len(crates)} crates: every Cargo dep has a Moon edge that schedules its build, "
-            f"every lint and fmt keys on the files its command reads, every FFI build task does "
+            f"every lint, test and fmt keys on the files its command reads, every FFI build task does "
             f"too, every crate keys on its upstream sources, and every py/ts wrapper keys on the "
             f"Rust crates it builds, every cargo-resolving task passes --locked, and every "
             f"workspace crate is reachable through Dependabot's member expansion, and "

@@ -108,6 +108,10 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -204,6 +208,7 @@ fn app_full(fake: FakeIam, base_url: String, max_request_bytes: usize, stream_en
         mcp: None,
         model_routes,
         secrets,
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(fake),
         clients: Arc::new(openai),
@@ -693,6 +698,10 @@ impl Iam for DpopIam {
         panic!("D15: the DPoP scheme skips the API-key leg")
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -759,6 +768,7 @@ async fn one_dpop_request_end_to_end() {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key(REAL_KEY),
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(iam),
         clients: Arc::new(openai),
@@ -1001,6 +1011,7 @@ async fn two_orgs_with_the_same_model_name_reach_only_their_own_upstream_and_key
             mcp: None,
             model_routes: Some(Arc::clone(&cache)),
             secrets: Some(Arc::clone(&secrets)),
+            credential_test: None,
             agent_screen: None,
             iam,
             clients: Arc::clone(&clients),

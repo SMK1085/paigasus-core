@@ -78,6 +78,10 @@ impl Iam for RecordingIam {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -152,6 +156,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         mcp: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key(OPERATOR_KEY),
+        credential_test: None,
         agent_screen: None,
         iam: o.iam,
         clients: support::limits::clients_with(base_url, Duration::from_secs(30), o.idle, o.messages.map(|_| anthropic(base_url))),

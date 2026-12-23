@@ -17,7 +17,7 @@ use sea_orm_migration::MigratorTrait;
 /// the work. `tokio::time::timeout` is the deadlock assertion.
 #[tokio::test]
 async fn two_concurrent_migrators_converge_without_deadlocking() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping migration isolation test: Docker unavailable");
         return;
     };
@@ -45,7 +45,7 @@ async fn two_concurrent_migrators_converge_without_deadlocking() {
 /// with no migration file and refuse to start.
 #[tokio::test]
 async fn a_foreign_seaql_migrations_table_is_left_alone() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping migration isolation test: Docker unavailable");
         return;
     };

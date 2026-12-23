@@ -175,7 +175,7 @@ async fn a_second_writer_of_one_number_fails() {
 /// the insert.
 async fn wait_for_a_lock_waiter(db: &DatabaseConnection) {
     for _ in 0..500 {
-        if support::scalar_bool(db, "SELECT count(*) > 0 AS v FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await {
+        if support::scalar_bool(db, "SELECT count(*) > 0 AS v FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()").await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

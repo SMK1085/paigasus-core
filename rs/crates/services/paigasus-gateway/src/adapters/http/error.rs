@@ -304,6 +304,15 @@ pub enum GatewayError {
     /// open, or a base URL that the address rules refuse) → 503. `Unknown`: the cause can be a key
     /// rotation in progress or a configuration fault.
     ModelCredentialUnavailable,
+    // ---- vendor key test (SMA-995) -----------------------------------------------------------
+    /// The key is not in the list of the scope of the test → 404. Not retryable.
+    CredentialTestNotFound,
+    /// The test of a vendor key is for a signed-in person, and the caller sent an API key → 403.
+    /// Not retryable.
+    CredentialTestCallerUnsupported,
+    /// The test of a vendor key got a DPoP-bound token → 401, same code as
+    /// `CredentialTestCallerUnsupported`. Not retryable.
+    CredentialTestDpopUnsupported,
 }
 
 /// Map a request-side tool-policy refusal (SMA-776 § 6.5). An unreadable turn and an unknown
@@ -615,6 +624,27 @@ impl GatewayError {
                 None,
                 "The vendor key of the model is temporarily unavailable. Try again later.",
             ),
+            GatewayError::CredentialTestNotFound => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                Some("model-credential-test-not-found"),
+                None,
+                "The vendor key does not exist in this scope.",
+            ),
+            GatewayError::CredentialTestCallerUnsupported => (
+                StatusCode::FORBIDDEN,
+                "invalid_request_error",
+                Some("model-credential-test-caller-unsupported"),
+                None,
+                "Only a signed-in person can test a vendor key. An API key cannot.",
+            ),
+            GatewayError::CredentialTestDpopUnsupported => (
+                StatusCode::UNAUTHORIZED,
+                "invalid_request_error",
+                Some("model-credential-test-caller-unsupported"),
+                None,
+                "The vendor key test does not accept a DPoP-bound token. Use a Bearer token.",
+            ),
         }
     }
 
@@ -694,7 +724,10 @@ impl GatewayError {
             | Self::ModelScopeInvalid
             | Self::ModelNotConfigured { .. }
             | Self::ModelProtocolMismatch
-            | Self::ModelCredentialDisabled => Retryable::No,
+            | Self::ModelCredentialDisabled
+            | Self::CredentialTestNotFound
+            | Self::CredentialTestCallerUnsupported
+            | Self::CredentialTestDpopUnsupported => Retryable::No,
         }
     }
 
@@ -1083,6 +1116,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn credential_test_errors_map_to_their_status_and_reason() {
+        use paigasus_proto::paigasus::common::v1::ErrorReason;
+
+        for (err, status, reason) in [
+            (GatewayError::CredentialTestNotFound, 404, ErrorReason::ModelCredentialTestNotFound),
+            (GatewayError::CredentialTestCallerUnsupported, 403, ErrorReason::ModelCredentialTestCallerUnsupported),
+            (GatewayError::CredentialTestDpopUnsupported, 401, ErrorReason::ModelCredentialTestCallerUnsupported),
+        ] {
+            let resp = err.into_response();
+            assert_eq!(resp.status().as_u16(), status, "{err:?}");
+            assert_eq!(resp.headers()["paigasus-retryable"], "false");
+            let body = body_json(resp).await;
+            assert_eq!(ErrorReason::from_wire_reason(body["error"]["code"].as_str().expect("a code")), Some(reason), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn mcp_errors_map_to_their_status_and_reason() {
         use paigasus_proto::paigasus::common::v1::ErrorReason;
 
@@ -1178,6 +1228,7 @@ mod tests {
         assert_eq!(body["error"]["param"], "until");
         assert_eq!(body["error"]["message"], "The range is longer than 30 days. Export at most 30 days at a time.");
         assert!(crate::adapters::http::auth::dpop_challenge(true, crate::adapters::http::auth::SchemeUsed::Dpop, &GatewayError::DecisionExportDpopUnsupported).is_none());
+        assert!(crate::adapters::http::auth::dpop_challenge(true, crate::adapters::http::auth::SchemeUsed::Dpop, &GatewayError::CredentialTestDpopUnsupported).is_none());
     }
 
     #[test]

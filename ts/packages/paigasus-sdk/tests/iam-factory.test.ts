@@ -298,6 +298,7 @@ const IAM_RUNTIME_EXPORTS = [
   'AuthnService',
   'AuthorizationService',
   'InvitationService',
+  'ModelService',
   'OutboxService',
   'ServiceAccountService',
   'ServiceInfoService',

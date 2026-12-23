@@ -15,6 +15,7 @@ import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../_components/gateway-state-line';
+import { NodeTabs } from '../../../_components/node-tabs';
 import { PageError } from '../../../_components/page-error';
 import { SettingsHeader } from '../../../_components/settings-header';
 import { getPublicConfig } from '../../../../lib/config';
@@ -49,6 +50,7 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   return (
     <ConsolePage crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organization.name }]} data-testid="org-settings">
       <SettingsHeader name={data.organization.name} status={statusColumnLabel(data.organization.lifecycle)} slug={data.organization.slug} manage={manage} />
+      <NodeTabs node={{ kind: 'organization', orgId: data.orgId }} current="overview" />
       <GatewayStateLine view={gatewayView(gateway)} />
       <p>
         <ZoneLink prefetch={false} href={`${path}/playground`} className="hover:underline" data-testid="playground-link">

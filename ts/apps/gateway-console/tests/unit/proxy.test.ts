@@ -59,6 +59,7 @@ describe('proxy', () => {
     '/gateway/auth/logout/callback',
     '/gateway/api/chat',
     '/gateway/api/decision-trace',
+    '/gateway/api/model-credential-test',
   ])('lets %s through with no cookie', (path) => {
     const res = proxy(request(path));
     expect(res.headers.get('location')).toBeNull();

@@ -1,33 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The Projects section of the organization page (SMA-636 spec § 4.1, § 4.2): the organization's
-// projects, grouped by team. A team is a grouping label only (D4); a project links to its settings
-// page with prefetch={false} (§ 4.1). At most 50 teams, and 50 projects per team, show; a full list
-// says "More exist. See the IAM zone." A plain async FUNCTION, awaited by the page, because its
-// error branch awaits SectionError.
+// projects, grouped by team. A team name links to the team page (SMA-1019 spec § 5.1); a project
+// links to its settings page with prefetch={false} (§ 4.1). At most 50 teams, and 50 projects per
+// team, show; a full list says "More exist. See the IAM zone." A plain async FUNCTION, awaited by
+// the page, because its error branch awaits SectionError.
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import { EmptyState } from '@paigasus/ui';
 import { SectionError } from '../../../_components/section-error';
-import { GATEWAY_BASE_PATH } from '../../../../lib/nav';
-import type { ProjectsView, TeamGroup } from './load';
+import { nodePath } from '../../../../lib/node-tabs';
+import type { ProjectLink, ProjectsView, TeamGroup } from './load';
 
 const MORE = 'More exist. See the IAM zone.';
 
-function TeamProjects({ orgId, team }: { readonly orgId: string; readonly team: TeamGroup }): ReactElement {
+/** A team's projects, as links, with the "more" note. The team page shows the same list. */
+export function ProjectList({ orgId, projects, moreProjects }: { readonly orgId: string; readonly projects: readonly ProjectLink[]; readonly moreProjects: boolean }): ReactElement {
   return (
-    <div data-testid="project-group" className="flex flex-col gap-1">
-      <h3 className="text-sm font-medium">{team.name}</h3>
-      {team.projects.length === 0 ? (
+    <>
+      {projects.length === 0 ? (
         <p className="text-muted-foreground text-sm">No projects.</p>
       ) : (
         <ul className="flex flex-col gap-1 text-sm">
-          {team.projects.map((project) => (
+          {projects.map((project) => (
             <li key={project.projectId ?? project.slug}>
               {project.projectId === null ? (
                 project.name
               ) : (
-                <ZoneLink prefetch={false} href={`${GATEWAY_BASE_PATH}/orgs/${orgId}/projects/${project.projectId}`} className="hover:underline">
+                <ZoneLink prefetch={false} href={nodePath({ kind: 'project', orgId, projectId: project.projectId })} className="hover:underline">
                   {project.name}
                 </ZoneLink>
               )}
@@ -35,11 +35,28 @@ function TeamProjects({ orgId, team }: { readonly orgId: string; readonly team: 
           ))}
         </ul>
       )}
-      {team.moreProjects ? (
+      {moreProjects ? (
         <p data-testid="more-projects" className="text-muted-foreground text-xs">
           {MORE}
         </p>
       ) : null}
+    </>
+  );
+}
+
+function TeamProjects({ orgId, team }: { readonly orgId: string; readonly team: TeamGroup }): ReactElement {
+  return (
+    <div data-testid="project-group" className="flex flex-col gap-1">
+      <h3 className="text-sm font-medium">
+        {team.teamId === null ? (
+          team.name
+        ) : (
+          <ZoneLink prefetch={false} href={nodePath({ kind: 'team', orgId, teamId: team.teamId })} className="hover:underline">
+            {team.name}
+          </ZoneLink>
+        )}
+      </h3>
+      <ProjectList orgId={orgId} projects={team.projects} moreProjects={team.moreProjects} />
     </div>
   );
 }

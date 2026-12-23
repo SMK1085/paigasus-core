@@ -449,7 +449,7 @@ async fn m0006_down_drops_the_agent_table_and_the_constraint() {
 
 #[tokio::test]
 async fn m0006_fails_on_an_inbox_without_an_agent() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
@@ -745,7 +745,7 @@ async fn the_manual_rollback_of_m0008_in_the_readme_works() {
 /// taken over. The defaults of the two new columns say so.
 #[tokio::test]
 async fn m0011_adds_the_lease_flags_with_their_defaults() {
-    let Some((_node, url, _)) = support::start_raw_postgres().await.map(|(n, u)| (n, u, ())) else {
+    let Some((_node, url, _)) = support::empty_postgres().await.map(|(n, u)| (n, u, ())) else {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };
@@ -1188,7 +1188,7 @@ async fn the_manual_rollback_of_m0013_in_the_readme_works() {
 /// with the error of the m0013 rollback block, has no known reason, and the column stays NULL.
 #[tokio::test]
 async fn m0014_backfills_the_dead_reason_of_old_rows() {
-    let Some((_node, url, _)) = support::start_raw_postgres().await.map(|(n, u)| (n, u, ())) else {
+    let Some((_node, url, _)) = support::empty_postgres().await.map(|(n, u)| (n, u, ())) else {
         eprintln!("skipping schema test: Docker unavailable");
         return;
     };

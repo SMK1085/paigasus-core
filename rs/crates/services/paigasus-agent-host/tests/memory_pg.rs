@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::Migrator;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
-use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host_core::memory::conformance::{self, fresh_scope};
 use paigasus_agent_host_core::memory::{
     Expected, MemoryCaps, MemoryChange, MemoryChangeSet, MemoryCommitSet, MemoryDir, MemoryPath, MemoryScope, MemoryVersion, MemoryWorkspace, execute, parse_command,
@@ -19,15 +18,10 @@ use paigasus_agent_host_core::ports::{MemoryApplyError, MemoryStore, MemoryUsage
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait, Value};
 use sea_orm_migration::MigratorTrait;
 use serde_json::json;
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 
 /// A migrated Postgres: the container, its URL and a pool.
-async fn migrated() -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
-    let (node, url) = support::start_raw_postgres().await?;
-    let db = support::connect(&url).await;
-    migrate_under_lock(&db, Duration::from_secs(60)).await.expect("migrate");
-    Some((node, url, db))
+async fn migrated() -> Option<(support::TestPostgres, String, DatabaseConnection)> {
+    support::inbox::migrated_postgres().await
 }
 
 fn p(raw: &str) -> MemoryPath {
@@ -372,7 +366,7 @@ async fn scope_lock_serializes_apply() {
         let seen = db
             .query_one_raw(waiting.clone())
             .await
-            .expect("read pg_locks")
+            .expect("read the locks")
             .expect("a row")
             .try_get::<bool>("", "v")
             .expect("a bool column named v");

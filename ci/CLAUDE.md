@@ -50,7 +50,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   in `ci/affected-graph/run.sh` — that case lists **every** crate, so **every** new crate changes it
   (SMA-534) — and, if it `dependsOn` `paigasus-kernel-rs`, to the `kernel->bindings` set as well
   (strict-equality guard, SMA-409). The parity gate's A4 needs no update: a new crate inherits
-  `lint`'s workspace inputs from `.moon/tasks/rust.yml`. That case now also carries three non-lint
+  the workspace inputs of `lint` and `test` from `.moon/tasks/rust.yml`, so add both rows of the
+  crate to that case. The case also carries three py/ts
   rows — `paigasus-kernel-ts:{build,test}` and `paigasus-kernel-py:test`, the tasks that link the
   cdylibs and compile `wasm32` (SMA-546) — so keep them when re-baselining; a new Rust crate does
   not change them. New workspace deps may need

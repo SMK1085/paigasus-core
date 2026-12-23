@@ -82,4 +82,5 @@ export type CapabilityKey =
   | 'agents.timers'
   | 'iam.invitation.links'
   | 'iam.models'
-  | 'agents.authoring';
+  | 'agents.authoring'
+  | 'gateway.credential.test';

@@ -19,8 +19,6 @@ use paigasus_kernel::Prn;
 use serde_json::{Value, json};
 use support::{MockIdp, send};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 
 const SECRET: &str = "sk-ant-TOPSECRET-0123456789-WXYZ";
 // RFC 7748 section 6.1 public key (Alice).
@@ -29,11 +27,11 @@ const PK1: [u8; 32] = [
 ];
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     app: Router,
     state: AppState,
-    _idp: MockIdp,
+    idp: MockIdp,
     admin: String,
     admin_prn: String,
     org: String,
@@ -64,7 +62,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         _dir: dir,
         app,
         state,
-        _idp: idp,
+        idp,
         admin,
         admin_prn,
         org,
@@ -284,6 +282,7 @@ async fn the_routes_answer_capability_disabled_without_the_key_file() {
         ("GET", format!("{base}/model-credentials"), None),
         ("GET", format!("{base}/models"), None),
         ("GET", format!("{base}/model-routes"), None),
+        ("GET", format!("{base}/model-grants/given"), None),
     ] {
         let (status, body) = env.call(method, &uri, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {body}");
@@ -402,4 +401,54 @@ async fn grants_of_a_model_and_of_a_grantee_round_trip() {
     // A bad uuid is an envelope error, not a plain-text rejection.
     let (status, bad) = env.call("GET", "/v1/models/not-a-uuid/grants", None).await;
     assert_eq!((status, bad["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-uuid")), "{bad}");
+}
+
+/// The `given` twin lists the grants of the models that a scope owns. Each grant list names its
+/// models, and names no key and no vendor detail.
+#[tokio::test]
+async fn grants_by_owner_name_the_models_and_no_key_detail() {
+    const BASE_URL: &str = "https://upstream.example.test/private-prefix";
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    let (_, team) = levels[1].clone();
+    let (_, project) = levels[2].clone();
+    let base = format!("/v1/organizations/{}", env.org);
+    let mut cred = cred_body(Some(SECRET));
+    cred["base_url"] = json!(BASE_URL);
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/quartz-key"), Some(cred)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let mut body = model_body(put["credential"]["id"].as_str().unwrap());
+    body["vendor_model"] = json!("vendor-secret-model");
+    let (status, model) = env.call("PUT", &format!("{base}/models/claude"), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let model_id = model["model"]["id"].as_str().unwrap().to_owned();
+    let (status, grant) = env.call("PUT", &format!("/v1/models/{model_id}/grants/teams/{team}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+
+    let (status, given) = env.call("GET", &format!("{base}/model-grants/given"), None).await;
+    assert_eq!(status, StatusCode::OK, "{given}");
+    assert_eq!(given["grants"].as_array().unwrap().len(), 1);
+    let owner = model["model"]["scope_prn"].clone();
+    let expected = json!([{"id": model_id, "name": "claude", "provider": "anthropic", "owner_scope_prn": owner, "state": "active", "credential_state": "active"}]);
+    assert_eq!(given["models"], expected);
+    let (_, by_model) = env.call("GET", &format!("/v1/models/{model_id}/grants"), None).await;
+    assert_eq!(by_model["models"], expected);
+    let (_, by_grantee) = env.call("GET", &format!("/v1/teams/{team}/model-grants"), None).await;
+    assert_eq!(by_grantee["models"], expected);
+    for answer in [&given, &by_model, &by_grantee] {
+        let text = answer.to_string();
+        for hidden in [BASE_URL, "private-prefix", "quartz-key", "WXYZ", "vendor-secret-model"] {
+            assert!(!text.contains(hidden), "the answer holds {hidden}: {text}");
+        }
+    }
+    for uri in [format!("/v1/teams/{team}/model-grants/given"), format!("/v1/projects/{project}/model-grants/given")] {
+        let (status, empty) = env.call("GET", &uri, None).await;
+        assert_eq!((status, &empty), (StatusCode::OK, &json!({"grants": [], "models": []})), "{uri}");
+    }
+
+    // A person with no role has no `ReadModels` at the organization.
+    let outsider = env.idp.bearer("model-outsider", Some("model-outsider@example.com"), "paigasus", 3600);
+    support::provision(&env.state, &outsider).await;
+    let (status, denied) = send(&env.app, "GET", &format!("{base}/model-grants/given"), None, Some(&outsider)).await;
+    assert_eq!((status, denied["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{denied}");
 }

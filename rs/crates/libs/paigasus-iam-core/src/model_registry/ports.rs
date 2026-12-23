@@ -87,6 +87,30 @@ pub struct GrantRow {
     pub created_by: String,
 }
 
+/// What a reader of a grant can know about the model. It holds no key name, base URL or vendor
+/// detail.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GrantedModelRow {
+    pub id: Uuid,
+    pub org: Uuid,
+    pub owner: OwnerScope,
+    pub name: String,
+    pub provider: ModelProvider,
+    pub state: RecordState,
+    pub credential_state: RecordState,
+}
+
+/// Which grants [`ModelRegistryRepository::grants_with_models`] reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GrantFilter {
+    /// The grants of one model.
+    Model(Uuid),
+    /// The grants that one team or project received.
+    Grantee(Grantee),
+    /// The grants of the models that one scope of `org` owns.
+    Owner { org: Uuid, owner: OwnerScope },
+}
+
 /// Storage of credentials, models and grants.
 #[async_trait]
 pub trait ModelRegistryRepository: Send + Sync {
@@ -112,10 +136,11 @@ pub trait ModelRegistryRepository: Send + Sync {
     async fn model_by_id_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;
     async fn upsert_model_in(&self, tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError>;
     async fn delete_model_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
-    async fn grants_of_model(&self, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError>;
-    /// [`ModelRegistryRepository::grants_of_model`] on the connection of `tx`.
+    /// The grants that `filter` selects, oldest first, and each granted model one time, by name.
+    /// It is one read, so a grant never comes without its model.
+    async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError>;
+    /// The grants of one model, oldest first, on the connection of `tx`.
     async fn grants_of_model_in(&self, tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError>;
-    async fn grants_to(&self, grantee: Grantee) -> Result<Vec<GrantRow>, RepositoryError>;
     async fn grant_count_in(&self, tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError>;
     /// Returns false when the grant exists.
     async fn insert_grant_in(&self, tx: &dyn Transaction, row: &GrantRow) -> Result<bool, RepositoryError>;

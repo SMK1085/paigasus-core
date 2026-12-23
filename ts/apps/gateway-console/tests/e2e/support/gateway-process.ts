@@ -22,11 +22,8 @@ import { freePort, stop, waitForHealth } from './harness';
 import { REPO_ROOT } from './paths';
 
 export const GATEWAY_BIN = path.join(REPO_ROOT, 'rs', 'target', 'debug', 'paigasus-gateway');
-/**
- * The vendor key the gateway sends upstream. The fake IAM seals it into the org's model route
- * (SMA-986). The mock records it; a user token must never appear there.
- */
-export const GATEWAY_OPENAI_KEY = 'sk-e2e-openai-key';
+/** The vendor key of the seeded credential, which the gateway sends upstream. */
+export { GATEWAY_OPENAI_KEY } from './model-routes';
 const MAX_START_ATTEMPTS = 3;
 
 export type GatewayProcess = { readonly url: string; output(): string; close(): Promise<void> };
