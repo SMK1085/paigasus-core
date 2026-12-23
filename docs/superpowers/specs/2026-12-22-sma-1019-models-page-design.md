@@ -371,9 +371,12 @@ command, then `revalidatePath`. IAM decides each authorization. `ReadModels`, `M
 
 **Key test**
 
-- A server action calls the gateway with the person's access token. It takes the scope and the key id, and
-  never a key. It handles an expired session as the other actions do. Its time limit is 25 s, because the
-  gateway can need 10 s for the vendor and 5 s for the load.
+- A route handler calls the gateway with the person's access token. It takes the scope and the key id, and
+  never a key. It is not a server action, because Next runs the server actions of a tab one at a time, so a
+  long test would hold back each save.
+- An ended session gets a 401 answer as JSON, and the page then offers a new sign-in.
+- The time limit of the call to the gateway is 25 s, because the gateway can need 10 s for the vendor and
+  5 s for the load. The limit of the browser is 30 s.
 - After "add" or "replace", the page first shows "saved". It then starts the test.
 - A disabled key has no "Test" button, and no automatic test after "Replace key". The page says that a
   disabled key cannot be tested.

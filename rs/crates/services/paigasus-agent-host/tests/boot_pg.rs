@@ -38,7 +38,7 @@ fn migrations() -> i64 {
 
 #[tokio::test]
 async fn a_fresh_database_boots_and_applies_every_migration_once() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -52,7 +52,7 @@ async fn a_fresh_database_boots_and_applies_every_migration_once() {
 
 #[tokio::test]
 async fn a_second_boot_applies_nothing() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -70,7 +70,7 @@ async fn a_second_boot_applies_nothing() {
 
 #[tokio::test]
 async fn the_inbox_unique_constraint_holds() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -98,7 +98,7 @@ async fn the_inbox_unique_constraint_holds() {
 
 #[tokio::test]
 async fn a_held_lock_reports_migrating() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -136,7 +136,7 @@ async fn a_held_lock_reports_migrating() {
 
 #[tokio::test]
 async fn sigterm_during_the_lock_wait_exits_promptly() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -184,7 +184,7 @@ fn request_total(exposition: &str) -> f64 {
 
 #[tokio::test]
 async fn metrics_count_requests_with_the_agent_host_prefix() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -231,7 +231,7 @@ fn sample_value(exposition: &str, name: &str, parts: &[&str]) -> f64 {
 /// prime calls of `main`: a counter that starts at 1 hides its first event from `increase()`.
 #[tokio::test]
 async fn a_booted_host_renders_the_primed_alert_counters_at_zero() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -254,7 +254,7 @@ async fn insert_due_follow_up(db: &sea_orm::DatabaseConnection) -> uuid::Uuid {
 
 #[tokio::test]
 async fn a_boot_with_timers_fires_a_due_row() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -281,7 +281,7 @@ async fn a_boot_with_timers_fires_a_due_row() {
 
 #[tokio::test]
 async fn a_boot_with_timers_off_fires_nothing() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -392,7 +392,7 @@ async fn an_active_agent_with_an_unknown_model_logs_a_warning_and_boots() {
 /// the boot before the database is touched. No agent is needed (the agents live in the database).
 #[tokio::test]
 async fn the_s3_memory_store_with_the_worker_on_fails_the_boot() {
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -550,7 +550,7 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
     use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
 
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -624,7 +624,7 @@ async fn a_boot_without_approvals_serves_the_operator_service_and_reports_five_c
     use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
 
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };
@@ -716,7 +716,7 @@ async fn a_boot_with_approvals_reports_five_capabilities_and_serves_the_queue() 
     use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
 
-    let Some((_node, url)) = support::start_raw_postgres().await else {
+    let Some((_node, url)) = support::empty_postgres().await else {
         eprintln!("skipping boot test: Docker unavailable");
         return;
     };

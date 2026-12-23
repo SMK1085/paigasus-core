@@ -353,7 +353,7 @@ pub struct Rig {
     pub thread: Uuid,
     store: Arc<PgLeaseStore>,
     models: Arc<paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry>,
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: super::TestPostgres,
     _probe: paigasus_agent_host::adapters::helikon::gateway_model::GatewayProbe,
     _dir: tempfile::TempDir,
 }

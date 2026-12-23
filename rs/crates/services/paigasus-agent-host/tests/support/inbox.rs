@@ -6,15 +6,28 @@
 use paigasus_agent_host::adapters::persistence::Migrator;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::MigratorTrait;
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
-/// Starts Postgres, connects and runs every migration. It returns `None` when Docker is
+/// A migrated database for this test and a pool on it. In a nextest run it is a copy of a migrated
+/// template on the server that all tests share. Outside nextest the test gets its own container. It
+/// returns `None` when Docker is unavailable and the skip policy allows it.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn migrated_postgres() -> Option<(super::TestPostgres, String, DatabaseConnection)> {
+    match super::SHARED_POSTGRES.connected().await {
+        Some(shared) => shared.map(|(pg, db)| {
+            let url = pg.url().to_owned();
+            (pg, url, db)
+        }),
+        None => own_migrated_postgres().await,
+    }
+}
+
+/// A container for this test only. Use it for a test of time or of load, and for a test that changes
+/// or stops the server. It connects and runs every migration. It returns `None` when Docker is
 /// unavailable and the skip policy allows it. It prints the time of each phase (start, connect,
 /// migrate) to stderr; `start_raw_postgres` prints the phases of the start.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
+pub async fn own_migrated_postgres() -> Option<(super::TestPostgres, String, DatabaseConnection)> {
     let t0 = std::time::Instant::now();
     let (node, url) = super::start_raw_postgres().await?;
     let start = t0.elapsed();
@@ -24,7 +37,7 @@ pub async fn migrated_postgres() -> Option<(ContainerAsync<Postgres>, String, Da
     let t2 = std::time::Instant::now();
     Migrator::up(&db, None).await.expect("Migrator::up");
     eprintln!("migrated postgres phases: start {start:?}, connect {connect:?}, migrate {:?}", t2.elapsed());
-    Some((node, url, db))
+    Some((super::TestPostgres::own(node, url.clone()), url, db))
 }
 
 /// Inserts one `agent` row. The name is the agent uuid. A second insert of the same id does

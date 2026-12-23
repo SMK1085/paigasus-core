@@ -61,7 +61,7 @@ fn claim_config() -> ClaimConfig {
 /// One test: a migrated database, one inbox of `OWNER` with a channel, and a claimed event. The
 /// defer commit has not run yet.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     store: PgLeaseStore,
     handle: LeaseHandle,

@@ -32,9 +32,10 @@ const APPROVAL_PREFIX = '/approvals/';
 
 const authMiddleware = createAuthMiddleware({
   // '/api/chat' (SMA-635): the playground route answers its own 401 JSON. An exact match, so it
-  // opens no other path. '/readyz' (SMA-705 D9): the kubelet's readiness probe sends no session
+  // opens no other path. '/api/decision-trace' and '/api/model-credential-test' do the same.
+  // '/readyz' (SMA-705 D9): the kubelet's readiness probe sends no session
   // cookie. Without this entry the proxy redirects the probe to the login route.
-  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz', '/api/chat', '/api/decision-trace'],
+  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz', '/api/chat', '/api/decision-trace', '/api/model-credential-test'],
   loginPath: '/auth/login',
   // The approval page holds a bearer token in its path. The proxy keeps the path in the return-target cookie,
   // also for a stale session cookie, so the login URL never holds the token (SMA-974 sweep).

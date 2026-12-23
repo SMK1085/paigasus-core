@@ -4240,6 +4240,7 @@ dependencies = [
 name = "paigasus-test-docker"
 version = "0.0.0"
 dependencies = [
+ "sea-orm",
  "testcontainers",
  "testcontainers-modules",
  "tokio",

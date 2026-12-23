@@ -23,13 +23,11 @@ use paigasus_agent_host_core::timer::{
 };
 use paigasus_helikon::core::{CancellationToken, Tool, ToolContext, TracerHandle};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 /// A migrated Postgres, a store on it, and the org of every inbox of the test.
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     store: PgTimerStore,
     org: Uuid,
@@ -615,7 +613,11 @@ async fn the_lease_row_lock_serializes_apply_in() {
     // Poll until a backend waits on a lock, so the check does not rely on a fixed sleep. The wait is bounded.
     let mut waiting = 0;
     for _ in 0..100 {
-        waiting = support::scalar_i64(&env.db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await;
+        waiting = support::scalar_i64(
+            &env.db,
+            "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .await;
         if waiting > 0 {
             break;
         }

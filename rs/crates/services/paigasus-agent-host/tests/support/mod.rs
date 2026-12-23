@@ -16,6 +16,23 @@ use testcontainers::ContainerAsync;
 use testcontainers::ImageExt;
 use testcontainers_modules::postgres::Postgres;
 
+#[allow(unused_imports, reason = "each test binary compiles this file and uses a part of it")]
+pub use paigasus_test_docker::postgres::TestPostgres;
+
+/// The Postgres server that the tests of this crate share in a nextest run. Each test gets a
+/// database of its own. `inbox::migrated_postgres` and [`empty_postgres`] use it.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const SHARED_POSTGRES: paigasus_test_docker::postgres::Suite = paigasus_test_docker::postgres::Suite {
+    name: "agent_host",
+    migrate: |db| {
+        Box::pin(async move {
+            use paigasus_agent_host::adapters::persistence::Migrator;
+            use sea_orm_migration::MigratorTrait;
+            Migrator::up(db, None).await.expect("migrate the template database");
+        })
+    },
+};
+
 /// How long a fresh Postgres container has to accept connections (as in `paigasus-test-docker`).
 const PG_READY_BUDGET: Duration = Duration::from_secs(90);
 
@@ -103,6 +120,19 @@ pub async fn start_raw_postgres() -> Option<(ContainerAsync<Postgres>, String)> 
         Ok(v) => v,
         Err(e) => panic!("{e}"),
     }
+}
+
+/// An empty database for a test that runs the migrations itself. In a nextest run it is on the shared
+/// server. Outside nextest it is a container of its own.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn empty_postgres() -> Option<(TestPostgres, String)> {
+    if let Some(shared) = SHARED_POSTGRES.empty_database().await {
+        let pg = shared?;
+        let url = pg.url().to_owned();
+        return Some((pg, url));
+    }
+    let (node, url) = start_raw_postgres().await?;
+    Some((TestPostgres::own(node, url.clone()), url))
 }
 
 /// A multi-connection pool on the database.
