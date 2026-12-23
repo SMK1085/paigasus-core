@@ -14,6 +14,7 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { KeyForm } from '../../app/_components/key-form';
 import { KeyPanel, type KeyActions } from '../../app/_components/key-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
+import { KEY_TEST_COPY, type KeyTestState } from '../../app/(console)/models/key-test';
 import type { KeyRow, KeySaveState, ModelsView } from '../../app/(console)/models/view';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
@@ -54,8 +55,10 @@ function errorWith(presentation: Presentation, reason: ErrorReason | null = null
 
 const saved = (): Promise<KeySaveState> => Promise.resolve({ ok: true, keyId: ROW.id, active: true });
 
+const accepted = (): Promise<KeyTestState> => Promise.resolve({ ok: true, outcome: 'accepted' });
+
 function actions(over: Partial<KeyActions> = {}): KeyActions {
-  return { add: saved, replace: saved, setState: () => Promise.resolve({ ok: true }), remove: () => Promise.resolve({ ok: true }), ...over };
+  return { add: saved, replace: saved, setState: () => Promise.resolve({ ok: true }), remove: () => Promise.resolve({ ok: true }), test: accepted, ...over };
 }
 
 const zoned = (node: ReactNode) => (
@@ -64,7 +67,9 @@ const zoned = (node: ReactNode) => (
   </ZoneProvider>
 );
 
-const panel = (over: Partial<KeyActions> = {}, rows: readonly KeyRow[] = [ROW]) => render(zoned(<KeyPanel scopePrn={SCOPE} rows={rows} showUsedBy actions={actions(over)} />));
+const panelNode = (over: Partial<KeyActions>, rows: readonly KeyRow[], testable: boolean) => zoned(<KeyPanel scopePrn={SCOPE} rows={rows} showUsedBy testable={testable} actions={actions(over)} />);
+
+const panel = (over: Partial<KeyActions> = {}, rows: readonly KeyRow[] = [ROW], testable = false) => render(panelNode(over, rows, testable));
 
 const secretField = (): HTMLInputElement => screen.getByLabelText<HTMLInputElement>('Key');
 const field = (label: string): HTMLInputElement => screen.getByLabelText<HTMLInputElement>(label);
@@ -93,7 +98,7 @@ describe('the server render', () => {
   });
 
   it('has no control in the panel', () => {
-    const html = renderToStaticMarkup(<KeyPanel scopePrn={SCOPE} rows={[ROW]} showUsedBy actions={actions()} />);
+    const html = renderToStaticMarkup(<KeyPanel scopePrn={SCOPE} rows={[ROW]} showUsedBy testable actions={actions()} />);
     expect(html).toContain('local');
     expect(html).not.toContain('<button');
     expect(html).not.toContain('name="secret"');
@@ -278,12 +283,160 @@ describe('the row controls', () => {
   });
 });
 
+/** A test that the case answers when it wants. */
+function held() {
+  const releases: ((state: KeyTestState) => void)[] = [];
+  const test = vi.fn<KeyActions['test']>(
+    () =>
+      new Promise<KeyTestState>((resolve) => {
+        releases.push(resolve);
+      }),
+  );
+  const release = (index: number, state: KeyTestState) =>
+    act(() => {
+      releases[index]?.(state);
+      return Promise.resolve();
+    });
+  return { test, release };
+}
+
+const SECOND: KeyRow = { ...ROW, id: '0190a1f0-0000-7000-8000-000000000002', name: 'other' };
+const RUNNING = 'Test: The test runs now.';
+const rowOf = (index: number): HTMLElement => screen.getAllByTestId('model-key-row')[index]!;
+const testButton = (index: number): HTMLButtonElement => within(rowOf(index)).getByRole<HTMLButtonElement>('button', { name: 'Test' });
+
+async function replaceFirst(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(within(rowOf(0)).getByRole('button', { name: 'Replace key' }));
+  await user.type(secretField(), SECRET);
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Key saved.');
+}
+
+describe('the key test', () => {
+  it.each([
+    ['add', 'the returned id'],
+    ['replace', 'the returned id'],
+  ])('starts one time after a successful %s, with %s', async (kind) => {
+    const user = userEvent.setup();
+    const { test, release } = held();
+    const answer = (): Promise<KeySaveState> => Promise.resolve({ ok: true, keyId: SECOND.id, active: true });
+    panel({ add: answer, replace: answer, test }, [ROW, SECOND], true);
+    if (kind === 'add') {
+      await fillAdd(user);
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await screen.findByText('Key saved.');
+    } else await replaceFirst(user);
+    await within(rowOf(1)).findByText(RUNNING);
+    expect(test.mock.calls).toEqual([[{ scopePrn: SCOPE, keyId: SECOND.id }]]);
+    // The save is complete while the test runs.
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add a key' }).disabled).toBe(false);
+    await release(0, { ok: true, outcome: 'accepted' });
+    expect(within(rowOf(1)).getByRole('status').textContent).toBe('Test: The vendor accepted the key.');
+    expect(screen.getByText('Key saved.')).toBeTruthy();
+    expect(test).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a disabled key', false, true],
+    ['testable is false', true, false],
+  ])('does not start for %s', async (_label, active, testable) => {
+    const user = userEvent.setup();
+    const test = vi.fn(accepted);
+    panel({ replace: () => Promise.resolve({ ok: true, keyId: ROW.id, active }), test }, [{ ...ROW, active }], testable);
+    await replaceFirst(user);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(test).not.toHaveBeenCalled();
+  });
+
+  it('has no "Test" for a disabled key, and says why', () => {
+    panel({}, [{ ...ROW, active: false }], true);
+    expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+    expect(rowOf(0).textContent).toContain('A disabled key cannot be tested.');
+  });
+
+  it('has no "Test" and no text about it when testable is false', () => {
+    panel({}, [ROW, { ...SECOND, active: false }], false);
+    expect(screen.queryByRole('button', { name: 'Test' })).toBeNull();
+    expect(document.body.textContent).not.toContain('cannot be tested');
+  });
+
+  it('keeps "Saved." when the test fails, and keeps "Test" available', async () => {
+    const user = userEvent.setup();
+    panel({ test: () => Promise.resolve({ ok: false, error: errorWith('rate-limited', ErrorReason.RATE_LIMITED) }) }, [ROW], true);
+    await replaceFirst(user);
+    const alert = await within(rowOf(0)).findByRole('alert');
+    expect(alert.textContent).toContain('The test did not run. The gateway runs too many key tests now.');
+    expect(alert.textContent).toContain('corr-key');
+    expect(screen.getByText('Key saved.')).toBeTruthy();
+    expect(testButton(0).disabled).toBe(false);
+    expect(document.body.textContent).not.toContain('IAM text');
+  });
+
+  it('says that the test did not run after a rejected action', async () => {
+    const user = userEvent.setup();
+    panel({ test: () => Promise.reject(new Error('network')) }, [ROW], true);
+    await user.click(testButton(0));
+    expect((await within(rowOf(0)).findByRole('alert')).textContent).toContain('The test did not run. Try again.');
+  });
+
+  it.each(Object.entries(KEY_TEST_COPY))('shows the text of %s', async (outcome, text) => {
+    const user = userEvent.setup();
+    panel({ test: () => Promise.resolve({ ok: true, outcome: outcome as keyof typeof KEY_TEST_COPY }) }, [ROW], true);
+    await user.click(testButton(0));
+    await within(rowOf(0)).findByText(`Test: ${text}`);
+  });
+
+  it('runs for each key by itself', async () => {
+    const user = userEvent.setup();
+    const { test, release } = held();
+    panel({ test }, [ROW, SECOND], true);
+    await user.click(testButton(0));
+    expect(testButton(0).disabled).toBe(true);
+    expect(testButton(1).disabled).toBe(false);
+    await user.click(testButton(1));
+    await release(1, { ok: true, outcome: 'rejected' });
+    expect(within(rowOf(0)).getByText(RUNNING)).toBeTruthy();
+    expect(rowOf(1).textContent).toContain(KEY_TEST_COPY.rejected);
+    await release(0, { ok: true, outcome: 'accepted' });
+    expect(rowOf(0).textContent).toContain(KEY_TEST_COPY.accepted);
+    expect(rowOf(1).textContent).toContain(KEY_TEST_COPY.rejected);
+  });
+
+  it('does not let a late answer of an old test replace a newer one', async () => {
+    const user = userEvent.setup();
+    const { test, release } = held();
+    panel({ test }, [ROW], true);
+    await user.click(testButton(0));
+    await replaceFirst(user);
+    await waitFor(() => {
+      expect(test).toHaveBeenCalledTimes(2);
+    });
+    await release(1, { ok: true, outcome: 'accepted' });
+    await release(0, { ok: true, outcome: 'rejected' });
+    expect(rowOf(0).textContent).toContain(KEY_TEST_COPY.accepted);
+    expect(rowOf(0).textContent).not.toContain(KEY_TEST_COPY.rejected);
+  });
+
+  it('forgets the result of a key that changed', async () => {
+    const user = userEvent.setup();
+    const { test, release } = held();
+    panel({ test }, [ROW], true);
+    await user.click(testButton(0));
+    await release(0, { ok: true, outcome: 'accepted' });
+    await user.click(testButton(0));
+    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await screen.findByText('Key disabled.');
+    await release(1, { ok: true, outcome: 'rejected' });
+    expect(rowOf(0).textContent).not.toContain('Test:');
+  });
+});
+
 describe('the block', () => {
-  const view = (canManage: boolean): ModelsView => ({
+  const view = (canManage: boolean, testable = false): ModelsView => ({
     kind: 'ok',
     canManage,
     canGrant: false,
-    testable: false,
+    testable,
     keys: { kind: 'ok', rows: [ROW] },
     models: { kind: 'ok', rows: [] },
     granted: null,
@@ -299,5 +452,10 @@ describe('the block', () => {
     const section = screen.getByTestId('model-keys');
     expect(section.textContent).toContain('local');
     expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+  });
+
+  it('gives "Test" only when the view is testable', async () => {
+    render(zoned(await modelsBlock({ view: view(true, true), kind: 'organization', scopePrn: SCOPE, archived: false })));
+    expect(within(screen.getByTestId('model-keys')).getByRole('button', { name: 'Test' })).toBeTruthy();
   });
 });

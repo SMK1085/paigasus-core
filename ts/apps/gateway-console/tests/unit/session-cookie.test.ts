@@ -46,6 +46,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/concurrency.ts',
         'lib/config.ts',
         'lib/console.ts',
+        'lib/credential-test-client.ts',
         'lib/decision-trace-client.ts',
         'lib/decision-trace-route.ts',
         'lib/nav.ts',

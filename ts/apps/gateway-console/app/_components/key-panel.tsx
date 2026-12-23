@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The vendor keys of a person who can change them (SMA-1019 spec § 5.2, § 5.3): "Add a key", and
-// "Replace key", "Disable" or "Enable" and "Delete" on each row. CLIENT component. The block renders
+// "Test", "Replace key", "Disable" or "Enable" and "Delete" on each row. CLIENT component. The block renders
 // it only when the view says canManage. Each control exists only after hydration.
 //
 // ONE ACTION AT A TIME. A ref, not the pending state, refuses a second submit: two submits can
@@ -10,12 +10,19 @@
 //
 // HOW AN ACTION RUNS. Directly in a transition, with `null` as the previous state, as
 // ./service-account-frame.tsx does. A rejected promise (a lost connection) is an unknown result.
+//
+// THE KEY TEST is not one of these actions. It changes nothing and can take 25 s, so it has its own
+// state for each key and takes no lock: "Saved." stays next to the result of the test, and the other
+// controls stay usable. After a save it starts from an effect, when the transition of the save ended:
+// inside that transition, React could hold back the new key list until the test ends. Each start and
+// each change of a key gives the key a new number, and only the answer of the last number is shown.
 'use client';
 
-import { useRef, useState, useTransition, type ReactElement } from 'react';
+import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
 import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
+import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
 import type { KeyChangeState, KeyFailure, KeyRow, KeySaveState } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
@@ -25,7 +32,12 @@ import { KeysSection } from './model-sections';
 type SaveAction = (previous: KeySaveState, form: FormData) => Promise<KeySaveState>;
 type ChangeAction = (previous: KeyChangeState, form: FormData) => Promise<KeyChangeState>;
 
-export type KeyActions = { readonly add: SaveAction; readonly replace: SaveAction; readonly setState: ChangeAction; readonly remove: ChangeAction };
+type TestAction = (input: { readonly scopePrn: string; readonly keyId: string }) => Promise<KeyTestState>;
+
+export type KeyActions = { readonly add: SaveAction; readonly replace: SaveAction; readonly setState: ChangeAction; readonly remove: ChangeAction; readonly test: TestAction };
+
+/** The test of one key: it runs, or it has an answer. */
+type KeyTest = 'running' | Exclude<KeyTestState, null>;
 
 /** The open form. A replace keeps the row as it was when the form opened. */
 type OpenForm = { readonly target: KeyRow | null; readonly failure: KeyFailure | null } | null;
@@ -33,8 +45,8 @@ type OpenForm = { readonly target: KeyRow | null; readonly failure: KeyFailure |
 type Result = { readonly kind: 'done'; readonly message: string } | { readonly kind: 'failed'; readonly failure: KeyFailure } | null;
 
 /** A client-built error for a rejected action. It can have run on the server. */
-function unreached(): KeyFailure {
-  const error: PaigasusError = {
+function unreachedError(): PaigasusError {
+  return {
     presentation: 'generic',
     domain: null,
     reason: null,
@@ -47,7 +59,10 @@ function unreached(): KeyFailure {
     metadata: {},
     transport: { kind: 'transport', cause: 'network' },
   };
-  return { ok: false, error, unknownResult: true };
+}
+
+function unreached(): KeyFailure {
+  return { ok: false, error: unreachedError(), unknownResult: true };
 }
 
 /** The text that replaces the text of the reason, or undefined. */
@@ -75,15 +90,28 @@ function ResultMessage({ result }: { readonly result: Result }): ReactElement | 
   );
 }
 
+function TestMessage({ test }: { readonly test: KeyTest | undefined }): ReactElement | null {
+  if (test === undefined) return null;
+  if (test !== 'running' && !test.ok) return <FormError error={test.error} message={keyTestErrorMessage(test.error)} />;
+  return (
+    <p role="status" className="text-sm">
+      {MODELS_COPY.testResult(test === 'running' ? MODELS_COPY.testRunning : KEY_TEST_COPY[test.outcome])}
+    </p>
+  );
+}
+
 export function KeyPanel({
   scopePrn,
   rows,
   showUsedBy,
+  testable,
   actions,
 }: {
   readonly scopePrn: string;
   readonly rows: readonly KeyRow[];
   readonly showUsedBy: boolean;
+  /** True only if the gateway can test a key. */
+  readonly testable: boolean;
   readonly actions: KeyActions;
 }): ReactElement {
   const hydrated = useHydrated();
@@ -91,6 +119,44 @@ export function KeyPanel({
   const [result, setResult] = useState<Result>(null);
   const [busy, startWork] = useTransition();
   const runningRef = useRef(false);
+  const [tests, setTests] = useState<ReadonlyMap<string, KeyTest>>(() => new Map());
+  /** The number of the last test or change of each key. */
+  const testNumberRef = useRef(new Map<string, number>());
+  /** The key that a save stored, to test when the transition of the save ended. */
+  const savedKeyRef = useRef<string | null>(null);
+
+  function nextNumber(keyId: string): number {
+    const number = (testNumberRef.current.get(keyId) ?? 0) + 1;
+    testNumberRef.current.set(keyId, number);
+    return number;
+  }
+
+  /** The key changed, so an old result and a late answer say nothing about it. */
+  function forgetTest(keyId: string): void {
+    nextNumber(keyId);
+    setTests((current) => new Map([...current].filter(([id]) => id !== keyId)));
+  }
+
+  async function runTest(keyId: string): Promise<void> {
+    const number = nextNumber(keyId);
+    setTests((current) => new Map(current).set(keyId, 'running'));
+    let state: KeyTestState;
+    try {
+      state = await actions.test({ scopePrn, keyId });
+    } catch {
+      state = { ok: false, error: unreachedError() };
+    }
+    if (state === null || testNumberRef.current.get(keyId) !== number) return;
+    const answer = state;
+    setTests((current) => new Map(current).set(keyId, answer));
+  }
+
+  useEffect(() => {
+    const keyId = savedKeyRef.current;
+    if (busy || keyId === null) return;
+    savedKeyRef.current = null;
+    void runTest(keyId);
+  });
 
   function run(work: () => Promise<void>): void {
     if (runningRef.current) return;
@@ -117,13 +183,15 @@ export function KeyPanel({
       }
       if (state === null) return;
       if (state.ok) {
+        forgetTest(state.keyId);
+        if (testable && state.active) savedKeyRef.current = state.keyId;
         setOpen(null);
         setResult({ kind: 'done', message: MODELS_COPY.keySaved });
       } else setOpen({ target, failure: state });
     });
   }
 
-  function change(action: ChangeAction, message: string, form: FormData): void {
+  function change(keyId: string, action: ChangeAction, message: string, form: FormData): void {
     run(async () => {
       let state: KeyChangeState;
       try {
@@ -132,6 +200,7 @@ export function KeyPanel({
         state = unreached();
       }
       if (state === null) return;
+      if (state.ok) forgetTest(keyId);
       setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
     });
   }
@@ -143,6 +212,18 @@ export function KeyPanel({
 
   const controls = (row: KeyRow): ReactElement => (
     <div className="flex flex-wrap items-start gap-2 pt-1">
+      {testable && row.active ? (
+        <button
+          type="button"
+          disabled={tests.get(row.id) === 'running'}
+          className={SECONDARY_BUTTON_CLASS}
+          onClick={() => {
+            void runTest(row.id);
+          }}
+        >
+          {MODELS_COPY.testKey}
+        </button>
+      ) : null}
       <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={() => show(row)}>
         {MODELS_COPY.replaceKey}
       </button>
@@ -155,7 +236,7 @@ export function KeyPanel({
           form.set('scopePrn', scopePrn);
           form.set('keyId', row.id);
           form.set('state', row.active ? 'disabled' : 'active');
-          change(actions.setState, row.active ? MODELS_COPY.keyDisabled : MODELS_COPY.keyEnabled, form);
+          change(row.id, actions.setState, row.active ? MODELS_COPY.keyDisabled : MODELS_COPY.keyEnabled, form);
         }}
       >
         {row.active ? MODELS_COPY.disableKey : MODELS_COPY.enableKey}
@@ -168,9 +249,13 @@ export function KeyPanel({
         hidden={{ scopePrn, keyId: row.id, name: row.name }}
         disabled={busy}
         onConfirm={(form) => {
-          change(actions.remove, MODELS_COPY.keyDeleted, form);
+          change(row.id, actions.remove, MODELS_COPY.keyDeleted, form);
         }}
       />
+      <div className="flex w-full flex-col gap-1">
+        {testable && !row.active ? <p className="text-muted-foreground text-sm">{MODELS_COPY.testDisabledKey}</p> : null}
+        <TestMessage test={tests.get(row.id)} />
+      </div>
     </div>
   );
 

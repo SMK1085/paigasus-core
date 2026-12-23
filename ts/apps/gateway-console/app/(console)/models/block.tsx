@@ -10,7 +10,7 @@ import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { KeyPanel, type KeyActions } from '../../_components/key-panel';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../_components/model-sections';
 import { SectionError } from '../../_components/section-error';
-import { addKeyAction, deleteKeyAction, replaceKeyAction, setKeyStateAction } from './actions';
+import { addKeyAction, deleteKeyAction, replaceKeyAction, setKeyStateAction, testKeyAction } from './actions';
 import { MODELS_COPY, type NodeKindWord } from './copy';
 import type { ModelsView, Section } from './view';
 
@@ -41,7 +41,7 @@ async function modelSection<T>({
   );
 }
 
-const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction };
+const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction, test: testKeyAction };
 
 export async function modelsBlock({
   view,
@@ -80,7 +80,12 @@ export async function modelsBlock({
             title: MODELS_COPY.keysTitle,
             deniedText: MODELS_COPY.keysDenied,
             data: view.keys,
-            body: (rows) => (view.canManage ? <KeyPanel scopePrn={scopePrn} rows={rows} showUsedBy={modelsLoaded} actions={KEY_ACTIONS} /> : <KeysSection rows={rows} showUsedBy={modelsLoaded} />),
+            body: (rows) =>
+              view.canManage ? (
+                <KeyPanel scopePrn={scopePrn} rows={rows} showUsedBy={modelsLoaded} testable={view.testable} actions={KEY_ACTIONS} />
+              ) : (
+                <KeysSection rows={rows} showUsedBy={modelsLoaded} />
+              ),
           })}
       {await modelSection({ id: 'models', title: MODELS_COPY.modelsTitle, deniedText: MODELS_COPY.modelsDenied, data: view.models, body: (rows) => <ModelsSection rows={rows} /> })}
       {view.granted === null
