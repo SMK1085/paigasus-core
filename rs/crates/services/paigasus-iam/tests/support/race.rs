@@ -62,6 +62,9 @@ pub async fn backend_pid(conn: &impl ConnectionTrait) -> i32 {
         .expect("pg_backend_pid() is an integer")
 }
 
+/// `db` must be on the same DATABASE as the racer, not only on the same server: the query counts
+/// the backends of `current_database()` only. A second pool on that database is fine.
+///
 /// Waits until the racer is inside a statement matching `query_prefix` and blocked by
 /// `blocker_pid`, which replaces a fixed sleep that only HOPED it had got there. Each poll is an
 /// autocommit statement on `db`: `pg_stat_activity` is a per-transaction snapshot, so a poll

@@ -194,7 +194,7 @@ async fn listening_backends(db: &DatabaseConnection) -> i64 {
         "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'paigasus-iam-outbox-listener' AND pid <> pg_backend_pid()",
     ))
     .await
-    .expect("query pg_stat_activity")
+    .expect("count the listeners")
     .expect("count() always returns a row")
     .try_get::<i64>("", "n")
     .expect("bigint count")

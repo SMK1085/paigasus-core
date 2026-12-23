@@ -101,7 +101,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   its own database, a copy of a migrated template (`tests/support/shared_pg.rs`). The key is
   `NEXTEST_RUN_ID`. `cargo test`, or `PAIGASUS_TEST_POSTGRES=own`, gives each test its own container.
   `pg_stat_activity`, `pg_locks`, roles and `ALTER SYSTEM` belong to the whole server: filter those
-  views on `current_database()`. A test that changes, stops or pauses the server must call
+  views on `current_database()` (`tests/server_wide_sql.rs` checks it). A test that changes, stops or pauses the server must call
   `start_own_migrated_postgres` or `start_raw_postgres`. The server stops itself after 180 s without
   a client, so a `postgres` container with the label `dev.paigasus.test` can outlive a run.
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.

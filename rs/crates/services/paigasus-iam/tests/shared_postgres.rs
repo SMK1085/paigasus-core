@@ -19,9 +19,49 @@ fn server(url: &str) -> &str {
     url.rsplit_once('/').unwrap().0
 }
 
-/// Whether this process shares a server, by the rule of `support/shared_pg.rs`.
+/// Whether this process shares a server, by the rule of `support/shared_pg.rs`. CI must share: with
+/// a container for each test the suite is correct but slow, and nothing else would show it.
 fn is_shared() -> bool {
-    std::env::var_os("NEXTEST_RUN_ID").is_some() && std::env::var("PAIGASUS_TEST_POSTGRES").as_deref() != Ok("own")
+    let shared = std::env::var_os("NEXTEST_RUN_ID").is_some() && std::env::var("PAIGASUS_TEST_POSTGRES").as_deref() != Ok("own");
+    assert!(shared || !support::docker::in_ci(), "the tests do not share a Postgres server in CI");
+    shared
+}
+
+/// Stops the server of `url`. Only for a server that the test started for itself.
+async fn stop_server(url: &str) {
+    let db = sea_orm::Database::connect(format!("{}/postgres", server(url))).await.unwrap();
+    // The server can end this session before it answers.
+    let _ = db.execute_unprepared("COPY (SELECT 1) TO PROGRAM 'kill -INT $(head -n1 $PGDATA/postmaster.pid)'").await;
+}
+
+/// Runs `shared_pg` for a run whose URL file already names `url`. The result must be on another,
+/// migrated server.
+async fn a_new_server_replaces(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("another-run.url"), url).unwrap();
+    let Some(pg) = support::shared_pg::database_of_run("another-run", dir.path()).await else { return };
+    assert_ne!(server(pg.url()), server(url));
+    let db = sea_orm::Database::connect(pg.url()).await.unwrap();
+    assert_eq!(support::unpublished_count(&db).await, 0);
+    // The next test of that run uses the new server.
+    let second = support::shared_pg::database_of_run("another-run", dir.path()).await.unwrap();
+    assert_eq!(server(second.url()), server(pg.url()));
+    let url = pg.url().to_string();
+    drop((pg, second));
+    stop_server(&url).await;
+}
+
+/// Docker can give the port of a stopped server to another Postgres with the same password.
+#[tokio::test]
+async fn a_server_of_another_run_is_not_used() {
+    let Some((pg, _db)) = support::start_migrated_postgres().await else { return };
+    a_new_server_replaces(&format!("{}/postgres", server(pg.url()))).await;
+}
+
+#[tokio::test]
+async fn a_server_that_is_gone_is_replaced() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    a_new_server_replaces(&format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")).await;
 }
 
 #[tokio::test]

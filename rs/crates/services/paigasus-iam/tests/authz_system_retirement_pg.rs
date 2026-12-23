@@ -640,7 +640,7 @@ async fn a_concurrent_grant_blocks_then_reports_unknown_role() {
     // check reads the role row this transaction holds FOR UPDATE) BY this transaction. The old
     // form — a 500 ms `timeout` that must expire — is also satisfied by a racer that has not
     // started yet, so under load it could pass with no race at all (SMA-660). Poll on `db_a`:
-    // `pg_stat_activity` is instance-wide, and `db_b` is the pool holding the blocked racer.
+    // it is on the same database, and `db_b` is the pool holding the blocked racer.
     let pid_peer = support::race::backend_pid(paigasus_iam::adapters::persistence::uow::recover_txn(&*tx).unwrap()).await;
     support::race::expect_racer_blocked(&db_a, pid_peer, &mut handle, "insert%", |r| format!("{r:?}")).await;
 
