@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 
-use crate::json::parse_strict_mcp;
+use crate::json::{parse_strict_mcp, parse_strict_mcp_modern};
 
 /// The kind of a JSON-RPC message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,20 @@ fn valid_id(v: &Value) -> bool {
 /// `Batch` for an array, `NotJsonRpc` for a value that is not a JSON-RPC 2.0 request, notification
 /// or response, and `Json` for a strict-parse refusal.
 pub fn parse_message(bytes: &[u8]) -> Result<Message, MalformedMcp> {
-    let value = parse_strict_mcp(bytes).map_err(|e| MalformedMcp::Json(e.0))?;
+    message(parse_strict_mcp(bytes).map_err(|e| MalformedMcp::Json(e.0))?)
+}
+
+/// [`parse_message`] for an MCP 2026-07-28 message: the same rules with the modern key sets.
+///
+/// # Errors
+///
+/// As [`parse_message`].
+pub fn parse_modern_message(bytes: &[u8]) -> Result<Message, MalformedMcp> {
+    message(parse_strict_mcp_modern(bytes).map_err(|e| MalformedMcp::Json(e.0))?)
+}
+
+/// The JSON-RPC 2.0 rules on a strictly parsed value.
+fn message(value: Value) -> Result<Message, MalformedMcp> {
     let obj = match &value {
         Value::Array(_) => return Err(MalformedMcp::Batch),
         Value::Object(o) => o,
@@ -238,5 +251,51 @@ mod tests {
         }
         assert!(parse_message(br#"{"jsonrpc":"2.0","id":"x","method":"ping"}"#).is_ok());
         assert!(parse_message(br#"{"jsonrpc":"2.0","id":-7,"method":"ping"}"#).is_ok());
+    }
+
+    /// The modern keys get the case-fold rule. The legacy parse accepts the same inputs (G6).
+    #[test]
+    fn modern_keys_get_the_case_fold_rule() {
+        for raw in [
+            r#"{"jsonrpc":"2.0","id":1,"result":{"ResultType":"x"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"CacheScope":"public"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"RequestState":"s"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"SupportedVersions":[]}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[],"TTLms":5}}"#,
+        ] {
+            assert_eq!(parse_modern_message(raw.as_bytes()), Err(MalformedMcp::Json("json")), "{raw}");
+            assert!(parse_message(raw.as_bytes()).is_ok(), "{raw}");
+        }
+        let raw = br#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","requestState":"s","supportedVersions":[],"ttlMs":5,"cacheScope":"private"}}"#;
+        assert!(parse_modern_message(raw).is_ok());
+    }
+
+    /// The members of `inputRequests` and `inputResponses` are data: a case variant of an MCP key
+    /// passes there. The sibling rule (I1) and the `__proto__` rule still hold.
+    #[test]
+    fn input_responses_are_data() {
+        for key in ["inputRequests", "inputResponses"] {
+            let raw = |data: &str| format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"a","{key}":{data}}}}}"#);
+            let ok = raw(r#"{"Name":1,"constructor":2}"#);
+            assert!(parse_modern_message(ok.as_bytes()).is_ok(), "{ok}");
+            // The legacy parse reads the same member as envelope.
+            assert!(parse_message(ok.as_bytes()).is_err(), "{ok}");
+            for data in [r#"{"Path":1,"path":2}"#, r#"{"a":[{"Path":1,"path":2}]}"#, r#"{"a":{"__proto__":1}}"#] {
+                assert!(parse_modern_message(raw(data).as_bytes()).is_err(), "{key} {data}");
+            }
+        }
+    }
+
+    /// The sibling rule also holds in the modern envelope.
+    #[test]
+    fn the_modern_envelope_keeps_the_sibling_rule() {
+        let raw = br#"{"jsonrpc":"2.0","id":1,"result":{"x":1,"X":2}}"#;
+        assert!(parse_modern_message(raw).is_err());
+    }
+
+    /// G6: the legacy key sets do not change.
+    #[test]
+    fn the_legacy_key_sets_are_unchanged() {
+        assert!(parse_message(br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[],"CacheScope":"x"}}"#).is_ok());
     }
 }

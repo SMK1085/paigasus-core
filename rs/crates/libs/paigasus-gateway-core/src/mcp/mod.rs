@@ -17,6 +17,6 @@ pub use era::{Era, RequestEra, check_legacy_meta, request_era};
 pub use initialize::{
     ALL_VERSIONS, LEGACY_VERSIONS, MODERN_VERSION, MODERN_VERSIONS, NEWEST_LEGACY_VERSION, VersionError, check_version_header, rewrite_initialize_request, rewrite_initialize_result,
 };
-pub use message::{Kind, MalformedMcp, Message, parse_message, parse_null_id_error};
+pub use message::{Kind, MalformedMcp, Message, parse_message, parse_modern_message, parse_null_id_error};
 pub use result::{ResultScan, scan_error, scan_result};
 pub use tools::{CallRequest, ListItem, call_invocation, call_request, collisions, filter_list, list_items, notice_result, qualified, valid_call_name};

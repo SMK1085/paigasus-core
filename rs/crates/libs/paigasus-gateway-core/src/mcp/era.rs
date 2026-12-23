@@ -55,7 +55,8 @@ pub fn request_era(is_initialize: bool, version: Option<&str>, modern_enabled: b
 }
 
 /// Check `params._meta` of a legacy request (D11). The gateway forwards a legacy request without
-/// change, so a contradicting version must not reach the upstream server.
+/// change, so a contradicting version must not reach the upstream server. The caller must not call
+/// this function for `initialize`, because an `initialize` can come without a header.
 ///
 /// # Errors
 ///

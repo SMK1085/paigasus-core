@@ -84,17 +84,48 @@ const MCP_CLASSIFIER_KEYS: &[&str] = &[
 /// MCP keys whose value is application data: tool arguments, schemas, structured results and `_meta`.
 const MCP_DATA_KEYS: &[&str] = &["arguments", "inputSchema", "outputSchema", "structuredContent", "_meta"];
 
+/// The classifier keys of MCP 2026-07-28: `MCP_CLASSIFIER_KEYS` and the new result keys. The legacy
+/// set does not change. A test holds this list to the legacy list.
+const MCP_MODERN_CLASSIFIER_KEYS: &[&str] = &[
+    "jsonrpc",
+    "id",
+    "method",
+    "params",
+    "name",
+    "arguments",
+    "result",
+    "error",
+    "tools",
+    "content",
+    "structuredContent",
+    "isError",
+    "capabilities",
+    "protocolVersion",
+    "instructions",
+    "task",
+    "nextCursor",
+    "_meta",
+    "resultType",
+    "requestState",
+    "supportedVersions",
+    "ttlMs",
+    "cacheScope",
+];
+
+/// `MCP_DATA_KEYS` and the multi round-trip members of MCP 2026-07-28.
+const MCP_MODERN_DATA_KEYS: &[&str] = &["arguments", "inputSchema", "outputSchema", "structuredContent", "_meta", "inputRequests", "inputResponses"];
+
 /// `check_key_in` for a key set with mixed case: a key equal to an entry is the real key, and a key
 /// that folds to the same string as an entry without being byte-equal to it is a differential.
-fn check_key_mcp(k: &str) -> Result<(), &'static str> {
+fn check_key_mcp(k: &str, classifier_keys: &[&str]) -> Result<(), &'static str> {
     if PROTOTYPE_KEYS.contains(&k) {
         return Err("prototype_key");
     }
-    if MCP_CLASSIFIER_KEYS.contains(&k) {
+    if classifier_keys.contains(&k) {
         return Ok(());
     }
     let folded = fold(k);
-    if MCP_CLASSIFIER_KEYS.iter().any(|c| fold(c) == folded) {
+    if classifier_keys.iter().any(|c| fold(c) == folded) {
         return Err("case_folded_key");
     }
     Ok(())
@@ -164,6 +195,12 @@ pub(crate) fn parse_strict_mcp(bytes: &[u8]) -> Result<Value, Malformed> {
     parse_with(bytes, Mode::Mcp)
 }
 
+/// [`parse_strict_mcp`] for an MCP 2026-07-28 message: the same rules with
+/// `MCP_MODERN_CLASSIFIER_KEYS` and `MCP_MODERN_DATA_KEYS`.
+pub(crate) fn parse_strict_mcp_modern(bytes: &[u8]) -> Result<Value, Malformed> {
+    parse_with(bytes, Mode::McpModern)
+}
+
 /// Parse an Anthropic Messages request strictly (spec D18). The envelope key rules hold, except
 /// below the user-data subtrees that spec section 15 lists as measured on 2026-11-25
 /// ("Measured 2026-11-25 (D18, user-data subtrees)"): `output_format`, `output_config.format`
@@ -205,6 +242,10 @@ enum Mode {
     Mcp,
     /// An object below an MCP data member: the `Data` rules, and the MCP sibling case-fold rule.
     McpData,
+    /// `Mcp` with the MCP 2026-07-28 key sets.
+    McpModern,
+    /// `McpData` below an MCP 2026-07-28 data member.
+    McpModernData,
     /// The top-level object of a Responses document (spec § 7.1).
     ResponsesTop(ResponsesDoc),
     /// The `response` object of a Responses event.
@@ -316,7 +357,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
         // I1: in an MCP message, two sibling keys that are equal after case folding are refused at
         // every depth, the data members included. A case-insensitive client that keeps the last
         // key would read another value than the one the gateway decided on.
-        let mut folded = matches!(self.0, Mode::Mcp | Mode::McpData).then(std::collections::HashSet::new);
+        let mut folded = matches!(self.0, Mode::Mcp | Mode::McpData | Mode::McpModern | Mode::McpModernData).then(std::collections::HashSet::new);
         while let Some(k) = map.next_key::<String>()? {
             if let Some(seen) = folded.as_mut()
                 && !seen.insert(fold_sibling(&k))
@@ -339,12 +380,17 @@ impl<'de> Visitor<'de> for StrictVisitor {
                     }
                 }
                 Mode::Mcp => {
-                    check_key_mcp(&k).map_err(de::Error::custom)?;
+                    check_key_mcp(&k, MCP_CLASSIFIER_KEYS).map_err(de::Error::custom)?;
                     if MCP_DATA_KEYS.contains(&k.as_str()) { Mode::McpData } else { Mode::Mcp }
                 }
-                Mode::Data | Mode::McpData if k == "__proto__" => return Err(de::Error::custom("prototype_key")),
+                Mode::McpModern => {
+                    check_key_mcp(&k, MCP_MODERN_CLASSIFIER_KEYS).map_err(de::Error::custom)?;
+                    if MCP_MODERN_DATA_KEYS.contains(&k.as_str()) { Mode::McpModernData } else { Mode::McpModern }
+                }
+                Mode::Data | Mode::McpData | Mode::McpModernData if k == "__proto__" => return Err(de::Error::custom("prototype_key")),
                 Mode::Data => Mode::Data,
                 Mode::McpData => Mode::McpData,
+                Mode::McpModernData => Mode::McpModernData,
                 Mode::ResponsesTop(doc) => {
                     check_key_in(&k, RESPONSES_CLASSIFIER_KEYS).map_err(de::Error::custom)?;
                     match doc {
@@ -560,6 +606,15 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_modern_key_sets_extend_the_legacy_sets() {
+        assert_eq!(
+            MCP_MODERN_CLASSIFIER_KEYS,
+            [MCP_CLASSIFIER_KEYS, &["resultType", "requestState", "supportedVersions", "ttlMs", "cacheScope"]].concat()
+        );
+        assert_eq!(MCP_MODERN_DATA_KEYS, [MCP_DATA_KEYS, &["inputRequests", "inputResponses"]].concat());
+    }
 
     #[test]
     fn a_plain_record_parses() {
