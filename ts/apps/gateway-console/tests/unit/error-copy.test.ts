@@ -93,6 +93,12 @@ describe('the error copy', () => {
     expect(FORM_REASON_COPY[ErrorReason[name]]).toBeDefined();
   });
 
+  it('gives each rule of a model name, as validate_model_name of IAM has them', () => {
+    const text = formMessage(errorWith('invalid-input', ErrorReason.MODEL_NAME_INVALID));
+    expect(text).toContain('It must start with a letter or a digit');
+    expect(text).toContain('it cannot be "scripted"');
+  });
+
   it('says to remove /v1 from a base URL', () => {
     expect(formMessage(errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID))).toBe('This address is not valid. Enter it without "/v1" at the end, without a query and without a user name.');
   });

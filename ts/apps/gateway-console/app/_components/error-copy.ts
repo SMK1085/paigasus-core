@@ -49,7 +49,7 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   [ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED]: 'This item is archived. Restore it before you change its tools.',
   [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'This grant is too large, or all grants of this organization together are too large. Select fewer tools, or ask an operator to raise the limit.',
   // SMA-1019 § 5.4: the 13 model-* codes of IAM.
-  [ErrorReason.MODEL_NAME_INVALID]: 'This name is not permitted. Use letters, digits, "-" and "_". A model name can also have ".", ":", "/" and "@".',
+  [ErrorReason.MODEL_NAME_INVALID]: 'This name is not permitted. Use letters, digits, "-" and "_". A model name can also have ".", ":", "/" and "@". It must start with a letter or a digit, and it cannot be "scripted".',
   [ErrorReason.MODEL_LIMIT_EXCEEDED]: 'This level already has the maximum number of models.',
   [ErrorReason.MODEL_CREDENTIAL_LIMIT_EXCEEDED]: 'This level already has the maximum number of keys.',
   [ErrorReason.MODEL_DUPLICATE_NAME]: 'This name already exists here.',
