@@ -275,7 +275,7 @@ release build.
 
 - **Host:** Apple M5 Max (18 CPUs, 128 GB), macOS 27.2.1. Docker 29.10.1 with 8 CPUs and 7.7 GiB.
   PostgreSQL 16.15 with `shared_buffers` 128 MB. About 30 other PostgreSQL containers were idle on
-  the host. The 1-minute load average was 3 to 10, and the 15-minute value was 16 to 23.
+  the host. The 1-minute load average was 3 to 9, and the 15-minute value was 16 to 23.
 - **Path:** the IAM gRPC layers with TLS on loopback, the API key of a gateway, one client
   connection, the 64 MiB decode limit. IAM, the client and the test run in one process. The times do
   not include the conversion of the answer in the gateway.
@@ -296,8 +296,8 @@ a test data error after all time measurements.
 | 8 parallel, ceilings, each call | 526 to 568 | 951 |
 | 500 loads of 500 scopes, defaults, 8 in parallel, total time | 1397 to 1644 | 1644 |
 
-- The maximum of 586 ms for one load at the ceilings is the first call of a round 1. Each other
-  round had a maximum of 442 ms or less.
+- One load at the ceilings: in each of the 3 runs, the first call of round 1 took 570 to 586 ms,
+  also after the warm-up. The maximum of each other round was 442 ms or less.
 - A warm-up call of each size ran before round 1. The results do not include it. It took 28 to 31 ms
   at the defaults and 440 to 473 ms at the ceilings.
 - 8 parallel loads at the ceilings took more than 500 ms (median). The stop rule does not name this
