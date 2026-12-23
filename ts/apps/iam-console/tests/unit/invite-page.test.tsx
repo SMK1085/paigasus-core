@@ -118,12 +118,12 @@ describe('the accept page (SMA-974 spec § 9.3)', () => {
     expect(mocks.optionalSession).not.toHaveBeenCalled();
   });
 
-  it('sends a person with no session to the login, with the invite path as returnTo', async () => {
+  it('sends a person with no session to the login, with the invite path in the return-target cookie', async () => {
     mocks.optionalSession.mockResolvedValue(null);
 
     await expect(visit()).rejects.toThrow('NEXT_REDIRECT');
 
-    expect(mocks.requireSession).toHaveBeenCalledWith({ basePath: '/iam' }, { returnTo: `/iam/invite/${TOKEN}` });
+    expect(mocks.requireSession).toHaveBeenCalledWith({ basePath: '/iam' }, { returnTo: `/iam/invite/${TOKEN}`, returnToInCookie: true });
     expect(mocks.preview).not.toHaveBeenCalled();
   });
 

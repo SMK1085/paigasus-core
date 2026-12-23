@@ -896,11 +896,10 @@ mod accept {
     use paigasus_iam::application::error::TenancyError;
     use paigasus_iam_core::{AccessRequest, Action, AuthnPrincipal, Authorizer, Effect, RequestContext};
     use serde_json::json;
-    use std::time::Duration;
     use support::MockIdp;
 
-    /// The rounds of a race test.
-    const ROUNDS: u32 = 20;
+    /// The rounds of a race test. Each round forces the overlap, so a few rounds are enough.
+    const ROUNDS: u32 = 5;
 
     struct Harness {
         _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
@@ -933,12 +932,31 @@ mod accept {
         row.unwrap().unwrap().try_get::<i64>("", "n").unwrap()
     }
 
-    /// Runs `side` after a head start of the other side that grows with the round. So the two
-    /// sides overlap at a different point in each round, and each side wins some rounds.
-    async fn after_head_start<T>(round: u32, side: impl Future<Output = T>) -> T {
-        tokio::time::sleep(Duration::from_micros(u64::from(round) * 500)).await;
-        side.await
+    /// A third transaction that holds the row lock of one invite. The racers of a test start while it
+    /// holds the lock. Every racer then waits for the lock, so the overlap is certain and not left to
+    /// the scheduler (SMA-974 sweep). The holder only reads and locks, so a rollback leaves the row unchanged.
+    struct RowHolder {
+        tx: sea_orm::DatabaseTransaction,
+        pid: i32,
     }
+
+    impl RowHolder {
+        async fn release(self) {
+            self.tx.rollback().await.expect("release the row lock");
+        }
+    }
+
+    /// Waits until every racer waits on `holder` inside the statement that the test protects. Panics
+    /// with the reason when a racer ends early or does not block, so no verdict reads from a race that
+    /// did not happen. `expected` lists `(statement pattern, number of racers)`.
+    async fn expect_overlap(h: &Harness, holder: &RowHolder, expected: &[(&str, i64)], racer_finished: impl Fn() -> bool) {
+        if let Err(reason) = support::race::wait_until_all_blocked_by(&h.db, holder.pid, expected, racer_finished, support::race::RACER_BLOCK_BUDGET).await {
+            panic!("{reason}");
+        }
+    }
+
+    /// The statement of `PgInvitationStore::lock_in`.
+    const LOCK_IN: &str = "select%for update of i";
 
     impl Harness {
         /// A token of `email`. `verified` is the claim `email_verified`, or absent. The subject is the email.
@@ -983,6 +1001,16 @@ mod accept {
 
         async fn membership_nodes(&self, person: &AuthnPrincipal) -> i64 {
             n(&self.db, &format!("membership WHERE principal_id = '{}'", person.principal_id.uuid())).await
+        }
+
+        /// Holds the row lock of the invite `id` in a third transaction.
+        async fn hold_invite(&self, id: Uuid) -> RowHolder {
+            let tx = self.db.begin().await.expect("begin the holder");
+            tx.execute_raw(Statement::from_sql_and_values(DbBackend::Postgres, "SELECT 1 FROM invitation WHERE id = $1 FOR UPDATE", [id.into()]))
+                .await
+                .expect("lock the invite row");
+            let pid = support::race::backend_pid(&tx).await;
+            RowHolder { tx, pid }
         }
 
         async fn row(&self, id: Uuid) -> Option<Invitation> {
@@ -1172,8 +1200,10 @@ mod accept {
         assert_eq!(h.state.invitation_accept.accept(&person, &token).await.unwrap_err(), TenancyError::InvitationNodeArchived);
     }
 
-    /// 20 rounds. Exactly one of the two wins. The accept wins with the whole access, or the
-    /// cancel wins and the person has nothing.
+    /// Every round holds the row lock of the invite while both sides start, and releases it only when
+    /// the accept waits in `lock_in` and the cancel waits in its `DELETE`. So the two overlap in every
+    /// round. Exactly one of the two wins. The accept wins with the whole access, or the cancel wins
+    /// and the person has nothing.
     #[tokio::test]
     async fn accept_and_cancel_at_once_agree() {
         let Some(h) = harness().await else { return };
@@ -1181,14 +1211,44 @@ mod accept {
             let email = format!("cancel{round}@example.com");
             let person = h.login(&email).await;
             let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
-            let (accepted, cancelled) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.cancel(&h.admin, id)),);
+            let holder = h.hold_invite(id).await;
+            // The side that waits first gets the row first: Postgres queues the waiters of one row in order.
+            // So the two orders alternate, and each round proves one branch, never both by chance.
+            let accept_first = round % 2 == 0;
+            let start_accept = || {
+                tokio::spawn({
+                    let (state, person, token) = (h.state.clone(), person.clone(), token.clone());
+                    async move { state.invitation_accept.accept(&person, &token).await }
+                })
+            };
+            let start_cancel = || {
+                tokio::spawn({
+                    let (state, admin) = (h.state.clone(), h.admin.clone());
+                    async move { state.invitations.cancel(&admin, id).await }
+                })
+            };
+            let (accept, cancel);
+            if accept_first {
+                accept = start_accept();
+                expect_overlap(&h, &holder, &[(LOCK_IN, 1)], || accept.is_finished()).await;
+                cancel = start_cancel();
+            } else {
+                cancel = start_cancel();
+                expect_overlap(&h, &holder, &[("delete%", 1)], || cancel.is_finished()).await;
+                accept = start_accept();
+            }
+            expect_overlap(&h, &holder, &[(LOCK_IN, 1), ("delete%", 1)], || accept.is_finished() || cancel.is_finished()).await;
+            holder.release().await;
+            let (accepted, cancelled) = (accept.await.expect("the accept task"), cancel.await.expect("the cancel task"));
             assert!(h.row(id).await.is_none(), "round {round}: the row is gone");
             match (&accepted, &cancelled) {
                 (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert!(accept_first, "round {round}: the cancel waited first, so it must win");
                     assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
                     assert_eq!(h.grants(&person).await.len(), 1, "round {round}");
                 }
                 (Err(TenancyError::InvitationInvalid), Ok(())) => {
+                    assert!(!accept_first, "round {round}: the accept waited first, so it must win");
                     assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
                     assert!(h.grants(&person).await.is_empty(), "round {round}");
                 }
@@ -1197,7 +1257,8 @@ mod accept {
         }
     }
 
-    /// 20 rounds. The accept wins and the renew finds no row, or the renew wins and the old token is invalid.
+    /// The accept waits in `lock_in` and the renew waits in its `UPDATE`, in every round. The accept wins
+    /// and the renew finds no row, or the renew wins and the old token is invalid.
     #[tokio::test]
     async fn accept_and_renew_at_once_agree() {
         let Some(h) = harness().await else { return };
@@ -1205,13 +1266,43 @@ mod accept {
             let email = format!("renew{round}@example.com");
             let person = h.login(&email).await;
             let (id, token) = h.invite(&h.tree.org, &email, "org_member").await;
-            let (accepted, renewed) = tokio::join!(h.state.invitation_accept.accept(&person, &token), after_head_start(round, h.state.invitations.renew(&h.admin, id)),);
+            let holder = h.hold_invite(id).await;
+            // The side that waits first gets the row first: Postgres queues the waiters of one row in order.
+            // So the two orders alternate, and each round proves one branch, never both by chance.
+            let accept_first = round % 2 == 0;
+            let start_accept = || {
+                tokio::spawn({
+                    let (state, person, token) = (h.state.clone(), person.clone(), token.clone());
+                    async move { state.invitation_accept.accept(&person, &token).await }
+                })
+            };
+            let start_renew = || {
+                tokio::spawn({
+                    let (state, admin) = (h.state.clone(), h.admin.clone());
+                    async move { state.invitations.renew(&admin, id).await }
+                })
+            };
+            let (accept, renew);
+            if accept_first {
+                accept = start_accept();
+                expect_overlap(&h, &holder, &[(LOCK_IN, 1)], || accept.is_finished()).await;
+                renew = start_renew();
+            } else {
+                renew = start_renew();
+                expect_overlap(&h, &holder, &[("update%", 1)], || renew.is_finished()).await;
+                accept = start_accept();
+            }
+            expect_overlap(&h, &holder, &[(LOCK_IN, 1), ("update%", 1)], || accept.is_finished() || renew.is_finished()).await;
+            holder.release().await;
+            let (accepted, renewed) = (accept.await.expect("the accept task"), renew.await.expect("the renew task"));
             match (&accepted, &renewed) {
                 (Ok(_), Err(TenancyError::NotFound)) => {
+                    assert!(accept_first, "round {round}: the renew waited first, so it must win");
                     assert_eq!(h.membership_nodes(&person).await, 1, "round {round}");
                     assert!(h.row(id).await.is_none(), "round {round}");
                 }
                 (Err(TenancyError::InvitationInvalid), Ok(issued)) => {
+                    assert!(!accept_first, "round {round}: the accept waited first, so it must win");
                     assert_eq!(h.membership_nodes(&person).await, 0, "round {round}");
                     assert!(h.grants(&person).await.is_empty(), "round {round}");
                     h.state.invitation_accept.accept(&person, issued.token.as_str()).await.expect("the new token works");
@@ -1221,19 +1312,26 @@ mod accept {
         }
     }
 
-    /// 20 rounds. Two accepts of one token: one wins with one set of rows, and the other is invalid.
+    /// Two accepts of one token, both waiting in `lock_in` at once in every round: one wins with one
+    /// set of rows, and the other is invalid.
     #[tokio::test]
     async fn two_accepts_at_once_give_one_winner() {
         let Some(h) = harness().await else { return };
         for round in 0..ROUNDS {
             let email = format!("twice{round}@example.com");
             let person = h.login(&email).await;
-            let (_, token) = h.invite(&h.tree.team, &email, "team_member").await;
-            let (a, b) = tokio::join!(
-                h.state.invitation_accept.accept(&person, &token),
-                after_head_start(round, h.state.invitation_accept.accept(&person, &token))
-            );
-            let results = [a, b];
+            let (id, token) = h.invite(&h.tree.team, &email, "team_member").await;
+            let holder = h.hold_invite(id).await;
+            let start = || {
+                tokio::spawn({
+                    let (state, person, token) = (h.state.clone(), person.clone(), token.clone());
+                    async move { state.invitation_accept.accept(&person, &token).await }
+                })
+            };
+            let (first, second) = (start(), start());
+            expect_overlap(&h, &holder, &[(LOCK_IN, 2)], || first.is_finished() || second.is_finished()).await;
+            holder.release().await;
+            let results = [first.await.expect("the first accept"), second.await.expect("the second accept")];
             assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
             let loser = results.iter().find_map(|r| r.as_ref().err()).unwrap();
             assert_eq!(*loser, TenancyError::InvitationInvalid, "round {round}");
@@ -1246,6 +1344,66 @@ mod accept {
                 "round {round}"
             );
         }
+    }
+
+    /// An admin detaches the person from the org while the person accepts a team invite. The detach
+    /// holds the org membership row, uncommitted. The accept passes every check that reads the old
+    /// state, then waits for that row inside the attach of the team (`FOR SHARE`). The detach commits.
+    /// The accept must refuse and write one `Denied` record. It must not attach the org again, and it
+    /// keeps the invite.
+    #[tokio::test]
+    async fn an_org_detach_during_a_team_accept_is_refused_and_keeps_the_invite() {
+        use paigasus_iam::adapters::persistence::PgMembershipRepository;
+        use paigasus_iam::adapters::persistence::uow::recover_txn;
+        use paigasus_iam_core::MembershipRepository;
+
+        let Some(h) = harness().await else { return };
+        let lead = h.inviter_with("lead@example.com", &h.tree.team, "team_admin").await;
+        let (id, token) = h.invite_by(&lead, &h.tree.team, "anna@example.com", "team_member").await;
+        let person = h.login("anna@example.com").await;
+        support::seed_member(&h.db, &person.principal_id.canonical(), &h.tree.org).await;
+        let who = person.principal_id.uuid();
+        let org_membership =
+            h.db.query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!("SELECT id FROM membership WHERE principal_id = '{who}' AND org_id = '{}'", h.org_uuid()),
+            ))
+            .await
+            .unwrap()
+            .expect("the org membership")
+            .try_get::<Uuid>("", "id")
+            .unwrap();
+
+        // The peer detaches the org membership and does not commit.
+        let peer = SeaOrmUnitOfWork::new(h.db.clone()).begin().await.unwrap();
+        PgMembershipRepository::new(h.db.clone()).detach_in(&*peer, org_membership).await.unwrap();
+        let peer_pid = support::race::backend_pid(recover_txn(&*peer).unwrap()).await;
+
+        let accept = tokio::spawn({
+            let (state, person, token) = (h.state.clone(), person.clone(), token.clone());
+            async move { state.invitation_accept.accept(&person, &token).await }
+        });
+        if let Err(reason) = support::race::wait_until_all_blocked_by(&h.db, peer_pid, &[("select%for share%", 1)], || accept.is_finished(), support::race::RACER_BLOCK_BUDGET).await {
+            panic!("{reason}");
+        }
+        peer.commit().await.expect("the detach commits");
+
+        assert_eq!(accept.await.expect("the accept task").unwrap_err(), TenancyError::InvitationOrgMembershipRequired);
+        assert!(h.row(id).await.is_some(), "the invite stays");
+        assert_eq!(h.membership_nodes(&person).await, 0, "the org stays detached, and the team is not attached");
+        assert!(h.grants(&person).await.is_empty());
+        assert_eq!(
+            n(
+                &h.db,
+                "audit_log WHERE action = 'AcceptInvitation' AND outcome = 'denied' AND detail::jsonb->>'reason' = 'invitation-org-membership-required'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            n(&h.db, &format!("audit_log WHERE action = 'AttachMembership' AND actor_prn = '{}'", person.principal_id.canonical())).await,
+            0
+        );
     }
 
     /// A row of version 0.7.0 has no link and may hold a `failure` key. A renew gives it a link, and the person can accept it.

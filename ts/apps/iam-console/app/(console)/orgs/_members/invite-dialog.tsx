@@ -87,7 +87,16 @@ export function InviteDialog({
               </div>
             )}
             {mode === 'org' && orgPicker !== null ? (
-              <AttachMembershipForm nodePrn={nodePrn} action={orgPicker.add} canSearchAll={false} search={orgPicker.search} lookup={orgPicker.lookup} roleChoice={{ level }} onAdded={done} />
+              <AttachMembershipForm
+                nodePrn={nodePrn}
+                action={orgPicker.add}
+                canSearchAll={false}
+                search={orgPicker.search}
+                lookup={orgPicker.lookup}
+                inviteAvailable
+                roleChoice={{ level }}
+                onAdded={done}
+              />
             ) : (
               <form action={formAction} aria-label="Invite a person" className="flex max-w-md flex-col gap-3">
                 <input type="hidden" name="nodePrn" value={nodePrn} />
