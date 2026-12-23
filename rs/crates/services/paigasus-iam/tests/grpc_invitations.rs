@@ -47,7 +47,7 @@ fn authed<T>(msg: T, token: &str) -> tonic::Request<T> {
 }
 
 struct Harness {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     server: JoinHandle<()>,
     client: InvitationServiceClient<Channel>,
     users: UserServiceClient<Channel>,

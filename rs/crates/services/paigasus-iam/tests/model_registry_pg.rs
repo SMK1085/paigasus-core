@@ -467,7 +467,7 @@ async fn two_concurrent_inserts_serialise_on_the_org_lock() {
         let n = db
             .query_one_raw(Statement::from_string(
                 DbBackend::Postgres,
-                "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted".to_string(),
+                "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())".to_string(),
             ))
             .await
             .unwrap()

@@ -23,15 +23,13 @@ use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicySer
 use paigasus_proto::paigasus::iam::v1::{DeleteMcpServerRequest, GetCompiledToolPoliciesRequest, IsAuthorizedRequest, ListMcpServersRequest, McpServer, PutMcpServerRequest};
 use support::{MockIdp, accepted_result, fake_compiler_script};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     state: AppState,
     idp: MockIdp,

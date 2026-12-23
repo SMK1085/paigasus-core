@@ -3,10 +3,11 @@
 //! Shared integration-test support: an ephemeral, migrated Postgres via Docker, an
 //! in-process mock OIDC IdP, plus the axum-`oneshot` HTTP test harness (`app`/`send`).
 //!
-//! `start_migrated_postgres` runs against an ephemeral Postgres in Docker; the Docker-unavailable
+//! `start_migrated_postgres` runs against an ephemeral Postgres in Docker, which one nextest run
+//! shares (`tests/support/shared_pg.rs`); the Docker-unavailable
 //! skip-versus-panic decision lives once, in `tests/support/docker.rs`'s `start_or_skip`
 //! (SMA-538), rather than being restated here. Used by every integration test file that needs a
-//! real database. `start_raw_postgres` is the same container/policy posture but skips the
+//! real database. `start_raw_postgres` starts a container for one test, and skips the
 //! `Migrator::up(&db, None)` step, for tests that must drive migrations one step at a time
 //! (pinning the schema to an exact migration count) instead of always migrating to the tip.
 //!
@@ -57,8 +58,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use testcontainers_modules::testcontainers::ImageExt;
+use testcontainers_modules::testcontainers::{ContainerAsync, ContainerRequest};
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -72,7 +73,17 @@ pub mod docker;
 /// `docker` above: the test binaries reach it as `support::race::*` (SMA-660).
 pub mod race;
 
-/// Starts an ephemeral Postgres container, connects, and runs migrations.
+/// One Postgres server for a nextest run, one database for each test — see `support/shared_pg.rs`.
+#[allow(dead_code)]
+pub mod shared_pg;
+#[allow(unused_imports)]
+pub use shared_pg::TestPostgres;
+
+/// A migrated Postgres database for this test only, and a pool on it.
+///
+/// In a nextest run the database is a copy of a migrated template on one shared server. Outside
+/// nextest the test gets its own container. A test that changes the server, stops it or pauses it
+/// must call [`start_own_migrated_postgres`].
 ///
 /// The skip-versus-panic decision lives once, in `docker::start_or_skip` (SMA-538).
 ///
@@ -80,12 +91,24 @@ pub mod race;
 /// (SMA-558) is the first binary carrying `mod support;` that needs NO database at all — it binds
 /// at the `OidcAuthenticator` seam so it stays Docker-free — so this is unused there.
 #[allow(dead_code)]
-pub async fn start_migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let (node, db) = start_postgres("start_migrated_postgres", ConnectOptions::new).await?;
+pub async fn start_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    let Some(shared) = shared_pg::database().await else {
+        return start_own_migrated_postgres().await;
+    };
+    let pg = shared?;
+    let db = connect_when_ready(ConnectOptions::new(pg.url()), PG_READY_BUDGET).await.unwrap_or_else(|e| panic!("{e}"));
+    Some((pg, db))
+}
+
+/// Starts a Postgres container for this test only, connects, and runs migrations. This is the
+/// explicit opt-out of the shared server.
+#[allow(dead_code)]
+pub async fn start_own_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    let (node, url, db) = start_container("start_migrated_postgres", postgres_image, ConnectOptions::new).await?;
     // Outside the retry: a migration error is a real failure.
     Migrator::up(&db, None).await.unwrap();
 
-    Some((node, db))
+    Some((TestPostgres::own(node, url), db))
 }
 
 /// The most containers that one [`start_postgres`] starts.
@@ -101,13 +124,24 @@ const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 /// removed before the next start. Panics with every cause when no start succeeds.
 #[allow(dead_code)]
 pub async fn start_postgres(what: &str, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
+    let (node, _, db) = start_container(what, postgres_image, options).await?;
+    Some((node, db))
+}
+
+fn postgres_image() -> ContainerRequest<Postgres> {
+    Postgres::default().with_tag("16-alpine")
+}
+
+/// [`start_postgres`] for any `image`. It also returns the URL of the server.
+#[allow(dead_code)]
+async fn start_container(what: &str, image: impl Fn() -> ContainerRequest<Postgres>, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, String, DatabaseConnection)> {
     let start = || async {
-        let Some(node) = docker::start_or_skip(Postgres::default().with_tag("16-alpine"), what).await else {
+        let Some(node) = docker::start_or_skip(image(), what).await else {
             return Ok(None);
         };
         let failure = match docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await {
             Ok(port) => match connect_when_ready(options(url_of_port(port)), PG_READY_BUDGET).await {
-                Ok(db) => return Ok(Some((node, db))),
+                Ok(db) => return Ok(Some((node, url_of_port(port), db))),
                 Err(failure) => failure,
             },
             Err(cause) => docker::StartFailure::PortNotPublished(cause),
@@ -124,7 +158,25 @@ fn url_of_port(port: u16) -> String {
     format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
 }
 
-/// The `postgres://` URL of an already-started container from [`start_migrated_postgres`] /
+/// Something that knows its `postgres://` URL: a [`TestPostgres`] or a container.
+#[allow(dead_code)]
+pub trait PostgresUrl {
+    fn postgres_url(&self) -> impl std::future::Future<Output = String>;
+}
+
+impl PostgresUrl for TestPostgres {
+    async fn postgres_url(&self) -> String {
+        self.url().to_string()
+    }
+}
+
+impl PostgresUrl for ContainerAsync<Postgres> {
+    async fn postgres_url(&self) -> String {
+        url_of_port(docker::mapped_port(self, 5432, "postgres").await)
+    }
+}
+
+/// The `postgres://` URL of the database from [`start_migrated_postgres`] or of the container from
 /// [`start_raw_postgres`]. `start_postgres` builds its own connection from the same `url_of_port`, so a caller that needs the string and a caller that needs the
 /// pool can never drift apart.
 ///
@@ -133,8 +185,8 @@ fn url_of_port(port: u16) -> String {
 /// handle — `PgOutboxListener::new(url, ..)` and a bare `sqlx::PgListener::connect(&url)` used as
 /// an independent observer of `pg_notify`. Both must reach the SAME database as `db`.
 #[allow(dead_code)]
-pub async fn connection_url(pg: &ContainerAsync<Postgres>) -> String {
-    url_of_port(docker::mapped_port(pg, 5432, "postgres").await)
+pub async fn connection_url(pg: &impl PostgresUrl) -> String {
+    pg.postgres_url().await
 }
 
 /// How long [`connect_when_ready`] waits for a freshly-started Postgres to accept connections.

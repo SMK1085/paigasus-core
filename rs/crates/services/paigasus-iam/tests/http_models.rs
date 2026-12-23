@@ -19,8 +19,6 @@ use paigasus_kernel::Prn;
 use serde_json::{Value, json};
 use support::{MockIdp, send};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 
 const SECRET: &str = "sk-ant-TOPSECRET-0123456789-WXYZ";
 // RFC 7748 section 6.1 public key (Alice).
@@ -29,7 +27,7 @@ const PK1: [u8; 32] = [
 ];
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     app: Router,
     state: AppState,

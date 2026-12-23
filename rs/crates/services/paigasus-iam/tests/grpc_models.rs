@@ -22,8 +22,6 @@ use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use prost::Message;
 use support::MockIdp;
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -190,7 +188,7 @@ fn the_response_walk_refuses_a_nested_bytes_field_a_nested_secret_name_and_an_un
 // --- the Docker harness --------------------------------------------------------------------------
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     state: AppState,
     idp: MockIdp,

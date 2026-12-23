@@ -31,8 +31,6 @@ use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, ConnectionTrait, Database, 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use uuid::Uuid;
 
 /// The revision a REAL orphan carries: strictly below this binary's own. An orphan's
@@ -405,13 +403,12 @@ fn actor() -> Prn {
 }
 
 /// A second, wholly independent connection (own pool, own physical session) to the SAME
-/// container `support::start_migrated_postgres` already stood up — needed for every
+/// database `support::start_migrated_postgres` already made — needed for every
 /// concurrency test below, which must race a REAL second session against a lock the first
 /// session holds open. Mirrors `tests/outbox_retention_concurrency_pg.rs`'s own "own pool, own
 /// physical session, not one borrowed from db's own pool" hold-open technique.
-async fn second_connection(container: &ContainerAsync<Postgres>) -> DatabaseConnection {
-    let port = support::docker::mapped_port(container, 5432, "postgres (second connection)").await;
-    Database::connect(format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")).await.unwrap()
+async fn second_connection(pg: &support::TestPostgres) -> DatabaseConnection {
+    Database::connect(support::connection_url(pg).await).await.unwrap()
 }
 
 /// Seeds ONE grant of `role_key` at `scope` through the real `PgRoleGrantStore::grant` (not a

@@ -83,7 +83,7 @@ fn held(key: ToolPolicySetKey, n: u64, base: u64) -> HeldVersion {
 }
 
 struct Env {
-    _node: testcontainers_modules::testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     repo: PgToolPolicies,
     uow: SeaOrmUnitOfWork,
