@@ -9,7 +9,7 @@
 // `field` and `models`: an answer that repeats the request cannot reach the browser.
 import 'server-only';
 import { z } from 'zod';
-import { callIam, nameField, neverReachedIam, prnField, resultUnknown, type IamClients, type IamResult } from '@paigasus/console-core';
+import { callIam, invalidFormInput, nameField, neverReachedIam, prnField, resultUnknown, type IamClients, type IamResult } from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import type { KeyChangeState, KeyFailure, KeySaveState } from './view';
@@ -23,13 +23,15 @@ const PROVIDERS = { anthropic: ModelProvider.ANTHROPIC, openai: ModelProvider.OP
 const providerField = z.enum(['anthropic', 'openai', 'openai-compatible']);
 /** '' is "no base URL". IAM checks the syntax and the length. */
 const baseUrlField = z.string().trim().max(4096);
-/** The trim removes the spaces and line ends around a pasted key. IAM checks the size. */
+/** The trim removes the spaces and line ends around a pasted key. IAM checks the size in bytes; this bound only limits the request. */
 const secretField = z.string().trim().min(1).max(65_536);
+/** The id of the key that the page showed. */
+const keyIdField = z.string().trim().min(1).max(128);
 
 export const addKeyForm = z.object({ scopePrn: prnField, name: nameField, provider: providerField, baseUrl: baseUrlField, secret: secretField });
-export const replaceKeyForm = addKeyForm;
-export const keyStateForm = z.object({ scopePrn: prnField, keyId: z.string().trim().min(1).max(128), state: z.enum(['active', 'disabled']) });
-export const deleteKeyForm = z.object({ scopePrn: prnField, name: nameField });
+export const replaceKeyForm = addKeyForm.extend({ keyId: keyIdField });
+export const keyStateForm = z.object({ scopePrn: prnField, keyId: keyIdField, state: z.enum(['active', 'disabled']) });
+export const deleteKeyForm = z.object({ scopePrn: prnField, keyId: keyIdField, name: nameField });
 
 export type AddKeyInput = z.infer<typeof addKeyForm>;
 export type ReplaceKeyInput = z.infer<typeof replaceKeyForm>;
@@ -53,6 +55,15 @@ const writeFailed = (error: PaigasusError): KeyFailure => failed(error, resultUn
 function refused(reason: ErrorReason, presentation: PaigasusError['presentation'], metadata: Record<string, string> = {}): KeyFailure {
   const error = neverReachedIam({ presentation, message: 'The request failed.', transport: { kind: 'http', status: 409 } });
   return { ok: false, error: { ...error, reason, metadata } };
+}
+
+/**
+ * The answer to an add or replace form that the schema refused. A key over the bound gets the text of
+ * IAM's size error at the key field. The zod error is dropped: the answer holds no value of the form.
+ */
+export function keyFormFailure(error: z.ZodError): KeyFailure {
+  const tooLong = error.issues.some((issue) => issue.code === 'too_big' && issue.path[0] === 'secret');
+  return tooLong ? refused(ErrorReason.MODEL_SECRET_TOO_LARGE, 'invalid-input', { field: 'secret' }) : { ok: false, error: invalidFormInput() };
 }
 
 const duplicateName = (): KeyFailure => refused(ErrorReason.MODEL_DUPLICATE_NAME, 'conflict', { field: 'name' });
@@ -106,22 +117,30 @@ export async function addKey(deps: { readonly models: Pick<Models, 'listModelCre
   return writeFailed(put.error);
 }
 
-/** A new key for a stored name. The state does not change. */
+/**
+ * A new key for a stored name. The state does not change.
+ *
+ * THE FORM DECIDES where the key goes: the request always holds the provider, and it holds the base URL
+ * or `clearBaseUrl`. IAM reads the record again under its lock and keeps each value that a request
+ * leaves out, so a left-out value could send the new key to an address that another admin just set.
+ *
+ * The id check refuses a key that was deleted and added again with the same name. A small race stays:
+ * the request of IAM has no id, only the name.
+ */
 export async function replaceKey(deps: { readonly models: Pick<Models, 'listModelCredentials' | 'replaceModelCredentialSecret'> }, input: ReplaceKeyInput): Promise<Exclude<KeySaveState, null>> {
   const before = await storedKeys(deps.models, input.scopePrn);
   if (!before.ok) return failed(before.error);
   const stored = named(before.value, input.name);
-  if (stored === undefined) return keyNotFound();
+  if (stored?.id !== input.keyId) return keyNotFound();
 
-  const provider = PROVIDERS[input.provider];
   const replaced = await callIam(() =>
     deps.models.replaceModelCredentialSecret({
       scopePrn: input.scopePrn,
       name: stored.name,
       secret: secretOf(input.secret),
-      ...(provider !== stored.provider && { provider }),
+      provider: PROVIDERS[input.provider],
       ...(input.baseUrl !== '' && { baseUrl: input.baseUrl }),
-      clearBaseUrl: input.baseUrl === '' && stored.baseUrl !== undefined,
+      clearBaseUrl: input.baseUrl === '',
     }),
   );
   return replaced.ok ? saved(replaced.value.credential) : writeFailed(replaced.error);
@@ -130,7 +149,8 @@ export async function replaceKey(deps: { readonly models: Pick<Models, 'listMode
 /**
  * Disable or enable. It sends the stored record again, with the new state and no key. IAM refuses a
  * changed provider or base URL here, so a second admin's change between the read and the write gives
- * `model-base-url-invalid`. Then the command reads and writes ONE more time.
+ * `model-base-url-invalid`. Then the command reads and writes ONE more time. A second refusal is
+ * marked `changedElsewhere`: the person entered no address, so the page must not show the address text.
  */
 export async function setKeyState(deps: { readonly models: Pick<Models, 'listModelCredentials' | 'putModelCredential'> }, input: KeyStateInput): Promise<Exclude<KeyChangeState, null>> {
   const attempt = async (): Promise<Exclude<KeyChangeState, null>> => {
@@ -152,11 +172,21 @@ export async function setKeyState(deps: { readonly models: Pick<Models, 'listMod
   };
   const first = await attempt();
   if (first.ok || first.error.reason !== ErrorReason.MODEL_BASE_URL_INVALID) return first;
-  return attempt();
+  const second = await attempt();
+  return !second.ok && second.error.reason === ErrorReason.MODEL_BASE_URL_INVALID ? { ...second, changedElsewhere: true } : second;
 }
 
-/** A key that is already gone is a success: the answer of IAM is then `deleted: false`. */
-export async function deleteKey(deps: { readonly models: Pick<Models, 'deleteModelCredential'> }, input: DeleteKeyInput): Promise<Exclude<KeyChangeState, null>> {
-  const deleted = await callIam(() => deps.models.deleteModelCredential({ scopePrn: input.scopePrn, name: input.name }));
+/**
+ * A key that is already gone is a success: no key has the name or the id. When the name and the id no
+ * longer belong to one key, another admin replaced or renamed it, and nothing is deleted. A small race
+ * stays: DeleteModelCredential has no id, only the name.
+ */
+export async function deleteKey(deps: { readonly models: Pick<Models, 'listModelCredentials' | 'deleteModelCredential'> }, input: DeleteKeyInput): Promise<Exclude<KeyChangeState, null>> {
+  const before = await storedKeys(deps.models, input.scopePrn);
+  if (!before.ok) return failed(before.error);
+  const stored = named(before.value, input.name);
+  if (stored === undefined && !before.value.some((key) => key.id === input.keyId)) return { ok: true };
+  if (stored?.id !== input.keyId) return keyNotFound();
+  const deleted = await callIam(() => deps.models.deleteModelCredential({ scopePrn: input.scopePrn, name: stored.name }));
   return deleted.ok ? { ok: true } : writeFailed(deleted.error);
 }

@@ -63,7 +63,10 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onCancel }:
           <Input name="name" required autoComplete="off" />
         </Field>
       ) : (
-        <input type="hidden" name="name" value={target.name} />
+        <>
+          <input type="hidden" name="keyId" value={target.id} />
+          <input type="hidden" name="name" value={target.name} />
+        </>
       )}
       <Field label={MODELS_COPY.providerLabel} htmlFor={`${id}-provider`} {...errorAt('provider')}>
         <select

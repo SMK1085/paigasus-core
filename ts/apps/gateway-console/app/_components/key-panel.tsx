@@ -50,6 +50,12 @@ function unreached(): KeyFailure {
   return { ok: false, error, unknownResult: true };
 }
 
+/** The text that replaces the text of the reason, or undefined. */
+function messageOf(failure: KeyFailure): string | undefined {
+  if (failure.unknownResult === true) return MODELS_COPY.unknownResult;
+  return failure.changedElsewhere === true ? MODELS_COPY.changedElsewhere : undefined;
+}
+
 function ResultMessage({ result }: { readonly result: Result }): ReactElement | null {
   if (result === null) return null;
   if (result.kind === 'done') {
@@ -63,7 +69,7 @@ function ResultMessage({ result }: { readonly result: Result }): ReactElement | 
   const models = failure.error.metadata['models'];
   return (
     <>
-      <FormError error={failure.error} message={failure.unknownResult === true ? MODELS_COPY.unknownResult : undefined} />
+      <FormError error={failure.error} message={messageOf(failure)} />
       {models === undefined ? null : <p className="text-destructive text-sm break-all">{MODELS_COPY.usedByModels(models.split(',').join(', '))}</p>}
     </>
   );
@@ -159,7 +165,7 @@ export function KeyPanel({
         label={MODELS_COPY.deleteKey}
         confirmLabel={MODELS_COPY.confirmDeleteKey}
         confirmation={MODELS_COPY.deleteKeyQuestion(row.name)}
-        hidden={{ scopePrn, name: row.name }}
+        hidden={{ scopePrn, keyId: row.id, name: row.name }}
         disabled={busy}
         onConfirm={(form) => {
           change(actions.remove, MODELS_COPY.keyDeleted, form);

@@ -45,6 +45,7 @@ export const MODELS_COPY = {
   keyEnabled: 'Key enabled.',
   keyDeleted: 'Key deleted.',
   usedByModels: (names: string): string => `Models: ${names}`,
+  changedElsewhere: 'Someone changed this key at the same time. Try again.',
   unknownResult: 'No answer came back. The change can be saved or not. Reload the page and check the result.',
 
   active: 'Active',

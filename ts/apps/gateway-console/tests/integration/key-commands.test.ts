@@ -2,6 +2,7 @@
 //
 // The four commands of the vendor keys (SMA-1019 spec § 5.3) against the fake IAM with the stateful
 // ModelService, which has the rules of the real IAM. A command takes no mayI: IAM decides.
+import { inspect } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { organizationPrn } from '@paigasus/console-core';
@@ -45,7 +46,7 @@ afterAll(async () => {
 beforeEach(() => {
   captured = [];
   const keep = (...parts: unknown[]): boolean => {
-    captured.push(parts.map(String).join(' '));
+    captured.push(parts.map(printed).join(' '));
     return true;
   };
   spies = [
@@ -59,6 +60,13 @@ beforeEach(() => {
 afterEach(() => {
   for (const spy of spies) spy.mockRestore();
 });
+
+/** All of a logged value: `String` would print an object as "[object Object]" and hide a key in it. */
+function printed(part: unknown): string {
+  if (typeof part === 'string') return part;
+  if (part instanceof Uint8Array) return Buffer.from(part).toString('utf8');
+  return inspect(part, { depth: Infinity, maxStringLength: Infinity, maxArrayLength: Infinity, breakLength: Infinity });
+}
 
 /** A new world, with `overrides` in place of some methods. */
 function script(overrides: FakeIamHandlers = {}): void {
@@ -76,7 +84,15 @@ function noLeak(result: unknown): void {
 
 const addInput = (over: Record<string, string> = {}) => addKeyForm.parse({ scopePrn: ORG, name: 'openai-main', provider: 'openai', baseUrl: '', secret: SECRET, ...over });
 const replaceInput = (over: Record<string, string> = {}) =>
-  replaceKeyForm.parse({ scopePrn: ORG, name: 'local', provider: 'openai-compatible', baseUrl: 'https://llm.example.test/', secret: SECRET, ...over });
+  replaceKeyForm.parse({
+    scopePrn: ORG,
+    keyId: over['name'] === 'anthropic-main' ? KEY : URL_KEY,
+    name: 'local',
+    provider: 'openai-compatible',
+    baseUrl: 'https://llm.example.test/',
+    secret: SECRET,
+    ...over,
+  });
 
 /** IAM's answer to a write of a key with a name that another admin took after the read. */
 function listEmptyOnce(): void {
@@ -169,6 +185,8 @@ describe('addKey', () => {
     expect(calls('models.putModelCredential')).toHaveLength(0);
     expect(result).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
     expect(result).not.toHaveProperty('unknownResult', true);
+    // The capture works: it holds the line that callIam logs for this failure.
+    expect(captured.join('\n')).toContain('iam.call_failed');
     noLeak(result);
   });
 
@@ -210,13 +228,11 @@ describe('addKey', () => {
 });
 
 describe('replaceKey', () => {
-  it('sends no provider when it did not change, and keeps the state', async () => {
+  it('sends the provider and the base URL of the form, and keeps the state', async () => {
     const calls = callsSince(iam);
     const result = await replaceKey(deps(), replaceInput());
-    const request = calls('models.replaceModelCredentialSecret')[0]?.request as { provider?: number; baseUrl?: string; clearBaseUrl: boolean };
-    expect(request.provider).toBeUndefined();
-    expect(request.clearBaseUrl).toBe(false);
-    expect(request.baseUrl).toBe('https://llm.example.test/');
+    const request = calls('models.replaceModelCredentialSecret')[0]?.request;
+    expect(request).toMatchObject({ provider: ModelProvider.OPENAI_COMPATIBLE, baseUrl: 'https://llm.example.test/', clearBaseUrl: false });
     // "local" is disabled, and stays so.
     expect(result).toEqual({ ok: true, keyId: URL_KEY, active: false });
     expect(world.secrets.get(URL_KEY)).toBe(SECRET);
@@ -234,10 +250,38 @@ describe('replaceKey', () => {
     noLeak(result);
   });
 
-  it('does not clear a base URL that is not there', async () => {
+  it('clears for an empty field also when the key has no base URL, and IAM accepts it', async () => {
     const calls = callsSince(iam);
-    await replaceKey(deps(), replaceInput({ name: 'anthropic-main', provider: 'anthropic', baseUrl: '' }));
-    expect(calls('models.replaceModelCredentialSecret')[0]?.request).toMatchObject({ clearBaseUrl: false });
+    const result = await replaceKey(deps(), replaceInput({ name: 'anthropic-main', provider: 'anthropic', baseUrl: '' }));
+    expect(calls('models.replaceModelCredentialSecret')[0]?.request).toMatchObject({ provider: ModelProvider.ANTHROPIC, clearBaseUrl: true });
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ['a base URL', { baseUrl: 'https://other.example.test' }],
+    ['a provider', { provider: ModelProvider.OPENAI }],
+  ])('stores what the form submitted when another admin sets %s after the read', async (_label, change) => {
+    script({
+      'models.replaceModelCredentialSecret': async (req, call) => {
+        const real = world['models.replaceModelCredentialSecret']!;
+        await real({ ...req, secret: { ...req.secret!, source: { case: 'value', value: 'other-admin-value' } }, provider: undefined, baseUrl: undefined, clearBaseUrl: false, ...change }, call);
+        return real(req, call);
+      },
+    });
+    const result = await replaceKey(deps(), replaceInput({ name: 'anthropic-main', provider: 'anthropic', baseUrl: '' }));
+    expect(result).toMatchObject({ ok: true });
+    const stored = (await deps().models.listModelCredentials({ scopePrn: ORG })).credentials.find((key) => key.id === KEY);
+    expect(stored?.provider).toBe(ModelProvider.ANTHROPIC);
+    expect(stored?.baseUrl).toBeUndefined();
+    expect(world.secrets.get(KEY)).toBe(SECRET);
+  });
+
+  it('refuses a key that another admin deleted and added again, with no write', async () => {
+    const calls = callsSince(iam);
+    const result = await replaceKey(deps(), { ...replaceInput(), keyId: id(99) });
+    expect(calls('models.replaceModelCredentialSecret')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_CREDENTIAL_NOT_FOUND } });
+    noLeak(result);
   });
 
   it('says that a key that went away does not exist, with no write', async () => {
@@ -300,7 +344,7 @@ describe('setKeyState', () => {
     const calls = callsSince(iam);
     const result = await setKeyState(deps(), { scopePrn: ORG, keyId: KEY, state: 'disabled' });
     expect(calls('models.putModelCredential')).toHaveLength(2);
-    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_BASE_URL_INVALID } });
+    expect(result).toMatchObject({ ok: false, changedElsewhere: true, error: { reason: ErrorReason.MODEL_BASE_URL_INVALID } });
   });
 
   it('says that a key that went away does not exist, with no write', async () => {
@@ -312,13 +356,25 @@ describe('setKeyState', () => {
 });
 
 describe('deleteKey', () => {
+  const input = (name: string, keyId: string) => deleteKeyForm.parse({ scopePrn: ORG, name, keyId });
+
   it('gives the model names of a key in use', async () => {
-    const result = await deleteKey(deps(), deleteKeyForm.parse({ scopePrn: ORG, name: 'anthropic-main' }));
+    const result = await deleteKey(deps(), input('anthropic-main', KEY));
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_CREDENTIAL_IN_USE, metadata: { models: 'claude-main' } } });
   });
 
   it('deletes a key, and a key that is already gone is a success', async () => {
-    expect(await deleteKey(deps(), { scopePrn: ORG, name: 'local' })).toEqual({ ok: true });
-    expect(await deleteKey(deps(), { scopePrn: ORG, name: 'local' })).toEqual({ ok: true });
+    expect(await deleteKey(deps(), input('local', URL_KEY))).toEqual({ ok: true });
+    expect(await deleteKey(deps(), input('local', URL_KEY))).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['another key has the name now', 'local', id(99)],
+    ['the key has another name now', 'old-name', URL_KEY],
+  ])('refuses when %s, with no delete', async (_label, name, keyId) => {
+    const calls = callsSince(iam);
+    const result = await deleteKey(deps(), input(name, keyId));
+    expect(calls('models.deleteModelCredential')).toHaveLength(0);
+    expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_CREDENTIAL_NOT_FOUND } });
   });
 });

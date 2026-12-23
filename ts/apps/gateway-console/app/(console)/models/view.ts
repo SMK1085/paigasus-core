@@ -88,7 +88,13 @@ export type KeySaved = { readonly ok: true; readonly keyId: string; readonly act
  * A key action that failed. `unknownResult` is true when the write went to IAM and no readable answer
  * came back: the change can be saved or not. `error` holds no message of IAM and no clear key.
  */
-export type KeyFailure = { readonly ok: false; readonly error: PaigasusError; readonly unknownResult?: boolean };
+export type KeyFailure = {
+  readonly ok: false;
+  readonly error: PaigasusError;
+  readonly unknownResult?: boolean;
+  /** True when IAM refused a state change two times: another person changed the key at that time. */
+  readonly changedElsewhere?: boolean;
+};
 
 export type KeySaveState = null | KeySaved | KeyFailure;
 

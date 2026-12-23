@@ -227,7 +227,7 @@ describe('replace', () => {
     await user.type(secretField(), SECRET);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByText('Key saved.');
-    expect(sent).toEqual([{ scopePrn: SCOPE, name: 'local', provider: 'openai-compatible', baseUrl: 'https://llm.example.test/', secret: SECRET }]);
+    expect(sent).toEqual([{ scopePrn: SCOPE, keyId: ROW.id, name: 'local', provider: 'openai-compatible', baseUrl: 'https://llm.example.test/', secret: SECRET }]);
   });
 });
 
@@ -252,10 +252,18 @@ describe('the row controls', () => {
     expect(sent).toEqual([{ scopePrn: SCOPE, keyId: ROW.id, state }]);
   });
 
+  it('say that someone changed the key when IAM refused the state change twice', async () => {
+    const user = userEvent.setup();
+    panel({ setState: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_BASE_URL_INVALID, { field: 'base_url' }), changedElsewhere: true }) });
+    await user.click(screen.getByRole('button', { name: 'Disable' }));
+    await screen.findByText('Someone changed this key at the same time. Try again.');
+    expect(document.body.textContent).not.toContain('This address is not valid');
+  });
+
   it('delete only after a second step, and show the models that use the key', async () => {
     const user = userEvent.setup();
     const remove = vi.fn((_previous: unknown, form: FormData) => {
-      expect(Object.fromEntries(form)).toEqual({ scopePrn: SCOPE, name: 'local' });
+      expect(Object.fromEntries(form)).toEqual({ scopePrn: SCOPE, keyId: ROW.id, name: 'local' });
       return Promise.resolve({ ok: false as const, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main,gpt-main' }) });
     });
     panel({ remove });

@@ -12,7 +12,7 @@ import { formFields, invalidFormInput } from '@paigasus/console-core';
 import { iamClientsForAction } from '../../../lib/console';
 import { SETTINGS_PATH } from '../../../lib/settings-path';
 import { refreshesAfterMutation } from '../service-accounts/revalidation';
-import { addKey, addKeyForm, deleteKey, deleteKeyForm, keyStateForm, replaceKey, replaceKeyForm, setKeyState } from './key-commands';
+import { addKey, addKeyForm, deleteKey, deleteKeyForm, keyFormFailure, keyStateForm, replaceKey, replaceKeyForm, setKeyState } from './key-commands';
 import type { KeyChangeState, KeySaveState } from './view';
 
 const KEY_FIELDS = ['scopePrn', 'name', 'provider', 'baseUrl', 'secret'] as const;
@@ -21,7 +21,7 @@ export async function addKeyAction(_previous: KeySaveState, form: FormData): Pro
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
   const parsed = addKeyForm.safeParse(formFields(form, KEY_FIELDS));
-  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  if (!parsed.success) return keyFormFailure(parsed.error);
   const result = await addKey({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');
   return result;
@@ -30,8 +30,8 @@ export async function addKeyAction(_previous: KeySaveState, form: FormData): Pro
 export async function replaceKeyAction(_previous: KeySaveState, form: FormData): Promise<KeySaveState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = replaceKeyForm.safeParse(formFields(form, KEY_FIELDS));
-  if (!parsed.success) return { ok: false, error: invalidFormInput() };
+  const parsed = replaceKeyForm.safeParse(formFields(form, [...KEY_FIELDS, 'keyId']));
+  if (!parsed.success) return keyFormFailure(parsed.error);
   const result = await replaceKey({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');
   return result;
@@ -50,7 +50,7 @@ export async function setKeyStateAction(_previous: KeyChangeState, form: FormDat
 export async function deleteKeyAction(_previous: KeyChangeState, form: FormData): Promise<KeyChangeState> {
   const clients = await iamClientsForAction();
   if (!clients.ok) return clients;
-  const parsed = deleteKeyForm.safeParse(formFields(form, ['scopePrn', 'name']));
+  const parsed = deleteKeyForm.safeParse(formFields(form, ['scopePrn', 'keyId', 'name']));
   if (!parsed.success) return { ok: false, error: invalidFormInput() };
   const result = await deleteKey({ models: clients.value.models }, parsed.data);
   if (refreshesAfterMutation(result)) revalidatePath(SETTINGS_PATH, 'layout');
