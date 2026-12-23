@@ -46,6 +46,7 @@ type Loaded = {
 const isActive = (node: Node): boolean => node.effectiveStatus === NodeStatus.ACTIVE;
 const byLabel = (a: GranteeChoice, b: GranteeChoice): number => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
 
+/** The teams and projects that a model of the scope can be granted to, and the labels of the nodes. */
 async function load(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamResult<Loaded>> {
   const abort = new AbortController();
   /** It resolves to null when the time is over, also for a call that ignores the signal. */
@@ -120,12 +121,6 @@ async function load(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamRe
   }
   choices.sort((a, b) => (a.kind === b.kind ? byLabel(a, b) : a.kind === 'team' ? -1 : 1));
   return { ok: true, value: { choices, labels, complete } };
-}
-
-/** The teams and projects that a model of the scope can be granted to. */
-export async function loadGrantees(tenancy: GranteeTenancy, scope: GranteeScope): Promise<IamResult<{ choices: GranteeChoice[]; complete: boolean }>> {
-  const loaded = await load(tenancy, scope);
-  return loaded.ok ? { ok: true, value: { choices: loaded.value.choices, complete: loaded.value.complete } } : loaded;
 }
 
 /** The input of the panel. It comes from the browser, so the action checks its shape. */

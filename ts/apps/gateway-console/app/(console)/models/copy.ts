@@ -51,7 +51,7 @@ export const MODELS_COPY = {
   testRunning: 'The test runs now.',
   testResult: (text: string): string => `Test: ${text}`,
   testDisabledKey: 'A disabled key cannot be tested.',
-  usedByModels: (key: string, names: string): string => `The key "${key}" is in use. Models: ${names}`,
+  usedByModels: (key: string | undefined, names: string): string => `${key === undefined ? '' : `The key "${key}" is in use. `}Models: ${names}`,
   changedElsewhere: 'Someone changed this key at the same time. Try again.',
   unknownResult: 'No answer came back. The change can be saved or not. Reload the page and check the result.',
 

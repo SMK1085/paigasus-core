@@ -36,10 +36,7 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
     ...(head.team.name !== null && { [head.teamPrn]: head.team.name }),
     ...(head.organizationName !== null && { [head.orgPrn]: head.organizationName }),
   };
-  const view = await loadModels(
-    { models: clients.models, mayI: may, iam, gateway, ownerNames },
-    { kind: 'project', prn: head.projectPrn, orgId: head.orgId, writable: lifecycle === 'active', archived },
-  );
+  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'project', prn: head.projectPrn, writable: lifecycle === 'active', archived });
   const teamCrumbs = head.team.id === null ? [] : [{ label: head.team.name ?? head.team.id, href: nodePath({ kind: 'team', orgId: head.orgId, teamId: head.team.id }) }];
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: head.orgId, teamId: head.team.id, projectId: head.projectId });
   return (

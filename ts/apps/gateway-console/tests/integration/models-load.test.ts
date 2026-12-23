@@ -105,9 +105,9 @@ function deps(over: Partial<ModelsDeps> = {}, allowed: Partial<Record<IamAction,
   };
 }
 
-const ORG_SCOPE: ModelScope = { kind: 'organization', prn: ORG, orgId: IDS.orgA, writable: true, archived: false };
-const TEAM_SCOPE: ModelScope = { kind: 'team', prn: TEAM, orgId: IDS.orgA, writable: true, archived: false };
-const PROJECT_SCOPE: ModelScope = { kind: 'project', prn: PROJECT, orgId: IDS.orgA, writable: true, archived: false };
+const ORG_SCOPE: ModelScope = { kind: 'organization', prn: ORG, writable: true, archived: false };
+const TEAM_SCOPE: ModelScope = { kind: 'team', prn: TEAM, writable: true, archived: false };
+const PROJECT_SCOPE: ModelScope = { kind: 'project', prn: PROJECT, writable: true, archived: false };
 
 function ok(view: ModelsView): Extract<ModelsView, { kind: 'ok' }> {
   if (view.kind !== 'ok') throw new Error(`expected ok, got ${view.kind}`);

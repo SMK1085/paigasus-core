@@ -9,7 +9,7 @@ import { denial, modelWorldHandlers, type FakeIamHandlers } from '@paigasus/cons
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { ModelProvider, NodeStatus } from '@paigasus/sdk/iam/types';
 import { deleteGrantAction, loadGrantPanelAction, putGrantAction } from '../../app/(console)/models/actions';
-import { loadGrantees } from '../../app/(console)/models/grantees';
+import { loadGrantPanel } from '../../app/(console)/models/grantees';
 import { revalidatedPaths } from '../support/next-cache';
 import { IDS, callsSince, clientsFor, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
@@ -72,13 +72,19 @@ function tenancyOf(teams: readonly TeamNode[], projects: readonly ProjectNode[],
   return { tenancy, calls, signals, mostAtOnce: () => most };
 }
 
-async function loaded(tenancy: Parameters<typeof loadGrantees>[0], scope: Parameters<typeof loadGrantees>[1] = ORG_SCOPE) {
-  const result = await loadGrantees(tenancy, scope);
+/** A model with no grant, so these cases see only the choices of the loader. */
+const NO_GRANT_MODELS = { listModelGrants: () => Promise.resolve({ grants: [] }) } as unknown as Pick<IamClients['models'], 'listModelGrants'>;
+
+const panelOf = (tenancy: Pick<Tenancy, 'listTeams' | 'listProjects' | 'getTeam'>, scope: { readonly kind?: string; readonly prn: string } = ORG_SCOPE) =>
+  loadGrantPanel({ models: NO_GRANT_MODELS, tenancy }, { scopePrn: scope.prn, modelId: 'm1' });
+
+async function loaded(tenancy: Parameters<typeof panelOf>[0], scope?: Parameters<typeof panelOf>[1]) {
+  const result = await panelOf(tenancy, scope);
   if (!result.ok) throw new Error('the load failed');
-  return result.value;
+  return { complete: result.complete, choices: result.choices };
 }
 
-describe('loadGrantees', () => {
+describe('loadGrantPanel: the choices', () => {
   it('gives the teams of an organization and their projects, each project with its team', async () => {
     const { tenancy } = tenancyOf([teamNode(1, 'Search'), teamNode(2, 'Ads')], [projectNode(1, 1, 'Atlas'), projectNode(2, 2, 'Atlas')]);
     expect(await loaded(tenancy)).toEqual({
@@ -154,9 +160,9 @@ describe('loadGrantees', () => {
     expect(answer.choices.map((choice) => choice.prn)).toEqual([team(2), team(1), project(1)]);
   });
 
-  it('is an error when the list of the teams fails', async () => {
+  it('gives no choice and an incomplete list when the list of the teams fails', async () => {
     const { tenancy } = tenancyOf([], [], { listTeams: () => Promise.reject(denial()) });
-    expect(await loadGrantees(tenancy, ORG_SCOPE)).toMatchObject({ ok: false, error: { presentation: 'forbidden' } });
+    expect(await loaded(tenancy)).toEqual({ complete: false, choices: [] });
   });
 
   describe('the time limit', () => {
@@ -170,7 +176,7 @@ describe('loadGrantees', () => {
         listProjects: (prn) => (prn === team(2) ? new Promise<void>(() => undefined) : Promise.resolve()),
       });
       let answer: unknown = null;
-      const running = loadGrantees(tenancy, ORG_SCOPE).then((result) => {
+      const running = panelOf(tenancy).then((result) => {
         answer = result;
       });
       await vi.advanceTimersByTimeAsync(9_999);
@@ -181,8 +187,8 @@ describe('loadGrantees', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(signals.map((signal) => signal?.aborted)).toEqual([true, true, true]);
       await running;
-      expect(answer).toMatchObject({ ok: true, value: { complete: false } });
-      expect((answer as { value: { choices: { prn: string }[] } }).value.choices.map((choice) => choice.prn)).toEqual([team(2), team(1), project(1)]);
+      expect(answer).toMatchObject({ ok: true, complete: false });
+      expect((answer as { choices: { prn: string }[] }).choices.map((choice) => choice.prn)).toEqual([team(2), team(1), project(1)]);
     });
   });
 });

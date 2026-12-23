@@ -90,6 +90,6 @@ export function ResultMessage({ result }: { readonly result: PanelResult }): Rea
   }
   const { failure } = result;
   const models = failure.error.metadata['models'];
-  const detail = models === undefined ? undefined : MODELS_COPY.usedByModels(result.subject ?? '', models.split(',').join(', '));
+  const detail = models === undefined ? undefined : MODELS_COPY.usedByModels(result.subject, models.split(',').join(', '));
   return <FormError error={failure.error} message={messageOf(failure)} detail={detail} />;
 }

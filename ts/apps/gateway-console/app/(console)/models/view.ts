@@ -10,7 +10,6 @@ import type { NodeRef } from '../../../lib/node-tabs';
 export type ModelScope = {
   readonly kind: NodeRef['kind'];
   readonly prn: string;
-  readonly orgId: string;
   /** False on a node that is not active, or below one: IAM refuses each change there. */
   readonly writable: boolean;
   /** True only for an archived effective status: the node, or a level above it, is archived. */

@@ -8,10 +8,13 @@
 // and it moves the focus (SMA-1019): to "Cancel" when it asks, and back to the first button after
 // "Cancel". After the confirm, the caller decides where the focus goes.
 //
+// The question has an id, and the form and both buttons point at it: the focus goes to a button, and a
+// screen reader then says which object the step is about.
+//
 // The first state has NO form, so with JavaScript off the action is not possible at all.
 'use client';
 
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 
 export type ConfirmButtonProps = {
@@ -28,6 +31,7 @@ export type ConfirmButtonProps = {
 
 export function ConfirmButton({ testId, label, confirmLabel, confirmation, hidden, disabled, accessibleName, onConfirm }: ConfirmButtonProps): ReactElement {
   const [confirming, setConfirming] = useState(false);
+  const questionId = useId();
   const openRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   /** The button that takes the focus after the next render. */
@@ -42,6 +46,7 @@ export function ConfirmButton({ testId, label, confirmLabel, confirmation, hidde
       {confirming ? (
         <form
           aria-label={confirmLabel}
+          aria-describedby={questionId}
           className="flex flex-col gap-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -49,17 +54,20 @@ export function ConfirmButton({ testId, label, confirmLabel, confirmation, hidde
             setConfirming(false);
           }}
         >
-          <p className="text-sm wrap-anywhere">{confirmation}</p>
+          <p id={questionId} className="text-sm wrap-anywhere">
+            {confirmation}
+          </p>
           {Object.entries(hidden).map(([name, value]) => (
             <input key={name} type="hidden" name={name} value={value} />
           ))}
           <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
+            <button type="submit" aria-describedby={questionId} disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
               {confirmLabel}
             </button>
             <button
               ref={cancelRef}
               type="button"
+              aria-describedby={questionId}
               disabled={disabled}
               className={SECONDARY_BUTTON_CLASS}
               onClick={() => {

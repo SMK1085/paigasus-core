@@ -32,7 +32,7 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
   const lifecycle = lifecycleView(head.team.lifecycle);
   const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
   const ownerNames = { [head.teamPrn]: head.team.name, ...(head.organizationName !== null && { [organizationPrn(head.orgId)]: head.organizationName }) };
-  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'team', prn: head.teamPrn, orgId: head.orgId, writable: lifecycle === 'active', archived });
+  const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'team', prn: head.teamPrn, writable: lifecycle === 'active', archived });
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'team', orgId: head.orgId, teamId: head.teamId });
   return (
     <ConsolePage

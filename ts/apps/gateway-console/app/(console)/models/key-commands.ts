@@ -40,13 +40,24 @@ export type ReplaceKeyInput = z.infer<typeof replaceKeyForm>;
 export type KeyStateInput = z.infer<typeof keyStateForm>;
 export type DeleteKeyInput = z.infer<typeof deleteKeyForm>;
 
+/** A field of the add and replace schema, the field name that IAM gives it, and the reason of IAM. */
+const FORM_FIELDS: Readonly<Record<string, { readonly field: string; readonly reason: ErrorReason }>> = {
+  name: { field: 'name', reason: ErrorReason.MODEL_NAME_INVALID },
+  baseUrl: { field: 'base_url', reason: ErrorReason.MODEL_BASE_URL_INVALID },
+  secret: { field: 'secret', reason: ErrorReason.MODEL_FIELD_INVALID },
+};
+
 /**
- * The answer to an add or replace form that the schema refused. A key over the bound gets the text of
- * IAM's size error at the key field. The zod error is dropped: the answer holds no value of the form.
+ * The answer to an add or replace form that the schema refused: the reason of IAM at the first field
+ * that the person can correct. A key over the bound gets the text of IAM's size error. Any other
+ * field gets the general text. The zod error is dropped: the answer holds no value of the form.
  */
 export function keyFormFailure(error: z.ZodError): KeyFailure {
-  const tooLong = error.issues.some((issue) => issue.code === 'too_big' && issue.path[0] === 'secret');
-  return tooLong ? refused(ErrorReason.MODEL_SECRET_TOO_LARGE, 'invalid-input', { field: 'secret' }) : { ok: false, error: invalidFormInput() };
+  const issue = error.issues.find((entry) => Object.hasOwn(FORM_FIELDS, String(entry.path[0])));
+  const at = issue === undefined ? undefined : FORM_FIELDS[String(issue.path[0])];
+  if (issue === undefined || at === undefined) return { ok: false, error: invalidFormInput() };
+  const tooLong = at.field === 'secret' && issue.code === 'too_big';
+  return refused(tooLong ? ErrorReason.MODEL_SECRET_TOO_LARGE : at.reason, 'invalid-input', { field: at.field });
 }
 
 const duplicateName = (): KeyFailure => refused(ErrorReason.MODEL_DUPLICATE_NAME, 'conflict', { field: 'name' });

@@ -12,6 +12,8 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { KeyForm } from '../../app/_components/key-form';
+import { keyTestErrorMessage } from '../../app/(console)/models/key-test';
+import { ResultMessage } from '../../app/_components/panel-action';
 import { KeyPanel, type KeyActions } from '../../app/_components/key-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import { KEY_TEST_COPY, type KeyTestOutcome, type KeyTestState } from '../../app/(console)/models/key-test';
@@ -757,5 +759,25 @@ describe('the refusal to delete a used key', () => {
     await user.click(button('Confirm delete'));
     const alert = await within(screen.getByTestId('key-result')).findByRole('alert');
     expect(alert.textContent).toContain('The key "local" is in use. Models: claude-main, gpt-main');
+  });
+});
+
+describe('a key test after the session ended', () => {
+  it('says that the session ended, and not to try again', () => {
+    expect(keyTestErrorMessage(errorWith('relogin'))).toBe('Your session has ended.');
+  });
+});
+
+describe('the result message of a used key with no name', () => {
+  it('shows the models and no empty name', () => {
+    const error = errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main' });
+    render(
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <ResultMessage result={{ kind: 'failed', failure: { ok: false, error } }} />
+      </ZoneProvider>,
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Models: claude-main');
+    expect(alert.textContent).not.toContain('The key ""');
   });
 });

@@ -576,3 +576,62 @@ describe('the name of "Revoke"', () => {
     expect(button(`Revoke ${PROJECT.label}`).textContent).toBe('Revoke');
   });
 });
+
+describe('"Close" during a write of a model', () => {
+  it('puts the focus on "Grants" at once', async () => {
+    const user = userEvent.setup();
+    // The write ends at the end of the test: React holds back each later transition until then.
+    let end: () => void = () => undefined;
+    const setState = () => new Promise<null>((resolve) => (end = () => resolve(null)));
+    render(zoned(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[]} canHaveGrants actions={{ ...MODEL_ACTIONS, setState }} grants={grantActions()} />));
+    await user.click(button(GRANTS));
+    await screen.findByLabelText('Team or project');
+    await user.click(button('Disable claude-main'));
+    loseFocus();
+
+    await user.click(button('Close'));
+
+    const focused = focusedElement();
+    await act(async () => {
+      end();
+      await Promise.resolve();
+    });
+    expect(focused).toBe(button(GRANTS));
+    expect(focusedElement()).toBe(button(GRANTS));
+  });
+});
+
+describe('an old server error of the grant form', () => {
+  it.each([
+    ['a refusal at a field', { ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_GRANT_INVALID) } as const, FORM_REASON_COPY[ErrorReason.MODEL_GRANT_INVALID]!],
+    ['an unknown result', { ok: false, error: errorWith('generic'), unknownResult: true } as const, 'No answer came back. The change can be saved or not. Reload the page and check the result.'],
+  ])('goes away when a local check stops the next "Grant": %s', async (_label, answer, text) => {
+    const user = userEvent.setup();
+    const put = vi.fn(() => Promise.resolve<GrantChangeState>(answer));
+    await open(user, { load: () => Promise.resolve(data({ complete: false })), put });
+    await screen.findByText(INCOMPLETE);
+    await user.type(screen.getByLabelText('PRN'), NAMELESS.prn);
+    await grant(user);
+    await screen.findByText(text);
+    await waitFor(() => {
+      expect(screen.getByLabelText<HTMLInputElement>('PRN').disabled).toBe(false);
+    });
+
+    await user.clear(screen.getByLabelText('PRN'));
+    await grant(user);
+
+    expect(screen.queryByText(text)).toBeNull();
+    expect(screen.getByText('Select a team or a project, or enter a PRN.')).toBeTruthy();
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the place of the grants panel', () => {
+  it('is after the buttons of its row in the DOM', async () => {
+    const user = userEvent.setup();
+    const panel = await open(user);
+    for (const name of [GRANTS, 'Disable claude-main', 'Delete claude-main']) {
+      expect(button(name).compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+});

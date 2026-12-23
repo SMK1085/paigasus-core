@@ -71,6 +71,18 @@ describe('ConfirmButton', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Revoke' }));
   });
 
+  it('names its question to a screen reader, at the form and at both buttons', async () => {
+    const user = userEvent.setup();
+    renderButton();
+    await user.click(screen.getByRole('button', { name: 'Revoke' }));
+
+    const question = screen.getByText('Revoke the key pgs_a?');
+    expect(question.id).not.toBe('');
+    for (const element of [screen.getByRole('form', { name: 'Confirm revoke' }), screen.getByRole('button', { name: 'Confirm revoke' }), screen.getByRole('button', { name: 'Cancel' })]) {
+      expect(element.getAttribute('aria-describedby')).toBe(question.id);
+    }
+  });
+
   it('does not take the focus when it mounts', () => {
     renderButton();
     expect(document.activeElement).toBe(document.body);

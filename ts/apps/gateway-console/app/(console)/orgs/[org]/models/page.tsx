@@ -32,7 +32,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
   const view = await loadModels(
     { models: clients.models, mayI: may, iam, gateway, ownerNames: { [head.orgPrn]: head.organization.name } },
-    { kind: 'organization', prn: head.orgPrn, orgId: head.orgId, writable: lifecycle === 'active', archived },
+    { kind: 'organization', prn: head.orgPrn, writable: lifecycle === 'active', archived },
   );
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: head.orgId });
   return (

@@ -45,6 +45,8 @@ const NOT_RUN_REASON: Partial<Record<ErrorReason, string>> = {
 
 /** The sentence for a test that did not run. The general texts of the console name IAM, so none of them is used here. */
 export function keyTestErrorMessage(error: PaigasusError): string {
+  // A new try cannot work: the link to sign in is below the sentence.
+  if (error.presentation === 'relogin') return 'Your session has ended.';
   const byReason = error.reason === null ? undefined : NOT_RUN_REASON[error.reason];
   return byReason ?? `${NOT_RUN} Try again.`;
 }

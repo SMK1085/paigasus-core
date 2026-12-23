@@ -10,7 +10,7 @@ import { denial, iamError, modelWorldHandlers, startFakeIam, type FakeIam, type 
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
-import { addKey, deleteKey, replaceKey, setKeyState, addKeyForm, replaceKeyForm, deleteKeyForm, keyStateForm } from '../../app/(console)/models/key-commands';
+import { addKey, deleteKey, replaceKey, setKeyState, addKeyForm, keyFormFailure, replaceKeyForm, deleteKeyForm, keyStateForm } from '../../app/(console)/models/key-commands';
 import { IDS, callsSince, clientsFor } from './support';
 
 const ORG = organizationPrn(IDS.orgA);
@@ -120,6 +120,30 @@ describe('the form schemas', () => {
     expect(addKeyForm.safeParse(base).success).toBe(false);
     expect(addKeyForm.safeParse({ ...base, secret: 'x', provider: 'other' }).success).toBe(false);
     expect(keyStateForm.safeParse({ scopePrn: ORG, keyId: KEY, state: 'gone' }).success).toBe(false);
+  });
+});
+
+describe('keyFormFailure', () => {
+  const values = { scopePrn: ORG, name: 'main', provider: 'openai', baseUrl: '', secret: SECRET };
+
+  it.each([
+    ['a key of only spaces', { secret: '   ' }, ErrorReason.MODEL_FIELD_INVALID, 'secret'],
+    ['a key that is too long', { secret: `sk-LEAKMARK-${'0'.repeat(70_000)}` }, ErrorReason.MODEL_SECRET_TOO_LARGE, 'secret'],
+    ['a name of only spaces', { name: '   ' }, ErrorReason.MODEL_NAME_INVALID, 'name'],
+    ['a base URL that is too long', { baseUrl: `https://${'a'.repeat(5000)}` }, ErrorReason.MODEL_BASE_URL_INVALID, 'base_url'],
+  ])('marks the field of %s, without the key', (_label, over, reason, field) => {
+    const parsed = addKeyForm.safeParse({ ...values, ...over });
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    const failure = keyFormFailure(parsed.error);
+    expect(failure).toMatchObject({ ok: false, error: { presentation: 'invalid-input', reason, metadata: { field } } });
+    noLeak(failure);
+  });
+
+  it('gives the general text for a field with no input', () => {
+    const parsed = addKeyForm.safeParse({ ...values, scopePrn: '' });
+    if (parsed.success) throw new Error('expected a refusal');
+    expect(keyFormFailure(parsed.error)).toMatchObject({ ok: false, error: { presentation: 'invalid-input', reason: null } });
   });
 });
 

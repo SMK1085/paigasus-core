@@ -572,3 +572,37 @@ describe('the names of the row controls', () => {
     for (const label of ['Edit', 'Disable', 'Delete']) expect(button(`${label} ${ROW.name}`).textContent).toBe(label);
   });
 });
+
+describe('an open form when no key is left', () => {
+  const tree = (keys: readonly KeyRow[] | null) => zoned(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={keys} canHaveGrants actions={actions()} />);
+
+  it.each([
+    ['Add a model', 'Add a model', []],
+    ['Add a model', 'Add a model', null],
+    ['Edit org/model:v1@beta', 'Edit "org/model:v1@beta"', null],
+  ] as const)('does not come back: "%s"', async (opener, formName, keys) => {
+    const user = userEvent.setup();
+    const view = render(tree([KEY]));
+    await user.click(screen.getByRole('button', { name: opener }));
+    expect(screen.getByRole('form', { name: formName })).toBeTruthy();
+
+    view.rerender(tree(keys));
+    expect(screen.queryByRole('form')).toBeNull();
+    view.rerender(tree([KEY]));
+
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add a model' })).toBeTruthy();
+  });
+
+  it('keeps an "Edit" form, with its values, while a key is left', async () => {
+    const user = userEvent.setup();
+    const view = render(tree([KEY]));
+    await user.click(screen.getByRole('button', { name: 'Edit org/model:v1@beta' }));
+    await user.clear(field('Vendor model'));
+    await user.type(field('Vendor model'), 'typed');
+
+    view.rerender(tree([OFF_KEY]));
+
+    expect(field('Vendor model').value).toBe('typed');
+  });
+});

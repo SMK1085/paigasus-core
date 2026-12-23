@@ -66,6 +66,9 @@ export function ModelPanel({
   const [grantsFor, setGrantsFor] = useState<string | null>(null);
   /** A model needs a key. */
   const usableKeys = keys !== null && keys.length > 0 ? keys : null;
+  // With no key, neither form can save, and an unmounted form loses its typed values. So it closes,
+  // and it does not come back when a key does. Set in the render, as React permits for own state.
+  if (open !== null && usableKeys === null) setOpen(null);
 
   const start = (): void => {
     setResult(null);
@@ -180,7 +183,9 @@ export function ModelPanel({
             modelName={row.name}
             actions={grants}
             onClose={() => {
-              requestFocus(() => grantsButtonRef.current);
+              // At once, not with requestFocus: that waits for the end of a model write, and holds
+              // only one request. No write disables the "Grants" button.
+              grantsButtonRef.current?.focus();
               setGrantsFor(null);
             }}
           />
