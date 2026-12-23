@@ -15,9 +15,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - **Behaviour change.** `LookupUserForMembership` (gRPC, and `POST /v1/users/lookup-for-membership`)
   answers only for a user in the organization that holds `node_prn` (SMA-974). The organization is the
   node itself, or the organization of the team or the project. A user is in the organization when the
-  user has a membership or a role grant on the organization or on a node below it. For any other user,
+  user has a membership or a role grant on the organization or on a node below it, also on an archived
+  node. A role grant that stays after the user left the organization still counts. For any other user,
   the call answers as for an email with no account: `NOT_FOUND`, the same body, and an audit record
-  with `found: false` and no `user_prn`. The call runs the same queries in both cases. A platform admin
+  with `found: false` and no `user_prn`. The call reads the user with one query that sees only users
+  of that organization, so an account of another organization cannot change the answer. A small
+  difference in database time between a refused user and an unknown email remains. A platform admin
   has no global lookup: the limit applies to every caller. Before this change, the call found a user of
   any organization.
 

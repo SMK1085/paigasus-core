@@ -900,6 +900,11 @@ async fn lookup_user_for_membership_finds_by_exact_email_for_the_org_admin() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), Code::NotFound, "a user of another organization: {err:?}");
+    // The refusal is the same status, message and details as for an email with no account.
+    let unknown = client.lookup_user_for_membership(authed(lookup(&org_b.canonical(), "nobody@example.com"), &admin)).await.unwrap_err();
+    assert_eq!(err.code(), unknown.code());
+    assert_eq!(err.message(), unknown.message());
+    assert_eq!(err.details().len(), unknown.details().len(), "same error details in size");
 
     server.abort();
 }

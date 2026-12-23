@@ -1017,7 +1017,6 @@ impl AppState {
             authorize: authorize.clone(),
             nodes: tenancy_nodes.clone(),
             directory: Arc::new(PgUserDirectory::new(db.clone())),
-            links: Arc::new(PgIdentityLinkStore::new(db.clone())),
             uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
