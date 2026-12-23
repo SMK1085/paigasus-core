@@ -136,7 +136,7 @@ catalog:
   # Runtime (React + Next)
   react: ^19.3.1
   react-dom: ^19.3.1
-  next: ^16.5.1
+  next: ^16.5.3
   # TypeScript + ESLint + Prettier
   typescript: ^6.0.3
   eslint: ^10.17.0
@@ -144,14 +144,14 @@ catalog:
   '@eslint-react/eslint-plugin': ^5.30.9
   'eslint-plugin-react-hooks': ^7.1.1
   'eslint-plugin-jsx-a11y': ^6.10.2
-  'typescript-eslint': ^8.75.0
-  prettier: ^3.10.2
+  'typescript-eslint': ^8.76.0
+  prettier: ^3.10.3
   # Test runner
   vitest: ^5.1.2
   # @paigasus/discovery's browser test harness (SMA-509) uses Vite PROGRAMMATICALLY to bundle and
   # SSR-render a real-Chromium fixture — pinned to the version vitest already resolves, so this
   # adds no new package to the lockfile, only a direct dependency edge onto one already there.
-  vite: ^8.4.2
+  vite: ^8.4.4
   # Runtime env validation for @paigasus/next-config (SMA-502). zod 4 semantics are assumed
   # throughout that package: unknown object keys are stripped by default, z.record takes
   # (keyType, valueType), and errors surface as error.issues[]. The runtime formats messages from
@@ -164,19 +164,19 @@ catalog:
   # EDGE case is covered separately, by the NEXT_RUNTIME check in runtime.ts (M6b).
   'server-only': ^0.0.1
   # Type declarations
-  '@types/react': ^19.3.3
+  '@types/react': ^19.3.4
   '@types/react-dom': ^19.3.0
   # Track the Node runtime major (Active LTS 26); Dependabot ignores major bumps so
   # the types can't drift ahead of the runtime (see .github/dependabot.yml).
   '@types/node': ^26.6.12
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
-  '@next/eslint-plugin-next': ^16.5.1
+  '@next/eslint-plugin-next': ^16.5.3
   '@tanstack/eslint-plugin-query': ^5.100.14
   # Commit tooling (SMA-371)
   '@commitlint/cli': ^21.3.0
   '@commitlint/config-conventional': ^21.3.0
   # Release tooling (SMA-406 — dormant semantic-release + parity adapter)
-  semantic-release: ^26.0.2
+  semantic-release: ^26.0.3
   '@semantic-release/commit-analyzer': ^13.0.1
   # Protobuf-ES v2 runtime (SMA-389)
   '@bufbuild/protobuf': ^2.17.0
@@ -192,8 +192,8 @@ catalog:
   # carets here are NOT what keeps them aligned; that exact peer requirement and the resolution
   # recorded in pnpm-lock.yaml are. connect-node's `@bufbuild/protobuf` peer range IS a range,
   # ^2.7.0, which the entry above satisfies.
-  '@connectrpc/connect': ^2.4.1
-  '@connectrpc/connect-node': ^2.4.1
+  '@connectrpc/connect': ^2.4.2
+  '@connectrpc/connect-node': ^2.4.2
   # napi-rs CLI — drives `napi build --platform` for the Node FFI binding (SMA-420).
   # It is a devDependency of @paigasus/node-bindings, but that crate is reached via a `file:`
   # specifier (not a workspace member), and pnpm does NOT install a dependency's devDeps — so
@@ -218,10 +218,10 @@ catalog:
   redis: ^6.4.0
   # E2E tier for @paigasus/auth. A real browser is the only thing that can prove SameSite behaviour
   # on the cross-site redirect back from the IdP, and __Host- cookie-prefix enforcement.
-  '@playwright/test': ^1.66.0
+  '@playwright/test': ^1.66.1
   # Starts Keycloak and Redis for the E2E tier. The Rust side uses testcontainers-modules; this is
   # the TS equivalent. GitHub Actions `services:` cannot do the cert copy and realm import.
-  testcontainers: ^12.2.2
+  testcontainers: ^12.2.3
   # SMA-641: runs ts/tooling/dev-stack.ts. The dev stack imports @paigasus/console-core/testing,
   # whose exports map points at TypeScript source with EXTENSIONLESS relative imports. Node 26
   # strips types but resolves specifiers literally, so plain `node` cannot load it.
@@ -237,13 +237,13 @@ catalog:
   # pins exactly ("1.1.23") where cmdk uses a caret ("^1.1.6"), so a bump past cmdk's range
   # splits them silently. @paigasus/ui therefore never composes across Radix copies (cmdk's
   # Command.Dialog is banned; see src/components/command.tsx).
-  radix-ui: ^1.8.4
+  radix-ui: ^1.9.1
   cmdk: ^1.1.1
   clsx: ^2.1.1
   'tailwind-merge': ^3.7.3
   # Supplies animate-in / fade-in-* / zoom-in-* / slide-in-from-*, which shadcn's generated
   # components reference. It does NOT supply data-[state=open]:, which is core Tailwind v4.
-  'tw-animate-css': ^1.4.0
+  'tw-animate-css': ^1.5.0
   # jsdom component-test tier (SMA-503 AC 2 + AC 4). axe-core is used directly rather than
   # through vitest-axe, which last published 2025-01-22 and pulls four transitive deps for a
   # fifteen-line matcher.
@@ -264,4 +264,4 @@ catalog:
   # `fetch` — @paigasus/discovery's `GET /v1/service-info` probe. It cannot intercept the SDK's gRPC
   # calls over node:http2; an in-process fake server answers those. 2.15.0 was released 2026-07-08.
   # Pinned EXACTLY, not a caret range (the Global Constraints): a later 2.x must not install silently.
-  msw: 3.0.10
+  msw: 3.0.12
