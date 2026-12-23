@@ -167,6 +167,9 @@ assert_task_case() {
 # and this asserts what CI actually selects. Before SMA-528 only the former existed, and it was
 # green for years while no consumer test ran.
 #
+# SMA-1018: CI now uses `--downstream direct`, which is wider than this query. These cases stay on
+# the stricter query, so they prove that a consumer's own `inputs` select it.
+#
 # This traversal is a CHARACTERIZED proxy, not `moon ci` itself. Measured relationship:
 #     moon ci RunTask set = (query-affected ∩ ci.yml's T array ∩ runInCI) ∪ upstream-dep closure
 # Both differences are benign here — the T filter only REMOVES tasks these cases do not assert
@@ -179,45 +182,38 @@ assert_task_case_ci() {
     "the consumer's build/test/lint does not key on this upstream's sources; check its fileGroups.upstreams and that .moon/tasks/rust.yml still references @group(upstreams)."
 }
 
-# Every real `moon ci` shell invocation in ci.yml must carry --include-relations. This gate does
-# not assert the flag does anything today — see the NOTE below. It exists so the flag cannot
-# silently disappear from ci.yml: it remains the documented mechanism for relation/dependent
-# rebuilds, should moonrepo fix the dependent traversal upstream.
-#
-# NOTE (SMA-528, superseded in part by SMA-595): on moon 2.3.2 `--include-relations` was measured
-# to change NOTHING in every probe run. That is NO LONGER TRUE. Re-measured on moon 2.5.3 at the
-# full 27-target ci.yml shape, feeding `rs/crates/libs/paigasus-kernel/src/lib.rs` on stdin:
-#     with    --include-relations -> 44 RunTasks
-#     without --include-relations -> 43 RunTasks
-#     delta               -> + paigasus-kernel-py:build
-# Reproduced twice, byte-identical across repeats. Moon 2.5.0 turned the `asyncAffectedTracking`,
-# `asyncGraphBuilding` and `nativeFileHashing` experiments on by default and fixed the synchronous
-# tracker's silent skipping of transitive dependents; this one added task is what that surfaced
-# here. So the flag now demonstrably does something, and removing it would under-build a real task.
-# It is still NOT a general dependent cascade — it added one `build`, not the dependent closure.
-# What carries the cascade remains `@group(upstreams)`, asserted by the *_ci task cases and by
-# cargo_moon_parity.py's A6. Re-run this A/B on the next moon bump.
-#
-# Match only the actual command invocations, at command position, NOT the job/step `name:` fields or
-# the comments that also contain the words "moon ci" (matching those would false-FAIL; renaming the
-# job away from "moon ci" would also break the `moon ci` required status check). The count is exact:
-# a pattern that stops matching one of the two real lines must red, not check only the other one.
-assert_include_relations() {
-  local invocations bad count
-  invocations="$(grep -nE '^[[:blank:]]*moon ci ' "$CI_YML" || true)"
-  count="$(printf '%s' "$invocations" | grep -c '^' || true)"
-  if [ "$count" != 2 ]; then
-    echo "FAIL  [ci-include-relations] found $count 'moon ci ' command lines in ci.yml, expected 2" >&2
-    [ -z "$invocations" ] || printf '%s\n' "$invocations" >&2
+# SMA-1018: CI must also select the direct DEPENDENTS of an affected task. ci.yml had the flag
+# `--include-relations` for this, and this gate pinned that flag. Now ci/ci-shards/shards.py asks
+# Moon for the affected tasks, and `moon exec` runs exactly that list, so the property is in the
+# arguments of the query. This function pins it in two ways:
+#   1. the query line of shards.py, as a whole line that occurs once;
+#   2. the result: the same query for an edit of the Rust kernel must select
+#      `paigasus-kernel-py:build`. That task has no input in the crate, so only the dependents
+#      option selects it. MEASURED on moon 2.6.6: with `--downstream none` it is absent. The same
+#      option gives 52 of 58 tasks for an edit of agents.proto.
+# History: on moon 2.3.2 `--include-relations` changed nothing (SMA-528). On 2.5.3 it added this one
+# task for a kernel edit, 44 RunTasks against 43 (SMA-595).
+# On Moon v3 the option `--downstream` is `--dependents`: change shards.py and both pins here.
+# returns 0 pass / 1 assertion fail / 2 infrastructure error
+assert_affected_query() { # [shards.py]
+  local script="${1:-$REPO_ROOT/ci/ci-shards/shards.py}" got
+  local line='AFFECTED_QUERY = ("moon", "query", "tasks", "--affected", "--downstream", "direct")'
+  got="$(grep -cxF -- "$line" "$script" || true)"
+  if [ "$got" != 1 ]; then
+    echo "FAIL  [ci-affected-query] ci/ci-shards/shards.py must have this line once, found '$got':" >&2
+    printf '  %s\n' "$line" >&2
     return 1
   fi
-  bad="$(printf '%s\n' "$invocations" | grep -v -- '--include-relations' || true)"
-  if [ -n "$bad" ]; then
-    echo "FAIL  [ci-include-relations] a 'moon ci' invocation lacks --include-relations:" >&2
-    printf '%s\n' "$bad" >&2
+  got="$(printf '%s\n' rs/crates/libs/paigasus-kernel/src/lib.rs \
+    | moon query tasks --affected --downstream direct \
+    | python3 -c 'import sys,json; print("build" in json.load(sys.stdin)["tasks"].get("paigasus-kernel-py", {}))')" \
+    || { echo "FATAL [ci-affected-query]: moon query failed" >&2; return 2; }
+  if [ "$got" != True ]; then
+    echo "FAIL  [ci-affected-query] a kernel edit does not select paigasus-kernel-py:build, so CI" >&2
+    echo "  does not select the direct dependents of an affected task" >&2
     return 1
   fi
-  printf 'PASS  %-18s -> every `moon ci` invocation carries --include-relations\n' "ci-include-relations"
+  printf 'PASS  %-18s -> the CI query selects the direct dependents\n' "ci-affected-query"
 }
 
 # Run one assert_case and fold its 3-way return code into SUITE_RC: 0 pass, 1 assertion
@@ -264,6 +260,17 @@ assert_cargo_moon_parity() {
     0) return 0 ;;
     1) return 1 ;;
     *) echo "== affected-graph guard ABORTED: parity gate infrastructure error (rc=$ec) ==" >&2; exit 2 ;;
+  esac
+}
+
+# Affected-query twin of run_case — same 3-way return-code folding.
+run_affected_query() {
+  local ec=0
+  assert_affected_query || ec=$?
+  case "$ec" in
+    0) ;;
+    1) SUITE_RC=1 ;;
+    *) echo "== affected-graph guard ABORTED: infrastructure error (rc=$ec) ==" >&2; exit 2 ;;
   esac
 }
 
@@ -840,8 +847,7 @@ run_suite() {
     "paigasus-gateway-rs:build,paigasus-gateway-rs:lint,paigasus-gateway-rs:test,paigasus-sdk-ts:test,gateway-console-ts:test-e2e"
   # Generic Cargo<->Moon parity: catches a MISSING case, which is how SMA-524's bug survived review.
   assert_cargo_moon_parity || SUITE_RC=1
-  # assert_include_relations returns only 0/1 (no infra code), so collapsing is correct here.
-  assert_include_relations || SUITE_RC=1
+  run_affected_query
   # LAST deliberately: assert_ci_targets can exit 2 on a broken `moon query`, and an rc-2 abort
   # kills the script — so anything ordered after it would lose its diagnostics on exactly the
   # runs where they are most useful. `run_case`, `run_task_case` and `assert_cargo_moon_parity`
@@ -892,10 +898,21 @@ if [ "$NEGATIVE" = 1 ]; then
   #    If this ever goes green, the cascade is broken again and every other case is lying.
   expect_red_task "neg-task-no-cascade" "rs/crates/libs/paigasus-kernel/src/lib.rs" \
     "paigasus-kernel-rs:build,paigasus-kernel-rs:test,paigasus-kernel-rs:lint,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-py:test"
-  # 6) the parity gate must fire on synthetic violations of each of its three assertions — a gate
+  # 6) the pin of the CI query must fire when the query no longer asks for dependents (SMA-1018).
+  AQ_TMP="$(mktemp)"
+  sed 's/"--downstream", "direct"/"--downstream", "none"/' "$REPO_ROOT/ci/ci-shards/shards.py" > "$AQ_TMP"
+  aq_rc=0
+  assert_affected_query "$AQ_TMP" || aq_rc=$?
+  rm -f "$AQ_TMP"
+  case "$aq_rc" in
+    1) echo "  OK   [neg-affected-query] harness reported red as expected" ;;
+    0) echo "  FAIL [neg-affected-query] harness accepted a query without dependents" >&2; NEG_RC=1 ;;
+    *) echo "  INCONCLUSIVE [neg-affected-query] infrastructure error (rc=$aq_rc)" >&2; exit 2 ;;
+  esac
+  # 7) the parity gate must fire on synthetic violations of each of its three assertions — a gate
   #    that can pass vacuously reproduces the very bug it exists to prevent (SMA-524 D6).
   python3 "$HERE/cargo_moon_parity.py" --self-test || NEG_RC=1
-  # 7) the ci-target coverage gate must fire on synthetic violations of each of its five checks —
+  # 8) the ci-target coverage gate must fire on synthetic violations of each of its five checks —
   #    including its two hand-rolled parsers, which are the part it cannot self-detect a fault in.
   python3 "$HERE/ci_targets.py" --self-test || NEG_RC=1
   if [ "$NEG_RC" = 0 ]; then

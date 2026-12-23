@@ -397,6 +397,14 @@ jobs:
           bash ci/ci-shards/run.sh --negative-control
           bash ci/ci-shards/run.sh
 
+      # moon-diagnosis:ok
+      # SMA-1018: the script cuts the list of this job to the affected tasks, and `moon exec` runs
+      # exactly that list and its dependencies. `moon ci` is not used: it also adds the direct
+      # dependents of the affected tasks, so `rest` ran the heavy suites again. A job with no
+      # affected task does not start Moon. `--check-run` always runs, also after a failure, and
+      # compares the tasks in the Moon report with the plan. So a lost task, an extra task or a
+      # wrong skip is red. The step keeps the exit code of Moon.
+      # `moon exec` writes runReport.json. ciReport.json can only come from the restored cache.
       - name: moon ci (affected graph)
         id: moon_ci
         env:
@@ -409,19 +417,27 @@ jobs:
         run: |
           set -euo pipefail
           T=(:build :test :lint :fmt :deny :osv :machete :actionlint :typecheck :breaking :affected-smoke :parity-corpus-drift :next-env-drift :wasm-getrandom-free :redis-connect-single-site :iam-docker-policy-single-site :error-code-single-site :http-extractor-envelope :input-liveness :promtool :observability-drift :nats-permissions :release-parity :release-parity-py :release-parity-ts :publish-metadata :version-lockstep :workflow-credentials :pyo3-stub-drift :ruff-ci :next-public-free :helm-render :moon-diagnosis-exec :wasm-lockstep :sandbox-e2e :test-e2e)
-          rm -f .moon/cache/ciReport.json .moon/cache/ci-plan.json
-          python3 ci/ci-shards/shards.py --write-plan .moon/cache/ci-plan.json --shard "$SHARD" "${T[@]}"
+          P=.moon/cache/ci-plan.json R=.moon/cache/runReport.json
+          rm -f .moon/cache/ciReport.json "$R" "$P"
           if [ "$EVENT" = "pull_request" ]; then
-            moon ci --plan .moon/cache/ci-plan.json --base origin/main --include-relations
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"
           elif [ -n "${BEFORE:-}" ] && ! grep -qE '^0+$' < <(printf '%s' "$BEFORE"); then
-            moon ci --plan .moon/cache/ci-plan.json --base "$BEFORE" --include-relations
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"
           else
-            # Initial push with no usable base — run the whole graph to warm caches.
-            moon run --plan .moon/cache/ci-plan.json
+            # Initial push with no usable base: the full list of the job, to warm the caches.
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"
           fi
+          rc=0
+          if python3 ci/ci-shards/shards.py --is-empty "$P"; then
+            echo "The changes affect no task of this job. Moon does not start."
+          else
+            moon exec --plan "$P" --on-failure continue --ci || rc=$?
+          fi
+          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))
+          exit "$rc"
 
       # moon-diagnosis:ok
-      # SMA-597: ciReport.json carries the failing task's command and real exit code, and the
+      # SMA-597: runReport.json carries the failing task's command and real exit code, and the
       # per-task logs under states/ carry the only copy of its output. Neither survives the
       # runner. Without this, the documented diagnosis procedure is unusable for a red CI check —
       # the case it most needs to serve.
@@ -443,15 +459,15 @@ jobs:
       # narrows it to moon_ci specifically.
       #
       # SMA-1018: the plan writer runs in the same step and can fail before Moon starts. The step
-      # deletes the restored report first. So if the artifact has no Moon report, its logs are not
-      # from this run.
+      # deletes the restored reports first. So if the artifact has no Moon report, its logs are not
+      # from this run. A job without an affected task has no report either.
       - name: Upload moon diagnostics
         if: failure() && steps.moon_ci.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: moon-diagnostics-${{ matrix.shard }}
           path: |
-            .moon/cache/ciReport.json
+            .moon/cache/runReport.json
             .moon/cache/states/**/stdout.log
             .moon/cache/states/**/stderr.log
             .moon/cache/states/**/lastRun.json

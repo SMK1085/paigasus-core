@@ -1,20 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 # SMA-1018: split the CI tasks over parallel jobs, write a Moon execution plan and check both.
 #
-# usage: shards.py --write-plan FILE --shard NAME TARGETS...
+# usage: shards.py --write-plan FILE --shard NAME [--base REV] TARGETS...
+#        shards.py --is-empty PLAN
+#        shards.py --check-run PLAN REPORT --moon-exit CODE
 #        shards.py --check | --self-test | --negative-control
 #
 # Exit codes: 0 ok, 2 input or infrastructure error, 3 assertion failure (run.sh maps it to 1).
-# CI runs `--write-plan` with plain python3: keep the top-level imports to the standard library
-# and ci_targets.py. The other modes also need PyYAML, imported where it is used. run.sh takes
-# it from the small project ci/workflow-credentials, which has no package that needs a build.
+# `--is-empty` is a question: 0 the job has no task, 1 it has tasks, 2 error.
+# CI runs the first three modes with plain python3: keep the top-level imports to the standard
+# library and ci_targets.py. The other modes also need PyYAML, imported where it is used. run.sh
+# takes it from the small project ci/workflow-credentials, which has no package that needs a build.
 import argparse
+import contextlib
 import copy
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -43,6 +49,18 @@ SHARD_IF_STEPS = {
 }
 # A string literal compared with matrix.shard, on either side.
 SHARD_LITERAL_RE = re.compile(r"matrix\.shard\s*[=!]=\s*'([^']*)'|'([^']*)'\s*[=!]=\s*matrix\.shard")
+# The affected tasks and their direct dependents: the set that `moon ci --include-relations` selects.
+# Moon reads the base of this query from MOON_BASE only. repo:affected-smoke pins this line.
+AFFECTED_QUERY = ("moon", "query", "tasks", "--affected", "--downstream", "direct")
+# Each line must be in the Moon step exactly once.
+MOON_STEP_LINES = (
+    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"',
+    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"',
+    'python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"',
+    'if python3 ci/ci-shards/shards.py --is-empty "$P"; then',
+    'moon exec --plan "$P" --on-failure continue --ci || rc=$?',
+    'python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))',
+)
 CHECK_STEP_LINES = tuple(f"bash ci/ci-shards/run.sh{flag}" for flag in (" --self-test", " --negative-control", ""))
 
 # Job order is the order of this table. `rest` is computed: all CI tasks of no other shard.
@@ -93,6 +111,84 @@ def render_plan(jobs: list[list[str]], shard: str, shards=SHARDS) -> dict:
     return {"pipeline": {"jobTotal": len(jobs), "job": names.index(shard)}, "targets": {"jobs": jobs}}
 
 
+def affected_tasks(base: str, run=subprocess.run) -> set[str]:
+    """The tasks that the changes since `base` select. An answer that cannot be read is an error."""
+    if not base:
+        raise PlanError("--base is empty: Moon would give a wrong answer with exit 0")
+    env = {**os.environ, "MOON_BASE": base}
+    # Moon also reads changed files from stdin, so stdin must be empty.
+    done = run(AFFECTED_QUERY, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    answer = json.loads(done.stdout)
+    tasks = answer.get("tasks") if isinstance(answer, dict) else None
+    if not isinstance(tasks, dict) or not all(isinstance(row, dict) for row in tasks.values()):
+        raise PlanError("the answer of the affected query has no usable key `tasks`")
+    return {f"{pid}:{name}" for pid, row in tasks.items() for name in row}
+
+
+def filter_jobs(jobs: list[list[str]], affected: set[str]) -> list[list[str]]:
+    """Each job, cut to the affected tasks. An empty job is normal here."""
+    return [[task for task in tasks if task in affected] for tasks in jobs]
+
+
+def job_of(plan) -> list[str]:
+    """The task list of the job that the plan selects."""
+    try:
+        index, jobs = plan["pipeline"]["job"], plan["targets"]["jobs"]
+        job = jobs[index] if type(index) is int and index >= 0 else None
+    except (KeyError, IndexError, TypeError) as error:
+        raise PlanError(f"the plan selects no job: {type(error).__name__}: {error}") from error
+    if not isinstance(job, list) or not all(isinstance(task, str) for task in job):
+        raise PlanError("the job of the plan is not a list of tasks")
+    return job
+
+
+def with_deps(tasks: list[str], projects: dict) -> set[str]:
+    """`tasks` and all their dependencies. `projects` is the `tasks` object of `moon query tasks`."""
+    wanted: set[str] = set()
+    todo = list(tasks)
+    while todo:
+        task = todo.pop()
+        if task in wanted:
+            continue
+        wanted.add(task)
+        pid, _, name = task.partition(":")
+        row = (projects.get(pid) or {}).get(name)
+        if not isinstance(row, dict):
+            raise PlanError(f"{task} is not in the Moon task list")
+        for dep in row.get("deps") or []:
+            # Moon writes an object with `target`, or only the target.
+            target = dep.get("target") if isinstance(dep, dict) else dep
+            if not isinstance(target, str):
+                raise PlanError(f"a dependency of {task} has no target: {dep!r}")
+            todo.append(target)
+    return wanted
+
+
+def compare_run(plan, report, projects: dict, moon_exit: int) -> list[str]:
+    """Compare the tasks that ran with the plan. `report` is None when Moon wrote no report."""
+    job = job_of(plan)
+    if not job:
+        return [] if report is None else ["the job has no task, but there is a Moon report"]
+    if report is None:
+        return [f"the job has {len(job)} tasks, but there is no Moon report"]
+    actions = report.get("actions") if isinstance(report, dict) else None
+    if not isinstance(actions, list) or not all(isinstance(action, dict) for action in actions):
+        raise PlanError("the Moon report has no usable key `actions`")
+    ran = [
+        (match[1], action.get("status"))
+        for action in actions
+        if (match := re.fullmatch(r"RunTask\((.*)\)", str(action.get("label"))))
+    ]
+    wanted = with_deps(job, projects)
+    names = {task for task, _ in ran}
+    rows = [f"{task} is in the plan, but it is not in the report" for task in sorted(wanted - names)]
+    rows += [f"{task} is in the report, but it is not in the plan" for task in sorted(names - wanted)]
+    if moon_exit == 0:
+        # After a failure Moon skips the dependents. With exit code 0, each task must have passed.
+        rows += [f"Moon exited 0, but {task} is {status}" for task, status in ran if status not in ("passed", "cached")]
+    return rows
+
+
 HEAVY = tuple(task for tasks in SHARDS.values() for task in tasks)
 TARGETS = ["build", "test", "deny", "sandbox-e2e", "test-e2e"]
 
@@ -129,8 +225,23 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           T=(:build :test)
-          python3 ci/ci-shards/shards.py --write-plan plan.json --shard "$SHARD" "${T[@]}"
-          moon ci --plan plan.json
+          P=plan.json R=report.json
+          rm -f "$R" "$P"
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"
+          elif [ -n "$BEFORE" ]; then
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"
+          else
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"
+          fi
+          rc=0
+          if python3 ci/ci-shards/shards.py --is-empty "$P"; then
+            echo "No task."
+          else
+            moon exec --plan "$P" --on-failure continue --ci || rc=$?
+          fi
+          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))
+          exit "$rc"
       - name: Validate commit messages (commitlint parity gate)
         if: matrix.shard == 'rest' && github.event_name == 'pull_request'
         run: moon run ts:commitlint
@@ -168,7 +279,7 @@ CODEGEN_STEP = ("jobs", "shard", "steps", 4)
 OWNERS_STEP = ("jobs", "shard", "steps", 5)
 OTHER_STEP = ("jobs", "shard", "steps", 6)
 CHECK_LINES = "bash ci/ci-shards/run.sh --self-test\nbash ci/ci-shards/run.sh --negative-control\nbash ci/ci-shards/run.sh\n"
-WRITE_LINE = "python3 ci/ci-shards/shards.py --write-plan plan.json\n"
+MOON_RUN = "\n".join(("T=(:build)", *MOON_STEP_LINES, 'exit "$rc"')) + "\n"
 
 # (label, text that a row must hold, path in the healthy document, new value)
 WORKFLOW_MUTATIONS = (
@@ -229,9 +340,17 @@ WORKFLOW_MUTATIONS = (
     ("final job defaults", "jobs.ci.defaults", ("jobs", "ci", "defaults"), {}),
     ("moon step shell", "moon step.shell", (*MOON_STEP, "shell"), "true {0}"),
     ("check step shell", "shard check step.shell", (*CHECK_STEP, "shell"), "true {0}"),
-    ("moon run without T", "moon step.run", (*MOON_STEP, "run"), WRITE_LINE),
-    ("moon run without plan", "moon step.run", (*MOON_STEP, "run"), "T=(:build)\nmoon ci\n"),
-    ("moon run commented plan", "moon step.run", (*MOON_STEP, "run"), "T=(:build)\n# " + WRITE_LINE),
+    ("moon run without T", "no line that starts with `T=(`", (*MOON_STEP, "run"), MOON_RUN.replace("T=(", "X=(")),
+    *(
+        (f"moon run {how} line {index}", f"must have the line `{line}` once", (*MOON_STEP, "run"), MOON_RUN.replace(line + "\n", new))
+        for index, line in enumerate(MOON_STEP_LINES)
+        for how, new in (("without", ""), ("commented", f"# {line}\n"), ("twice", f"{line}\n{line}\n"), ("suffixed", f"{line} || true\n"))
+    ),
+    ("moon run second moon", "has the extra line `moon ci :build`", (*MOON_STEP, "run"), MOON_RUN.replace("exit ", "moon ci :build\nexit ")),
+    ("moon run second plan", "has the extra line `python3 ci/ci-shards/shards.py --write-plan x`", (*MOON_STEP, "run"),
+     MOON_RUN.replace("exit ", "python3 ci/ci-shards/shards.py --write-plan x\nexit ")),
+    ("moon run exit 0", "must end with", (*MOON_STEP, "run"), MOON_RUN.replace('exit "$rc"', "exit 0")),
+    ("moon run no exit", "must end with", (*MOON_STEP, "run"), MOON_RUN.replace('exit "$rc"\n', "")),
     ("moon run absent", "moon step.run", (*MOON_STEP, "run"), DELETE),
     *(
         (f"check run without line {index}", "shard check step.run", (*CHECK_STEP, "run"),
@@ -286,6 +405,9 @@ def self_test() -> list[str]:
         else:
             failures.append(f"{label}: no PlanError")
 
+    def reports(label, needle, rows):
+        expect(label, lambda: any(needle in row for row in rows()))
+
     def jobs():
         return build_jobs(fixture(), TARGETS)
 
@@ -333,6 +455,136 @@ def self_test() -> list[str]:
 
     expect("absent options", lambda: "x-rs:build" in raw_rest())
 
+    # The affected filter.
+    def answer(text):
+        """A stand-in for subprocess.run that also holds the arguments of its last call."""
+        def run(argv, **options):
+            run.argv, run.options = argv, options
+            return subprocess.CompletedProcess(argv, 0, stdout=text, stderr="")
+
+        return run
+
+    def no_query(*_args, **_options):
+        raise AssertionError("the query must not run")
+
+    two = '{"tasks": {"x-rs": {"build": {}, "lint": {}}, "paigasus-iam-rs": {"test": {}}}}'
+    expect("affected tasks", lambda: affected_tasks("b", answer(two)) == {"x-rs:build", "x-rs:lint", iam})
+    expect("affected nothing", lambda: affected_tasks("b", answer('{"tasks": {}}')) == set())
+    expect("filtered jobs", lambda: filter_jobs(jobs(), {"x-rs:build", "x-rs:lint", iam}) == [[iam], [], [], [], ["x-rs:build"]])
+    rejects("empty base", "--base is empty", lambda: affected_tasks("", no_query))
+    for label, text in (("no tasks key", '{"options": {}}'), ("tasks null", '{"tasks": null}'), ("tasks a list", '{"tasks": []}'),
+                        ("answer a list", "[]"), ("project a list", '{"tasks": {"x-rs": ["build"]}}')):
+        rejects(f"affected {label}", "no usable key `tasks`", lambda text=text: affected_tasks("b", answer(text)))
+
+    def query_call():
+        run = answer(two)
+        affected_tasks("some-rev", run)
+        options = run.options
+        return (
+            run.argv == ("moon", "query", "tasks", "--affected", "--downstream", "direct")
+            and options["env"]["MOON_BASE"] == "some-rev"
+            and options["stdin"] == subprocess.DEVNULL
+            and options["check"] is True
+        )
+
+    expect("affected query call", query_call)
+
+    # The whole `--write-plan` mode, with stand-ins for both Moon calls.
+    def raw_tasks():
+        return {pid: {name: {"options": {"runInCI": ok}} for name, ok in row.items()} for pid, row in fixture().items()}
+
+    def written(base, run, payload=raw_tasks, targets=TARGETS):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "plan.json")
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    write_plan(str(path), "rest", [f":{name}" for name in targets], base, payload, run)
+            except Exception:
+                if path.exists():
+                    raise AssertionError("a plan was written after an error") from None
+                raise
+            return json.loads(path.read_text(encoding="utf-8"))
+
+    def failed_query(argv, **_options):
+        raise subprocess.CalledProcessError(1, argv)
+
+    def raises(kind, call):
+        try:
+            call()
+        except kind:
+            return True
+        return False
+
+    def clean_base():
+        if "MOON_BASE" in os.environ:
+            raise AssertionError("MOON_BASE reached the call")
+        return raw_tasks()
+
+    def without_base():
+        os.environ["MOON_BASE"] = "stale"
+        try:
+            return written(None, no_query, clean_base)
+        finally:
+            os.environ.pop("MOON_BASE", None)
+
+    expect("write filtered", lambda: written("b", answer(two)) == render_plan([[iam], [], [], [], ["x-rs:build"]], "rest"))
+    expect("write empty job", lambda: job_of(written("b", answer('{"tasks": {}}'))) == [])
+    expect("write without base", lambda: without_base() == render_plan(jobs(), "rest"))
+    rejects("write empty base", "--base is empty", lambda: written("", no_query))
+    rejects("full table before the query", "nope", lambda: written("b", no_query, targets=[*TARGETS, "nope"]))
+    expect("write after a query error", lambda: raises(subprocess.CalledProcessError, lambda: written("b", failed_query)))
+    expect("write after no JSON", lambda: raises(json.JSONDecodeError, lambda: written("b", answer("moon: hello"))))
+
+    # The run control. x-rs:test needs x-rs:build (an object), which needs y-rs:gen (a string).
+    graph = {"x-rs": {"test": {"deps": [{"target": "x-rs:build", "args": []}]}, "build": {"deps": ["y-rs:gen"]}, "lint": {}}, "y-rs": {"gen": {}}}
+    all_three = ("x-rs:test", "x-rs:build", "y-rs:gen")
+
+    def ran(tasks, **status):
+        """A report. `status` maps a task name (the part after the colon) to a status."""
+        actions = [{"label": "SyncWorkspace", "status": "passed"}]
+        return {"actions": actions + [{"label": f"RunTask({task})", "status": status.get(task.split(":")[1], "passed")} for task in tasks]}
+
+    def run_rows(tasks, report, moon_exit=0):
+        return compare_run(render_plan([tasks, ["x-rs:lint"]], "a", {"a": (), "b": ()}), report, graph, moon_exit)
+
+    expect("run equal", lambda: run_rows(["x-rs:test"], ran(all_three, gen="cached")) == [])
+    expect("run empty job", lambda: run_rows([], None) == [])
+    reports("run empty job with report", "there is a Moon report", lambda: run_rows([], ran([])))
+    for code in (0, 1):
+        reports(f"run without report {code}", "there is no Moon report", lambda code=code: run_rows(["x-rs:test"], None, code))
+        reports(f"run missing dependency {code}", "y-rs:gen is in the plan", lambda code=code: run_rows(["x-rs:test"], ran(all_three[:2]), code))
+        reports(f"run missing task {code}", "x-rs:test is in the plan", lambda code=code: run_rows(["x-rs:test"], ran(all_three[1:]), code))
+        reports(f"run extra task {code}", "x-rs:lint is in the report", lambda code=code: run_rows(["x-rs:test"], ran((*all_three, "x-rs:lint")), code))
+    expect("run skipped after a failure", lambda: run_rows(["x-rs:test"], ran(all_three, build="failed", test="skipped"), 1) == [])
+    for status in ("skipped", "failed", "aborted", "timed-out", "invalid", None):
+        reports(f"run {status} with exit 0", f"x-rs:test is {status}", lambda status=status: run_rows(["x-rs:test"], ran(all_three, test=status)))
+    rejects("run unknown task", "x-rs:nope", lambda: run_rows(["x-rs:nope"], ran(all_three)))
+    rejects("run no actions", "no usable key `actions`", lambda: run_rows(["x-rs:test"], {}))
+    rejects("run bad dependency", "has no target", lambda: with_deps(["a:b"], {"a": {"b": {"deps": [{"id": "x"}]}}}))
+    for label, plan in (("no pipeline", {"targets": {"jobs": [[]]}}), ("job out of range", {"pipeline": {"job": 1}, "targets": {"jobs": [[]]}}),
+                        ("negative job", {"pipeline": {"job": -1}, "targets": {"jobs": [[]]}}), ("a list", []),
+                        ("job not a list", {"pipeline": {"job": 0}, "targets": {"jobs": ["x"]}})):
+        rejects(f"plan {label}", "plan", lambda plan=plan: job_of(plan))
+
+    # The exit codes of the two modes, with real files.
+    def mode(plan, report=None, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [str(Path(folder, name)) for name in ("plan.json", "report.json")]
+            for path, text in zip(paths, (plan, report), strict=True):
+                if text is not None:
+                    Path(path).write_text(text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return main(["--check-run", *paths, *flags] if flags else ["--is-empty", paths[0]])
+
+    empty, full = (json.dumps(render_plan([tasks], "a", {"a": ()})) for tasks in ([], ["x-rs:test"]))
+    for label, want, args in (
+        ("is-empty empty", 0, (empty,)), ("is-empty full", 1, (full,)), ("is-empty no plan", 2, (None,)), ("is-empty bad plan", 2, ("{",)),
+        ("check-run empty", 0, (empty, None, "--moon-exit", "0")), ("check-run empty with report", 3, (empty, '{"actions": []}', "--moon-exit", "0")),
+        ("check-run no report", 3, (full, None, "--moon-exit", "0")), ("check-run no plan", 2, (None, None, "--moon-exit", "0")),
+        ("check-run bad report", 2, (full, "{", "--moon-exit", "0")),
+    ):
+        expect(label, lambda want=want, args=args: mode(*args) == want)
+
     # check_plan. The floor is an argument, so these rows bring their own `repo:actionlint`.
     def linted():
         eligible = fixture()
@@ -346,9 +598,6 @@ def self_test() -> list[str]:
         planned = build_jobs(linted(), lint_targets)
         change(planned)
         return check_plan(planned, eligible or linted(), lint_targets, floor)
-
-    def reports(label, needle, rows):
-        expect(label, lambda: any(needle in row for row in rows()))
 
     expect("plan healthy", lambda: plan_rows() == [])
     reports("plan dropped task", "x-rs:build is in no job", lambda: plan_rows(lambda j: j[4].remove("x-rs:build")))
@@ -522,11 +771,18 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
             if moon_at is not None:
                 exact("moon step.env", steps[moon_at].get("env"), "SHARD", "${{ matrix.shard }}")
                 # A local text control: this check runs outside the Moon plan.
-                lines = [line for line in lines_of(steps[moon_at]) if not line.lstrip().startswith("#")]
+                lines = [line.strip() for line in lines_of(steps[moon_at])]
+                lines = [line for line in lines if line and not line.startswith("#")]
                 if not any(line.startswith("T=(") for line in lines):
                     rows.append("moon step.run has no line that starts with `T=(`")
-                if not any("ci/ci-shards/shards.py --write-plan" in line for line in lines):
-                    rows.append("moon step.run does not call `ci/ci-shards/shards.py --write-plan`")
+                rows.extend(f"moon step.run must have the line `{want}` once" for want in MOON_STEP_LINES if lines.count(want) != 1)
+                rows.extend(
+                    f"moon step.run has the extra line `{line}`"
+                    for line in lines
+                    if line not in MOON_STEP_LINES and ("shards.py" in line or re.match(r"moon\s", line))
+                )
+                if lines[-1:] != ['exit "$rc"']:
+                    rows.append('moon step.run must end with `exit "$rc"`')
             if check_at is not None:
                 lines = lines_of(steps[check_at])
                 rows.extend(f"shard check step.run has no line `{want}`" for want in CHECK_STEP_LINES if want not in lines)
@@ -606,6 +862,20 @@ def negative_control() -> list[str]:
 
     if not any("shard rest: job is 2" in row for row in check_selection(jobs, floor, clamped)):
         failures.append("not reported: wrong job index")
+    # The run control, on the real plan of `rest`.
+    projects = moon_payload()
+    rest_plan = render_plan(jobs, "rest")
+    tasks = sorted(with_deps(jobs[-1], projects))
+    runs = (
+        ("clean run", None, tasks),
+        ("lost task", "is not in the report", tasks[1:]),
+        ("heavy task in rest", f"{jobs[0][0]} is in the report", [*tasks, jobs[0][0]]),
+    )
+    for label, needle, ran in runs:
+        report = {"actions": [{"label": f"RunTask({task})", "status": "passed"} for task in ran]}
+        rows = compare_run(rest_plan, report, projects, 0)
+        if (rows != []) if needle is None else not any(needle in row for row in rows):
+            failures.append(f"run control: wrong result for: {label}")
     healthy = load_yaml(HEALTHY)
     failures += [f"the healthy document is not clean: {row}" for row in check_workflow(healthy)]
 
@@ -633,39 +903,71 @@ def negative_control() -> list[str]:
         if not any(needle in row for row in check_workflow(mutate(healthy, path, value))):
             failures.append(f"not reported: {label}")
     if not failures:
-        print(f"negative control: {len(plans) + 1 + len(WORKFLOW_MUTATIONS)} mutations reported")
+        print(f"negative control: {len(plans) + len(runs) + len(WORKFLOW_MUTATIONS)} mutations reported")
     return failures
 
 
-def write_plan(path: str, shard: str, args: list[str]) -> None:
+def write_plan(path: str, shard: str, args: list[str], base: str | None = None, payload=moon_payload, run=subprocess.run) -> None:
     bad = [arg for arg in args if not arg.startswith(":") or len(arg) == 1]
     if bad or not args:
         raise PlanError(f"targets must be `:name` arguments, got {bad or 'none'}")
     os.environ["PROTO_REPORTER"] = "text"
-    jobs = build_jobs(_eligibility(moon_payload()), [arg[1:] for arg in args])
+    # Only `--base` sets the base. A value from the environment must not reach a Moon call.
+    os.environ.pop("MOON_BASE", None)
+    # First all rules on the full table, then the filter.
+    full = build_jobs(_eligibility(payload()), [arg[1:] for arg in args])
+    jobs = full if base is None else filter_jobs(full, affected_tasks(base, run))
     plan = render_plan(jobs, shard)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    for name, tasks in zip(SHARDS, jobs, strict=True):
-        print(f"{name}: {len(tasks)} tasks")
+    for name, tasks, table in zip(SHARDS, jobs, full, strict=True):
+        print(f"{name}: {len(tasks)} of {len(table)} tasks")
+    print(f"tasks of this job ({shard}): {' '.join(job_of(plan)) or 'none'}")
+
+
+def read_json(path: str):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def check_run(plan_path: str, report_path: str, moon_exit: int) -> list[str]:
+    os.environ["PROTO_REPORTER"] = "text"
+    plan = read_json(plan_path)
+    report = read_json(report_path) if os.path.lexists(report_path) else None
+    # The task list is necessary only when there are two sets to compare.
+    projects = moon_payload() if job_of(plan) and report is not None else {}
+    return compare_run(plan, report, projects, moon_exit)
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="shards.py")
+    parser = argparse.ArgumentParser(prog="shards.py", allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--self-test", action="store_true")
     mode.add_argument("--negative-control", action="store_true")
     mode.add_argument("--write-plan", metavar="FILE")
+    mode.add_argument("--is-empty", metavar="PLAN")
+    mode.add_argument("--check-run", nargs=2, metavar=("PLAN", "REPORT"))
     parser.add_argument("--shard", metavar="NAME")
+    parser.add_argument("--base", metavar="REV")
+    parser.add_argument("--moon-exit", type=int, metavar="CODE")
     parser.add_argument("targets", nargs="*", metavar=":TARGET")
     args = parser.parse_args(argv)
     if args.write_plan is not None and args.shard is None:
         parser.error("--write-plan needs --shard")
+    if args.check_run is not None and args.moon_exit is None:
+        parser.error("--check-run needs --moon-exit")
     try:
         if args.write_plan is not None:
-            write_plan(args.write_plan, args.shard, args.targets)
+            write_plan(args.write_plan, args.shard, args.targets, args.base)
             return 0
+        if args.is_empty is not None:
+            return 1 if job_of(read_json(args.is_empty)) else 0
+        if args.check_run is not None:
+            rows = check_run(*args.check_run, args.moon_exit)
+            for row in rows:
+                print(f"FAIL {row}", file=sys.stderr)
+            print(f"check-run: {len(rows)} differences between the plan and the Moon run")
+            return 3 if rows else 0
         if args.self_test:
             failures = self_test()
             for failure in failures:

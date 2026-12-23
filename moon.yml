@@ -188,7 +188,7 @@ tasks:
       - 'ts/pnpm-lock.yaml'
 
   affected-smoke:
-    description: 'Assert the cross-language affected graph still cascades; fail red on a deleted edge or a dropped --include-relations (SMA-409).'
+    description: 'Assert the cross-language affected graph still cascades; fail red on a deleted edge or a CI query without dependents (SMA-409).'
     # Run the negative control FIRST, mirroring repo:publish-metadata. Without this CI runs only the
     # real suite, so the self-tests that prove these assertions can FIRE are never executed — a
     # rotted self-test ships green, taking the repo's only proof-that-the-gate-bites with it

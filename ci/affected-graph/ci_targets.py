@@ -9,8 +9,8 @@
 # Measured, and the reason the reverse check (C2) exists: `moon ci` exits **0** on a target that
 # resolves to nothing, including the MIXED case where real targets surround one dead entry
 # (`moon ci :promtool :bogus-target :actionlint` -> "Resolved targets: 1", rc 0). So a typo'd or
-# renamed entry in `T` was a silent no-op on every PR. (`moon run` does exit 1, but the only
-# `moon run --plan …` path is the initial-push fallback nobody exercises.)
+# renamed entry in `T` was a silent no-op on every PR. Since SMA-1018 the plan writer also refuses
+# a target that matches no CI task (ci/ci-shards/shards.py).
 #
 # Follows ci/affected-graph/cargo_moon_parity.py's conventions: rc 0/1/2, a `--self-test` negative
 # control wired into run.sh's `--negative-control` branch, and never parsing moon.yml.
@@ -32,7 +32,7 @@ class GateAssertionError(RuntimeError):
     A missing `T=(...)` line, two of them, an absent CLAUDE.md marker: all of these mean someone
     edited a file into a shape this gate cannot read, which is a red with a fix, not a broken tool.
     Routing them to rc 2 would make run.sh `exit 2` the WHOLE affected-graph guard, destroying the
-    diagnostics of all eight cascade cases, A1-A5 and assert_include_relations for that run — and
+    diagnostics of all eight cascade cases, A1-A5 and assert_affected_query for that run — and
     labelling "you added a second example" as something that triages as "re-run the job" (D2).
     """
 
@@ -76,7 +76,7 @@ T_ARRAY_RE = re.compile(r"^[ \t]*T=\((.*?)\)[ \t]*$", re.MULTILINE)
 # thing someone wrote". There is no clever spelling of a string that is not that string.
 #
 # Copied VERBATIM from .github/workflows/ci.yml, indentation included — re-verify against the real
-# file (`awk '/^ *T=\(/{f=1;next} f&&c<10{print;c++}' .github/workflows/ci.yml`, anchored on the
+# file (`awk '/^ *T=\(/{f=1;next} f&&c<18{print;c++}' .github/workflows/ci.yml`, anchored on the
 # `T=(…)` line rather than a hardcoded line range so it cannot rot when the file shifts) before
 # editing this tuple; do not hand-format an entry. Same rule ci/actionlint/run.sh's
 # T_INVOCATION_ALLOWLIST states for itself, and keeping both pins on that one rule is what makes
@@ -84,10 +84,12 @@ T_ARRAY_RE = re.compile(r"^[ \t]*T=\((.*?)\)[ \t]*$", re.MULTILINE)
 #
 # CO-UPDATE SITES (SMA-554 §6). An edit to these lines touches FOUR places, not one:
 #   1. .github/workflows/ci.yml, after the `T=(…)` line      — the block itself
-#   2. ci/actionlint/run.sh, T_INVOCATION_ALLOWLIST and
-#      PLAN_INVOCATION_ALLOWLIST                             — check 8b's exact-literal pins
+#   2. ci/actionlint/run.sh, T_INVOCATION_ALLOWLIST, PLAN_INVOCATION_ALLOWLIST and
+#      RUN_CONTROL_ALLOWLIST                                 — check 8b's exact-literal pins
 #   3. ci/actionlint/run.sh, block_execution_verdict         — check 8d's derived expectation
 #   4. this tuple
+# ci/ci-shards/shards.py (MOON_STEP_LINES) also holds the command lines, for the check that runs
+# outside the Moon plan.
 # Checks 8b and 8d are NOT redundant with this one and must not be deleted on the grounds that
 # ci_targets.py now pins the same lines: 8d EXECUTES the block against stubs of `python3` and
 # `moon` on four GitHub event paths, which is the control that closes an in-bash `if false; then … fi` wrap (it
@@ -97,31 +99,41 @@ T_ARRAY_RE = re.compile(r"^[ \t]*T=\((.*?)\)[ \t]*$", re.MULTILINE)
 # all four event paths. ci/ci-shards/shards.py closes that case since SMA-1018: it rejects any
 # `if:` on this step. This tuple is a second, independently-scheduled opinion.
 #
-# SMA-1018: `T` goes to the plan writer, and Moon reads the plan. So the `--write-plan` line is the
-# only line that hands `T` over, and each Moon line must carry `--plan`. The `rm` line stops a
-# report or a plan that the cache restored from passing as the one of this run.
+# SMA-1018: `T` goes to the plan writer, and Moon reads the plan. So each `--write-plan` line hands
+# `T` over, and the one Moon line must carry `--plan`. The `--check-run` line compares what ran with
+# the plan. The `rm` line stops a report or a plan that the cache restored from passing as the one
+# of this run.
 # <!-- moon-diagnosis:ok --> The `rm` line names Moon's report file only to delete it.
 #
 # The `T=(…)` line directly above the block is deliberately NOT part of this tuple: every new
 # `repo:*` gate appends to it, so including it would red this gate on the single most routine edit
 # in the repo, and C1-C3 already assert the array's contents. It is used as the ANCHOR instead.
 MOON_CI_BRANCH_BLOCK = (
-    "          rm -f .moon/cache/ciReport.json .moon/cache/ci-plan.json",
-    '          python3 ci/ci-shards/shards.py --write-plan .moon/cache/ci-plan.json --shard "$SHARD" "${T[@]}"',
+    "          P=.moon/cache/ci-plan.json R=.moon/cache/runReport.json",
+    '          rm -f .moon/cache/ciReport.json "$R" "$P"',
     '          if [ "$EVENT" = "pull_request" ]; then',
-    '            moon ci --plan .moon/cache/ci-plan.json --base origin/main --include-relations',
+    '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"',
     "          elif [ -n \"${BEFORE:-}\" ] && ! grep -qE '^0+$' < <(printf '%s' \"$BEFORE\"); then",
-    '            moon ci --plan .moon/cache/ci-plan.json --base "$BEFORE" --include-relations',
+    '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"',
     "          else",
-    "            # Initial push with no usable base — run the whole graph to warm caches.",
-    "            moon run --plan .moon/cache/ci-plan.json",
+    "            # Initial push with no usable base: the full list of the job, to warm the caches.",
+    '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"',
     "          fi",
+    "          rc=0",
+    '          if python3 ci/ci-shards/shards.py --is-empty "$P"; then',
+    '            echo "The changes affect no task of this job. Moon does not start."',
+    "          else",
+    '            moon exec --plan "$P" --on-failure continue --ci || rc=$?',
+    "          fi",
+    '          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))',
+    '          exit "$rc"',
 )
 
 # DEMOTED (SMA-554): this regex no longer defines any SHAPE rule — MOON_CI_BRANCH_BLOCK above does,
-# by exact literal. Its only remaining job is CARDINALITY: count command-position `moon ci` lines
-# and require exactly EXPECTED_MOON_CI_INVOCATIONS, which is the one thing an exact-literal pin
-# cannot see (a THIRD invocation added elsewhere in the file, or a duplicate of the block).
+# by exact literal. Its only remaining job is CARDINALITY: count command-position `moon ci` and
+# `moon exec` lines and require exactly EXPECTED_MOON_CI_INVOCATIONS, which is the one thing an
+# exact-literal pin cannot see (a SECOND invocation elsewhere in the file, or a duplicate of the
+# block). SMA-1018: the block uses `moon exec`. An added `moon ci` line is still counted.
 #
 # That demotion is what makes its known false negatives tolerable rather than holes. `$MOON ci …`,
 # a `FOO=1 moon ci …` env-assignment prefix, a `moon()` shell-function shadow and a `\`-continued
@@ -134,24 +146,24 @@ MOON_CI_BRANCH_BLOCK = (
 #
 # Anchored at COMMAND POSITION — `moon` must be the line's first token — with `[ \t]+` between the
 # two words, so neither a `#` comment nor a `name:` field is mistaken for an invocation. Verified
-# against the real ci.yml: it matches exactly the two invocation lines, and none of the prose
+# against the real ci.yml: it matches exactly the one invocation line, and none of the prose
 # comments or two `name:` fields that mention `moon ci`.
-MOON_CI_LINE_RE = re.compile(r"^[ \t]*moon[ \t]+ci\b.*$", re.MULTILINE)
+MOON_CI_LINE_RE = re.compile(r"^[ \t]*moon[ \t]+(?:ci|exec)\b.*$", re.MULTILINE)
 
-# How many command-position `moon ci` lines the whole file may carry. A genuinely new third
+# How many command-position `moon ci` and `moon exec` lines the whole file may carry. A new
 # invocation reds and must be reviewed — the same default-deny stance D10 takes on a
 # project-scoped `T` entry.
-EXPECTED_MOON_CI_INVOCATIONS = 2
+EXPECTED_MOON_CI_INVOCATIONS = 1
 
-# The two constants above must agree, and nothing else asserts it (SMA-554 D8). B's "exactly 2 in
-# the file" only means "the block's two and none outside it" because MOON_CI_BRANCH_BLOCK happens
-# to contribute exactly two matching lines. A future edit changing the block's invocation count
+# The two constants above must agree, and nothing else asserts it (SMA-554 D8). B's "exactly 1 in
+# the file" only means "the block's one and none outside it" because MOON_CI_BRANCH_BLOCK happens
+# to contribute exactly one matching line. A future edit changing the block's invocation count
 # while updating only one constant would leave B silently meaning something else — the same
 # two-derived-things-drift-apart class the floors elsewhere in this file guard against. Asserted at
 # MODULE SCOPE so it fires on import, before any check runs, rather than only under --self-test.
 _BLOCK_INVOCATIONS = sum(1 for line in MOON_CI_BRANCH_BLOCK if MOON_CI_LINE_RE.match(line))
 assert _BLOCK_INVOCATIONS == EXPECTED_MOON_CI_INVOCATIONS, (
-    f"MOON_CI_BRANCH_BLOCK carries {_BLOCK_INVOCATIONS} `moon ci` line(s) but "
+    f"MOON_CI_BRANCH_BLOCK carries {_BLOCK_INVOCATIONS} `moon ci`/`moon exec` line(s) but "
     f"EXPECTED_MOON_CI_INVOCATIONS is {EXPECTED_MOON_CI_INVOCATIONS}; update both together"
 )
 
@@ -476,7 +488,7 @@ SELF_TASK_EXPECTED_GLOBS = {
 }
 
 # SMA-592. contracts:generate's inputs, pinned to exact equality. This task is not a repo:* gate,
-# but ci.yml:249-262's codegen-drift step delegates its freshness to it: the step runs
+# but the step "Codegen drift gate" of ci.yml delegates its freshness to it: the step runs
 # `moon run contracts:generate` and diffs the three generated dirs, so a dropped input makes the
 # step compare the committed output against itself and pass having asserted nothing.
 #
@@ -505,8 +517,9 @@ CONTRACTS_GENERATE_INPUTS = (
 )
 
 # C3 checks the flag tail too. The first spec draft omitted it on the stated grounds that
-# assert_include_relations "already owns the flag question" — it does not: that function greps
-# ci.yml only (run.sh:126) and never opens CLAUDE.md. Without this, the documented command could
+# assert_include_relations "already owns the flag question" — it did not: that function read ci.yml
+# only (SMA-1018 replaced it with assert_affected_query, because ci.yml has no such flag now).
+# The documented LOCAL command still uses `moon ci`. Without this, it could
 # lose --include-relations and silently under-build, which is the very behaviour that makes
 # checking the docs worth doing (D6).
 REQUIRED_DOC_FLAGS = ("--base origin/main", "--include-relations")
@@ -926,9 +939,13 @@ WORKFLOW_STEP_CALL_SITES = (
     '[ -z "$verdict" ] || fail "check 8f: the cargo lockfile step of ci.yml is wrong: $verdict"',
     'done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CARGO_LOCK_STEP_REQUIRED+"${T_CARGO_LOCK_STEP_REQUIRED[@]}"})',
     '[ -z "$verdict" ] || fail "check 8f: ci/cargo-lock-integrity/run.sh is wrong: $verdict"',
-    'done < <(cargo_lock_script_verdict ci/cargo-lock-integrity/run.sh)',
+    'done < <(script_pin_verdict ci/cargo-lock-integrity/run.sh ${T_CARGO_LOCK_SH_CALL_SITES+"${T_CARGO_LOCK_SH_CALL_SITES[@]}"})',
     '[ -z "$verdict" ] || fail "check 8g: the shard check step of ci.yml is wrong: $verdict"',
     'done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CI_SHARDS_STEP_REQUIRED+"${T_CI_SHARDS_STEP_REQUIRED[@]}"})',
+    '[ -z "$verdict" ] || fail "check 8g: ci/ci-shards/run.sh is wrong: $verdict"',
+    'done < <(script_pin_verdict ci/ci-shards/run.sh ${T_CI_SHARDS_SH_CALL_SITES+"${T_CI_SHARDS_SH_CALL_SITES[@]}"})',
+    '[ -z "$verdict" ] || fail "check 8g: ci/ci-shards/shards.py is wrong: $verdict"',
+    'done < <(script_pin_verdict ci/ci-shards/shards.py ${T_CI_SHARDS_PY_CALL_SITES+"${T_CI_SHARDS_PY_CALL_SITES[@]}"})',
 )
 #
 # COLUMN 0, not stripped-both-sides (CodeRabbit, PR 150). check_self_invocation used to build
@@ -1996,7 +2013,7 @@ def _block_anchor(lines):
     through parse_t.
 
     Anchoring is what closes the DECOY family: without it, A searches the whole file, so a verbatim
-    copy of the ten lines pasted into an unrelated step satisfies the pin while the real step is
+    copy of the block pasted into an unrelated step satisfies the pin while the real step is
     rewritten into forms MOON_CI_LINE_RE does not count. A decoy cannot bring its own `T=` anchor
     along — a second one makes parse_t red instead (SMA-554 D7/E7).
 
@@ -2014,23 +2031,23 @@ def check_invocation(ci_yml_text):
 
     Two independent assertions, both returned as rows:
 
-      A — the ten lines of MOON_CI_BRANCH_BLOCK appear as a consecutive, in-order,
+      A — the lines of MOON_CI_BRANCH_BLOCK appear as a consecutive, in-order,
           byte-identical run beginning immediately after the sole `T=(…)` line.
       B — the whole file carries exactly EXPECTED_MOON_CI_INVOCATIONS command-position
-          `moon ci` lines.
+          `moon ci` or `moon exec` lines.
 
-    B's bound is only meaningful because A's block contributes exactly two matching lines; the
+    B's bound is only meaningful because A's block contributes exactly one matching line; the
     module-scope assertion beside EXPECTED_MOON_CI_INVOCATIONS is what keeps that true (D8).
 
     THIS REVERSES SMA-541's explicit decision that "argument ORDER is not the property worth
     pinning". Under an exact literal, order, inter-word spacing, trailing comments, trailing
     whitespace and indentation are all pinned. That reversal costs less than it reads: check 8b in
-    ci/actionlint/run.sh already matches each line that carries `"${T[@]}"` or ` --plan ` against an
+    ci/actionlint/run.sh already matches each line that carries one of its three literals against an
     exact allowlist, so a reordered or multi-space invocation is red in this repository today. What changes here is
     one gate's fixtures, not the repo's behaviour (SMA-554 E3).
 
     What this does NOT prove is that the block EXECUTES. An `if false; then … fi` wrap leaves all
-    ten lines byte-identical and the count at 2; check 8d (ci/actionlint/run.sh,
+    lines byte-identical and the count at 1; check 8d (ci/actionlint/run.sh,
     block_execution_verdict) is the control that closes it, by executing the block against
     stubs of `python3` and `moon` on four GitHub event paths. A step-level `if: ${{ false }}` on the step itself
     leaves the block byte-identical too, but 8d does NOT see it: its `extract_moon_step_block`
@@ -2073,7 +2090,7 @@ def check_invocation(ci_yml_text):
     found = len(MOON_CI_LINE_RE.findall(ci_yml_text))
     if found != EXPECTED_MOON_CI_INVOCATIONS:
         rows.append(
-            f"found {found} command-position `moon ci` invocation(s), expected "
+            f"found {found} command-position `moon ci`/`moon exec` invocation(s), expected "
             f"{EXPECTED_MOON_CI_INVOCATIONS}. An ADDED invocation is the one thing the block pin "
             f"above cannot see; a deliberate new one means updating EXPECTED_MOON_CI_INVOCATIONS."
         )
@@ -2753,8 +2770,11 @@ def self_test():
         red(label, step(canonical_block.replace(old, new), prologue, epilogue))
         clean(f"{label}/twin", step(canonical_block, prologue, epilogue))
 
-    rm_line, plan_line = MOON_CI_BRANCH_BLOCK[:2]
-    pr_line = '            moon ci --plan .moon/cache/ci-plan.json --base origin/main --include-relations'
+    # Literals on purpose: `mutate` reds when one of them is not in the block.
+    rm_line = '          rm -f .moon/cache/ciReport.json "$R" "$P"'
+    plan_line = '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"'
+    moon_line = '            moon exec --plan "$P" --on-failure continue --ci || rc=$?'
+    check_line = '          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))'
 
     # 18 — the canonical block at its anchor. A TAUTOLOGY by construction: it is built from the
     # constant the check compares against, so it cannot fail while the check is coherent. Its
@@ -2764,30 +2784,35 @@ def self_test():
 
     # 1-5 — the four bypasses SMA-541's regex was defeated by, each verified real at the time.
     mutate("subsetted", '"${T[@]}"', '"${T[@]:0:5}"')
-    mutate("leading-flag", '--shard "$SHARD" "${T[@]}"', '"${T[@]:0:5}" --shard "$SHARD"')
-    mutate("echo-prefixed", pr_line, "            echo " + pr_line.strip())
-    mutate("echo-prefixed-plan", plan_line, "          echo " + plan_line.strip())
+    mutate("leading-flag", '--shard "$SHARD" --base origin/main "${T[@]}"', '"${T[@]:0:5}" --shard "$SHARD" --base origin/main')
+    mutate("echo-prefixed", moon_line, "            echo " + moon_line.strip())
+    mutate("echo-prefixed-plan", plan_line, "            echo " + plan_line.strip())
     mutate("multi-space", plan_line, plan_line.replace("python3 ", "python3    ").replace("T[@]", "T[@]:0:5"))
-    mutate("trailing-comment", pr_line, pr_line + '  # restore "${T[@]}" later')
+    mutate("trailing-comment", plan_line, plan_line + '  # restore "${T[@]}" later')
 
     # 6-7 — expansions that leave `T` itself perfectly correct.
     mutate("unquoted-T", '"${T[@]}"', "$T")
     mutate("bypasses-T", '"${T[@]}"', ":build")
 
-    # SMA-1018 — the plan. A Moon line without `--plan` ignores the split, and a wrong shard name
-    # or a deleted plan step gives the wrong job or an old plan.
-    for index, line in enumerate(MOON_CI_BRANCH_BLOCK):
-        if " --plan " in line:
-            mutate(f"no-plan-{index}", line, line.replace(" --plan .moon/cache/ci-plan.json", ""))
-    if sum(" --plan " in line for line in MOON_CI_BRANCH_BLOCK) != 3:
-        failures.append("check_invocation: expected 3 Moon lines with ` --plan ` in the block")
+    # SMA-1018 — the plan and the run control. Each row removes one property of the block: the split,
+    # the base of the filter, the run of all tasks after a failure, the control and its exit code.
+    mutate("no-plan", ' --plan "$P"', "")
     mutate("constant-shard", '"$SHARD"', "rest")
     mutate("no-rm-line", rm_line + "\n", "")
+    mutate("rm-without-report", ' "$R" "$P"\n', ' "$P"\n')
     mutate("no-write-plan-line", plan_line + "\n", "")
+    mutate("no-base", " --base origin/main", "")
+    mutate("no-continue", " --on-failure continue", "")
+    mutate("no-ci-flag", " --ci ||", " ||")
+    mutate("moon-exit-lost", " || rc=$?", " || true")
+    mutate("no-check-run-line", check_line + "\n", "")
+    mutate("check-run-exit-lost", " || rc=$((rc ? rc : 1))", " || true")
+    mutate("exit-0", 'exit "$rc"', "exit 0")
+    mutate("inverted-empty-test", "if python3", "if ! python3")
 
     # 8 — a deleted invocation. Reds under BOTH assertions, which is the point: the issue's sketch
     # believed only the counter could see this, and the block pin sees it too (SMA-554 E2).
-    deleted = step(canonical_block.replace(pr_line + "\n", ""))
+    deleted = step(canonical_block.replace(moon_line + "\n", ""))
     red("deleted-invocation", deleted)
     if len(MOON_CI_LINE_RE.findall(deleted)) == EXPECTED_MOON_CI_INVOCATIONS:
         failures.append("check_invocation[deleted-invocation]: the counter did not also see it")
@@ -2797,7 +2822,7 @@ def self_test():
     # compares: calling check_invocation a second time could only show the two calls agree, which
     # is true of any input and would leave these two rows unable to say WHICH assertion fired.
     for label, extra in (
-        ("third-invocation", "          " + pr_line.strip()),
+        ("second-invocation", "          " + moon_line.strip()),
         ("dead-branch-subset", '          moon ci "${T[@]:0:5}" --base origin/main'),
     ):
         text = step(canonical_block, epilogue=extra + "\n")
@@ -2810,10 +2835,10 @@ def self_test():
     clean("no-extra/twin", step(canonical_block))
 
     # 11-12, 14 — properties the old pattern-based check could not hold at all.
-    mutate("re-indented", pr_line, "  " + pr_line)
-    mutate("trailing-whitespace", pr_line, pr_line + " ")
+    mutate("re-indented", moon_line, "  " + moon_line)
+    mutate("trailing-whitespace", moon_line, moon_line + " ")
     red("line-inserted-mid-block",
-        step(canonical_block.replace(pr_line, pr_line + "\n            echo interposed")))
+        step(canonical_block.replace(moon_line, moon_line + "\n            echo interposed")))
 
     # 13 — E3's three reversals. These asserted CLEAN before SMA-554 and now assert RED. That is
     # deliberate, not a regression: SMA-541 reasoned "argument ORDER is not the property worth
@@ -2821,16 +2846,16 @@ def self_test():
     # reads — check 8b in ci/actionlint/run.sh matches each such line against an exact allowlist, so
     # all three are ALREADY red in this repository (SMA-554 E3). Kept as
     # inverted fixtures rather than deleted so the reversal cannot be re-litigated as a bug.
-    mutate("reordered-canonical", pr_line, '            moon ci --base origin/main --plan .moon/cache/ci-plan.json --include-relations')
-    mutate("multi-space-intact", pr_line, pr_line.replace("moon ci", "moon    ci"))
-    mutate("comment-on-correct-line", pr_line, pr_line + "  # PR path")
+    mutate("reordered-canonical", moon_line, '            moon exec --ci --plan "$P" --on-failure continue || rc=$?')
+    mutate("multi-space-intact", moon_line, moon_line.replace("moon exec", "moon    exec"))
+    mutate("comment-on-correct-line", moon_line, moon_line + "  # the plan")
 
     # 15-16 — the DECOY family, which is why assertion A is anchored (D7). Both keep a verbatim
-    # copy of the ten lines somewhere in the file; neither may satisfy the pin.
+    # copy of the block somewhere in the file; neither may satisfy the pin.
     decoy = step(canonical_block.replace('"${T[@]}"', '"${T[@]:0:5}"'),
                  epilogue=canonical_block + "\n")
     red("decoy-copy-elsewhere", decoy)
-    # ...and it must be A that fires, not B. The decoy copy pushes the count to 4, so a `red()`
+    # ...and it must be A that fires, not B. The decoy copy pushes the count to 2, so a `red()`
     # alone would be satisfied by the counter and this row would say nothing about anchoring — an
     # UNANCHORED A would find the verbatim copy in the epilogue and pass. Asserted on the message.
     if not any("MOON_CI_BRANCH_BLOCK verbatim" in row for row in check_invocation(decoy)):
@@ -2849,7 +2874,7 @@ def self_test():
         )
 
     # 19 — prose comments and `name:` fields mentioning `moon ci` must not be counted. The real
-    # ci.yml carries nine of the former and two of the latter (SMA-601 added two more prose
+    # ci.yml carries many of the former and two of the latter (SMA-601 added two more prose
     # comments; re-verify this count if it drifts again — it is not load-bearing for the regex,
     # which is anchored at command position).
     clean("prose-and-name-fields", step(
@@ -3386,8 +3411,8 @@ def self_test():
             "check_self_invocation: an INDENTED check-13 call site satisfied the column-0 pin"
         )
     # SMA-1018 — the six lines of checks 8f and 8g, each deleted and each INDENTED in turn.
-    if len(WORKFLOW_STEP_CALL_SITES) != 6 or not set(WORKFLOW_STEP_CALL_SITES) <= set(ACTIONLINT_SH_CALL_SITES):
-        failures.append("check_self_invocation: ACTIONLINT_SH_CALL_SITES must hold 6 check-8f/8g entries")
+    if len(WORKFLOW_STEP_CALL_SITES) != 10 or not set(WORKFLOW_STEP_CALL_SITES) <= set(ACTIONLINT_SH_CALL_SITES):
+        failures.append("check_self_invocation: ACTIONLINT_SH_CALL_SITES must hold 10 check-8f/8g entries")
     for _ws_site in WORKFLOW_STEP_CALL_SITES:
         for _ws_how, _ws_new in (("deleted", ""), ("INDENTED", f"  {_ws_site}\n")):
             _ws_broken = wired_actionlint.replace(f"{_ws_site}\n", _ws_new)
@@ -4530,15 +4555,18 @@ def collect_findings(tasks, t_targets, raw_tasks, scripts, ci_yml, doc_targets, 
         ("ci-invocation", bad_invocation,
          "`.github/workflows/ci.yml`'s `moon ci` branch block no longer matches the exact literal\n"
          "    pinned as `MOON_CI_BRANCH_BLOCK` in ci/affected-graph/ci_targets.py, or the file\n"
-         "    carries a `moon ci` invocation outside it. Every other check asserts what is IN `T`;\n"
+         "    carries a `moon ci` or `moon exec` invocation outside it. Every other check asserts\n"
+         "    what is IN `T`;\n"
          "    this one asserts that `T` goes into the plan and that Moon runs that plan.\n"
          "    If the edit was DELIBERATE, it has FOUR co-update sites and all four must move\n"
          "    together (SMA-554):\n"
          "      1. .github/workflows/ci.yml               — the block itself\n"
-         "      2. ci/actionlint/run.sh                   — T_INVOCATION_ALLOWLIST and\n"
-         "                                                  PLAN_INVOCATION_ALLOWLIST (check 8b)\n"
+         "      2. ci/actionlint/run.sh                   — T_INVOCATION_ALLOWLIST,\n"
+         "                                                  PLAN_INVOCATION_ALLOWLIST and\n"
+         "                                                  RUN_CONTROL_ALLOWLIST (check 8b)\n"
          "      3. ci/actionlint/run.sh                   — block_execution_verdict (check 8d)\n"
          "      4. ci/affected-graph/ci_targets.py        — MOON_CI_BRANCH_BLOCK\n"
+         "    ci/ci-shards/shards.py (MOON_STEP_LINES) also holds the command lines.\n"
          "    Copy the lines VERBATIM from ci.yml, indentation included; do not hand-format them.\n"
          "    If instead this is an added invocation, `EXPECTED_MOON_CI_INVOCATIONS` is the\n"
          "    constant to review — deliberately, not reflexively."),

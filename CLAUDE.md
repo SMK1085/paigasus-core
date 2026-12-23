@@ -229,9 +229,12 @@ a gate. Do not copy it here.
   any depth. `--log-file` captures moon's own tracing, not a task's stdio. Do not re-litigate this.
 
   **In CI this procedure does not apply as written.** There is no shell and the runner is
-  destroyed, so step 0 is unexecutable; and `ci.yml` restores `.moon/cache` across runs, so a
-  cache-hit task's logs may be from an older commit entirely. Use the `moon-diagnostics-<shard>` artifact
-  that `ci.yml` uploads on failure.
+  destroyed, so step 0 is unexecutable. Use the `moon-diagnostics-<shard>` artifact that `ci.yml`
+  uploads on failure. CI runs `moon exec`, so the artifact holds `runReport.json`, not
+  `ciReport.json`. The step 1 query works on it: change only the file name. Step 2a applies too:
+  `ci.yml` restores `.moon/cache` across runs, so a cache-hit task's logs may be from an older
+  commit entirely. If the artifact has no report, read the log of the step: the plan or the run
+  control (`ci/ci-shards/README.md`) failed.
   <!-- moon-diagnosis:end -->
 
 ### Repo conventions and cross-cutting traps
