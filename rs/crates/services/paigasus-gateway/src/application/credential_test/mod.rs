@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The test of a stored vendor key (SMA-995): the ports of the use case. The gateway opens the
-//! sealed key one time, sends one model list request to the vendor and reads only the status.
+//! The test of a stored vendor key (SMA-995). The gateway opens the sealed key one time, sends one
+//! model list request to the vendor and reads only the status.
+//!
+//! The order of [`CredentialTest::run`] is: scope, `ManageModels` self-query, the list of the
+//! credentials of the scope, the state of the key, a slot, a load of the route set, the key in that
+//! set, the open, the probe. A step that fails ends the run. No route set is loaded and no key is
+//! opened before both IAM steps pass. The route cache and the cache of opened keys are not used.
 //!
 //! - [`CredentialOpener`] opens the key. `SealedResolver` implements it.
 //! - [`VendorProbe`] asks the vendor. `adapters::vendor_probe::ModelClientsProbe` implements it.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::{ModelProvider, RouteCredential};
+use metrics::counter;
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential};
+use paigasus_kernel::Prn;
+use paigasus_observability::names;
+use tonic::Code;
+use tracing::info;
 use uuid::Uuid;
 
+use crate::adapters::http::auth::{authorize_self_for, authz_error};
+use crate::adapters::http::error::GatewayError;
+use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::model_routes::{ResolveError, UpstreamKey};
-use crate::domain::model_routes::SealedSecret;
+use crate::domain::model_routes::{ModelRouteSource, SealedSecret, caller_scope_of};
+
+/// The IAM action of a person who may manage the models of a scope.
+const ACTION: &str = "ManageModels";
+const RETRY_AFTER_SECS: u32 = 10;
 
 /// Opens a sealed key for one use. It does not read or write the cache of opened keys.
 pub trait CredentialOpener: Send + Sync {
@@ -45,4 +66,356 @@ pub enum ProbeResult {
 pub trait VendorProbe: Send + Sync {
     /// Probe the server of `base_url` (with none, the operator's default of `provider`) with `key`.
     async fn probe(&self, org: Uuid, provider: ModelProvider, base_url: Option<&str>, key: &UpstreamKey) -> ProbeResult;
+}
+
+/// Who asks: the signed-in person of the route and their own credential.
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub principal_prn: String,
+    pub credential: CallerCredential,
+}
+
+/// Which key to test.
+#[derive(Clone, Debug)]
+pub struct TestRequest {
+    /// The organization, team or project that owns the key, as the caller sent it.
+    pub scope_prn: String,
+    pub credential_id: Uuid,
+}
+
+/// The answer of a test that ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// 2xx from the address of the vendor.
+    Accepted,
+    /// 2xx from another address. Such a server can send the list with no key check.
+    Answered,
+    /// 401.
+    Rejected,
+    /// 403.
+    Restricted,
+    /// 429.
+    RateLimited,
+    /// Each other status below 500, for example 404 from a server with no model list.
+    Unverified,
+    /// 5xx.
+    VendorError,
+    /// No answer.
+    Unreachable,
+    /// The gateway refuses the scheme or the IP address of the base URL.
+    AddressRefused,
+    /// The gateway has no client for the provider.
+    ProviderOff,
+    /// The sealed key does not open, or the key is not a valid header value.
+    KeyUnreadable,
+}
+
+impl Outcome {
+    /// Every outcome, for the metric.
+    const ALL: [Outcome; 11] = [
+        Outcome::Accepted,
+        Outcome::Answered,
+        Outcome::Rejected,
+        Outcome::Restricted,
+        Outcome::RateLimited,
+        Outcome::Unverified,
+        Outcome::VendorError,
+        Outcome::Unreachable,
+        Outcome::AddressRefused,
+        Outcome::ProviderOff,
+        Outcome::KeyUnreadable,
+    ];
+
+    /// The name on the wire, in the metric and in the log.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Accepted => "accepted",
+            Outcome::Answered => "answered",
+            Outcome::Rejected => "rejected",
+            Outcome::Restricted => "restricted",
+            Outcome::RateLimited => "rate_limited",
+            Outcome::Unverified => "unverified",
+            Outcome::VendorError => "vendor_error",
+            Outcome::Unreachable => "unreachable",
+            Outcome::AddressRefused => "address_refused",
+            Outcome::ProviderOff => "provider_off",
+            Outcome::KeyUnreadable => "key_unreadable",
+        }
+    }
+}
+
+/// The report of one test. It holds no key, no URL and no text of the vendor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestReport {
+    pub outcome: Outcome,
+    /// The status of the vendor. `None` when there was no answer.
+    pub vendor_status: Option<u16>,
+    /// The generation of the key that was tested.
+    pub generation: i64,
+}
+
+/// The limits of the tests of one gateway process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestLimits {
+    /// The most tests of one organization at the same time.
+    pub per_org: usize,
+    /// The most tests at the same time.
+    pub total: usize,
+    /// The longest wait for the route set.
+    pub load_timeout: Duration,
+}
+
+impl Default for TestLimits {
+    fn default() -> Self {
+        Self {
+            per_org: 2,
+            total: 8,
+            load_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// The tests that run now. An organization with none has no entry.
+#[derive(Debug, Default)]
+struct InFlight {
+    total: usize,
+    per_org: HashMap<Uuid, usize>,
+}
+
+fn lock(slots: &Mutex<InFlight>) -> std::sync::MutexGuard<'_, InFlight> {
+    slots.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One running test. A drop frees the slot.
+#[must_use = "dropping the slot frees it"]
+struct Slot {
+    org: Uuid,
+    slots: Arc<Mutex<InFlight>>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut in_flight = lock(&self.slots);
+        in_flight.total = in_flight.total.saturating_sub(1);
+        if let Some(running) = in_flight.per_org.get_mut(&self.org) {
+            *running = running.saturating_sub(1);
+            if *running == 0 {
+                in_flight.per_org.remove(&self.org);
+            }
+        }
+    }
+}
+
+/// The scope of a request, in its canonical form.
+struct Scope {
+    prn: String,
+    org: Uuid,
+    owner: OwnerScope,
+}
+
+impl Scope {
+    /// `None` for a text that is not the PRN of an organization, a team or a project.
+    fn parse(text: &str) -> Option<Self> {
+        let prn = Prn::parse(text).ok()?.canonical();
+        let (org, caller) = caller_scope_of(&prn)?;
+        let owner = match caller {
+            CallerScope::Org => OwnerScope::Org,
+            CallerScope::Team(team) => OwnerScope::Team(team),
+            CallerScope::Project(project) => OwnerScope::Project(project),
+        };
+        Some(Self { prn, org, owner })
+    }
+}
+
+/// What the run learned, for the metric and the log.
+struct Facts {
+    provider: Option<ModelProvider>,
+    /// The loaded generation. 0 when no key was found: a generation starts at 1.
+    generation: i64,
+    /// A short fixed word for the operator. It never goes to the caller.
+    cause: &'static str,
+}
+
+/// The test use case.
+pub struct CredentialTest {
+    iam: Arc<dyn Iam>,
+    source: Arc<dyn ModelRouteSource>,
+    opener: Arc<dyn CredentialOpener>,
+    probe: Arc<dyn VendorProbe>,
+    limits: TestLimits,
+    slots: Arc<Mutex<InFlight>>,
+}
+
+impl CredentialTest {
+    #[must_use]
+    pub fn new(iam: Arc<dyn Iam>, source: Arc<dyn ModelRouteSource>, opener: Arc<dyn CredentialOpener>, probe: Arc<dyn VendorProbe>, limits: TestLimits) -> Self {
+        Self {
+            iam,
+            source,
+            opener,
+            probe,
+            limits,
+            slots: Arc::default(),
+        }
+    }
+
+    /// The number of organizations with a test in flight.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn orgs_in_flight(&self) -> usize {
+        lock(&self.slots).per_org.len()
+    }
+
+    /// Test one key for `person`. Each call writes one log line. A call that tested the key also
+    /// counts in the metric.
+    ///
+    /// # Errors
+    /// The [`GatewayError`] of the step that stopped the run. A vendor that refuses the key is not
+    /// an error: it is the [`Outcome`] of the report.
+    pub async fn run(&self, person: &Person, req: TestRequest) -> Result<TestReport, GatewayError> {
+        let scope = Scope::parse(&req.scope_prn);
+        let mut facts = Facts {
+            provider: None,
+            generation: 0,
+            cause: "-",
+        };
+        let result = self.steps(person, scope.as_ref(), req.credential_id, &mut facts).await;
+        let outcome = match &result {
+            Ok(report) => {
+                if let Some(provider) = facts.provider {
+                    counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "provider" => provider.as_str(), "outcome" => report.outcome.as_str()).increment(1);
+                }
+                report.outcome.as_str()
+            }
+            // The error code. Each case of the gateway has one.
+            Err(e) => e.parts().2.unwrap_or("-"),
+        };
+        let correlation_id = paigasus_observability::current_ids().map(|ids| ids.correlation_id.to_string());
+        info!(
+            principal_prn = %person.principal_prn,
+            // Never the text of the request: a caller can put anything into it.
+            scope_prn = %scope.as_ref().map_or("-", |s| s.prn.as_str()),
+            credential_id = %req.credential_id,
+            generation = facts.generation,
+            outcome,
+            cause = facts.cause,
+            correlation_id = correlation_id.as_deref().unwrap_or("-"),
+            "model credential test finished"
+        );
+        result
+    }
+
+    async fn steps(&self, person: &Person, scope: Option<&Scope>, credential_id: Uuid, facts: &mut Facts) -> Result<TestReport, GatewayError> {
+        let scope = scope.ok_or(GatewayError::InvalidRequestSchema)?;
+        authorize_self_for(self.iam.as_ref(), &person.credential, &person.principal_prn, ACTION, &scope.prn, None).await?;
+
+        // This also proves that the organization of the PRN is the one of the scope, which the
+        // self-query does not check.
+        let listed = self.iam.list_model_credentials(&person.credential, &scope.prn).await.map_err(list_error)?;
+        let listed = listed.into_iter().find(|c| c.id == credential_id).ok_or(GatewayError::CredentialTestNotFound)?;
+        if listed.state != RecordState::Active {
+            return Err(GatewayError::ModelCredentialDisabled);
+        }
+
+        let _slot = self.take_slot(scope.org).ok_or(GatewayError::RateLimited { retry_after_secs: RETRY_AFTER_SECS })?;
+
+        let unavailable = |facts: &mut Facts, cause| {
+            facts.cause = cause;
+            GatewayError::ModelRegistryUnavailable
+        };
+        let routes = match tokio::time::timeout(self.limits.load_timeout, self.source.routes(scope.org)).await {
+            Ok(Ok(routes)) => routes,
+            Ok(Err(_)) => return Err(unavailable(facts, "load_failed")),
+            Err(_) => return Err(unavailable(facts, "load_timeout")),
+        };
+        // A key that is not as listed changed in this moment: the person tries again.
+        let Some(credential) = routes.set.credentials.iter().find(|c| c.id == credential_id && c.owner == scope.owner) else {
+            return Err(unavailable(facts, "key_absent"));
+        };
+        facts.provider = Some(credential.provider);
+        facts.generation = credential.generation;
+        if credential.generation < listed.generation {
+            return Err(unavailable(facts, "lower_generation"));
+        }
+        // Before the blob: IAM sends none for a disabled key.
+        if credential.state != RecordState::Active {
+            return Err(GatewayError::ModelCredentialDisabled);
+        }
+        let Some(sealed) = routes.sealed.get(&credential_id) else {
+            return Err(unavailable(facts, "no_sealed_key"));
+        };
+
+        let (outcome, vendor_status) = match self.opener.open_once(scope.org, credential, sealed) {
+            Ok(key) => {
+                let result = self.probe.probe(scope.org, credential.provider, credential.base_url.as_deref(), &key).await;
+                if let ProbeResult::Unreachable { cause } = result {
+                    facts.cause = cause;
+                }
+                outcome_of(&result)
+            }
+            Err(_) => (Outcome::KeyUnreadable, None),
+        };
+        Ok(TestReport {
+            outcome,
+            vendor_status,
+            generation: credential.generation,
+        })
+    }
+
+    /// A slot for `org`, or `None` when `org` or the process is at its limit.
+    fn take_slot(&self, org: Uuid) -> Option<Slot> {
+        let mut in_flight = lock(&self.slots);
+        if in_flight.total >= self.limits.total || in_flight.per_org.get(&org).copied().unwrap_or(0) >= self.limits.per_org {
+            return None;
+        }
+        in_flight.total += 1;
+        *in_flight.per_org.entry(org).or_insert(0) += 1;
+        Some(Slot { org, slots: Arc::clone(&self.slots) })
+    }
+}
+
+/// The error of the list call. IAM refuses a scope with these three codes, and each one is a
+/// denial for the caller.
+fn list_error(error: IamError) -> GatewayError {
+    match &error {
+        IamError::Rpc(status) => match status.code() {
+            Code::PermissionDenied | Code::InvalidArgument | Code::NotFound => GatewayError::AuthzDenied,
+            // An IAM with no model registry.
+            Code::Unimplemented => GatewayError::ModelRegistryUnavailable,
+            _ => authz_error(error),
+        },
+        IamError::Connect(_) => authz_error(error),
+    }
+}
+
+/// The outcome and the vendor status of a probe.
+fn outcome_of(result: &ProbeResult) -> (Outcome, Option<u16>) {
+    match *result {
+        ProbeResult::Answered { status, vendor_address } => {
+            let outcome = match status {
+                200..=299 if vendor_address => Outcome::Accepted,
+                200..=299 => Outcome::Answered,
+                401 => Outcome::Rejected,
+                403 => Outcome::Restricted,
+                429 => Outcome::RateLimited,
+                500..=599 => Outcome::VendorError,
+                _ => Outcome::Unverified,
+            };
+            (outcome, Some(status))
+        }
+        ProbeResult::Unreachable { .. } => (Outcome::Unreachable, None),
+        ProbeResult::AddressRefused => (Outcome::AddressRefused, None),
+        ProbeResult::ProviderOff => (Outcome::ProviderOff, None),
+        ProbeResult::KeyInvalid => (Outcome::KeyUnreadable, None),
+    }
+}
+
+/// Sets `gateway_model_credential_tests_total` to 0 for each pair of provider and outcome.
+pub fn prime_credential_test_metrics() {
+    for provider in [ModelProvider::Anthropic, ModelProvider::OpenAi, ModelProvider::OpenAiCompatible] {
+        for outcome in Outcome::ALL {
+            counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "provider" => provider.as_str(), "outcome" => outcome.as_str()).increment(0);
+        }
+    }
 }

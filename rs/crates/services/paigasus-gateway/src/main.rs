@@ -129,6 +129,7 @@ async fn serve() -> anyhow::Result<()> {
         describe_gateway_metrics();
         paigasus_gateway::application::model_routes::prime_open_failure_metrics();
         paigasus_gateway::application::model_routes::prime_route_lookup_metrics();
+        paigasus_gateway::application::credential_test::prime_credential_test_metrics();
     }
 
     // SMA-677 D17 "Order": after `paigasus_observability::init`, so `prime_metrics` and the Redis
@@ -450,6 +451,7 @@ fn describe_gateway_metrics() {
         names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
         "Sealed model credentials that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-986)."
     );
+    describe_counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "Tests of a stored vendor key, labeled by provider and outcome (SMA-995).");
     describe_counter!(
         names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
         "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, registry_unavailable) (SMA-986)."
