@@ -18,6 +18,7 @@ use paigasus_iam_core::PrincipalId;
 use paigasus_iam_core::model_registry::{ModelProvider, RecordState};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
+use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use prost::Message;
 use support::MockIdp;
@@ -199,6 +200,7 @@ struct Env {
     admin: String,
     admin_prn: String,
     org_prn: String,
+    org_uuid: uuid::Uuid,
 }
 
 impl Env {
@@ -247,6 +249,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         .await
         .expect("create the organization");
     let org_prn = out.organization.id.canonical();
+    let org_uuid = out.organization.id.uuid();
     Some(Env {
         _node: node,
         _dir: dir,
@@ -257,6 +260,7 @@ async fn setup(with_key: bool) -> Option<Env> {
         admin,
         admin_prn,
         org_prn,
+        org_uuid,
     })
 }
 
@@ -462,6 +466,91 @@ async fn every_rpc_denies_an_org_admin_of_another_org() {
     }
     let listed = c.list_models(authed(pb::ListModelsRequest { scope_prn: org }, &env.admin)).await.unwrap().into_inner();
     assert_eq!(listed.models.len(), 1, "nothing changed");
+}
+
+/// `org_member` holds `ReadModels` at its organization and below it, and no more.
+#[tokio::test]
+async fn org_member_reads_models_at_each_level_and_writes_none() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let cred = c.put_model_credential(authed(put_cred(&org, "main"), &env.admin)).await.unwrap().into_inner().credential.unwrap();
+    let model = c.put_model(authed(put_model(&org, "claude", &cred.id), &env.admin)).await.unwrap().into_inner().model.unwrap();
+    let admin_id = PrincipalId::from_prn(Prn::parse(&env.admin_prn).unwrap());
+    let team = env.state.teams.create(env.org_uuid, "platform", "Platform", &admin_id).await.expect("create the team");
+    let project = env.state.projects.create(team.node.id.uuid(), "live", "Live", &admin_id).await.expect("create the project");
+    let team_prn = team.node.id.canonical();
+    let project_prn = project.node.id.canonical();
+
+    let member = env.principal_with("model-org-member", "org_member", &org).await;
+    let member_prn = support::provision(&env.state, &member).await;
+
+    for scope in [&org, &team_prn, &project_prn] {
+        c.list_models(authed(pb::ListModelsRequest { scope_prn: scope.clone() }, &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListModels at {scope}: {e:?}"));
+        c.list_available_models(authed(pb::ListAvailableModelsRequest { scope_prn: scope.clone() }, &member))
+            .await
+            .unwrap_or_else(|e| panic!("ListAvailableModels at {scope}: {e:?}"));
+    }
+
+    let grantee = team_prn.clone();
+    let mut denied = Vec::new();
+    for scope in [&org, &team_prn, &project_prn] {
+        denied.push(c.put_model(authed(put_model(scope, "evil", &cred.id), &member)).await.unwrap_err());
+        denied.push(c.put_model_credential(authed(put_cred(scope, "evil"), &member)).await.unwrap_err());
+    }
+    denied.push(
+        c.put_model_grant(authed(
+            pb::PutModelGrantRequest {
+                model_id: model.id.clone(),
+                grantee_prn: grantee,
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(
+        c.delete_model(authed(
+            pb::DeleteModelRequest {
+                scope_prn: org.clone(),
+                name: "claude".into(),
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(
+        c.delete_model_credential(authed(
+            pb::DeleteModelCredentialRequest {
+                scope_prn: org.clone(),
+                name: "main".into(),
+            },
+            &member,
+        ))
+        .await
+        .unwrap_err(),
+    );
+    denied.push(c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &member)).await.unwrap_err());
+    for status in &denied {
+        assert_status(status, Code::PermissionDenied, "forbidden");
+    }
+
+    let mut authz = AuthorizationServiceClient::new(env.ch.clone());
+    for scope in [&org, &team_prn, &project_prn] {
+        for (action, expected) in [("ReadModels", true), ("InvokeModel", false)] {
+            let request = pb::IsAuthorizedRequest {
+                principal_prn: member_prn.clone(),
+                action: action.to_owned(),
+                resource_prn: scope.clone(),
+                context: Default::default(),
+            };
+            let decision = authz.is_authorized(authed(request, &member)).await.expect("IsAuthorized").into_inner();
+            assert_eq!(decision.allowed, expected, "{action} at {scope}: {decision:?}");
+        }
+    }
 }
 
 #[tokio::test]
