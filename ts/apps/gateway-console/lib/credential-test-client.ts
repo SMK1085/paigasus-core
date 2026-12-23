@@ -20,6 +20,8 @@ export type CredentialTestRequest = {
   readonly scopePrn: string;
   readonly credentialId: string;
   readonly correlationId: string | null;
+  /** Ends the call early, for example when the browser leaves. */
+  readonly signal?: AbortSignal;
   readonly fetch?: typeof fetch;
 };
 
@@ -58,7 +60,7 @@ export async function testCredential(request: CredentialTestRequest): Promise<Ex
         // The bearer token never follows a redirect.
         redirect: 'error',
         cache: 'no-store',
-        signal: timeout.signal,
+        signal: request.signal === undefined ? timeout.signal : AbortSignal.any([request.signal, timeout.signal]),
       });
       text = await response.text();
     } catch {
@@ -72,8 +74,11 @@ export async function testCredential(request: CredentialTestRequest): Promise<Ex
       return unreadable(response.status, response.headers.get('paigasus-correlation-id') ?? correlationId);
     }
     if (!response.ok) return failed(mapError({ kind: 'http', status: response.status, headers: response.headers, body }), correlationId);
-    const outcome = typeof body === 'object' && body !== null ? (body as { outcome?: unknown }).outcome : undefined;
-    return typeof outcome === 'string' ? { ok: true, outcome: keyTestOutcome(outcome) } : unreadable(response.status, correlationId);
+    const { outcome, generation } = (typeof body === 'object' && body !== null ? body : {}) as { outcome?: unknown; generation?: unknown };
+    if (typeof outcome !== 'string') return unreadable(response.status, correlationId);
+    // A generation that is not a safe integer is dropped. The page then cannot hide an old result.
+    const tested = typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0 ? String(generation) : null;
+    return { ok: true, outcome: keyTestOutcome(outcome), generation: tested };
   } finally {
     clearTimeout(timer);
   }

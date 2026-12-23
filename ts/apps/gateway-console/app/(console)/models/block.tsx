@@ -10,7 +10,7 @@ import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { KeyPanel, type KeyActions } from '../../_components/key-panel';
 import { AvailableSection, GrantedSection, KeysSection, ModelsSection } from '../../_components/model-sections';
 import { SectionError } from '../../_components/section-error';
-import { addKeyAction, deleteKeyAction, replaceKeyAction, setKeyStateAction, testKeyAction } from './actions';
+import { addKeyAction, deleteKeyAction, replaceKeyAction, setKeyStateAction } from './actions';
 import { MODELS_COPY, type NodeKindWord } from './copy';
 import type { ModelsView, Section } from './view';
 
@@ -41,7 +41,7 @@ async function modelSection<T>({
   );
 }
 
-const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction, test: testKeyAction };
+const KEY_ACTIONS: KeyActions = { add: addKeyAction, replace: replaceKeyAction, setState: setKeyStateAction, remove: deleteKeyAction };
 
 export async function modelsBlock({
   view,

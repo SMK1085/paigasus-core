@@ -32,8 +32,8 @@ export const addKeyForm = z.object({ scopePrn: prnField, name: nameField, provid
 export const replaceKeyForm = addKeyForm.extend({ keyId: keyIdField });
 export const keyStateForm = z.object({ scopePrn: prnField, keyId: keyIdField, state: z.enum(['active', 'disabled']) });
 export const deleteKeyForm = z.object({ scopePrn: prnField, keyId: keyIdField, name: nameField });
-/** The input of the key test (./actions.ts). It is an object and no form. */
-export const testKeyInput = z.object({ scopePrn: prnField, keyId: keyIdField });
+/** The body of the key test route (lib/credential-test-route.ts). An unknown field is refused. */
+export const testKeyInput = z.strictObject({ scopePrn: prnField, keyId: keyIdField });
 
 export type AddKeyInput = z.infer<typeof addKeyForm>;
 export type ReplaceKeyInput = z.infer<typeof replaceKeyForm>;

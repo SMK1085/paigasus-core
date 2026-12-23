@@ -14,11 +14,6 @@
 // No actions.ts names mayI (SMA-636 spec § 5.1): a hidden button is cosmetic, and IAM decides. That
 // check reads identifiers, not text, so a comment that names mayI() is not a violation.
 //
-// ONE action has no IAM client: testKeyAction (SMA-1019) calls the GATEWAY with the token of the
-// session. It must call optionalSession(), which does not redirect. SESSION_ACTIONS names it by file
-// and export, so each other action keeps the rule above. It changes nothing, so it must not call
-// revalidatePath().
-//
 // EXPECTED is a strict-equality list. A new action is a review point: add it here. The negative
 // cases at the bottom prove the checker can fail, so a green here is not vacuous.
 import { readFileSync, readdirSync } from 'node:fs';
@@ -31,7 +26,7 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(approval)/approvals/[token]/actions.ts': ['decideApprovalAction'],
-  '(console)/models/actions.ts': ['addKeyAction', 'deleteKeyAction', 'replaceKeyAction', 'setKeyStateAction', 'testKeyAction'],
+  '(console)/models/actions.ts': ['addKeyAction', 'deleteKeyAction', 'replaceKeyAction', 'setKeyStateAction'],
   '(console)/people-model-access/actions.ts': ['grantModelAccessAction', 'revokeModelAccessAction'],
   '(console)/tool-grants/actions.ts': ['inheritToolGrantAction', 'saveToolGrantAction'],
   '(console)/service-accounts/actions.ts': ['allowModelCallsAction', 'archiveServiceAccountAction', 'createServiceAccountAction', 'issueApiKeyAction', 'revokeApiKeyAction'],
@@ -45,9 +40,6 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
 const NAVIGATION_HELPERS = ['redirect', 'permanentRedirect', 'forbidden', 'unauthorized', 'notFound'] as const;
 
 const ACTION_CLIENTS: readonly string[] = ['iamClientsForAction', 'approvalClientForAction'];
-
-/** The actions that need the session and no IAM client, as `<file>#<export>`. */
-const SESSION_ACTIONS: readonly string[] = ['(console)/models/actions.ts#testKeyAction'];
 
 function findActionFiles(dir: string, prefix = ''): string[] {
   const found: string[] = [];
@@ -91,11 +83,11 @@ function exportedValues(source: ts.SourceFile): Exported[] {
  * Walks the action's OWN body only. A call inside a nested, uninvoked function scope (a helper
  * declared but never called) must NOT count — see the negative control below.
  */
-function callsOneOf(node: ts.Node, names: readonly string[]): boolean {
+function callsActionClients(node: ts.Node): boolean {
   let found = false;
   const visit = (child: ts.Node): void => {
     if (found) return;
-    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && names.includes(child.expression.text)) {
+    if (ts.isCallExpression(child) && ts.isIdentifier(child.expression) && ACTION_CLIENTS.includes(child.expression.text)) {
       found = true;
       return;
     }
@@ -131,10 +123,7 @@ function checkActionsSource(file: string, text: string): { names: string[]; viol
   const values = exportedValues(source);
   for (const value of values) {
     if (value.body === undefined) violations.push(`${file}: export ${value.name} is not a function whose body this test can read`);
-    else if (SESSION_ACTIONS.includes(`${file}#${value.name}`)) {
-      if (!callsOneOf(value.body, ['optionalSession'])) violations.push(`${file}: export ${value.name} does not call optionalSession()`);
-      if (namesIdentifier(value.body, 'revalidatePath')) violations.push(`${file}: export ${value.name} changes nothing and must not call revalidatePath()`);
-    } else if (!callsOneOf(value.body, ACTION_CLIENTS)) violations.push(`${file}: export ${value.name} does not call iamClientsForAction() or approvalClientForAction()`);
+    else if (!callsActionClients(value.body)) violations.push(`${file}: export ${value.name} does not call iamClientsForAction() or approvalClientForAction()`);
   }
   // createIamClients? covers both @paigasus/console-core's iam-clients.ts' createIamClients and the SDK's createIamClient.
   if (/\b(?:iamClientsForToken|createIamClients?|approvalClientForToken)\b/.test(text)) violations.push(`${file}: builds an IAM client without a session`);
@@ -227,17 +216,6 @@ describe('every Server Action gets its client through iamClientsForAction() or a
       ],
     ])('%s', (_label, source, message) => {
       expect(checkActionsSource('probe.ts', source).violations.join('\n')).toContain(message);
-    });
-
-    const MODELS = '(console)/models/actions.ts';
-    const session = "'use server';\nimport { optionalSession } from '../lib/console';\n";
-    it.each([
-      ['the session rule does not reach another export', MODELS, `${session}export async function addKeyAction() { await optionalSession(); }`, 'does not call iamClientsForAction()'],
-      ['the session rule does not reach another file', 'probe.ts', `${session}export async function testKeyAction() { await optionalSession(); }`, 'does not call iamClientsForAction()'],
-      ['the key test without a session', MODELS, `${session}export async function testKeyAction() { return 1; }`, 'does not call optionalSession()'],
-      ['a key test that refreshes', MODELS, `${session}export async function testKeyAction() { await optionalSession(); revalidatePath('/orgs'); }`, 'must not call revalidatePath()'],
-    ])('%s', (_label, file, source, message) => {
-      expect(checkActionsSource(file, source).violations.join('\n')).toContain(message);
     });
 
     it('accepts a correct action, and a comment that names mayI()', () => {

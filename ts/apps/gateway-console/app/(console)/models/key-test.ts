@@ -23,8 +23,8 @@ export const KEY_TEST_COPY: Record<KeyTestOutcome | 'unknown', string> = {
 export type KeyTestOutcome =
   'accepted' | 'answered' | 'rejected' | 'restricted' | 'rate_limited' | 'unverified' | 'vendor_error' | 'unreachable' | 'address_refused' | 'provider_off' | 'key_unreadable';
 
-/** `ok: true` says that the test ran. `ok: false` says that it did not run: it is no statement about the key. */
-export type KeyTestState = null | { readonly ok: true; readonly outcome: KeyTestOutcome | 'unknown' } | { readonly ok: false; readonly error: PaigasusError };
+/** `generation` is the generation of the key that was tested, as a decimal string, or null. `ok: true` says that the test ran. `ok: false` says that it did not run: it is no statement about the key. */
+export type KeyTestState = null | { readonly ok: true; readonly outcome: KeyTestOutcome | 'unknown'; readonly generation: string | null } | { readonly ok: false; readonly error: PaigasusError };
 
 /** Own keys only: `toString` and `__proto__` are not outcomes. */
 export function keyTestOutcome(wire: string): KeyTestOutcome | 'unknown' {

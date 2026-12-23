@@ -11,11 +11,12 @@
 // HOW AN ACTION RUNS. Directly in a transition, with `null` as the previous state, as
 // ./service-account-frame.tsx does. A rejected promise (a lost connection) is an unknown result.
 //
-// THE KEY TEST is not one of these actions. It changes nothing and can take 25 s, so it has its own
-// state for each key and takes no lock: "Saved." stays next to the result of the test, and the other
-// controls stay usable. After a save it starts from an effect, when the transition of the save ended:
-// inside that transition, React could hold back the new key list until the test ends. Each start and
-// each change of a key gives the key a new number, and only the answer of the last number is shown.
+// THE KEY TEST is not one of these actions, and no Server Action: Next runs the actions of a tab one
+// at a time, and a test can take 25 s. It goes to a route (../(console)/models/key-test-request.ts).
+// It has its own state for each key and takes no lock: "Saved." stays next to its result, and the
+// other controls stay usable. Each start and each change of a key gives the key a new number, and
+// only the answer of the last number is kept. A result of an older generation of the key, or of a
+// disabled key, is not shown. Leaving the page aborts the calls.
 'use client';
 
 import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
@@ -23,6 +24,7 @@ import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paig
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
+import { requestKeyTest } from '../(console)/models/key-test-request';
 import type { KeyChangeState, KeyFailure, KeyRow, KeySaveState } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
@@ -32,9 +34,7 @@ import { KeysSection } from './model-sections';
 type SaveAction = (previous: KeySaveState, form: FormData) => Promise<KeySaveState>;
 type ChangeAction = (previous: KeyChangeState, form: FormData) => Promise<KeyChangeState>;
 
-type TestAction = (input: { readonly scopePrn: string; readonly keyId: string }) => Promise<KeyTestState>;
-
-export type KeyActions = { readonly add: SaveAction; readonly replace: SaveAction; readonly setState: ChangeAction; readonly remove: ChangeAction; readonly test: TestAction };
+export type KeyActions = { readonly add: SaveAction; readonly replace: SaveAction; readonly setState: ChangeAction; readonly remove: ChangeAction };
 
 /** The test of one key: it runs, or it has an answer. */
 type KeyTest = 'running' | Exclude<KeyTestState, null>;
@@ -45,8 +45,8 @@ type OpenForm = { readonly target: KeyRow | null; readonly failure: KeyFailure |
 type Result = { readonly kind: 'done'; readonly message: string } | { readonly kind: 'failed'; readonly failure: KeyFailure } | null;
 
 /** A client-built error for a rejected action. It can have run on the server. */
-function unreachedError(): PaigasusError {
-  return {
+function unreached(): KeyFailure {
+  const error: PaigasusError = {
     presentation: 'generic',
     domain: null,
     reason: null,
@@ -59,10 +59,7 @@ function unreachedError(): PaigasusError {
     metadata: {},
     transport: { kind: 'transport', cause: 'network' },
   };
-}
-
-function unreached(): KeyFailure {
-  return { ok: false, error: unreachedError(), unknownResult: true };
+  return { ok: false, error, unknownResult: true };
 }
 
 /** The text that replaces the text of the reason, or undefined. */
@@ -100,6 +97,16 @@ function TestMessage({ test }: { readonly test: KeyTest | undefined }): ReactEle
   );
 }
 
+/** True when the old result of a key says nothing about the key of now. */
+const changedKey = (failure: KeyFailure): boolean => failure.unknownResult === true || failure.changedElsewhere === true;
+
+/** The test state that a row shows. A row with a LOWER generation than the tested one is an old page, so its result stays. */
+function testOf(row: KeyRow, test: KeyTest | undefined): KeyTest | undefined {
+  if (!row.active || test === undefined) return undefined;
+  if (test !== 'running' && test.ok && test.generation !== null && BigInt(row.generation) > BigInt(test.generation)) return undefined;
+  return test;
+}
+
 export function KeyPanel({
   scopePrn,
   rows,
@@ -122,8 +129,15 @@ export function KeyPanel({
   const [tests, setTests] = useState<ReadonlyMap<string, KeyTest>>(() => new Map());
   /** The number of the last test or change of each key. */
   const testNumberRef = useRef(new Map<string, number>());
-  /** The key that a save stored, to test when the transition of the save ended. */
-  const savedKeyRef = useRef<string | null>(null);
+  /** The calls that run now. */
+  const callsRef = useRef(new Set<AbortController>());
+
+  useEffect(() => {
+    const calls = callsRef.current;
+    return () => {
+      for (const call of calls) call.abort();
+    };
+  }, []);
 
   function nextNumber(keyId: string): number {
     const number = (testNumberRef.current.get(keyId) ?? 0) + 1;
@@ -140,23 +154,13 @@ export function KeyPanel({
   async function runTest(keyId: string): Promise<void> {
     const number = nextNumber(keyId);
     setTests((current) => new Map(current).set(keyId, 'running'));
-    let state: KeyTestState;
-    try {
-      state = await actions.test({ scopePrn, keyId });
-    } catch {
-      state = { ok: false, error: unreachedError() };
-    }
-    if (state === null || testNumberRef.current.get(keyId) !== number) return;
-    const answer = state;
+    const call = new AbortController();
+    callsRef.current.add(call);
+    const answer = await requestKeyTest({ scopePrn, keyId }, call.signal);
+    callsRef.current.delete(call);
+    if (testNumberRef.current.get(keyId) !== number) return;
     setTests((current) => new Map(current).set(keyId, answer));
   }
-
-  useEffect(() => {
-    const keyId = savedKeyRef.current;
-    if (busy || keyId === null) return;
-    savedKeyRef.current = null;
-    void runTest(keyId);
-  });
 
   function run(work: () => Promise<void>): void {
     if (runningRef.current) return;
@@ -184,10 +188,14 @@ export function KeyPanel({
       if (state === null) return;
       if (state.ok) {
         forgetTest(state.keyId);
-        if (testable && state.active) savedKeyRef.current = state.keyId;
         setOpen(null);
         setResult({ kind: 'done', message: MODELS_COPY.keySaved });
-      } else setOpen({ target, failure: state });
+        // Not awaited: the save is complete now.
+        if (testable && state.active) void runTest(state.keyId);
+      } else {
+        if (target !== null && changedKey(state)) forgetTest(target.id);
+        setOpen({ target, failure: state });
+      }
     });
   }
 
@@ -200,7 +208,7 @@ export function KeyPanel({
         state = unreached();
       }
       if (state === null) return;
-      if (state.ok) forgetTest(keyId);
+      if (state.ok || changedKey(state)) forgetTest(keyId);
       setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
     });
   }
@@ -254,7 +262,7 @@ export function KeyPanel({
       />
       <div className="flex w-full flex-col gap-1">
         {testable && !row.active ? <p className="text-muted-foreground text-sm">{MODELS_COPY.testDisabledKey}</p> : null}
-        <TestMessage test={tests.get(row.id)} />
+        <TestMessage test={testOf(row, tests.get(row.id))} />
       </div>
     </div>
   );

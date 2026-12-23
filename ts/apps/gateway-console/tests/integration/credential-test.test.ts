@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The key test (SMA-1019 spec § 4.2, § 5.3): the client of the gateway with an injected fetch, the
-// action with a real session, and the words of a test that did not run.
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+// The key test (SMA-1019 spec § 4.2, § 5.3): the client of the gateway with an injected fetch, and
+// the words of a test that did not run.
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { organizationPrn } from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
-import { testKeyAction } from '../../app/(console)/models/actions';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../../app/(console)/models/key-test';
 import { CREDENTIAL_TEST_TIMEOUT_MS, testCredential } from '../../lib/credential-test-client';
-import { revalidatedPaths } from '../support/next-cache';
-import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { IDS } from './support';
 
 const ORG = organizationPrn(IDS.orgA);
 const KEY_ID = '0190a1f0-0000-7000-8000-000000000001';
@@ -45,7 +43,7 @@ afterEach(() => {
 describe('the request', () => {
   it('posts the two identifiers with the bearer, and follows no redirect', async () => {
     const { calls, fetch } = fakeFetch(() => json(200, { outcome: 'accepted', vendor_status: 200, generation: 3 }));
-    expect(await run(fetch)).toEqual({ ok: true, outcome: 'accepted' });
+    expect(await run(fetch)).toEqual({ ok: true, outcome: 'accepted', generation: '3' });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe('http://gateway.test/v1/model-credentials/test');
     expect(calls[0]?.init.method).toBe('POST');
@@ -89,6 +87,19 @@ describe('the request', () => {
     }
   });
 
+  it('ends the call when the signal of the caller aborts', async () => {
+    const caller = new AbortController();
+    const { fetch } = fakeFetch(
+      ({ init }) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+    );
+    const result = testCredential({ baseUrl: 'http://gateway.test', bearer: 't', scopePrn: ORG, credentialId: KEY_ID, correlationId: null, signal: caller.signal, fetch });
+    caller.abort();
+    expect(errorOf(await result).transport).toEqual({ kind: 'transport', cause: 'network' });
+  });
+
   it('gives a network failure for a rejected fetch', async () => {
     const error = errorOf(await run(() => Promise.reject(new TypeError('unexpected redirect to http://SECRET.example'))));
     expect(error.transport).toEqual({ kind: 'transport', cause: 'network' });
@@ -99,12 +110,18 @@ describe('the request', () => {
 describe('the answer', () => {
   it.each(Object.keys(KEY_TEST_COPY).filter((key) => key !== 'unknown'))('keeps the outcome %s and drops the vendor status', async (outcome) => {
     const { fetch } = fakeFetch(() => json(200, { outcome, vendor_status: 418, generation: 1 }));
-    expect(await run(fetch)).toEqual({ ok: true, outcome });
+    expect(await run(fetch)).toEqual({ ok: true, outcome, generation: '1' });
   });
 
   it.each(['brand_new', 'toString', '__proto__', 'constructor', ''])('gives unknown for the outcome "%s"', async (outcome) => {
     const { fetch } = fakeFetch(() => json(200, { outcome, generation: 1 }));
-    expect(await run(fetch)).toEqual({ ok: true, outcome: 'unknown' });
+    expect(await run(fetch)).toEqual({ ok: true, outcome: 'unknown', generation: '1' });
+  });
+
+  // A generation that is not a safe integer gives an answer with no generation: the page then shows it.
+  it.each([undefined, null, '3', 1.5, -1, 2 ** 60])('gives no generation for %j', async (generation) => {
+    const { fetch } = fakeFetch(() => json(200, { outcome: 'accepted', generation }));
+    expect(await run(fetch)).toEqual({ ok: true, outcome: 'accepted', generation: null });
   });
 
   it.each([{}, null, { outcome: 7 }, []])('gives a generic failure for a 200 body with no outcome (%j)', async (body) => {
@@ -126,6 +143,7 @@ describe('the answer', () => {
     [403, 'model-credential-test-caller-unsupported', ErrorReason.MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED],
     [503, 'model-registry-unavailable', ErrorReason.MODEL_REGISTRY_UNAVAILABLE],
     [429, 'rate-limited', ErrorReason.RATE_LIMITED],
+    [503, 'iam-unavailable', ErrorReason.IAM_UNAVAILABLE],
   ])('reads the error envelope (%s %s), without the message of the gateway', async (status, code, reason) => {
     const { fetch } = fakeFetch(() => json(status, { error: { message: 'SECRET text', type: 't', param: 'SECRET', code } }, { 'retry-after': '10' }));
     const error = errorOf(await run(fetch));
@@ -161,43 +179,5 @@ describe('the words of a test that did not run', () => {
   it('has the default text for every other error', () => {
     expect(message(null)).toBe(DEFAULT);
     expect(message(ErrorReason.MODEL_CREDENTIAL_NOT_FOUND)).toBe(DEFAULT);
-  });
-});
-
-describe('testKeyAction', () => {
-  let env: IntegrationEnv;
-
-  beforeAll(async () => {
-    env = await startIntegrationEnv();
-  });
-
-  afterAll(async () => {
-    await stopIntegrationEnv(env);
-  });
-
-  it('calls the gateway with the token of the session, and refreshes nothing', async () => {
-    const token = await installSession();
-    const { calls, fetch } = fakeFetch(() => json(200, { outcome: 'rejected', vendor_status: 401, generation: 1 }));
-    vi.stubGlobal('fetch', fetch);
-    expect(await testKeyAction({ scopePrn: ORG, keyId: KEY_ID })).toEqual({ ok: true, outcome: 'rejected' });
-    expect(calls[0]?.url).toBe(`${env.gateway.url}/v1/model-credentials/test`);
-    expect(calls[0]?.init.headers).toMatchObject({ authorization: `Bearer ${token}` });
-    expect(calls[0]?.init.headers).not.toHaveProperty('paigasus-org');
-    expect(revalidatedPaths).toEqual([]);
-  });
-
-  it('answers relogin with no session, with no call', async () => {
-    const { calls, fetch } = fakeFetch(() => json(200, { outcome: 'accepted' }));
-    vi.stubGlobal('fetch', fetch);
-    expect(errorOf(await testKeyAction({ scopePrn: ORG, keyId: KEY_ID })).presentation).toBe('relogin');
-    expect(calls).toEqual([]);
-  });
-
-  it.each([[{ scopePrn: ' ', keyId: KEY_ID }], [{ scopePrn: ORG, keyId: ' ' }], [null]])('refuses a wrong input with no call (%j)', async (input) => {
-    await installSession();
-    const { calls, fetch } = fakeFetch(() => json(200, { outcome: 'accepted' }));
-    vi.stubGlobal('fetch', fetch);
-    expect(errorOf(await testKeyAction(input as { scopePrn: string; keyId: string })).presentation).toBe('invalid-input');
-    expect(calls).toEqual([]);
   });
 });
