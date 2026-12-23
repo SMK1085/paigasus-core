@@ -10,8 +10,8 @@
 // @paigasus/console-core's boundary rule bans a React component from its `src/`.
 //
 // Two tables. PRESENTATION_COPY is total over Presentation, so an eleventh presentation fails the
-// type-check. FORM_REASON_COPY covers the reasons the service-account forms can get (SMA-636); a
-// test asserts every key is a real ErrorReason. A reason with no entry — including one this build
+// type-check. FORM_REASON_COPY covers the reasons the service-account forms can get (SMA-636), the
+// tool grants (SMA-917) and the models (SMA-1019); a test asserts every key is a real ErrorReason. A reason with no entry — including one this build
 // does not know, which the SDK reports as reason null — falls back to the presentation's copy (the
 // version-skew rule). No copy ever repeats IAM's message.
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
@@ -48,6 +48,20 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   [ErrorReason.TOOL_GRANT_SUBJECT_INVALID]: 'This item does not exist any more, or the API key is revoked.',
   [ErrorReason.TOOL_GRANT_SUBJECT_ARCHIVED]: 'This item is archived. Restore it before you change its tools.',
   [ErrorReason.TOOL_GRANT_SET_TOO_LARGE]: 'This grant is too large, or all grants of this organization together are too large. Select fewer tools, or ask an operator to raise the limit.',
+  // SMA-1019 § 5.4: the 13 model-* codes of IAM.
+  [ErrorReason.MODEL_NAME_INVALID]: 'This name is not permitted. Use letters, digits, "-" and "_". A model name can also have ".", ":", "/" and "@".',
+  [ErrorReason.MODEL_LIMIT_EXCEEDED]: 'This level already has the maximum number of models.',
+  [ErrorReason.MODEL_CREDENTIAL_LIMIT_EXCEEDED]: 'This level already has the maximum number of keys.',
+  [ErrorReason.MODEL_DUPLICATE_NAME]: 'This name already exists here.',
+  [ErrorReason.MODEL_CREDENTIAL_IN_USE]: 'Models still use this key. Change or delete them first.',
+  [ErrorReason.MODEL_CREDENTIAL_NOT_FOUND]: 'This key does not exist any more.',
+  [ErrorReason.MODEL_BASE_URL_INVALID]: 'This address is not valid. Enter it without "/v1" at the end, without a query and without a user name.',
+  [ErrorReason.MODEL_CREDENTIAL_SOURCE_UNSUPPORTED]: 'This kind of key is not supported.',
+  [ErrorReason.MODEL_SECRET_TOO_LARGE]: 'This key is too long.',
+  [ErrorReason.MODEL_GRANT_INVALID]: 'This model cannot be granted to that team or project.',
+  [ErrorReason.MODEL_GRANT_LIMIT_EXCEEDED]: 'This organization already has the maximum number of grants.',
+  [ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]: 'This key belongs to another level. Select a key of this level.',
+  [ErrorReason.MODEL_FIELD_INVALID]: 'This value is not valid.',
 };
 
 /** The one sentence a form shows for an error. */

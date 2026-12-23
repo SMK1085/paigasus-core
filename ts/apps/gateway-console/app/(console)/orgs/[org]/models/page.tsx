@@ -42,7 +42,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
     >
       <SettingsHeader name={head.organization.name} status={statusColumnLabel(head.organization.lifecycle)} slug={head.organization.slug} manage={manage} />
       <NodeTabs node={{ kind: 'organization', orgId: head.orgId }} current="models" />
-      {await modelsBlock({ view, kind: 'organization', archived })}
+      {await modelsBlock({ view, kind: 'organization', scopePrn: head.orgPrn, archived })}
     </ConsolePage>
   );
 }

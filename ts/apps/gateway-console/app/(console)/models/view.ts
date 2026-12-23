@@ -81,6 +81,20 @@ export type AvailableRow = {
   readonly contextWindowTokens: number;
 };
 
+/** A key that IAM stored. `keyId` and `active` come from the answer of IAM. */
+export type KeySaved = { readonly ok: true; readonly keyId: string; readonly active: boolean };
+
+/**
+ * A key action that failed. `unknownResult` is true when the write went to IAM and no readable answer
+ * came back: the change can be saved or not. `error` holds no message of IAM and no clear key.
+ */
+export type KeyFailure = { readonly ok: false; readonly error: PaigasusError; readonly unknownResult?: boolean };
+
+export type KeySaveState = null | KeySaved | KeyFailure;
+
+/** The result of "disable", "enable" and "delete". It is an ActionState with `unknownResult`. */
+export type KeyChangeState = null | { readonly ok: true } | KeyFailure;
+
 export type ModelsView =
   | { readonly kind: 'off' }
   | { readonly kind: 'degraded' }

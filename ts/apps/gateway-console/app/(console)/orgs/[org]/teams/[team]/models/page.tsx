@@ -46,7 +46,7 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
     >
       <SettingsHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />
       <NodeTabs node={{ kind: 'team', orgId: head.orgId, teamId: head.teamId }} current="models" />
-      {await modelsBlock({ view, kind: 'team', archived })}
+      {await modelsBlock({ view, kind: 'team', scopePrn: head.teamPrn, archived })}
     </ConsolePage>
   );
 }

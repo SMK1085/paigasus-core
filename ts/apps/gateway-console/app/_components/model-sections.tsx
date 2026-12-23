@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The rows of the four sections of the Models tab (SMA-1019 spec § 5.2). Each section is its own
-// component, so a control can be added to its rows. They are read only now. They get plain data
-// only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
+// component, so a control can be added to its rows: the key rows take their controls from KeyPanel
+// (./key-panel.tsx). The others are read only now. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
 import type { ReactElement, ReactNode } from 'react';
 import { EmptyState } from '@paigasus/ui';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
@@ -30,7 +30,16 @@ function Line({ name, facts }: { readonly name?: string; readonly facts: readonl
   );
 }
 
-export function KeysSection({ rows, showUsedBy }: { readonly rows: readonly KeyRow[]; readonly showUsedBy: boolean }): ReactElement {
+export function KeysSection({
+  rows,
+  showUsedBy,
+  controls,
+}: {
+  readonly rows: readonly KeyRow[];
+  readonly showUsedBy: boolean;
+  /** The controls of one row. Absent for a person who cannot change a key. */
+  readonly controls?: (row: KeyRow) => ReactNode;
+}): ReactElement {
   if (rows.length === 0) return <EmptyState title={MODELS_COPY.noKeys} />;
   return (
     <Rows>
@@ -46,6 +55,7 @@ export function KeysSection({ rows, showUsedBy }: { readonly rows: readonly KeyR
             ]}
           />
           {row.baseUrl === null ? null : <p className="text-muted-foreground break-all">{row.baseUrl}</p>}
+          {controls?.(row)}
         </li>
       ))}
     </Rows>

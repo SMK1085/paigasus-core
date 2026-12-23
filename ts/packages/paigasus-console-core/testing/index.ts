@@ -20,6 +20,7 @@ export {
   errorInfoOf,
   FAKE_IAM_ISSUER,
   IAM_ERROR_DOMAIN,
+  iamError,
   startFakeIam,
   type FakeIam,
   type FakeIamCall,

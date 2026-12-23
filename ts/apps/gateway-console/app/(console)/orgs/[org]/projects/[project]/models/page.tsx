@@ -55,7 +55,7 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
     >
       <SettingsHeader name={head.project.name} status={statusColumnLabel(head.project.lifecycle)} slug={head.project.slug} manage={manage} />
       <NodeTabs node={{ kind: 'project', orgId: head.orgId, projectId: head.projectId }} current="models" />
-      {await modelsBlock({ view, kind: 'project', archived })}
+      {await modelsBlock({ view, kind: 'project', scopePrn: head.projectPrn, archived })}
     </ConsolePage>
   );
 }
