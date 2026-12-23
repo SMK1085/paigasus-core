@@ -91,10 +91,14 @@ update can take some time. To use a new public key at once, change
 
 When IAM has no public key setting, IAM does not offer the capability `iam.models`. Each
 `ModelService` call then fails with `capability-disabled` (gRPC `UNIMPLEMENTED`, HTTP 501).
+The key test (section 11) then gives 503 `model-registry-unavailable`. The gateway log line has the
+cause `iam_no_model_registry`. To correct this, set the public key of IAM.
 
-When the setting is present but IAM cannot use the file, IAM still offers the capability. Each write
-of a vendor key then fails with `internal`. IAM logs the line `cannot read the recipient public key
-file of the model credentials`.
+When the setting is present but IAM cannot use the file, IAM still offers the capability. Then each
+call that seals a vendor key fails with `internal`. These calls are the creation of a vendor key and
+`ReplaceModelCredentialSecret`. A `PutModelCredential` call with no secret does not seal, so this
+failure does not occur. When IAM cannot read the file, it logs the line `cannot read the recipient
+public key file of the model credentials`.
 
 ### 3.2 The gateways: the private key
 
@@ -387,13 +391,22 @@ A person with `ReadModels` at a scope can read these items of the scope:
 - the metadata of the vendor keys (name, provider, base URL and last 4 characters),
 - the grants.
 
-No IAM response contains a key.
+No IAM response contains a clear key. The model routes (`GetModelRoutes`) hold the sealed key of
+each active vendor key.
 
 The role `org_member` has `ReadModels`. So an organization member can read the models and the key
 metadata of the organization. The member can also read them for each team and each project of the
 organization. `ReadModels` gives no right to call a model. That right is `InvokeModel`.
 
-IAM applies this role change at its next start. No migration is necessary.
+The role `gateway_user` also has `ReadModels`. So an API key with that role can read the model
+metadata, the key metadata and the grants in the scope of the role. It can never read a vendor key.
+
+No migration is necessary. The first IAM replica with the new version writes the new role policy to
+the database when it starts. The other replicas load that policy from the database. So the rights
+change for all replicas, also for replicas with the old version.
+
+A rollback of IAM does not remove `ReadModels` from `org_member`. The stored policy has a higher
+revision, and an older version does not replace it.
 
 ### 10.1 The grants
 
@@ -424,8 +437,10 @@ that has this route reports the capability `gateway.credential.test`.
 ### 11.1 Who can test
 
 - A person with a `Bearer` sign-in token and `ManageModels` at the scope of the key.
-- An API key gets 403 `model-credential-test-caller-unsupported`. This includes the `x-api-key`
-  header.
+- An active API key gets 403 `model-credential-test-caller-unsupported`.
+- A revoked or expired API key in the `Bearer` header gets 401 `invalid-api-key`.
+- A request with the `x-api-key` header gets 403 `model-credential-test-caller-unsupported`. The
+  gateway does not check that key.
 - The `DPoP` scheme gets 401 `model-credential-test-caller-unsupported`.
 
 The gateway does not read the `paigasus-org` header for this route.
@@ -496,7 +511,17 @@ the gateway (section 11.4).
 ### 11.5 The log line
 
 The gateway writes one line `model credential test finished` for each test. A request that fails the
-authentication or the body checks (size, JSON and fields) writes no such line.
+authentication writes no such line.
+
+A request that fails one of these body checks also writes no such line:
+
+- The body is larger than 4096 bytes.
+- The body is not valid JSON.
+- A field is missing or unknown, or has the wrong type.
+- The `credential_id` is not a UUID.
+
+A `scope_prn` text that is not a valid scope does write a line. The line has `scope_prn` `-` and the
+outcome `invalid-request-schema`.
 
 | Field | Value |
 |---|---|
@@ -522,6 +547,8 @@ The values of `cause`:
 
 | `cause` | With | Meaning |
 |---|---|---|
+| `list_refused` | `insufficient-permissions` | IAM refused the list of the vendor keys of the scope. |
+| `iam_no_model_registry` | `model-registry-unavailable` | IAM has no model registry. Set the public key of IAM (section 3.1). |
 | `dns` | `unreachable` | The name of the server does not resolve. |
 | `connect` | `unreachable` | The connection failed. |
 | `tls` | `unreachable` | The TLS handshake failed, for example for an unknown CA. |
