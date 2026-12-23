@@ -33,8 +33,17 @@ the role, and accepts.
 
 - **No hidden apply.** Access comes only from a click on "Accept". The first login never applies an
   invite (Sven, 2026-12-21).
-- **No new information about accounts.** An admin must not learn whether an email has an account in
-  IAM, also not in another organization.
+- **No new information about accounts.** The invite calls (create, preview, accept) must not tell an
+  admin whether an email has an account in IAM, also not in another organization. The goal covers
+  `LookupUserForMembership` (SMA-928) too, since the sweep after SMA-974 (Sven chose option B). That
+  call needs `AttachMembership` on the node, and it writes one audit record. It answers only for a user
+  in the organization that holds the node. For a user of another organization, the call answers as for an
+  email with no account: `NOT_FOUND`, the same body, and an audit record with no user PRN. One query
+  reads only users of the organization, so an account of another organization cannot change the
+  answer. A small difference in database time remains. A platform admin has no global lookup. The org limit applies to every
+  caller. A person with `AttachMembership` on one node can no longer learn whether an email has an
+  account in another organization. The member picker names `Invite by email` for a person outside the
+  organization.
 - **The link alone is not enough.** A forwarded or leaked link must not give access to a person with
   another email.
 
@@ -310,12 +319,16 @@ bob@example.com   [Org member]  Expires 2 Jan 2027     No link yet       Make li
 - The route goes in a new route group `(invite)` with the session check of `(console)` and the IAM
   client, but without the shell and without org context, because the person may have no membership
   yet. The builder checks that nothing redirects a user with no membership away from it. (My call.)
-- **The token in the login flow.** `returnTo` carries `/invite/<token>` into the query string of
-  `/auth/login`. The builder checks that the console keeps `returnTo` in its own login state cookie and
-  does not send it to the identity provider. Checked during planning: `handleLogin` stores `returnTo`
+- **The token in the login flow.** The identity provider never gets `returnTo`: `handleLogin` stores it
   in the login transaction of the session store, and the identity provider gets only `state`
-  (`paigasus-auth/src/http/routes.ts:170-229`). So no cookie fallback is needed. The ingress access log
-  still holds the path with the token; the runbook says so.
+  (`paigasus-auth/src/http/routes.ts`). As first built, the query string of `/auth/login` held
+  `/invite/<token>`, so the token reached the access log of the login route and the browser history.
+  The sweep after SMA-974 closed this (SMA-974 sweep). For the pages that hold a token in their path, the proxy writes the target to the short
+  `__Host-pgs_rt` cookie (30 seconds, `HttpOnly`, `Secure`) and redirects to the bare `/auth/login`. Other pages keep the query, because the cookie is one slot for all tabs and zones.
+  `/auth/login` reads the cookie, applies the same `returnTo` rules, stores the target in the login
+  transaction and clears the cookie. The query form still works for a login that a link started. A
+  target longer than 1024 encoded characters stays in the query. The ingress access log still holds
+  the path of the accept page itself; the runbook says so.
 - The page sends `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, so the token does not
   leave through the `Referer` header or a cache.
 - The server component calls `PreviewInvitation`. The token never goes to client JavaScript except as

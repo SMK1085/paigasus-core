@@ -207,7 +207,7 @@ describe('AddMemberDialog without the invite part', () => {
     await user.type(screen.getByLabelText('User'), 'nobody@example.com');
     await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
 
-    expect(await screen.findByText(/No user has this email, or this organization/)).toBeTruthy();
+    expect(await screen.findByText(/No user in this organization has this email, or this organization/)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull();
   });

@@ -36,6 +36,9 @@ const authMiddleware = createAuthMiddleware({
   // entry the proxy redirects the probe to the login route, and the probe never reaches /readyz.
   publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz'],
   loginPath: '/auth/login',
+  // The accept page holds the invite token in its path. The proxy keeps the path in the return-target cookie,
+  // also for a stale session cookie, so the login URL never holds the token (SMA-974 sweep).
+  returnToCookiePaths: [INVITE_PREFIX],
 });
 
 /**

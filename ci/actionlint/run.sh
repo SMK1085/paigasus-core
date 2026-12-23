@@ -1654,7 +1654,7 @@ $got"
 #
 # Deleting `:affected-smoke` from that array stops repo:affected-smoke running, which in ONE edit
 # removes ci_targets.py's C1-C5, all eight cascade cases, cargo_moon_parity's A1-A5 and
-# assert_include_relations — every one of them green, because the thing that would complain is the
+# assert_affected_query — every one of them green, because the thing that would complain is the
 # thing that stopped running. It is unclosable from inside ci/affected-graph/ for the same reason
 # SMA-542 exists, and this gate is the natural host: independently scheduled, and already reading
 # every workflow file.
@@ -1678,24 +1678,37 @@ T_FLOOR=(':affected-smoke')
 # Enumerating what may PRECEDE `moon` is an open set — a blacklist can only ever list the forms
 # already seen. So this inverts the question, exactly as CodeRabbit's round-1 review originally
 # asked ("define and enforce the exact allowed `moon ci` and `moon run` invocation forms"): every
-# line in ci.yml carrying the target-array expansion `"${T[@]}"` must match one of THESE strings
-# EXACTLY — indentation included, nothing before or after. `invocation_allowlist_verdict` below is
-# the enforcement; `swallowed`/`continued`/`wrapped`/`continue-on-error` stay in place for their
-# more specific diagnostics ("you appended `|| true`" beats "does not match an allowlisted form").
+# line in ci.yml carrying the target-array expansion `"${T[@]}"`, ` --plan ` or ` --check-run ` must
+# match one of THESE strings EXACTLY — indentation included, nothing before or after.
+# `invocation_allowlist_verdict` below is the enforcement;
+# `swallowed`/`continued`/`wrapped`/`continue-on-error` stay in place for their more specific
+# diagnostics ("you appended `|| true`" beats "does not match an allowlisted form").
 # `invocation_allowlist_verdict` runs LAST, after `continued`/`swallowed`/`wrapped` have already had
 # a chance to explain a given `moon` line: a line already reported by one of those is not ALSO
 # reported here (see the verdict function for how "already reported" is decided). `continue-on-error`
 # is orthogonal — it names a different line, the step's own key, not the invocation — so it neither
 # feeds nor is fed by this suppression.
 #
+# THREE KINDS since SMA-1018. `T` goes to the plan writer, Moon reads the plan, and the run control
+# compares what ran with the plan. So three lines carry `"${T[@]}"` (one for each event path), one
+# line carries ` --plan ` and one carries ` --check-run `. Each kind has its own literal, its own
+# array and its own count: with one shared count, a deleted Moon line could hide behind a second
+# plan line. ` --plan ` with its blanks does not match `--write-plan`.
+#
 # These are copied VERBATIM from .github/workflows/ci.yml, indentation included — re-verify
-# against the real file (`grep -n 'T\[@\]' .github/workflows/ci.yml`) before editing this array; do
-# not hand-format a new entry. A genuinely new, reviewed invocation form is added here; there is
-# deliberately no separate skip list — this array IS the reviewed exception mechanism.
+# against the real file (grep it for the three literals) before editing these arrays; do not
+# hand-format a new entry. A genuinely new, reviewed invocation form is added here; there is deliberately no separate skip list — these arrays ARE the reviewed exception
+# mechanism.
 T_INVOCATION_ALLOWLIST=(
-  '            moon ci "${T[@]}" --base origin/main --include-relations'
-  '            moon ci "${T[@]}" --base "$BEFORE" --include-relations'
-  '            moon run "${T[@]}"'
+  '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"'
+  '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"'
+  '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"'
+)
+PLAN_INVOCATION_ALLOWLIST=(
+  '            moon exec --plan "$P" --on-failure continue --ci || rc=$?'
+)
+RUN_CONTROL_ALLOWLIST=(
+  '          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))'
 )
 
 # COE_SKIP is the escape hatch for a `continue-on-error:` line the verdict below cannot know is
@@ -1750,8 +1763,14 @@ SWALLOWED_SKIP=(
   # # why, and what verifies the suppressed invocation's own failure instead)
 )
 
+# SMA-1018: the pinned Moon line ends in `|| rc=$?`, because the run control must also run after a
+# failed Moon run. It is exempt by its exact TEXT, not by a line number: check 8b permits it once,
+# and check 8d executes the block and proves that the step exits with the code of Moon.
 is_swallowed_skipped() {
   local key="$1" s
+  for s in ${PLAN_INVOCATION_ALLOWLIST+"${PLAN_INVOCATION_ALLOWLIST[@]}"}; do
+    [ "$s" = "${key#*:}" ] && return 0
+  done
   for s in ${SWALLOWED_SKIP+"${SWALLOWED_SKIP[@]}"}; do
     [ "$s" = "$key" ] && return 0
   done
@@ -1836,8 +1855,8 @@ ci_target_floor_verdict() {
 
   # 'block-swallowed' — a discarded exit status on the LINE THAT CLOSES a block (`fi`/`done`/`}`)
   # is just as silent as one on the `moon` line itself, and neither T_INVOCATION_ALLOWLIST nor
-  # anything above sees it: T_INVOCATION_ALLOWLIST only scans lines carrying the literal
-  # `"${T[@]}"` substring, and a terminator line carries neither that nor `moon` nor a wrapper
+  # anything above sees it: check 8b only scans lines carrying `"${T[@]}"`, ` --plan ` or
+  # ` --check-run `, and a terminator line carries neither of those nor `moon` nor a wrapper
   # token (independent review of PR 150 round 3, finding I4). Two measured cases:
   #   fi || true          # ci.yml's real 'fi' closing the if/elif/else, tail appended
   #   { … } || true       # the WHOLE if/fi wrapped in a brace group; the invocation lines inside
@@ -1936,37 +1955,37 @@ ci_target_floor_verdict() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# invocation_allowlist_verdict — the enforcement for T_INVOCATION_ALLOWLIST above (SMA-542
+# invocation_allowlist_verdict — the enforcement for the three allowlists above (SMA-542
 # CodeRabbit round 3, finding B). A SEPARATE function and a SEPARATE self-test table rather than
 # folded into ci_target_floor_verdict/ci_target_floor_self_test above: that table's ~25 fixtures
 # are small, synthetic, hand-indented bodies built to exercise ONE verdict at a time, and this
-# check's two rules (an exact allowlist match, and a count pinned to
-# `${#T_INVOCATION_ALLOWLIST[@]}`) are properties of the file as a WHOLE — every one of those
-# existing fixtures would need padding out to exactly 3 correctly-indented matching lines just to
+# check's two rules (an exact allowlist match, and a count pinned to the length of the allowlist)
+# are properties of the file as a WHOLE — every one of those
+# existing fixtures would need padding out to the exact set of correctly-indented lines just to
 # stop tripping `invocation-count`, coupling ~25 unrelated rows to this array's literal contents
 # for no reason. Splitting it out keeps both tables honest instead.
 #
-# $1 is the workflow file. $2 (optional) is a SPACE-SEPARATED list of line numbers already
+# $1 is the workflow file. $3 is the literal that selects the lines of one kind, and the remaining
+# arguments are the allowed lines of that kind. $2 (can be empty) is a SPACE-SEPARATED list of line numbers already
 # explained by a more specific verdict (`continued`/`swallowed`/`wrapped`) — built at the
 # production call site from ci_target_floor_verdict's own output, so "you appended `|| true`" is
 # reported once, not twice under two different names. Self-tests below pass a synthetic list
 # directly, to prove the suppression itself independent of ci_target_floor_verdict's output.
 #
 # Echoes one verdict token per problem, and nothing for an acceptable file:
-#   no-file                     the workflow does not exist
-#   not-allowlisted <lineno>    a `"${T[@]}"`-bearing line matches none of T_INVOCATION_ALLOWLIST
-#                                exactly, and was not already explained by a more specific verdict
-#   invocation-count <n>        <n> lines carry `"${T[@]}"`, not the expected
-#                                `${#T_INVOCATION_ALLOWLIST[@]}` — checked regardless of whether
-#                                every individual line matches, so a DELETED invocation (or one
-#                                quietly subsetted to `"${T[@]:0:5}"`, which no longer contains the
-#                                literal expansion at all) still reds even though no single
-#                                surviving line looks wrong on its own
+#   not-allowlisted <lineno>    a selected line matches none of the allowed lines exactly, and was
+#                                not already explained by a more specific verdict
+#   invocation-count <n>, expected <m>: <literal>
+#                                <n> lines carry <literal>, not one for each allowed line — checked
+#                                regardless of whether every individual line matches, so a DELETED
+#                                invocation (or `T` quietly subsetted to `"${T[@]:0:5}"`, which no
+#                                longer contains the literal expansion at all) still reds even
+#                                though no single surviving line looks wrong on its own
 #   count-unreadable             `grep -c` itself failed (not "matched zero", the command did not
 #                                run cleanly), so the count cannot be trusted either way
 # ---------------------------------------------------------------------------------------------
 
-# The single source of truth for turning a captured '"${T[@]}"' occurrence count into a verdict
+# The single source of truth for turning a captured occurrence count into a verdict
 # token (or nothing, for a count that already matches the expected floor). Extracted out of
 # invocation_allowlist_verdict below so a self-test can drive it directly with synthetic,
 # already-malformed count strings instead of trying to force a real `grep -c` read failure via a
@@ -1978,22 +1997,22 @@ ci_target_floor_verdict() {
 # passes macOS: SMA-542, CodeRabbit review of PR 150). A malformed synthetic string never touches
 # grep at all, so it cannot disagree by platform.
 #
-# $1 the captured count text (possibly malformed/non-numeric), $2 the expected count.
+# $1 the captured count text (possibly malformed/non-numeric), $2 the expected count, $3 the
+# literal that was counted.
 invocation_allowlist_count_verdict() {
-  local n="$1" expected="$2"
+  local n="$1" expected="$2" literal="$3"
   case "$n" in ''|*[!0-9]*) echo 'count-unreadable'; return ;; esac
   if [ "$n" -ne "$expected" ]; then
-    echo "invocation-count $n"
+    echo "invocation-count $n, expected $expected: $literal"
   fi
 }
 
 invocation_allowlist_verdict() {
-  local f="$1" skip=" ${2:-} " lineno text n matched allowed count_verdict
-
-  [ -e "$f" ] || { echo 'no-file'; return; }
+  local f="$1" skip=" $2 " literal="$3" lineno text n matched allowed count_verdict
+  shift 3
 
   # NOT `infra` (CodeRabbit round 4, finding F1) — this function is invoked at the production call
-  # site as `done < <(invocation_allowlist_verdict ...)`, so it runs inside the process
+  # site as `done < <(all_invocation_verdicts ...)`, so it runs inside the process
   # substitution's OWN subshell. `infra`'s `exit 2` would exit only that subshell; the parent
   # `while` simply reads EOF, FAILED never gets set, and the gate finishes rc 0 with nothing but a
   # stderr line — measured. A verdict function reachable from `< <(...)` must ECHO a token and
@@ -2004,8 +2023,8 @@ invocation_allowlist_verdict() {
   # makes the numeric comparison below exit 2 under `set -uo pipefail`'s no-`set -e`, which the
   # `if` reads as false — skipping the 'invocation-count' report and falling through to a false
   # 'ok' the same way `$arrays` would (SMA-542 CodeRabbit round 4 finding F1).
-  n="$(grep -cF -- '"${T[@]}"' "$f")"
-  count_verdict="$(invocation_allowlist_count_verdict "$n" "${#T_INVOCATION_ALLOWLIST[@]}")"
+  n="$(grep -cF -- "$literal" "$f")"
+  count_verdict="$(invocation_allowlist_count_verdict "$n" "$#" "$literal")"
   if [ "$count_verdict" = 'count-unreadable' ]; then
     echo "$count_verdict"
     return
@@ -2017,14 +2036,29 @@ invocation_allowlist_verdict() {
       *" $lineno "*) continue ;;
     esac
     matched=0
-    for allowed in "${T_INVOCATION_ALLOWLIST[@]}"; do
+    for allowed in "$@"; do
       if [ "$text" = "$allowed" ]; then
         matched=1
         break
       fi
     done
     [ "$matched" -eq 1 ] || echo "not-allowlisted $lineno"
-  done < <(grep -nF -- '"${T[@]}"' "$f")
+  done < <(grep -nF -- "$literal" "$f")
+}
+
+# All three kinds, for one file. $1 is the workflow file, $2 the skip list (can be empty). The
+# self-test drives this function, so a deleted call below reds there. The `+` form keeps an EMPTIED
+# array from ending the subshell on bash 3.2 (`set -u`) with no verdict: it gives a count mismatch
+# instead.
+#   no-file                     the workflow does not exist
+all_invocation_verdicts() {
+  [ -e "$1" ] || { echo 'no-file'; return; }
+  invocation_allowlist_verdict "$1" "${2:-}" '"${T[@]}"' \
+    ${T_INVOCATION_ALLOWLIST+"${T_INVOCATION_ALLOWLIST[@]}"}
+  invocation_allowlist_verdict "$1" "${2:-}" ' --plan ' \
+    ${PLAN_INVOCATION_ALLOWLIST+"${PLAN_INVOCATION_ALLOWLIST[@]}"}
+  invocation_allowlist_verdict "$1" "${2:-}" ' --check-run ' \
+    ${RUN_CONTROL_ALLOWLIST+"${RUN_CONTROL_ALLOWLIST[@]}"}
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2187,6 +2221,9 @@ T_AFFECTED_SMOKE_REQUIRED_INPUTS=(
   # editing ci/wasm-lockstep/** does not schedule repo:affected-smoke, and neither the
   # SELF_SCHEDULED_GATES nor the SELF_TASK_EXPECTED_GLOBS pin for that gate can fire.
   'ci/wasm-lockstep/**/*'
+  # SMA-1018 — floors the input for ci/ci-shards/**. shards.py imports ci_targets.py, and it checks
+  # the same Moon step as the pins of this gate, so an edit there must schedule repo:affected-smoke.
+  'ci/ci-shards/**/*'
   'CLAUDE.md'
   '.prototools'
   # SMA-770 — floors the input that makes the python-env token ban (A14) reachable: it reads every
@@ -2195,9 +2232,9 @@ T_AFFECTED_SMOKE_REQUIRED_INPUTS=(
 )
 
 # SMA-601 — check 8f. The lockfile-integrity step is a plain ci.yml step, not a Moon task, so
-# none of ci_targets.py's registries can see it: no T entry, no SELF_SCHEDULED_GATES row. The
-# codegen-drift step has the same exposure and carries no pin; this one does. Whole lines,
-# compared after stripping.
+# none of ci_targets.py's registries can see it: no T entry, no SELF_SCHEDULED_GATES row. Whole
+# lines, compared after stripping. (The codegen-drift step has the same exposure. Since SMA-1018
+# ci/ci-shards/shards.py pins that it exists, and its exact `if:`.)
 #
 # ENTRY 0 IS SPECIAL. It is the step's `- name:` line, matched against the whole stripped file
 # and used to LOCATE the step. Every later entry is matched inside the step's own window only
@@ -2218,6 +2255,19 @@ T_CARGO_LOCK_STEP_REQUIRED=(
   'bash ci/cargo-lock-integrity/run.sh --self-test'
   'bash ci/cargo-lock-integrity/run.sh --negative-control'
   'bash ci/cargo-lock-integrity/run.sh'
+)
+
+# SMA-1018 — check 8g, the same pin for the shard check. That step proves that every CI task is in
+# exactly one job, so without it a task that no job runs leaves `moon ci` green. The step also reads
+# itself (ci/ci-shards/shards.py), but a deleted step reads nothing. The same rules as above apply,
+# through the same function.
+T_CI_SHARDS_STEP_REQUIRED=(
+  '- name: Shard check (every ci task is in exactly one job)'
+  'run: |'
+  'set -euo pipefail'
+  'bash ci/ci-shards/run.sh --self-test'
+  'bash ci/ci-shards/run.sh --negative-control'
+  'bash ci/ci-shards/run.sh'
 )
 
 # SMA-601 review I2(b) — the same guard-the-guard class as RELEASE_PARITY_SH_CALL_SITES and
@@ -2252,6 +2302,36 @@ T_CARGO_LOCK_SH_CALL_SITES=(
   'assert_lock_satisfies_manifests "$tmp/rs" || rc=$?'
   '1) echo "cargo-lock-integrity --negative-control: reported red (rc=1) as expected" ;;'
   'assert_lock_satisfies_manifests "$RS_DIR" || rc=$?'
+)
+
+# SMA-1018 — the same pins for the two files of the shard check, for check 8g. The step pin proves
+# that ci/ci-shards/run.sh is called. It does not see an edit that makes the call pass always:
+# `3) exit 1 ;;` changed to `exit 0`, or `return 3 if failures else 0` changed to `return 0`. The
+# self-tests of shards.py cannot report the second one, because they return through that same line.
+# Each line occurs exactly once in its file.
+T_CI_SHARDS_SH_CALL_SITES=(
+  'set -euo pipefail'
+  'exit 2'
+  'MODE=--check'
+  '--check | --self-test | --negative-control) MODE=$1 ;;'
+  'bash "$ROOT/ci/python-env/run.sh" run ci/workflow-credentials python3 "$ROOT/ci/ci-shards/shards.py" "$MODE" || rc=$?'
+  'case "$rc" in'
+  '0) exit 0 ;;'
+  '3) exit 1 ;;'
+  '*) die_infra "the checker exited $rc (not an assertion failure)" ;;'
+)
+T_CI_SHARDS_PY_CALL_SITES=(
+  'failures = self_test()'
+  'failures = negative_control()'
+  'failures = check()'
+  'return 3 if failures else 0'
+  'rows = check_workflow(doc)'
+  'return rows + plan_rows'
+  'rows = check_run(*args.check_run, args.moon_exit)'
+  'return 3 if rows else 0'
+  'return 3'
+  'return 2'
+  'sys.exit(main(sys.argv[1:]))'
 )
 
 # The same three lines ci_targets.py's SELF_SCHEDULED_GATES["affected-smoke"] pins — but pinned
@@ -2493,19 +2573,32 @@ affected_smoke_block_verdict() {
   done
 }
 
-# Check 8f (SMA-601). Echoes one row per violation, nothing when clean. Row vocabulary:
+# Checks 8f (SMA-601) and 8g (SMA-1018). $1 is the workflow file. The other arguments are the
+# required lines of one step: T_CARGO_LOCK_STEP_REQUIRED or T_CI_SHARDS_STEP_REQUIRED. Echoes one
+# row per violation, nothing when clean. Row vocabulary:
+#   short-table <n>              fewer than 6 required lines were given. Without this floor, an
+#                                emptied or cut table would pass having asserted nothing
 #   missing-line <text>          a required line is absent
 #   out-of-order-script <text>   a required run-block line sits before the one listed above it
 #   out-of-order                 the step does not precede the `moon ci` step
 #   continue-on-error <value>    the step's continue-on-error is anything but the literal false
 #   conditional <expr>           the step carries an `if:` — see the case arm for why that is fatal
+#   unexpected-line <text>       the step has a line that is not blank, not a comment and not in the
+#                                table. Only `continue-on-error: false` is permitted. An `exit 0` or
+#                                a `shell:` key leaves every required line in place and stops the
+#                                calls. A line with a row of its own above gets this row too
 #   no-file                      the workflow file is absent or is not a readable regular file
 #
 # Never `infra` from in here: this function is consumed as `done < <(cargo_lock_step_verdict ...)`,
 # so it runs in a process substitution's own subshell where `exit 2` would exit only that
 # subshell. Echo a token and return, always (the rule affected_graph_wiring_verdict records).
-cargo_lock_step_verdict() { # $1 workflow file
-  local f="$1" line stripped window keys n_step n_moon n_end idx prev coe cond
+cargo_lock_step_verdict() { # $1 workflow file  $2... the required lines
+  local f="$1" name line stripped window keys n_step n_moon n_end idx prev coe cond indent
+  local required_hay nl=$'\n'
+  shift
+  [ "$#" -ge 6 ] || { echo "short-table $#"; return; }
+  name="$1"
+  shift
 
   [ -f "$f" ] && [ -r "$f" ] || { echo 'no-file'; return; }
 
@@ -2514,17 +2607,20 @@ cargo_lock_step_verdict() { # $1 workflow file
   # Entry 0 LOCATES the step; without it there is no window to search, and reporting the five
   # run-block lines as individually missing would misdescribe one deletion as six.
   n_step="$(printf '%s\n' "$stripped" \
-    | grep -nxF -e "${T_CARGO_LOCK_STEP_REQUIRED[0]}" | sed -n 1p | cut -d: -f1)"
+    | grep -nxF -e "$name" | sed -n 1p | cut -d: -f1)"
   if [ -z "$n_step" ]; then
-    echo "missing-line ${T_CARGO_LOCK_STEP_REQUIRED[0]}"
+    echo "missing-line $name"
     return
   fi
 
-  # The step's own window: everything after its `- name:` line up to the next `- ` list item
-  # (stripped, so every step in the job starts at column 0). Falls back to end-of-file for a
-  # step that is last in its job.
-  n_end="$(printf '%s\n' "$stripped" | tail -n +"$((n_step + 1))" \
-    | grep -nE '^- ' | sed -n 1p | cut -d: -f1)"
+  # The step's own window: everything after its `- name:` line up to the next `- ` list item with
+  # the SAME indentation. A line of the run block can start with `- ` too, and it must not end the
+  # window: the keys below it would then be invisible. Falls back to end-of-file for a step that is
+  # last in its job.
+  indent="$(sed -n "${n_step}p" "$f")"
+  indent="${indent%%-*}"
+  n_end="$(tail -n +"$((n_step + 1))" "$f" \
+    | grep -nE "^$indent- " | sed -n 1p | cut -d: -f1)"
   if [ -n "$n_end" ]; then
     n_end=$((n_step + n_end - 1))
   else
@@ -2537,7 +2633,7 @@ cargo_lock_step_verdict() { # $1 workflow file
   # reason T_AFFECTED_SMOKE_REQUIRED_SCRIPT records: moving `set -euo pipefail` below the
   # invocations keeps every line byte-identical while a failing mode stops aborting the block.
   prev=0
-  for line in "${T_CARGO_LOCK_STEP_REQUIRED[@]:1}"; do
+  for line in "$@"; do
     idx="$(printf '%s\n' "$window" | grep -nxF -e "$line" | sed -n 1p | cut -d: -f1)"
     if [ -z "$idx" ]; then
       echo "missing-line $line"
@@ -2564,7 +2660,7 @@ cargo_lock_step_verdict() { # $1 workflow file
   # ERE with `()` alternation and two separate expressions, never a BRE `\|` or a backreference
   # across the quote character: `\|` is a GNU extension BSD sed does not honour, and this file
   # is authored on macOS but runs on Linux CI.
-  # Applied ONLY to the key scans, never to the T_CARGO_LOCK_STEP_REQUIRED matching above, whose
+  # Applied ONLY to the key scans, never to the matching of the required lines above, whose
   # pinned lines are exact text rather than keys.
   # The third expression closes the same bypass class for WHITESPACE BEFORE THE COLON. YAML
   # accepts `if : always()` and `continue-on-error : true`, and GitHub honours both; this file
@@ -2614,21 +2710,35 @@ cargo_lock_step_verdict() { # $1 workflow file
   if [ -n "$cond" ]; then
     echo "conditional $cond"
   fi
+
+  # Everything else in the window. Whole lines, as in the scan of the required lines.
+  required_hay="$nl$(printf '%s\n' "$@")$nl"
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*|'continue-on-error: false') continue ;; esac
+    case "$required_hay" in
+      *"$nl$line$nl"*) ;;
+      *) echo "unexpected-line $line" ;;
+    esac
+  done < <(printf '%s\n' "$window")
 }
 
-# Check 8f, second half (SMA-601 review I2b). The script pin — see T_CARGO_LOCK_SH_CALL_SITES.
+# Checks 8f (SMA-601 review I2b) and 8g (SMA-1018), second halves. The script pin — see
+# T_CARGO_LOCK_SH_CALL_SITES, T_CI_SHARDS_SH_CALL_SITES and T_CI_SHARDS_PY_CALL_SITES.
 # Row vocabulary:
-#   no-file             ci/cargo-lock-integrity/run.sh is absent or is not a readable file
+#   short-table <n>     fewer than 6 lines were given, so an emptied or cut table cannot pass
+#   no-file             the script is absent or is not a readable file
 #   missing-site <text> a pinned whole line is gone
 #
 # Stripped whole-line comparison, matching T_CARGO_LOCK_SH_CALL_SITES' own note. Same
 # no-`infra` rule as above: consumed from a process substitution.
-cargo_lock_script_verdict() { # $1 script file
+script_pin_verdict() { # $1 script file  $2... the pinned lines
   local f="$1" site
+  shift
+  [ "$#" -ge 6 ] || { echo "short-table $#"; return; }
 
   [ -f "$f" ] && [ -r "$f" ] || { echo 'no-file'; return; }
 
-  for site in "${T_CARGO_LOCK_SH_CALL_SITES[@]}"; do
+  for site in "$@"; do
     grep -qxF -e "$site" <(sed 's/^[[:space:]]*//;s/[[:space:]]*$//' "$f") \
       || echo "missing-site $site"
   done
@@ -2785,19 +2895,26 @@ ci_target_floor_self_test() {
             --base origin/main \
             --include-relations || true
 '
-  # The negative control: the REAL ci.yml shape — three separate single-line moon invocations
-  # across a pull_request/push/else branch — kept unwrapped. Must not fire, and must not be
-  # confused for the continued form above just because it also spans several physical lines.
-  expect_floor 'the real if/elif/else form, each moon invocation kept on one line, does not fire' \
+  # The negative control: the REAL ci.yml shape — one single-line Moon invocation with its
+  # `|| rc=$?` tail. Must not fire. The next rows prove that only the exact pinned text is exempt.
+  expect_floor 'the real form, the pinned moon exec line with its status capture, does not fire' \
     '' \
 '          T=(:affected-smoke)
-          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "$BEFORE" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
+          rc=0
+          if python3 ci/ci-shards/shards.py --is-empty "$P"; then
+            echo "none"
           else
-            moon run "${T[@]}"
+            moon exec --plan "$P" --on-failure continue --ci || rc=$?
           fi
+          exit "$rc"
+'
+  expect_floor 'the moon exec line with another tail is swallowed' 'swallowed 2' \
+'          T=(:affected-smoke)
+            moon exec --plan "$P" --on-failure continue --ci || true
+'
+  expect_floor 'another moon line with a status capture is swallowed' 'swallowed 2' \
+'          T=(:affected-smoke)
+            moon ci "${T[@]}" || rc=$?
 '
 
   # 'wrapped' (CodeRabbit, PR 150): a command wrapper on the SAME physical line as the invocation
@@ -2967,7 +3084,7 @@ invocation_allowlist_self_test() {
     local name="$1" expected="$2" body="$3" skip="${4:-}"
     tmp="$(mktemp)"
     printf '%s' "$body" > "$tmp"
-    got="$(invocation_allowlist_verdict "$tmp" "$skip")"
+    got="$(all_invocation_verdicts "$tmp" "$skip")"
     rm -f "$tmp"
     if [ "$got" != "$expected" ]; then
       fail "invocation-allowlist self-test '$name': got '$got', expected '$expected'. This check
@@ -2976,140 +3093,108 @@ invocation_allowlist_self_test() {
     fi
   }
 
-  # The healthy control: the real ci.yml if/elif/else shape, all three lines exact. Every OTHER
-  # row below is a one-line mutation of this same body, so a failure here would mean the fixture
-  # itself is wrong, not the check.
-  local healthy='          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
+  # The healthy control: the real ci.yml shape, all five lines exact. Every OTHER row below is a
+  # mutation of this same body, so a failure here would mean the fixture itself is wrong, not the
+  # check. The lines come from the allowlists; the literal copy is in ci_targets.py, and the full
+  # gate compares both with the real ci.yml.
+  local pr="${T_INVOCATION_ALLOWLIST[0]}" push="${T_INVOCATION_ALLOWLIST[1]}"
+  local full="${T_INVOCATION_ALLOWLIST[2]}" run="${PLAN_INVOCATION_ALLOWLIST[0]}"
+  local control="${RUN_CONTROL_ALLOWLIST[0]}"
+  local nl='
 '
-  expect_invocation 'the real if/elif/else shape, all three lines exact, is clean' '' "$healthy"
+  # $1..$5: the three plan lines, the Moon line and the control line (file lines 2, 4, 6, 8, 9).
+  invocation_body() {
+    printf '%s\n' '          if [ "$EVENT" = "pull_request" ]; then' "$1" \
+      '          elif [ -n "${BEFORE:-}" ]; then' "$2" '          else' "$3" '          fi' "$4" "$5"
+  }
+  local healthy
+  healthy="$(invocation_body "$pr" "$push" "$full" "$run" "$control")"
+  expect_invocation 'the real shape, three plan lines, one Moon line and one control line, is clean' \
+    '' "$healthy"
 
-  # Count rule, alone: one correctly-formed line is still wrong because only ONE of the three
-  # required invocations is present. Proves the count check does not just defer to the per-line
-  # check (the one line present matches perfectly).
-  expect_invocation 'a single correct line, alone, is still an invocation-count mismatch' \
-    'invocation-count 1' \
-    '            moon run "${T[@]}"
-'
-  # ...and the other direction: one EXTRA line (a duplicate of an allowed form) is a mismatch too,
-  # even though every line still matches the allowlist individually.
-  expect_invocation 'a fourth (duplicate) line is also an invocation-count mismatch' \
-    'invocation-count 4' \
-    "$healthy"'            moon run "${T[@]}"
-'
+  # Count rule, alone: the lines that are present match perfectly. Each kind has its own count, so
+  # a deleted Moon line and an added plan line do not cancel out.
+  expect_invocation 'a single correct Moon line, alone, is a count mismatch for the other kinds' \
+    "invocation-count 0, expected 3: \"\${T[@]}\"${nl}invocation-count 0, expected 1:  --check-run " "$run$nl"
+  expect_invocation 'a second (duplicate) Moon line is a count mismatch' \
+    'invocation-count 2, expected 1:  --plan ' "$healthy$nl$run$nl"
+  expect_invocation 'a deleted Moon line is a count mismatch' \
+    'invocation-count 0, expected 1:  --plan ' "$(invocation_body "$pr" "$push" "$full" '' "$control")"
+  expect_invocation 'a deleted control line is a count mismatch' \
+    'invocation-count 0, expected 1:  --check-run ' "$(invocation_body "$pr" "$push" "$full" "$run" '')"
+  expect_invocation 'a deleted Moon line and a fourth plan line do not cancel out' \
+    "invocation-count 4, expected 3: \"\${T[@]}\"${nl}invocation-count 0, expected 1:  --plan " \
+    "$(invocation_body "$pr" "$push" "$full" "$full" "$control")"
+  expect_invocation 'a subsetted T in a plan line is a count mismatch' \
+    'invocation-count 2, expected 3: "${T[@]}"' \
+    "$(invocation_body "${pr%'"${T[@]}"'}"'"${T[@]:0:5}"' "$push" "$full" "$run" "$control")"
+  expect_invocation 'a Moon line without --plan is a count mismatch' \
+    'invocation-count 0, expected 1:  --plan ' \
+    "$(invocation_body "$pr" "$push" "$full" '            moon exec :build --ci || rc=$?' "$control")"
 
-  # not-allowlisted, isolated from the count check: each variant below replaces exactly one of the
-  # three healthy lines, so the count stays at 3 and only the per-line rule can fire.
-  local prefixed='          if [ "$EVENT" = "pull_request" ]; then
-            FOO=bar moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
-'
-  expect_invocation 'an assignment-prefixed line (round 3 shape, no tail) is not-allowlisted' \
-    'not-allowlisted 2' "$prefixed"
+  # not-allowlisted, isolated from the count check: each variant below changes exactly one of the
+  # healthy lines and keeps its literal, so only the per-line rule can fire.
+  local prefixed
+  prefixed="$(invocation_body "$pr" "$push" "$full" "            FOO=bar ${run#"${run%%[![:space:]]*}"}" "$control")"
+  expect_invocation 'an assignment-prefixed Moon line (round 3 shape) is not-allowlisted' \
+    'not-allowlisted 8' "$prefixed"
+  expect_invocation 'an assignment-prefixed plan line is not-allowlisted' 'not-allowlisted 2' \
+    "$(invocation_body "            FOO=bar ${pr#"${pr%%[![:space:]]*}"}" "$push" "$full" "$run" "$control")"
+  expect_invocation 'a suffixed Moon line (extra trailing flag) is not-allowlisted' \
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "$run --dry-run" "$control")"
+  expect_invocation 'a Moon line that swallows its failure is not-allowlisted' \
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "${run%'rc=$?'}true" "$control")"
+  expect_invocation 'a Moon line that stops at the first failure is not-allowlisted' \
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "${run/ --on-failure continue/}" "$control")"
+  expect_invocation 'a plan line that swallows its failure is not-allowlisted' \
+    'not-allowlisted 2' "$(invocation_body "$pr || true" "$push" "$full" "$run" "$control")"
+  expect_invocation 'a plan line of the pull request path without its base is not-allowlisted' \
+    'not-allowlisted 2' "$(invocation_body "${pr/ --base origin\/main/ --all}" "$push" "$full" "$run" "$control")"
+  expect_invocation 'a control line that swallows its failure is not-allowlisted' \
+    'not-allowlisted 9' "$(invocation_body "$pr" "$push" "$full" "$run" "${control%%' || '*} || true")"
+  expect_invocation 'a constant shard name in a plan line is not-allowlisted' 'not-allowlisted 2' \
+    "$(invocation_body '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard rest --base origin/main "${T[@]}"' "$push" "$full" "$run" "$control")"
 
-  local suffixed='          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}" --dry-run
-          fi
-'
-  expect_invocation 'a suffixed line (extra trailing flag) is not-allowlisted' \
-    'not-allowlisted 6' "$suffixed"
-
-  local wrapped='          if [ "$EVENT" = "pull_request" ]; then
-            command moon ci "${T[@]}" --base origin/main --include-relations || true
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
-'
+  local wrapped
+  wrapped="$(invocation_body "$pr" "$push" "$full" "            command ${run#"${run%%[![:space:]]*}"}" "$control")"
   expect_invocation 'a wrapped line, with no skip argument, is not-allowlisted' \
-    'not-allowlisted 2' "$wrapped"
-  # ...and the SAME body, told line 2 is already explained elsewhere (as the production call site
-  # would, from ci_target_floor_verdict's own 'wrapped 2'), is clean. Proves the skip argument
+    'not-allowlisted 8' "$wrapped"
+  # ...and the SAME body, told line 8 is already explained elsewhere (as the production call site
+  # would, from ci_target_floor_verdict's own 'wrapped 8'), is clean. Proves the skip argument
   # actually suppresses — not merely that this shape happens to be silent regardless.
   expect_invocation 'the same wrapped line, told it is already explained via skip, is clean' \
-    '' "$wrapped" '2'
-  # ...and a DIFFERENT lineno in the skip list must NOT suppress line 2 — the skip is positional,
+    '' "$wrapped" '8'
+  # ...and a DIFFERENT lineno in the skip list must NOT suppress line 8 — the skip is positional,
   # not "any problem exists somewhere, so say nothing".
   expect_invocation 'a skip argument naming a DIFFERENT line does not suppress this one' \
-    'not-allowlisted 2' "$wrapped" '99'
+    'not-allowlisted 8' "$wrapped" '99'
 
-  # THE motivating case (CodeRabbit round 3, finding B), reproduced exactly: an assignment prefix
-  # WITH a swallowing tail. Measured on the real file before this fix: full gate rc 0, no verdict
-  # at all — `swallowed` needs `moon` at column 0, `wrapped` needs a recognized wrapper token at
+  # THE motivating case (CodeRabbit round 3, finding B): an assignment prefix WITH a swallowing
+  # tail. `swallowed` needs `moon` at column 0, `wrapped` needs a recognized wrapper token at
   # column 0, and a bare `VAR=value` prefix is neither.
-  local finding_b='          if [ "$EVENT" = "pull_request" ]; then
-            FOO=bar moon ci "${T[@]}" --base origin/main --include-relations || true
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
-'
   expect_invocation 'an assignment prefix WITH a swallowing tail (round 3 finding B) is not-allowlisted' \
-    'not-allowlisted 2' "$finding_b"
+    'not-allowlisted 8' \
+    "$(invocation_body "$pr" "$push" "$full" "            FOO=bar moon exec --plan \"\$P\" || true" "$control")"
 
-  # Exactness, not a loose/trimmed comparison: trailing whitespace on an otherwise-correct line
-  # must still fail. Guards against an implementation that trims before comparing.
-  local trailing_ws='          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}" 
-          fi
-'
+  # Exactness, not a loose/trimmed comparison: trailing whitespace, and an indent of 8 or 16 blanks
+  # instead of 12, must each fail (independent review of PR 150, finding minor-2).
   expect_invocation 'trailing whitespace on an otherwise-correct line is not-allowlisted' \
-    'not-allowlisted 6' "$trailing_ws"
-
-  # Indentation exactness (independent review of PR 150, finding minor-2): mutating the comparison
-  # to strip LEADING blanks from both sides before comparing would let this row through. 8 spaces
-  # (shallower than the required 12) and the text otherwise byte-identical to the allowed form.
-  local under_indented='          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-        moon run "${T[@]}"
-          fi
-'
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "$run " "$control")"
   expect_invocation 'a correct line at the wrong indent (8 spaces, not 12) is not-allowlisted' \
-    'not-allowlisted 6' "$under_indented"
-  # ...and the other direction, 16 spaces (deeper than required).
-  local over_indented='          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ]; then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-                moon run "${T[@]}"
-          fi
-'
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "${run#    }" "$control")"
   expect_invocation 'a correct line at the wrong indent (16 spaces, not 12) is not-allowlisted' \
-    'not-allowlisted 6' "$over_indented"
+    'not-allowlisted 8' "$(invocation_body "$pr" "$push" "$full" "    $run" "$control")"
 
   # Skip-list padding (independent review of PR 150, finding minor-3): the skip argument is
   # SPACE-PADDED and matched as a whole token (" $lineno "), not a bare substring test. Without
   # that padding, a caller-supplied skip value that merely CONTAINS this line's number as a
-  # substring — '12' contains '2' — would wrongly suppress line 2, a real fail-open (a reported
-  # line 219 would silently suppress an unrelated line 19). skip='12' here must NOT suppress the
-  # bad line at line 2.
+  # substring — '18' contains '8' — would wrongly suppress line 8, a real fail-open (a reported
+  # line 219 would silently suppress an unrelated line 19). skip='18' here must NOT suppress the
+  # bad line at line 8.
   expect_invocation 'a skip value containing this lineno as a SUBSTRING, not a whole token, does not suppress it' \
-    'not-allowlisted 2' "$prefixed" '12'
+    'not-allowlisted 8' "$prefixed" '18'
 
-  got="$(invocation_allowlist_verdict /nonexistent/ci.yml)"
+  got="$(all_invocation_verdicts /nonexistent/ci.yml)"
   if [ "$got" != 'no-file' ]; then
     fail "invocation-allowlist self-test 'missing file': got '$got', expected 'no-file'."
     rc=1
@@ -3133,7 +3218,7 @@ invocation_allowlist_self_test() {
   # all, so no platform's `grep` behaviour can make it disagree.
   local n
   for n in '' 'x' ' '; do
-    got="$(invocation_allowlist_count_verdict "$n" "${#T_INVOCATION_ALLOWLIST[@]}")"
+    got="$(invocation_allowlist_count_verdict "$n" 1 'x')"
     if [ "$got" != 'count-unreadable' ]; then
       fail "invocation-allowlist self-test 'unreadable count (n=\"$n\")': got '$got', expected
       'count-unreadable'. A malformed count must fail loudly, not silently read as zero matches."
@@ -3595,7 +3680,8 @@ missing-input CLAUDE.md' "$no_claude"
   return $rc
 }
 
-# The standing control for check 8f (SMA-601). Both directions per SMA-466: a wired,
+# The standing control for checks 8f (SMA-601) and 8g (SMA-1018). The step rows run once for each
+# of the two tables. Both directions per SMA-466: a wired,
 # correctly-ordered step is clean, and each required line, the run-block order, the ordering
 # guarantee, continue-on-error, the `if:` ban and every script pin fire on their own.
 #
@@ -3605,14 +3691,15 @@ missing-input CLAUDE.md' "$no_claude"
 cargo_lock_step_self_test() {
   SELF_TESTS_RAN=$((SELF_TESTS_RAN + 1))
   local rc=0 tmp got
+  local -a required
 
   expect_step() { # $1 name  $2 expected-verdict  $3 body
     tmp="$(mktemp)"
     printf '%s' "$3" > "$tmp"
-    got="$(cargo_lock_step_verdict "$tmp")"
+    got="$(cargo_lock_step_verdict "$tmp" "${required[@]}")"
     rm -f "$tmp"
     if [ "$got" != "$2" ]; then
-      fail "cargo-lock-step self-test '$1': got '$got', expected '$2'. Check 8f is not
+      fail "$check self-test '$1': got '$got', expected '$2'. This check is not
       deciding what it is documented to decide."
       rc=1
     fi
@@ -3621,7 +3708,7 @@ cargo_lock_step_self_test() {
   expect_script() { # $1 name  $2 expected-verdict  $3 body
     tmp="$(mktemp)"
     printf '%s' "$3" > "$tmp"
-    got="$(cargo_lock_script_verdict "$tmp")"
+    got="$(script_pin_verdict "$tmp" "${T_CARGO_LOCK_SH_CALL_SITES[@]}")"
     rm -f "$tmp"
     if [ "$got" != "$2" ]; then
       fail "cargo-lock-script self-test '$1': got '$got', expected '$2'. Check 8f's script pin
@@ -3630,16 +3717,19 @@ cargo_lock_step_self_test() {
     fi
   }
 
+  # One pass over the step rows, for the table in `required` ($step and $sh come from it).
+  # The body is not indented, because its fixtures are multi-line strings.
+  step_rows() {
   local wired
   wired="jobs:
   ci:
     steps:
-      - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)
+      - name: $step
         run: |
           set -euo pipefail
-          bash ci/cargo-lock-integrity/run.sh --self-test
-          bash ci/cargo-lock-integrity/run.sh --negative-control
-          bash ci/cargo-lock-integrity/run.sh
+          bash $sh --self-test
+          bash $sh --negative-control
+          bash $sh
 
       - name: moon ci (affected graph)
         run: moon ci
@@ -3655,39 +3745,39 @@ cargo_lock_step_self_test() {
       - name: moon ci (affected graph)
         run: moon ci
 
-      - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)
+      - name: $step
         run: |
           set -euo pipefail
-          bash ci/cargo-lock-integrity/run.sh --self-test
-          bash ci/cargo-lock-integrity/run.sh --negative-control
-          bash ci/cargo-lock-integrity/run.sh
+          bash $sh --self-test
+          bash $sh --negative-control
+          bash $sh
 "
   expect_step 'the step after moon ci is out of order' 'out-of-order' "$reordered"
 
   expect_step 'a missing real-run line is reported' \
-    'missing-line bash ci/cargo-lock-integrity/run.sh' \
-    "$(printf '%s' "$wired" | grep -vxF -e '          bash ci/cargo-lock-integrity/run.sh')"
+    "missing-line bash $sh" \
+    "$(printf '%s' "$wired" | grep -vxF -e "          bash $sh")"
 
   # I2: the two control modes are the only thing that catches a `--locked` deletion inside
   # run.sh, so dropping either one from ci.yml must red.
   expect_step 'a missing --self-test invocation is reported' \
-    'missing-line bash ci/cargo-lock-integrity/run.sh --self-test' \
+    "missing-line bash $sh --self-test" \
     "$(printf '%s' "$wired" | grep -vxF \
-        -e '          bash ci/cargo-lock-integrity/run.sh --self-test')"
+        -e "          bash $sh --self-test")"
 
   expect_step 'a missing --negative-control invocation is reported' \
-    'missing-line bash ci/cargo-lock-integrity/run.sh --negative-control' \
+    "missing-line bash $sh --negative-control" \
     "$(printf '%s' "$wired" | grep -vxF \
-        -e '          bash ci/cargo-lock-integrity/run.sh --negative-control')"
+        -e "          bash $sh --negative-control")"
 
   expect_step 'a missing set -euo pipefail is reported' \
     'missing-line set -euo pipefail' \
     "$(printf '%s' "$wired" | grep -vxF -e '          set -euo pipefail')"
 
   expect_step 'a missing name: line is reported, and nothing else' \
-    'missing-line - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)' \
+    "missing-line - name: $step" \
     "$(printf '%s' "$wired" | grep -vxF \
-        -e '      - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)')"
+        -e "      - name: $step")"
 
   # `set -euo pipefail` moved below the invocations leaves every pinned line byte-identical
   # while a failing --self-test no longer aborts the block.
@@ -3695,29 +3785,33 @@ cargo_lock_step_self_test() {
   shuffled="jobs:
   ci:
     steps:
-      - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)
+      - name: $step
         run: |
-          bash ci/cargo-lock-integrity/run.sh --self-test
-          bash ci/cargo-lock-integrity/run.sh --negative-control
+          bash $sh --self-test
+          bash $sh --negative-control
           set -euo pipefail
-          bash ci/cargo-lock-integrity/run.sh
+          bash $sh
 
       - name: moon ci (affected graph)
         run: moon ci
 "
   local shuffled_expected
-  shuffled_expected='out-of-order-script bash ci/cargo-lock-integrity/run.sh --self-test
-out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
+  shuffled_expected="out-of-order-script bash $sh --self-test
+out-of-order-script bash $sh --negative-control"
   expect_step 'set -euo pipefail below the invocations is out of order' \
     "$shuffled_expected" "$shuffled"
 
   # continue-on-error: true would let the step red and the job stay green — a silent bypass.
-  local coe_true coe_false
-  coe_true="${wired/          bash ci\/cargo-lock-integrity\/run.sh --self-test/          bash ci\/cargo-lock-integrity\/run.sh --self-test
+  # The line is in a variable because bash 3.2 keeps the backslash of an escaped `/` in the
+  # replacement text.
+  local coe_true coe_false control="          bash $sh --self-test"
+  coe_true="${wired/$control/$control
         continue-on-error: true}"
-  expect_step 'continue-on-error: true is reported' 'continue-on-error true' "$coe_true"
+  expect_step 'continue-on-error: true is reported' \
+    'continue-on-error true
+unexpected-line continue-on-error: true' "$coe_true"
 
-  coe_false="${wired/          bash ci\/cargo-lock-integrity\/run.sh --self-test/          bash ci\/cargo-lock-integrity\/run.sh --self-test
+  coe_false="${wired/$control/$control
         continue-on-error: false}"
   expect_step 'continue-on-error: false is clean' '' "$coe_false"
 
@@ -3730,19 +3824,20 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
   conditional="jobs:
   ci:
     steps:
-      - name: Cargo lockfile integrity (rs/Cargo.lock satisfies every manifest)
+      - name: $step
         if: github.event_name == 'push'
         run: |
           set -euo pipefail
-          bash ci/cargo-lock-integrity/run.sh --self-test
-          bash ci/cargo-lock-integrity/run.sh --negative-control
-          bash ci/cargo-lock-integrity/run.sh
+          bash $sh --self-test
+          bash $sh --negative-control
+          bash $sh
 
       - name: moon ci (affected graph)
         run: moon ci
 "
   expect_step 'an if: on the step is reported' \
-    "conditional github.event_name == 'push'" "$conditional"
+    "conditional github.event_name == 'push'
+unexpected-line if: github.event_name == 'push'" "$conditional"
 
   # And the other direction, so a stuck rule cannot masquerade as a working one: the wired
   # fixture above already carries no `if:` and is clean, and so is one whose `if:` belongs to a
@@ -3762,24 +3857,32 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
   q_if="${wired/        run: |/        \"if\": always()
         run: |}"
   expect_step 'a double-quoted "if" key is still reported' \
-    'conditional always()' "$q_if"
+    'conditional always()
+unexpected-line "if": always()' "$q_if"
 
-  q_coe="${wired/        run: |/        'continue-on-error': true
-        run: |}"
+  # In a variable, because bash 5 removes single quotes that are written in the replacement text.
+  # The fixture then tested the bare key.
+  local q_key="        'continue-on-error': true
+        run: |"
+  q_coe="${wired/        run: |/$q_key}"
   expect_step "a single-quoted 'continue-on-error' key is still reported" \
-    'continue-on-error true' "$q_coe"
+    "continue-on-error true
+unexpected-line 'continue-on-error': true" "$q_coe"
 
   # SPACE BEFORE THE COLON — the same bypass class, one space wide. Both were clean before the
   # third normalising expression was added.
   local sp_if sp_coe
   sp_if="${wired/        run: |/        if : always()
         run: |}"
-  expect_step 'a spaced "if :" key is still reported' 'conditional always()' "$sp_if"
+  expect_step 'a spaced "if :" key is still reported' \
+    'conditional always()
+unexpected-line if : always()' "$sp_if"
 
   sp_coe="${wired/        run: |/        continue-on-error : true
         run: |}"
   expect_step 'a spaced "continue-on-error :" key is still reported' \
-    'continue-on-error true' "$sp_coe"
+    'continue-on-error true
+unexpected-line continue-on-error : true' "$sp_coe"
 
   # EXPLICIT-KEY form. Measured: this parses to a real key and actionlint accepts it, so it
   # would clear check 1 and evade every same-line scan. Rejected outright.
@@ -3787,13 +3890,66 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
   ex_if="${wired/        run: |/        ? if
         : always()
         run: |}"
-  expect_step 'an explicit-key "? if" entry is rejected' 'explicit-key if' "$ex_if"
+  expect_step 'an explicit-key "? if" entry is rejected' \
+    'explicit-key if
+unexpected-line ? if
+unexpected-line : always()' "$ex_if"
 
   ex_coe="${wired/        run: |/        ? continue-on-error
         : true
         run: |}"
   expect_step 'an explicit-key "? continue-on-error" entry is rejected' \
-    'explicit-key continue-on-error' "$ex_coe"
+    'explicit-key continue-on-error
+unexpected-line ? continue-on-error
+unexpected-line : true' "$ex_coe"
+
+  # EXTRA LINES. Each of these keeps every required line and its order, and stops the step from
+  # doing its work. The first argument is the text of the row, the second one the inserted text.
+  local first='          set -euo pipefail'
+  expect_extra() {
+    expect_step "an extra line is reported: $1" "$1" "${wired/$first/$2}"
+  }
+  expect_extra 'unexpected-line exit 0' "$first
+          exit 0"
+  expect_extra 'unexpected-line set +e' "$first
+          set +e"
+  expect_extra 'unexpected-line shell: "true {0}"' "$first
+        shell: \"true {0}\""
+  expect_step 'an if false block around the calls is reported' \
+    'unexpected-line if false; then
+unexpected-line fi' \
+    "$(printf '%s' "$wired" | awk -v last="          bash $sh" '
+        {print} /set -euo pipefail/{print "          if false; then"} $0==last{print "          fi"}')"
+  # A block line that starts with `- ` is not the next step, so it must not end the window.
+  expect_step 'a "- " line in the block does not hide the key after it' \
+    'unexpected-line - x
+unexpected-line shell: true {0}' \
+    "$(printf '%s' "$wired" | awk -v last="          bash $sh" '
+        {print} $0==last{print "          - x"; print "        shell: true {0}"}')"
+  expect_step 'a comment and a blank line in the step are clean' '' "${wired/$first/$first
+
+          # a comment}"
+  }
+
+  local check step sh name
+  for check in cargo-lock-step ci-shards-step; do
+    case "$check" in
+      cargo-lock-step) required=("${T_CARGO_LOCK_STEP_REQUIRED[@]}") ;;
+      *)               required=("${T_CI_SHARDS_STEP_REQUIRED[@]}") ;;
+    esac
+    step="${required[0]#- name: }"
+    sh="${required[5]#bash }"
+    step_rows
+  done
+
+  # A cut table must not pass. One table is enough here: the rule reads only the count.
+  for name in 0 1 5; do
+    got="$(cargo_lock_step_verdict /dev/null ${required[@]+"${required[@]:0:$name}"})"
+    if [ "$got" != "short-table $name" ]; then
+      fail "cargo-lock-step self-test 'a table of $name lines is reported': got '$got'."
+      rc=1
+    fi
+  done
 
   # ---- the script pin (T_CARGO_LOCK_SH_CALL_SITES) ----
   local script
@@ -3863,11 +4019,11 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
   # six 'missing-site' rows would misdescribe one rename as six deliberate deletions, and
   # `[ -e ]` would let a DIRECTORY fall through to exactly that (the rule
   # affected_graph_wiring_verdict records).
-  local scratch path name
+  local scratch path
   scratch="$(mktemp -d)"
   for name in absent directory; do
     if [ "$name" = absent ]; then path="$scratch/does-not-exist"; else path="$scratch"; fi
-    got="$(cargo_lock_script_verdict "$path")"
+    got="$(script_pin_verdict "$path" "${T_CARGO_LOCK_SH_CALL_SITES[@]}")"
     if [ "$got" != 'no-file' ]; then
       fail "cargo-lock-script self-test 'a $name script path is reported': got '$got',
       expected 'no-file'."
@@ -3876,24 +4032,65 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
   done
   rmdir "$scratch"
 
+  # ---- the two script pins of check 8g (SMA-1018) ----
+  # $1 table name  $2 the file text  $3 expected verdict  $4... the table
+  expect_pin() {
+    local name="$1" body="$2" expected="$3"
+    shift 3
+    tmp="$(mktemp)"
+    printf '%s\n' "$body" > "$tmp"
+    got="$(script_pin_verdict "$tmp" "$@")"
+    rm -f "$tmp"
+    if [ "$got" != "$expected" ]; then
+      fail "ci-shards-script self-test '$name': got '$got', expected '$expected'."
+      rc=1
+    fi
+  }
+  local -a pins
+  local site body
+  for check in run.sh shards.py; do
+    case "$check" in
+      run.sh) pins=("${T_CI_SHARDS_SH_CALL_SITES[@]}") ;;
+      *)      pins=("${T_CI_SHARDS_PY_CALL_SITES[@]}") ;;
+    esac
+    body="$(printf '    %s\n' "${pins[@]}")"
+    expect_pin "$check with every line is clean" "$body" '' "${pins[@]}"
+    for site in "${pins[@]}"; do
+      expect_pin "$check without '$site'" "$(printf '%s\n' "$body" | grep -vxF -e "    $site")" \
+        "missing-site $site" "${pins[@]}"
+      expect_pin "$check with '$site' in a comment" \
+        "$(printf '%s\n' "$body" | grep -vxF -e "    $site"; printf '    # %s\n' "$site")" \
+        "missing-site $site" "${pins[@]}"
+    done
+    expect_pin "$check with a cut table" "$body" 'short-table 5' "${pins[@]:0:5}"
+  done
+  expect_pin 'run.sh that passes a failed check' \
+    "$(printf '%s\n' "${T_CI_SHARDS_SH_CALL_SITES[@]/#3) exit 1/3) exit 0}")" \
+    'missing-site 3) exit 1 ;;' "${T_CI_SHARDS_SH_CALL_SITES[@]}"
+  expect_pin 'shards.py that passes a failed check' \
+    "$(printf '%s\n' "${T_CI_SHARDS_PY_CALL_SITES[@]/#return 3 if failures else 0/return 0}")" \
+    'missing-site return 3 if failures else 0' "${T_CI_SHARDS_PY_CALL_SITES[@]}"
+
   return "$rc"
 }
 
 # ---------------------------------------------------------------------------------------------
 # Check 8d (definitions) — the "moon ci (affected graph)" step's `run:` block, extracted from
-# ci.yml and EXECUTED once per GitHub event path against a stubbed `moon` (SMA-542 residual
-# closure, PR 150 follow-up; closes README L12). Check 8b pins the three invocation LINES
+# ci.yml and EXECUTED once per GitHub event path against a stubbed `python3` and a stubbed `moon`
+# (SMA-542 residual closure, PR 150 follow-up; closes README L12). Since SMA-1018 the block makes
+# four calls: the plan writer, the question "is the job empty", Moon, and the run control. The block
+# must also exit with the correct code, so the paths also run with the failures of MOON_STEP_SCENARIOS.
+# Check 8b pins the invocation LINES
 # byte-for-byte; it has no view of the CONTROL FLOW around them, so wrapping the whole if/elif/else
 # in an always-false outer conditional —
 #
 #   if false; then
 #     if [ "$EVENT" = "pull_request" ]; then
-#       moon ci "${T[@]}" --base origin/main --include-relations
+#       python3 ci/ci-shards/shards.py --write-plan …
 #     ...
-#     fi
 #   fi
 #
-# — leaves all three lines byte-identical to T_INVOCATION_ALLOWLIST while nothing executes on any
+# — leaves all pinned lines byte-identical to the allowlists while nothing executes on any
 # event path at all (CodeRabbit round 5, PR 150 — L12's own worked example; measured: full gate
 # rc 0 under this shape before this check existed). Every OTHER verdict in checks 8/8b matches a
 # fixed, enumerated TEXT shape (swallowed/wrapped/not-allowlisted) — the same reachability-analysis
@@ -3905,13 +4102,14 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
 #
 # SAFETY. This executes text extracted from a TRACKED, REVIEWED workflow file
 # (.github/workflows/ci.yml) — the same trust boundary check 1 (actionlint) and every other check
-# in this file already cross by reading it; it is not untrusted input. `moon` is stubbed in a fresh
-# `mktemp -d` bin directory and put FIRST on a deliberately minimal PATH (the stub dir, then
-# /usr/bin:/bin) BEFORE the block ever runs, so the real `moon` — wherever `proto install` put it —
-# is never reachable, even if the block's own logic behaved unexpectedly. The block's own source
-# (the step named "moon ci (affected graph)" in ci.yml) uses nothing besides `printf`/`grep`/
-# `moon`; the first is a bash builtin and the second sits on that minimal PATH on both the macOS
-# and Ubuntu runners this repo runs on.
+# in this file already cross by reading it; it is not untrusted input. `python3` and `moon` are
+# stubbed in a fresh `mktemp -d` bin directory and put FIRST on a deliberately minimal PATH (the stub
+# dir, then /usr/bin:/bin) BEFORE the block ever runs, so the real `moon` — wherever `proto install`
+# put it — is never reachable, even if the block's own logic behaved unexpectedly. The block runs in
+# an empty scratch directory, because its own `rm -f .moon/cache/…` must not touch a real file. The
+# block's own source (the step named "moon ci (affected graph)" in ci.yml) uses nothing else besides
+# `printf`, `grep` and `rm`; the first is a bash builtin and the other two sit on that minimal PATH
+# on both the macOS and Ubuntu runners this repo runs on.
 # ---------------------------------------------------------------------------------------------
 
 # A 40-zero and a 40-nonzero value, matching the two shapes GitHub's `github.event.before` takes on
@@ -3922,19 +4120,45 @@ out-of-order-script bash ci/cargo-lock-integrity/run.sh --negative-control'
 MOON_STEP_BEFORE_ZERO="$(printf '%040d' 0)"
 MOON_STEP_BEFORE_NONZERO="$(printf '%040d' 1)"
 
+# The value of SHARD for each run. It is NOT a real shard name: with `rest` here, a block that says
+# `--shard rest` in place of `--shard "$SHARD"` would pass, and then no job runs the heavy suites.
+MOON_STEP_SHARD='check-8d-shard'
+
 # One row per GitHub event path the step's own if/elif/else supports, as
-# "<label>:<EVENT value>:<BEFORE value>:<expected moon subcommand>" — colon-separated, since none
-# of these four fields can itself contain a colon. Bash 3.2 has no associative array to hold this
+# "<label>:<EVENT value>:<BEFORE value>:<expected --base>" — colon-separated, since none
+# of these four fields can itself contain a colon. An empty last field means no `--base` at all.
+# Bash 3.2 has no associative array to hold this
 # instead, the same fixed-row-of-strings convention T_INVOCATION_ALLOWLIST/
-# T_AFFECTED_GRAPH_CALL_SITES already use for a small table. <expected moon subcommand> plus
-# <EVENT>/<BEFORE> is enough for block_execution_verdict, below, to DERIVE the full expected
-# invocation independently, rather than comparing the block's behavior against a copy of its own
+# T_AFFECTED_GRAPH_CALL_SITES already use for a small table. The row is enough for
+# block_execution_verdict, below, to DERIVE the full expected
+# calls independently, rather than comparing the block's behavior against a copy of its own
 # logic — the same "re-derive the oracle" principle the rest of this check's design follows.
 MOON_STEP_EVENT_PATHS=(
-  "pull_request:pull_request::ci"
-  "push-nonzero-before:push:${MOON_STEP_BEFORE_NONZERO}:ci"
-  "push-zero-before:push:${MOON_STEP_BEFORE_ZERO}:run"
-  "push-empty-before:push::run"
+  "pull_request:pull_request::origin/main"
+  "push-nonzero-before:push:${MOON_STEP_BEFORE_NONZERO}:${MOON_STEP_BEFORE_NONZERO}"
+  "push-zero-before:push:${MOON_STEP_BEFORE_ZERO}:"
+  "push-empty-before:push::"
+)
+
+# SMA-1018. Each path runs the rows `healthy` and `plan-fails`. The other rows are about the lines
+# after the `fi`, which all paths share, so they run on the path pull_request only. This keeps the
+# self-test fast: check 9 runs it many times. The text pins of the block cover the other paths. Row:
+# "<label>:<rc of --write-plan>:<rc of --is-empty>:<rc of moon>:<rc of --check-run>:<calls>:<exit>".
+# <calls> holds one letter for each expected call, in order: p plan, e empty test, m moon, c
+# control. `healthy` is first: a path that is wrong there runs no other row. The rules behind the
+# rows:
+#   - a failed plan writer stops the step, so it can never look like an empty job;
+#   - only rc 0 of --is-empty skips Moon, so an error of that call starts Moon;
+#   - the control always runs after a written plan, and it gets the exit code of Moon;
+#   - the step keeps the exit code of Moon, and a failed control alone also fails the step.
+MOON_STEP_SCENARIOS=(
+  'healthy:0:1:0:0:pemc:0'
+  'empty-job:0:0:0:0:pec:0'
+  'plan-fails:2:0:0:0:p:2'
+  'empty-test-fails:0:2:0:0:pemc:0'
+  'moon-fails:0:1:7:0:pemc:7'
+  'control-fails:0:1:0:3:pemc:1'
+  'moon-and-control-fail:0:1:7:3:pemc:7'
 )
 
 # The T=( … ) body, tokenized — a second, independent read of the SAME array check 8's
@@ -4037,24 +4261,29 @@ extract_moon_step_block() {
 #                                event-path runs, or could not read back a usable invocation count
 #                                after running one (a malformed `wc`/`tr` result) — infrastructure,
 #                                not a defect in ci.yml
-#   zero-invocations <path>       the block, executed with EVENT/BEFORE set for <path>, never
-#                                invoked `moon` at all — an outer `if false; then … fi` (or any
-#                                other shape with the same effect) produces exactly this
-#   wrong-count <path> <n>        <path> invoked `moon` <n> times, not once
-#   bad-args <path>               <path> invoked `moon` exactly once, but not with the exact
-#                                subcommand + WHOLE `T` array + `--base`/`--include-relations`
-#                                shape that path requires. T_INVOCATION_ALLOWLIST (check 8b) checks
+#   zero-invocations <path>       the block, executed with EVENT/BEFORE/SHARD set for <path>, made
+#                                no call at all — an outer `if false; then … fi` around the whole
+#                                block (or any other shape with the same effect) produces this
+#   wrong-count <path> <n>        <path> made <n> calls to `python3` and `moon`, not four. A block
+#                                that writes the plan and does nothing more gives 1
+#   bad-args <path>               <path> made four calls, but not the exact ones, in order: the
+#                                `--write-plan` call with the shard, the `--base` of that path and
+#                                the WHOLE `T` array, then `--is-empty`, `moon exec` and
+#                                `--check-run`. The allowlists of check 8b check
 #                                each line against a SET of allowed forms with no notion of WHICH
 #                                branch a line sits under, so three lines that individually match
 #                                the set, sitting under the WRONG conditions (the `if` and `else`
 #                                bodies swapped, say), pass 8b outright — count and per-line match
-#                                both stay clean. This check derives the expected invocation from
+#                                both stay clean. This check derives the expected calls from
 #                                the path itself, so a swap like that is exactly what it catches. A
-#                                same-line subset (`moon ci "${T[@]:0:5}" ...`) also lands here, but
-#                                that specific shape is already caught by 8b's own invocation-count
-#                                (it stops containing the literal `"${T[@]}"` substring) — this
-#                                check catching it too is redundant-but-consistent with that path,
-#                                not an exclusive closure of it.
+#                                same-line subset (`"${T[@]:0:5}"`) also lands here, but 8b's own
+#                                invocation-count already catches it — redundant-but-consistent.
+#                                A report or plan of an older run that the block does not delete
+#                                before it writes the plan lands here too
+#   wrong-outcome <path> <row>   <path> made the correct calls when all of them pass, but in the
+#                                scenario <row> of MOON_STEP_SCENARIOS its calls or its exit code
+#                                are wrong.
+#                                Without `set -euo pipefail`, a failed plan writer gives this
 #
 # NEVER `infra` from inside this function (SMA-542 CodeRabbit round 4 finding F1, and the SAME bug
 # reopened once already on invocation_allowlist_verdict): it is invoked at the production call site
@@ -4072,8 +4301,8 @@ extract_moon_step_block() {
 # unreadable_dir caveat elsewhere), so the DECISION is pulled out where a fixture table can drive
 # it directly with a synthetic, already-malformed `$n` instead.
 #
-# $1 label, $2 the captured count text (possibly malformed), $3 actual logged args (only
-# meaningful when $2 is exactly "1"), $4 the expected args for this path.
+# $1 label, $2 the captured count text (possibly malformed), $3 the logged calls (only
+# meaningful when $2 is exactly "4"), $4 the expected calls for this path, one on each line.
 invocation_count_verdict() {
   local label="$1" n="$2" actual="$3" expected="$4"
   # Hardened exactly like $arrays/$defs/$n elsewhere in this file (ci_target_floor_verdict,
@@ -4086,7 +4315,7 @@ invocation_count_verdict() {
   esac
   case "$n" in
     0) echo "zero-invocations $label" ;;
-    1) [ "$actual" = "$expected" ] || echo "bad-args $label" ;;
+    4) [ "$actual" = "$expected" ] || echo "bad-args $label" ;;
     *) echo "wrong-count $label $n" ;;
   esac
 }
@@ -4114,8 +4343,9 @@ block_step_count_verdict() {
 block_execution_verdict() {
   local f="$1" step_count run_block bash_bin step_verdict
   local -a t_arr
-  local t_joined tok row label event before sub expected
-  local bindir logf actual n verdict_out
+  local t_joined tok row label event before base expected
+  local bindir logf workdir script plan_call actual n verdict_out run_rc nl=$'\n'
+  local scenario sc_label rc_plan rc_empty rc_moon rc_check calls want_rc
 
   [ -e "$f" ] || { echo 'no-file'; return; }
 
@@ -4135,104 +4365,135 @@ block_execution_verdict() {
   done < <(moon_target_array_tokens "$f")
   if [ "${#t_arr[@]}" -eq 0 ]; then echo 'no-target-array'; return; fi
   t_joined="${t_arr[*]}"
+  script='ci/ci-shards/shards.py'
 
   # Resolved via the CURRENT, unrestricted PATH — before the per-row loop below ever narrows it.
   # `PATH=narrow bash -c ...` would make THIS shell's own command-word lookup for `bash` use the
   # narrowed value too (measured: `PATH=/nonexistent bash -c 'echo hi'` reports "bash: command not
   # found" from the OUTER shell, never even reaching the inner one) — resolving to an absolute
   # path first and invoking THAT sidesteps PATH lookup for the exec itself, so only the block's OWN
-  # internal commands (printf/grep/moon) are subject to the minimal PATH below.
+  # internal commands (printf/grep/rm/python3/moon) are subject to the minimal PATH below.
   bash_bin="$(command -v bash)"
   if [ -z "$bash_bin" ]; then echo 'setup-failed'; return; fi
 
-  # ONE scratch directory and ONE stub script for all four paths below, not one per path — this
-  # function runs inside check 9's mutation battery, which re-invokes the WHOLE of `--self-test`
-  # (this self-test's every fixture, every path) up to ten times concurrently, so a `mktemp -d` +
-  # `chmod` per path multiplied that cost by 4x for no benefit: the stub's CONTENT never varies
-  # across paths, only which log file it appends to (MOON_STUB_LOG, an env var, not baked into the
-  # script). The log itself is a fixed path inside this same scratch dir, truncated with a shell
-  # redirection (a builtin, not a subprocess) at the top of each iteration instead of re-created
-  # with `mktemp`.
+  # ONE scratch directory and ONE stub script for each command, for all the runs below, not one
+  # per run — this function runs inside check 9's mutation battery, which re-invokes the WHOLE of
+  # `--self-test` (this self-test's every fixture, every path) up to ten times concurrently, so a
+  # `mktemp -d` + `chmod` per path multiplied that cost by 4x for no benefit: the stub's CONTENT
+  # never varies across paths, only which log file it appends to (MOON_STUB_LOG, an env var, not
+  # baked into the script). The log itself is a fixed path inside this same scratch dir, truncated
+  # with a shell redirection (a builtin, not a subprocess) at the top of each iteration instead of
+  # re-created with `mktemp`.
   bindir="$(mktemp -d)" || { echo 'setup-failed'; return; }
   logf="$bindir/invocation.log"
-  # The stub: logs its OWN full argument list (never "moon" itself, which is $0 from its own point
-  # of view) and exits 0 unconditionally — a stubbed `moon` that could fail would make a
-  # 'zero-invocations' verdict ambiguous between "never called" and "called, then failed".
+  workdir="$bindir/work"
+  # The stubs: each logs its name and its OWN full argument list to the same log, so the log holds
+  # the order of the calls. The exit code of each call comes from the scenario. A stub writes its
+  # log line first. So 'zero-invocations' always means "never called". The plan writer also logs
+  # each old file that the block did not delete.
   # Both the write and the chmod are checked, for the same reason the count below is: an
   # unexecutable stub leaves NO `moon` on the narrow PATH, every path then logs nothing, and the
   # loop would report 'zero-invocations' — blaming ci.yml and citing README L12 for what is
   # actually an environment failure. Same misdiagnosis class as an unreadable count (CodeRabbit
   # CLI review of PR 150).
   if ! cat > "$bindir/moon" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$MOON_STUB_LOG"
-exit 0
+#!/bin/sh
+printf 'moon %s\n' "$*" >> "$MOON_STUB_LOG"
+exit "$STUB_RC_MOON"
 STUB
   then
     echo 'setup-failed'
     rm -rf "$bindir"
     return
   fi
-  if ! chmod +x "$bindir/moon"; then
+  if ! cat > "$bindir/python3" <<'STUB'
+#!/bin/sh
+printf 'python3 %s\n' "$*" >> "$MOON_STUB_LOG"
+case "$2" in
+  --write-plan)
+    for f in .moon/cache/*; do [ ! -e "$f" ] || printf 'old file %s\n' "$f" >> "$MOON_STUB_LOG"; done
+    exit "$STUB_RC_PLAN" ;;
+  --is-empty) exit "$STUB_RC_EMPTY" ;;
+  --check-run) exit "$STUB_RC_CHECK" ;;
+esac
+exit 99
+STUB
+  then
+    echo 'setup-failed'
+    rm -rf "$bindir"
+    return
+  fi
+  if ! chmod +x "$bindir/moon" "$bindir/python3" || ! mkdir -p "$workdir/.moon/cache"; then
     echo 'setup-failed'
     rm -rf "$bindir"
     return
   fi
 
   for row in "${MOON_STEP_EVENT_PATHS[@]}"; do
-    IFS=: read -r label event before sub <<< "$row"
+    IFS=: read -r label event before base <<< "$row"
+    plan_call="python3 $script --write-plan .moon/cache/ci-plan.json --shard $MOON_STEP_SHARD ${base:+--base $base }$t_joined"
 
-    case "$sub" in
-      ci)
-        if [ "$event" = "pull_request" ]; then
-          expected="ci $t_joined --base origin/main --include-relations"
-        else
-          expected="ci $t_joined --base $before --include-relations"
-        fi ;;
-      run)
-        expected="run $t_joined" ;;
-    esac
+    for scenario in "${MOON_STEP_SCENARIOS[@]}"; do
+      IFS=: read -r sc_label rc_plan rc_empty rc_moon rc_check calls want_rc <<< "$scenario"
+      case "$sc_label:$label" in
+        healthy:* | plan-fails:* | *:pull_request) ;;
+        *) continue ;;
+      esac
+      expected=''
+      case "$calls" in *p*) expected="$plan_call" ;; esac
+      case "$calls" in *e*) expected="$expected${nl}python3 $script --is-empty .moon/cache/ci-plan.json" ;; esac
+      case "$calls" in *m*) expected="$expected${nl}moon exec --plan .moon/cache/ci-plan.json --on-failure continue --ci" ;; esac
+      case "$calls" in *c*) expected="$expected${nl}python3 $script --check-run .moon/cache/ci-plan.json .moon/cache/runReport.json --moon-exit $rc_moon" ;; esac
 
-    # Truncating (not re-`mktemp`ing) the log is what makes 'setup-failed' reachable here: without
-    # this check, a failed truncation (a full disk, a scratch dir removed out from under this
-    # function) leaves the PREVIOUS iteration's log in place — `wc -l` still succeeds, on stale
-    # content, and the verdict silently describes the WRONG path.
-    if ! : > "$logf"; then
-      echo 'setup-failed'
-      rm -rf "$bindir"
-      return
-    fi
+      # Truncating (not re-`mktemp`ing) the log is what makes 'setup-failed' reachable here: without
+      # this check, a failed truncation (a full disk, a scratch dir removed out from under this
+      # function) leaves the PREVIOUS iteration's log in place — `wc -l` still succeeds, on stale
+      # content, and the verdict silently describes the WRONG path. The three old files stand for
+      # the ones that the restored Moon cache can hold.
+      if ! : > "$logf" || ! : > "$workdir/.moon/cache/ciReport.json" \
+        || ! : > "$workdir/.moon/cache/runReport.json" || ! : > "$workdir/.moon/cache/ci-plan.json"; then
+        echo 'setup-failed'
+        rm -rf "$bindir"
+        return
+      fi
 
-    # PATH restricted to the stub dir FIRST, then /usr/bin:/bin ONLY — deliberately minimal, so the
-    # real `moon` (wherever proto installed it) can never be found even if the block's own PATH
-    # handling behaved unexpectedly. The block's own source uses nothing besides printf (a bash
-    # builtin, not subject to PATH at all) and grep (present at /usr/bin/grep on macOS and at
-    # /usr/bin/grep or /bin/grep on the Ubuntu runner this repo's CI uses).
-    PATH="$bindir:/usr/bin:/bin" MOON_STUB_LOG="$logf" EVENT="$event" BEFORE="$before" \
-      "$bash_bin" -c "$run_block" >/dev/null 2>&1
+      # PATH restricted to the stub dir FIRST, then /usr/bin:/bin ONLY — deliberately minimal, so the
+      # real `moon` (wherever proto installed it) can never be found even if the block's own PATH
+      # handling behaved unexpectedly. The block's own source uses nothing else besides printf and
+      # echo (bash builtins, not subject to PATH at all), grep and rm (both in /usr/bin or /bin on
+      # macOS and
+      # on the Ubuntu runner this repo's CI uses). A failed `cd` runs nothing: that gives
+      # 'zero-invocations', and never an `rm` in the repository.
+      ( cd "$workdir" && PATH="$bindir:/usr/bin:/bin" MOON_STUB_LOG="$logf" EVENT="$event" \
+          STUB_RC_PLAN="$rc_plan" STUB_RC_EMPTY="$rc_empty" STUB_RC_MOON="$rc_moon" \
+          STUB_RC_CHECK="$rc_check" BEFORE="$before" SHARD="$MOON_STEP_SHARD" \
+          "$bash_bin" -c "$run_block" ) >/dev/null 2>&1
+      run_rc=$?
+      actual="$(<"$logf")"
 
-    n="$(wc -l < "$logf" | tr -d ' ')"
-    actual="$(cat "$logf" 2>/dev/null)"
-    verdict_out="$(invocation_count_verdict "$label" "$n" "$actual" "$expected")"
-    [ -n "$verdict_out" ] && echo "$verdict_out"
-    case "$verdict_out" in
-      setup-failed) rm -rf "$bindir"; return ;;
-    esac
+      if [ "$sc_label" = healthy ]; then
+        n="$(wc -l < "$logf" | tr -d ' ')"
+        verdict_out="$(invocation_count_verdict "$label" "$n" "$actual" "$expected")"
+        case "$verdict_out" in
+          '') ;;
+          setup-failed) echo "$verdict_out"; rm -rf "$bindir"; return ;;
+          *) echo "$verdict_out"; break ;;
+        esac
+      fi
+      if [ "$run_rc" -ne "$want_rc" ] || [ "$actual" != "$expected" ]; then
+        echo "wrong-outcome $label $sc_label"
+      fi
+    done
   done
 
   rm -rf "$bindir"
 }
 
-# The standing control for check 8d. Both directions per SMA-466: the real if/elif/else shape
-# passes on all four event paths, that SAME shape wrapped in `if false; then … fi` (this check's
-# own motivating case, L12) fires on all four, a subsetted "${T[@]:0:1}" fires on all four, the
-# `if`/`else` BODIES SWAPPED (each line individually still matches T_INVOCATION_ALLOWLIST's SET,
-# under the wrong condition — invisible to check 8b's position-blind matching) fires on the three
-# paths that land in the wrong branch, a duplicated invocation on ONE path fires only on that path,
-# and a HEALTHY re-run passes again after the two most control-flow-sensitive mutations (if-false,
-# branch-swap) and once more at the very end, aggregating the rest — proving no state leaks between
-# calls (each call creates its own mktemp scratch files and touches no global except
-# SELF_TESTS_RAN, so one aggregate proof at the end is as strong as one after every row).
+# The standing control for check 8d. Both directions per SMA-466: the real shape passes on all four
+# event paths, each mutation fires on exactly the paths that it breaks, and a HEALTHY re-run passes
+# again after the most control-flow-sensitive mutations and once more at the very end — proving no
+# state leaks between calls (each call creates its own mktemp scratch files and touches no global
+# except SELF_TESTS_RAN, so one aggregate proof at the end is as strong as one after every row).
 block_execution_self_test() {
   SELF_TESTS_RAN=$((SELF_TESTS_RAN + 1))
   local rc=0 tmp got
@@ -4275,179 +4536,143 @@ $got"
   expect_count 'a count with a trailing non-digit is setup-failed' 'setup-failed' '12x'
   expect_count 'a genuine zero count is zero-invocations, not setup-failed' \
     'zero-invocations some-path' '0'
-  expect_count 'a genuine one-count matching the expected args is clean' \
-    '' '1' 'ci :a --base origin/main --include-relations' 'ci :a --base origin/main --include-relations'
-  expect_count 'a genuine one-count NOT matching the expected args is bad-args' \
-    'bad-args some-path' '1' 'ci :a' 'ci :a --base origin/main --include-relations'
-  expect_count 'a genuine count above one is wrong-count, with the real number' \
-    'wrong-count some-path 3' '3'
+  expect_count 'a genuine count of four matching the expected calls is clean' '' '4' 'a b' 'a b'
+  expect_count 'a genuine count of four NOT matching the expected calls is bad-args' \
+    'bad-args some-path' '4' 'a' 'a b'
+  expect_count 'one call is wrong-count, also when its text matches' \
+    'wrong-count some-path 1' '1' 'a b' 'a b'
+  expect_count 'a genuine count above four is wrong-count, with the real number' \
+    'wrong-count some-path 5' '5'
 
-  # The healthy control: a small, faithful copy of the real if/elif/else shape (including the
-  # zero-SHA grep check the elif condition needs — without it, "40 zeros" would read as merely
-  # non-empty and misroute to the wrong branch) with a 3-entry T so the fixture stays short. Every
-  # OTHER fixture below is a mutation of this exact body, so a failure here would mean the fixture
-  # itself is wrong, not the check.
-  local healthy='name: t
-on:
-  push:
-    branches:
-      - main
-jobs:
-  j:
-    runs-on: ubuntu-latest
-    steps:
-      - name: moon ci (affected graph)
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          T=(:a :b :c)
-          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
+  # $1 to $3: the `if` body, the `elif` body and the `else` body, one plan line each. $4: the lines
+  # after the `fi`. $5: an optional line before the `if`. The zero-SHA grep of the real `elif` is
+  # part of the frame: without it, "40 zeros" would read as merely non-empty and take the wrong
+  # branch. A 3-entry T keeps the fixture short.
+  step_body() {
+    printf '%s\n' 'jobs:' '  j:' '    steps:' '      - name: moon ci (affected graph)' \
+      '        env:' '          EVENT: ${{ github.event_name }}' '        run: |' \
+      '          set -euo pipefail' '          T=(:a :b :c)' \
+      '          P=.moon/cache/ci-plan.json R=.moon/cache/runReport.json' \
+      '          rm -f .moon/cache/ciReport.json "$R" "$P"' "${5:-}" \
+      '          if [ "$EVENT" = "pull_request" ]; then' "$1" \
+      '          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then' \
+      "$2" '          else' "$3" '          fi' "$4"
+  }
+  # $1: a verdict word, $2: an optional suffix. The verdict on all four event paths.
+  on_all_paths() {
+    local row
+    for row in "${MOON_STEP_EVENT_PATHS[@]}"; do printf '%s\n' "$1 ${row%%:*}${2:-}"; done
+  }
+  # The rows $1... of MOON_STEP_SCENARIOS fail, on the path that runs them all.
+  outcomes() { printf 'wrong-outcome pull_request %s\n' "$@"; }
+
+  local pr="${T_INVOCATION_ALLOWLIST[0]}" push="${T_INVOCATION_ALLOWLIST[1]}"
+  local full="${T_INVOCATION_ALLOWLIST[2]}" run="${PLAN_INVOCATION_ALLOWLIST[0]}"
+  local control="${RUN_CONTROL_ALLOWLIST[0]}" tail_ok
+  # The lines after the `fi`, as in ci.yml.
+  tail_ok="          rc=0
+          if python3 ci/ci-shards/shards.py --is-empty \"\$P\"; then
+            echo none
           else
-            moon run "${T[@]}"
+$run
           fi
-'
-  expect_block 'a healthy step invokes moon exactly once, correctly, on all four event paths' \
+$control
+          exit \"\$rc\""
+  # $1: a text of `tail_ok`, $2: the new text. The healthy step with this one change.
+  tail_with() {
+    case "$tail_ok" in *"$1"*) ;; *) fail "block-execution self-test: no '$1' in the fixture"; rc=1 ;; esac
+    step_body "$pr" "$push" "$full" "${tail_ok/"$1"/$2}"
+  }
+  # Every OTHER fixture below is a mutation of this body, so a failure here would mean the fixture
+  # itself is wrong, not the check.
+  local healthy
+  healthy="$(step_body "$pr" "$push" "$full" "$tail_ok")"
+  expect_block 'a healthy step makes the four calls and has the right exit code on all four event paths' \
     '' "$healthy"
 
-  # THE motivating case (CodeRabbit round 5, PR 150 — README L12): the whole if/elif/else wrapped
-  # in an always-false outer conditional. T_INVOCATION_ALLOWLIST's three lines stay byte-identical
-  # to the allowed forms; only EXECUTING the block reveals that nothing ever runs.
-  local if_false='name: t
-on:
-  push:
-    branches:
-      - main
-jobs:
-  j:
-    runs-on: ubuntu-latest
-    steps:
-      - name: moon ci (affected graph)
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          T=(:a :b :c)
-          if false; then
-          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
-          fi
-'
-  expect_block 'an always-false outer conditional produces zero invocations on every path (L12)' \
-"$(printf 'zero-invocations pull_request\nzero-invocations push-nonzero-before\nzero-invocations push-zero-before\nzero-invocations push-empty-before')" \
-    "$if_false"
+  # THE motivating case (CodeRabbit round 5, PR 150 — README L12): the whole block wrapped in an
+  # always-false outer conditional. The pinned lines stay byte-identical to the allowed forms; only
+  # EXECUTING the block reveals that nothing ever runs.
+  expect_block 'an always-false conditional around the block makes no call on every path (L12)' \
+    "$(on_all_paths zero-invocations)" \
+    "$(step_body "$pr" "$push" "$full" "$tail_ok
+          fi" '          if false; then')"
+  # The same around the calls after the plan: the plan is written, and Moon never runs.
+  expect_block 'an always-false conditional around the Moon call is wrong-count 1 on every path' \
+    "$(on_all_paths wrong-count ' 1')" \
+    "$(step_body "$pr" "$push" "$full" "          if false; then
+$tail_ok
+          fi")"
 
-  expect_block 'a healthy step still passes after the if-false mutation' '' "$healthy"
+  expect_block 'a healthy step still passes after the if-false mutations' '' "$healthy"
 
-  # A subsetted "${T[@]:0:1}" expansion in all three invocations. This shape is ALSO caught by
-  # check 8b's own invocation-count (a subset no longer contains the literal '"${T[@]}"'
-  # substring, so the count drops) — this fixture is not proving an exclusive gap, only that this
-  # check independently reaches the same conclusion by executing the block rather than counting
-  # substrings. The branch-swap fixture below is the one that is genuinely invisible to 8b.
-  local subset='name: t
-on:
-  push:
-    branches:
-      - main
-jobs:
-  j:
-    runs-on: ubuntu-latest
-    steps:
-      - name: moon ci (affected graph)
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          T=(:a :b :c)
-          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]:0:1}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then
-            moon ci "${T[@]:0:1}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]:0:1}"
-          fi
-'
-  expect_block 'a subsetted "${T[@]:0:1}" expansion is a bad-args mismatch on every path' \
-"$(printf 'bad-args pull_request\nbad-args push-nonzero-before\nbad-args push-zero-before\nbad-args push-empty-before')" \
-    "$subset"
+  # SMA-1018 — the plan call. Moon then uses no plan, or the plan of the wrong job.
+  expect_block 'a missing plan call is wrong-count 3 on its own path alone' \
+    'wrong-count pull_request 3' "$(step_body '            :' "$push" "$full" "$tail_ok")"
+  # `rest` is the dangerous constant: every job would then run `rest`, and no job the heavy suites.
+  expect_block 'a constant shard name is bad-args' 'bad-args pull_request' \
+    "$(step_body '            python3 ci/ci-shards/shards.py --write-plan "$P" --shard rest --base origin/main "${T[@]}"' "$push" "$full" "$tail_ok")"
+  expect_block 'a subsetted "${T[@]:0:1}" expansion is bad-args' 'bad-args pull_request' \
+    "$(step_body "${pr%'"${T[@]}"'}"'"${T[@]:0:1}"' "$push" "$full" "$tail_ok")"
+  expect_block 'a pull request plan without --base is bad-args' 'bad-args pull_request' \
+    "$(step_body "$full" "$push" "$full" "$tail_ok")"
+  expect_block 'an old report that is not deleted is reported on every path' \
+    "$(on_all_paths wrong-count ' 5')" "${healthy/ \"\$R\" \"\$P\"/ \"\$P\"}"
+  expect_block 'an old plan that is not deleted is reported on every path' \
+    "$(on_all_paths wrong-count ' 5')" "${healthy/ \"\$R\" \"\$P\"/ \"\$R\"}"
+
+  # The Moon call, the empty test and the run control.
+  expect_block 'a Moon call without --plan is bad-args on every path' "$(on_all_paths bad-args)" \
+    "$(tail_with ' --plan "$P"' '')"
+  expect_block 'a Moon call without --on-failure continue is bad-args on every path' \
+    "$(on_all_paths bad-args)" "$(tail_with ' --on-failure continue' '')"
+  expect_block 'a Moon call without --ci is bad-args on every path' "$(on_all_paths bad-args)" \
+    "$(tail_with ' --ci ||' ' ||')"
+  expect_block 'a deleted run control is wrong-count 3 on every path' "$(on_all_paths wrong-count ' 3')" \
+    "$(tail_with "$control" '')"
+  expect_block 'a run control that a failed Moon run skips is reported' \
+    "$(outcomes moon-fails moon-and-control-fail)" "$(tail_with ' || rc=$?' '')"
+  expect_block 'a lost exit code of Moon is reported' \
+    "$(outcomes moon-fails moon-and-control-fail)" "$(tail_with '|| rc=$?' '|| true')"
+  expect_block 'a lost exit code of the run control is reported' \
+    "$(outcomes control-fails)" \
+    "$(tail_with '|| rc=$((rc ? rc : 1))' '|| true')"
+  expect_block 'a run control that replaces the exit code of Moon is reported' \
+    "$(outcomes moon-and-control-fail)" "$(tail_with 'rc=$((rc ? rc : 1))' 'rc=1')"
+  expect_block 'a last line exit 0 is reported' \
+    "$(outcomes moon-fails control-fails moon-and-control-fail)" \
+    "$(tail_with '          exit "$rc"' '          exit 0')"
+  expect_block 'a job with tasks that skips Moon is wrong-count 3 on every path' \
+    "$(on_all_paths wrong-count ' 3')" "$(tail_with 'if python3' 'if ! python3')"
+  expect_block 'an empty job that skips the run control is reported' \
+    "$(outcomes empty-job)" "$(tail_with 'echo none' 'exit 0')"
 
   # THE case that is genuinely invisible to check 8b: the `if` and `else` BODIES swapped, `elif`
-  # left untouched. Every invocation line still matches SOME entry of T_INVOCATION_ALLOWLIST — the
-  # set of three allowed forms doesn't care which branch a line sits under — and the count is still
-  # 3, so check 8b sees nothing wrong at all (measured live against a mutated .github/workflows/
-  # ci.yml during this check's development: rc 0 from checks 8/8b, only this check fired). The
+  # left untouched. Every line still matches SOME allowed form — the set doesn't care which branch a
+  # line sits under — and each count is still right, so check 8b sees nothing wrong at all. The
   # `elif` branch is untouched, so the push-nonzero-before path stays correct; the other three land
   # in the wrong branch.
-  local branch_swap='name: t
-on:
-  push:
-    branches:
-      - main
-jobs:
-  j:
-    runs-on: ubuntu-latest
-    steps:
-      - name: moon ci (affected graph)
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          T=(:a :b :c)
-          if [ "$EVENT" = "pull_request" ]; then
-            moon run "${T[@]}"
-          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon ci "${T[@]}" --base origin/main --include-relations
-          fi
-'
   expect_block 'the if/else bodies swapped is bad-args on every path except the untouched elif' \
 "$(printf 'bad-args pull_request\nbad-args push-zero-before\nbad-args push-empty-before')" \
-    "$branch_swap"
+    "$(step_body "$full" "$push" "$pr" "$tail_ok")"
 
   expect_block 'a healthy step still passes after the branch-swap mutation' '' "$healthy"
 
   # A duplicated invocation on ONE branch only — the other three paths stay correct, proving
   # 'wrong-count' is reported per path, not as a whole-file verdict.
-  local double_invoke='name: t
-on:
-  push:
-    branches:
-      - main
-jobs:
-  j:
-    runs-on: ubuntu-latest
-    steps:
-      - name: moon ci (affected graph)
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          T=(:a :b :c)
-          if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
-            moon ci "${T[@]}" --base origin/main --include-relations
-          elif [ -n "${BEFORE:-}" ] && ! grep -qE '"'"'^0+$'"'"' < <(printf '"'"'%s'"'"' "$BEFORE"); then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
-          else
-            moon run "${T[@]}"
-          fi
-'
-  expect_block 'a duplicated invocation on one path only is a wrong-count on that path alone' \
-    'wrong-count pull_request 2' "$double_invoke"
+  expect_block 'a duplicated call on one path only is a wrong-count on that path alone' \
+    'wrong-count pull_request 5' "$(step_body "$pr
+$pr" "$push" "$full" "$tail_ok")"
+
+  # A failed plan call must stop the step. GitHub adds `-e` to its default shell, but `set +e`
+  # removes it.
+  expect_block 'without set -euo pipefail, a failed plan call does not stop the step' \
+    "$(on_all_paths wrong-outcome ' plan-fails')" \
+    "$(printf '%s\n' "$healthy" | grep -vxF -e '          set -euo pipefail')"
+  expect_block 'with set +e, a failed plan call does not stop the step' "$(on_all_paths wrong-outcome ' plan-fails')" \
+    "$(step_body "$pr" "$push" "$full" "$tail_ok" '          set +e')"
+  expect_block 'a plan call that hides its failure is reported on its own path alone' \
+    'wrong-outcome pull_request plan-fails' "$(step_body "$pr || true" "$push" "$full" "$tail_ok")"
 
   expect_block 'a step named differently is no-step' 'no-step' \
 'name: t
@@ -4539,11 +4764,10 @@ jobs:
     fi
   done
 
-  # One final aggregate re-run, covering everything since the if-false/branch-swap rechecks above:
-  # the subset, duplicate-invocation, no-step, multi-step, no-run-block, no-target-array and
-  # missing-file fixtures. None of those mutate global state (every call above gets its own mktemp
-  # scratch file/directory), so one aggregate proof here — rather than a dedicated recheck wedged
-  # after each individual row — is enough to show nothing accumulated.
+  # One final aggregate re-run, covering everything since the branch-swap recheck above. None of
+  # those mutate global state (every call above gets its own mktemp scratch file/directory), so one
+  # aggregate proof here — rather than a dedicated recheck wedged after each individual row — is
+  # enough to show nothing accumulated.
   expect_block 'a healthy step still passes after every mutation above' '' "$healthy"
 
   return $rc
@@ -5603,7 +5827,7 @@ while IFS= read -r verdict; do
       fail ".github/workflows/ci.yml:${verdict#block-swallowed } closes a block ('fi'/'done'/'}')
       but that closing line itself discards an exit status (a '||', '&&', ';' or '|' tail) — just
       as silent as the same tail on the 'moon' line, and invisible to EVERY other check here:
-      T_INVOCATION_ALLOWLIST only scans lines carrying the literal '\${T[@]}' expansion, which a
+      check 8b only scans lines carrying '\${T[@]}', ' --plan ' or ' --check-run ', which a
       terminator line does not carry, and neither does it carry 'moon' or a recognized wrapper
       token. 'fi || true' on ci.yml's real if/elif/else, or the whole block wrapped in
       '{ ... } || true', both take this shape. Remove the tail. If it is a DIFFERENT, harmless
@@ -5634,14 +5858,14 @@ while IFS= read -r verdict; do
 done < <(ci_target_floor_verdict .github/workflows/ci.yml)
 
 # ---------------------------------------------------------------------------------------------
-# Check 8b — every "${T[@]}"-bearing line matches an ALLOWLISTED invocation form exactly, and the
-# invocation count is pinned (SMA-542 CodeRabbit round 3, finding B). Rationale, the T_INVOCATION_
-# ALLOWLIST array, and the verdict function are all above, with T_FLOOR. This is the PRIMARY guard
-# on the invocation lines themselves — 'swallowed'/'continued'/'block-swallowed'/'wrapped' above
-# stay for their more specific diagnostics, and REPORTED_LINENOS (built above) keeps a line from
-# being reported under both names.
+# Check 8b — every line with "${T[@]}", ` --plan ` or ` --check-run ` matches an ALLOWLISTED form
+# exactly, and the count of each kind is pinned (SMA-542 CodeRabbit round 3, finding B; SMA-1018).
+# Rationale, the three arrays, and the verdict functions are all above, with T_FLOOR. This is the
+# PRIMARY guard on the invocation lines themselves —
+# 'swallowed'/'continued'/'block-swallowed'/'wrapped' above stay for their more specific
+# diagnostics, and REPORTED_LINENOS (built above) keeps a line from being reported under both names.
 #
-# Skipped entirely when CI_YML_MISSING (set above): invocation_allowlist_verdict would itself
+# Skipped entirely when CI_YML_MISSING (set above): all_invocation_verdicts would itself
 # report 'no-file' redundantly — check 8 has already said the file does not exist, and check 8b's
 # verdict function still WORKS standalone (its own self-test drives that path directly), so this
 # is a call-site de-dup, not a defect in the function.
@@ -5652,30 +5876,31 @@ while IFS= read -r verdict; do
     '') ;;
     'not-allowlisted '*)
       fail ".github/workflows/ci.yml:${verdict#not-allowlisted } carries the target-array
-      expansion '\${T[@]}' but does not match any entry in T_INVOCATION_ALLOWLIST (above,
-      with T_FLOOR) EXACTLY — indentation included, nothing before or after. Three rounds of
+      expansion '\${T[@]}', ' --plan ' or ' --check-run ' but does not match any entry in
+      T_INVOCATION_ALLOWLIST, PLAN_INVOCATION_ALLOWLIST or RUN_CONTROL_ALLOWLIST (above, with
+      T_FLOOR) EXACTLY — indentation included, nothing before or after. Three rounds of
       CodeRabbit review each found a new way to precede 'moon' that the 'swallowed'/'wrapped'
       blacklist above did not anticipate (a wrapper, quoted text after a wrapper, a bare
       'VAR=value' assignment prefix), so this line is checked against the allowed forms directly
       instead. If this is a deliberate, reviewed change to how ci.yml invokes moon, update
-      T_INVOCATION_ALLOWLIST to match — copied verbatim from the file, indentation included."  ;;
+      the allowlist to match — copied verbatim from the file, indentation included."  ;;
     'invocation-count '*)
-      fail ".github/workflows/ci.yml has ${verdict#invocation-count } line(s) carrying the
-      target-array expansion '\${T[@]}', not the ${#T_INVOCATION_ALLOWLIST[@]} this gate
-      expects. This fires independently of whether every individual line matches — a DELETED
-      invocation (or one quietly subsetted to '\${T[@]:0:5}', which no longer contains the
+      fail ".github/workflows/ci.yml has the wrong number of lines with one pinned text
+      (found ${verdict#invocation-count }). The text after the colon selects the lines.
+      This fires independently of whether every individual line matches — a DELETED
+      invocation (or 'T' quietly subsetted to '\${T[@]:0:5}', which no longer contains the
       literal expansion at all) drops the count even though no surviving line looks wrong on its
       own. If this is a deliberate, reviewed change in how many invocations ci.yml has, update
-      T_INVOCATION_ALLOWLIST to match." ;;
+      T_INVOCATION_ALLOWLIST, PLAN_INVOCATION_ALLOWLIST or RUN_CONTROL_ALLOWLIST to match." ;;
     count-unreadable)
-      infra "could not count \"\${T[@]}\"-bearing lines in .github/workflows/ci.yml — grep
+      infra "could not count the invocation lines in .github/workflows/ci.yml — grep
       itself failed rather than matching zero times. This runs in the MAIN shell (this while
       loop), unlike the verdict function above, which runs inside \`< <(...)\` and cannot exit the
       gate itself (SMA-542 CodeRabbit round 4, finding F1)." ;;
     *)
       infra "unhandled invocation-allowlist verdict '$verdict'" ;;
   esac
-done < <(invocation_allowlist_verdict .github/workflows/ci.yml "$REPORTED_LINENOS")
+done < <(all_invocation_verdicts .github/workflows/ci.yml "$REPORTED_LINENOS")
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -5714,7 +5939,8 @@ while IFS= read -r verdict; do
 done < <(affected_graph_wiring_verdict ci/affected-graph/run.sh)
 
 # ---------------------------------------------------------------------------------------------
-# Check 8d — the step's `run:` block, EXECUTED once per event path against a stubbed `moon`.
+# Check 8d — the step's `run:` block, EXECUTED once per event path against stubs of `python3` and
+# `moon`.
 # Rationale, MOON_STEP_EVENT_PATHS and block_execution_verdict are all above, with check 8c.
 #
 # Skipped entirely when CI_YML_MISSING (set by check 8, above): block_execution_verdict would
@@ -5754,8 +5980,8 @@ while IFS= read -r verdict; do
       problem, not a defect in ci.yml." ;;
     'zero-invocations '*)
       fail ".github/workflows/ci.yml's \"moon ci (affected graph)\" step, executed with EVENT/
-      BEFORE set for the '${verdict#zero-invocations }' event path, never invoked 'moon' at all.
-      T_INVOCATION_ALLOWLIST's three lines can stay byte-identical to the allowed forms while this
+      BEFORE set for the '${verdict#zero-invocations }' event path, wrote no plan and never invoked
+      'moon'. The pinned lines of check 8b can stay byte-identical to the allowed forms while this
       still fires — an outer 'if false; then … fi' (or any other shape with the same effect)
       produces exactly this. This is the failure README L12 names and this check exists to close."
       ;;
@@ -5764,16 +5990,27 @@ while IFS= read -r verdict; do
       # path label above is hyphenated, never space-separated, so this is unambiguous).
       WRONG_COUNT_REST="${verdict#wrong-count }"
       fail ".github/workflows/ci.yml's \"moon ci (affected graph)\" step, executed for the
-      '${WRONG_COUNT_REST% *}' event path, invoked 'moon' ${WRONG_COUNT_REST##* } time(s), not
-      once." ;;
+      '${WRONG_COUNT_REST% *}' event path, made ${WRONG_COUNT_REST##* } call(s) to 'python3' and
+      'moon', not four: --write-plan, --is-empty, 'moon exec' and --check-run. An old report or plan
+      that the step does not delete first counts as one more." ;;
     'bad-args '*)
       fail ".github/workflows/ci.yml's \"moon ci (affected graph)\" step, executed for the
-      '${verdict#bad-args }' event path, invoked 'moon' exactly once but not with the exact
-      subcommand + WHOLE T array + --base/--include-relations shape that path requires. Check 8b
+      '${verdict#bad-args }' event path, made four calls, but not the four that the path requires:
+      'python3 ci/ci-shards/shards.py --write-plan' with the value of SHARD, the --base of that path
+      and the WHOLE T array, then --is-empty, 'moon exec' with --plan, --on-failure continue and
+      --ci, and --check-run with the exit code of Moon. Check 8b
       matches each invocation LINE against a SET of allowed forms with no notion of which branch
-      it sits under, so three lines that individually match the set, in the WRONG branches (the
+      it sits under, so lines that individually match the set, in the WRONG branches (the
       'if' and 'else' bodies swapped, say), pass 8b outright — this check derives what the path
       itself requires and catches exactly that." ;;
+    'wrong-outcome '*)
+      # "wrong-outcome <path> <scenario>" — split on the last space, as above.
+      OUTCOME_REST="${verdict#wrong-outcome }"
+      fail ".github/workflows/ci.yml's \"moon ci (affected graph)\" step, executed for the
+      '${OUTCOME_REST% *}' event path in the scenario '${OUTCOME_REST##* }', made the wrong calls or
+      had the wrong exit code. The scenarios and their rules are with MOON_STEP_SCENARIOS in $0. A
+      failed plan writer must stop the step, the run control must always run after a written plan,
+      and the step must keep the exit code of Moon." ;;
     *)
       infra "unhandled block-execution verdict '$verdict'" ;;
   esac
@@ -5873,12 +6110,15 @@ done < <(affected_smoke_block_verdict moon.yml)
 # `moon ci` step, and still propagates its own failure. Rationale, T_CARGO_LOCK_STEP_REQUIRED and
 # cargo_lock_step_verdict are above, with affected_smoke_block_verdict.
 #
-# Skipped entirely when CI_YML_MISSING (set by check 8, above): check 8 has already reported the
-# missing file once, and cargo_lock_step_verdict would only say 'missing-line' twice for the same
-# underlying cause.
+# Not gated on CI_YML_MISSING: a missing ci.yml gives one 'no-file' row here and one in check 8g.
+# That repeats what check 8 says, and a guard here would be one more way to switch the checks off.
+#
+# In the loops of checks 8f and 8g, the first line reports EVERY verdict as a failure, and the `case`
+# adds the explanation. ci_targets.py pins that line and the `done` line, both at COLUMN 0
+# (WORKFLOW_STEP_CALL_SITES), so keep each of them on one physical line.
 # ---------------------------------------------------------------------------------------------
-if [ "$CI_YML_MISSING" -eq 0 ]; then
 while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8f: the cargo lockfile step of ci.yml is wrong: $verdict"
   case "$verdict" in
     '') ;;
     'missing-line '*)
@@ -5907,16 +6147,62 @@ while IFS= read -r verdict; do
       fail ".github/workflows/ci.yml's cargo-lock-integrity step carries
       'if: ${verdict#conditional }'. A skipped step is a GREEN step, so any 'if:' switches the
       whole guarantee off for every event the expression excludes — including pull_request,
-      which is exactly where a Dependabot PR ships a truncated lock. The step must run on EVERY
-      CI run, for the same reason the codegen-drift step below carries no 'if:'. Remove it." ;;
+      which is exactly where a Dependabot PR ships a truncated lock. The step must run in every
+      shard of EVERY CI run. Remove it." ;;
+    'unexpected-line '*)
+      fail ".github/workflows/ci.yml's cargo-lock-integrity step has the extra line
+      '${verdict#unexpected-line }'. An extra line, such as 'exit 0', 'set +e' or a 'shell:' key,
+      can stop the calls while every required line stays in place. Remove it. If the step needs it,
+      add it to T_CARGO_LOCK_STEP_REQUIRED." ;;
     no-file)
       fail ".github/workflows/ci.yml is not a readable regular file, so check 8f could not read
       the cargo-lock-integrity step at all." ;;
     *)
       infra "unhandled cargo-lock-step verdict '$verdict'" ;;
   esac
-done < <(cargo_lock_step_verdict .github/workflows/ci.yml)
-fi
+done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CARGO_LOCK_STEP_REQUIRED+"${T_CARGO_LOCK_STEP_REQUIRED[@]}"})
+
+# ---------------------------------------------------------------------------------------------
+# Check 8g (SMA-1018) — the shard check still exists in ci.yml, still precedes the `moon ci` step,
+# and still propagates its own failure. The same function as check 8f, with
+# T_CI_SHARDS_STEP_REQUIRED. The two controls protect each other: ci/ci-shards/shards.py reads the
+# Moon step and the final job of ci.yml, and this check proves that shards.py still runs.
+# ---------------------------------------------------------------------------------------------
+while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8g: the shard check step of ci.yml is wrong: $verdict"
+  case "$verdict" in
+    '') ;;
+    'missing-line '*)
+      fail "check 8g: .github/workflows/ci.yml no longer contains the line
+      '${verdict#missing-line }' of the shard check step. That step proves that every CI task is in
+      exactly one job. Without it, a task that no job runs leaves 'moon ci' green. Restore it." ;;
+    out-of-order)
+      fail "check 8g: the shard check step of .github/workflows/ci.yml no longer precedes the
+      'moon ci (affected graph)' step. Move it back above that step: a wrong plan must stop the job
+      before Moon runs." ;;
+    'out-of-order-script '*)
+      fail "check 8g: the shard check step of .github/workflows/ci.yml runs
+      '${verdict#out-of-order-script }' before the line listed above it in
+      T_CI_SHARDS_STEP_REQUIRED. With 'set -euo pipefail' below the calls, a failing --self-test or
+      --negative-control does not stop the step. Restore the order." ;;
+    'continue-on-error '*|'explicit-key continue-on-error')
+      fail "check 8g: the shard check step of .github/workflows/ci.yml has a 'continue-on-error' key
+      ($verdict). The step can then fail while the job stays green. Remove the key." ;;
+    'conditional '*|'explicit-key if')
+      fail "check 8g: the shard check step of .github/workflows/ci.yml has an 'if' key ($verdict).
+      A skipped step is a GREEN step. The step must run in every shard of EVERY CI run. Remove
+      the key." ;;
+    'unexpected-line '*)
+      fail "check 8g: the shard check step of .github/workflows/ci.yml has the extra line
+      '${verdict#unexpected-line }'. An extra line, such as 'exit 0', 'set +e' or a 'shell:' key,
+      can stop the calls while every required line stays in place. Remove it. If the step needs it,
+      add it to T_CI_SHARDS_STEP_REQUIRED." ;;
+    no-file)
+      fail "check 8g: .github/workflows/ci.yml is not a readable regular file." ;;
+    *)
+      infra "check 8g: unhandled shard check verdict '$verdict'" ;;
+  esac
+done < <(cargo_lock_step_verdict .github/workflows/ci.yml ${T_CI_SHARDS_STEP_REQUIRED+"${T_CI_SHARDS_STEP_REQUIRED[@]}"})
 
 # ---------------------------------------------------------------------------------------------
 # Check 8f, second half (SMA-601 review I2b) — ci/cargo-lock-integrity/run.sh still asserts
@@ -5929,6 +6215,7 @@ fi
 # about the script.
 # ---------------------------------------------------------------------------------------------
 while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8f: ci/cargo-lock-integrity/run.sh is wrong: $verdict"
   case "$verdict" in
     '') ;;
     no-file)
@@ -5944,10 +6231,26 @@ while IFS= read -r verdict; do
       repair the lock it exists to police), the negative control's call to
       assert_lock_satisfies_manifests is what stops it reporting red while asserting nothing, and
       the real run's own call is what makes the bare mode mean anything. Restore it." ;;
+    'short-table '*)
+      fail "T_CARGO_LOCK_SH_CALL_SITES has only ${verdict#short-table } lines, expected at least 6." ;;
     *)
       infra "unhandled cargo-lock-script verdict '$verdict'" ;;
   esac
-done < <(cargo_lock_script_verdict ci/cargo-lock-integrity/run.sh)
+done < <(script_pin_verdict ci/cargo-lock-integrity/run.sh ${T_CARGO_LOCK_SH_CALL_SITES+"${T_CARGO_LOCK_SH_CALL_SITES[@]}"})
+
+# ---------------------------------------------------------------------------------------------
+# Check 8g, second half (SMA-1018) — ci/ci-shards/run.sh and ci/ci-shards/shards.py still turn a
+# failed check into a failed step. Each pinned line takes part in the exit code. For a
+# `missing-site`, restore the line, or change T_CI_SHARDS_SH_CALL_SITES or T_CI_SHARDS_PY_CALL_SITES
+# in the same commit. Not gated on CI_YML_MISSING, as above. Two loops, so that each message names
+# its file.
+# ---------------------------------------------------------------------------------------------
+while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8g: ci/ci-shards/run.sh is wrong: $verdict"
+done < <(script_pin_verdict ci/ci-shards/run.sh ${T_CI_SHARDS_SH_CALL_SITES+"${T_CI_SHARDS_SH_CALL_SITES[@]}"})
+while IFS= read -r verdict; do
+[ -z "$verdict" ] || fail "check 8g: ci/ci-shards/shards.py is wrong: $verdict"
+done < <(script_pin_verdict ci/ci-shards/shards.py ${T_CI_SHARDS_PY_CALL_SITES+"${T_CI_SHARDS_PY_CALL_SITES[@]}"})
 
 # SMA-539 — shellcheck for check 1's `run:` blocks. SMA-525 disabled the integration because an
 # opportunistic PATH lookup made the gate's strictness a property of the host; this resolves ONE

@@ -188,7 +188,7 @@ tasks:
       - 'ts/pnpm-lock.yaml'
 
   affected-smoke:
-    description: 'Assert the cross-language affected graph still cascades; fail red on a deleted edge or a dropped --include-relations (SMA-409).'
+    description: 'Assert the cross-language affected graph still cascades; fail red on a deleted edge or a CI query without dependents (SMA-409).'
     # Run the negative control FIRST, mirroring repo:publish-metadata. Without this CI runs only the
     # real suite, so the self-tests that prove these assertions can FIRE are never executed — a
     # rotted self-test ships green, taking the repo's only proof-that-the-gate-bites with it
@@ -310,6 +310,10 @@ tasks:
       # check 8e in ci/actionlint/run.sh floors this array's length and the file's own policy is to
       # keep narrow globs rather than collapse them into the broad one.
       - 'ci/wasm-lockstep/**/*'
+      # SMA-1018 — ci/ci-shards/shards.py imports ci_targets.py and checks the same Moon step of
+      # ci.yml that this task pins, so a change under ci/ci-shards/ MUST re-key it. Kept narrow for
+      # the reason in the entries above.
+      - 'ci/ci-shards/**/*'
       # SMA-541 — this task now asserts that CLAUDE.md's documented full-graph command mirrors
       # ci.yml's `T=(...)` array, so a docs-only edit MUST re-key it; without this the assertion is
       # real but unreachable behind a cached PASS. (repo:actionlint's `**/*` already covers
