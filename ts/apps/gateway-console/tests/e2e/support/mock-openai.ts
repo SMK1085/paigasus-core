@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // A mock OpenAI upstream that a test controls STEP BY STEP (SMA-635 spec § 7.2). The gateway posts
-// `{base_url}/v1/chat/completions` here. Modes:
+// `{base_url}/v1/chat/completions` here, and it gets `{base_url}/v1/models` for a key test
+// (SMA-1019): 200 for a key of ACCEPTED_KEYS, else 401. Each other path or method is 404.
+// holdModelList() keeps the answer of the key test back until the test releases it.
+// Modes of the chat route:
 //   complete          — the whole body at once.
 //   stepped           — `first`, then WAIT for release(), then `rest`. A buffering regression
 //                       anywhere between here and the page hides `first` until release, and R22 fails.
@@ -19,9 +22,20 @@ export type MockMode =
 
 export type MockRequest = { readonly authorization: string | null; readonly body: string };
 
+/** A vendor key that a person types in the console, and that this server accepts. */
+export const E2E_TYPED_KEY = 'e2e-typed-vendor-key-7Qm4Zx';
+/** A vendor key that this server refuses. */
+export const E2E_WRONG_KEY = 'e2e-wrong-vendor-key-3Hb8Ld';
+const ACCEPTED_KEYS: ReadonlySet<string> = new Set([E2E_TYPED_KEY]);
+
 export type MockOpenAi = {
   readonly url: string;
+  /** The chat requests. */
   readonly requests: readonly MockRequest[];
+  /** The `GET /v1/models` requests. */
+  readonly modelListRequests: readonly MockRequest[];
+  /** Keep each answer to `GET /v1/models` back until the returned function runs. setMode() runs it too. */
+  holdModelList(): () => void;
   setMode(mode: MockMode): void;
   release(): void;
   waitForClose(timeoutMs: number): Promise<boolean>;
@@ -37,6 +51,9 @@ export const DONE = 'data: [DONE]\n\n';
 export async function startMockOpenAi(): Promise<MockOpenAi> {
   let mode: MockMode = { kind: 'complete', body: `${delta('ok')}${DONE}` };
   const requests: MockRequest[] = [];
+  const modelListRequests: MockRequest[] = [];
+  let modelListGate: Promise<void> | null = null;
+  let openModelList: () => void = () => undefined;
   const sockets = new Set<Socket>();
   let gate: (() => void) | null = null;
   let released = false;
@@ -46,7 +63,22 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    requests.push({ authorization: req.headers.authorization ?? null, body: Buffer.concat(chunks).toString('utf8') });
+    const seen: MockRequest = { authorization: req.headers.authorization ?? null, body: Buffer.concat(chunks).toString('utf8') };
+    const path = new URL(req.url ?? '/', 'http://mock.invalid').pathname;
+    if (req.method === 'GET' && path === '/v1/models') {
+      modelListRequests.push(seen);
+      await modelListGate;
+      const accepted = seen.authorization !== null && seen.authorization.startsWith('Bearer ') && ACCEPTED_KEYS.has(seen.authorization.slice('Bearer '.length));
+      res.writeHead(accepted ? 200 : 401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(accepted ? { object: 'list', data: [] } : { error: { message: 'incorrect API key' } }));
+      return;
+    }
+    if (req.method !== 'POST' || path !== '/v1/chat/completions') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    requests.push(seen);
     const current = mode;
     closed = false;
     res.on('close', () => {
@@ -98,10 +130,24 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
     });
   });
 
+  const releaseModelList = (): void => {
+    modelListGate = null;
+    openModelList();
+  };
+
   return {
     url,
     requests,
+    modelListRequests,
+    holdModelList() {
+      releaseModelList();
+      modelListGate = new Promise<void>((resolve) => {
+        openModelList = resolve;
+      });
+      return releaseModelList;
+    },
     setMode(next) {
+      releaseModelList();
       mode = next;
       released = false;
       gate = null;
@@ -126,6 +172,7 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
       });
     },
     async close() {
+      releaseModelList();
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

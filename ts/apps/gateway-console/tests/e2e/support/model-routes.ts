@@ -1,29 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// SMA-986: the model route of the playground project. The REAL gateway sends a chat call only to a
-// model of the caller's org, and it reads the vendor key from a sealed blob that IAM sends in
-// `GetModelRoutes`. The fake IAM is not IAM, so this file does what IAM does: it seals the key to
-// the gateway's public key, and answers `models.getModelRoutes` with one org model.
+// The model routes that the REAL gateway reads (SMA-986, SMA-1019). The gateway sends a chat call
+// only to a model of the caller's organization, and it reads the vendor key from a sealed blob that
+// IAM sends in `GetModelRoutes`. The fake IAM is not IAM, so this file does what IAM does: it reads
+// the vendor keys, models and grants of the model world (@paigasus/console-core/testing's
+// modelWorldHandlers), and it seals each active key to the gateway's public key.
 //
 // The seal is RFC 9180 HPKE in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
 // AES-256-GCM, the suite of `paigasus-model-seal`. The blob and the AAD copy
-// rs/crates/libs/paigasus-model-seal/src/{blob.rs,aad.rs}. tests/unit/model-routes.test.ts checks
-// the HPKE steps against the RFC 9180 test vector that the Rust crate also uses.
+// rs/crates/libs/paigasus-model-seal/src/{blob.rs,aad.rs}. The gateway refuses a blob with another
+// AAD. tests/unit/model-routes.test.ts checks the HPKE steps against the RFC 9180 test vector that
+// the Rust crate also uses, and the AAD bytes of each level. tests/e2e/playground-models.spec.ts has
+// the real gateway open a key of each level.
 //
 // The key pair is a throwaway test key that each run makes in memory. No key is in the repository.
+// This file imports no other support file: world.ts imports it.
 import { createCipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from 'node:crypto';
-import type { FakeIamHandlers } from '@paigasus/console-core/testing';
-import { ORG_ID, ORG_PRN } from './world';
+import type { FakeIamHandlers, FakeIamMethod } from '@paigasus/console-core/testing';
+import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 
 /** The model name that the playground rows type. Its name is its vendor id, so the gateway does not rewrite the body. */
 export const E2E_MODEL = 'gpt-e2e';
 export const E2E_CREDENTIAL_ID = '0190a1e7-0000-7000-8000-0000000000c1';
+export const E2E_CREDENTIAL_NAME = 'e2e-openai';
 export const E2E_MODEL_ID = '0190a1e7-0000-7000-8000-0000000000c2';
+/** The vendor key of the seeded credential. The mock records it; a user token must never appear there. */
+export const GATEWAY_OPENAI_KEY = 'sk-e2e-openai-key';
 
-// An app may not import @paigasus/proto (the eslint boundary), so the two enum values are literals:
-// `MODEL_PROVIDER_OPENAI = 2` and `MODEL_STATE_ACTIVE = 1` of contracts/proto/paigasus/iam/v1/models.proto.
-const PROVIDER_OPENAI = 2;
-const STATE_ACTIVE = 1;
+/** `ModelProvider::as_str` of paigasus-iam-core: the text in the AAD. */
+const PROVIDER_TEXT: Readonly<Partial<Record<ModelProvider, string>>> = {
+  [ModelProvider.ANTHROPIC]: 'anthropic',
+  [ModelProvider.OPENAI]: 'openai',
+  [ModelProvider.OPENAI_COMPATIBLE]: 'openai_compatible',
+};
 
 const INFO = Buffer.from('paigasus/model-credential/v1');
 const BLOB_VERSION = 1;
@@ -129,11 +138,30 @@ function field(bytes: Buffer): Buffer {
   return Buffer.concat([len, bytes]);
 }
 
-/** The AAD of an ORG-owned credential (aad.rs `CredentialAad::encode`): org, scope, id, generation, provider, base URL. */
-export function orgCredentialAad(org: string, credentialId: string, generation: bigint, provider: string, baseUrl: string): Buffer {
-  const gen = Buffer.alloc(8);
-  gen.writeBigInt64BE(generation);
-  return Buffer.concat([field(uuidBytes(org)), field(Buffer.from([0])), field(uuidBytes(credentialId)), field(gen), field(Buffer.from(provider)), field(Buffer.from(baseUrl))]);
+/** The owner of a credential (aad.rs `ScopeRef`). */
+export type AadScope = { readonly kind: 'organization' } | { readonly kind: 'team' | 'project'; readonly id: string };
+
+export type CredentialAadFields = {
+  readonly org: string;
+  readonly scope: AadScope;
+  readonly credentialId: string;
+  readonly generation: bigint;
+  /** `anthropic`, `openai` or `openai_compatible`. */
+  readonly provider: string;
+  /** The STORED base URL, or '' for none. */
+  readonly baseUrl: string;
+};
+
+/**
+ * The AAD of a credential (aad.rs `CredentialAad::encode`). Each field has a u32 big-endian length:
+ * org, scope, credential id, generation, provider, base URL. The scope is one tag byte (0 org, 1
+ * team, 2 project), then the id of a team or a project.
+ */
+export function credentialAad(fields: CredentialAadFields): Buffer {
+  const scope = fields.scope.kind === 'organization' ? Buffer.from([0]) : Buffer.concat([Buffer.from([fields.scope.kind === 'team' ? 1 : 2]), uuidBytes(fields.scope.id)]);
+  const generation = Buffer.alloc(8);
+  generation.writeBigInt64BE(fields.generation);
+  return Buffer.concat([field(uuidBytes(fields.org)), field(scope), field(uuidBytes(fields.credentialId)), field(generation), field(Buffer.from(fields.provider)), field(Buffer.from(fields.baseUrl))]);
 }
 
 /** The blob of `secret` for `recipientPublicKey`: version ‖ key id ‖ enc ‖ ciphertext (blob.rs). */
@@ -143,32 +171,100 @@ export function sealBlob(recipientPublicKey: Buffer, aad: Buffer, secret: string
   return Buffer.concat([Buffer.from([BLOB_VERSION]), keyId, context.enc, sealFirst(context, aad, Buffer.from(secret, 'utf8'))]);
 }
 
+/** The tenancy of the one organization of a world. */
+export type RouteNodes = {
+  readonly orgPrn: string;
+  readonly teams: readonly { readonly prn: string; readonly archived?: boolean }[];
+  readonly projects: readonly { readonly prn: string; readonly teamPrn: string; readonly archived?: boolean }[];
+};
+
+type Timestamp = { readonly seconds: bigint; readonly nanos: number };
+type ListedCredential = { readonly id: string; readonly scopePrn: string; readonly provider: ModelProvider; readonly baseUrl?: string; readonly state: ModelState; readonly generation: bigint };
+type ListedModel = {
+  readonly id: string;
+  readonly scopePrn: string;
+  readonly name: string;
+  readonly vendorModel: string;
+  readonly credentialId: string;
+  readonly state: ModelState;
+  readonly prices: Readonly<Record<string, string>>;
+  readonly createdAt: Timestamp;
+  readonly maxOutputTokens: number;
+  readonly contextWindowTokens: number;
+};
+type ListedGrant = { readonly modelId: string; readonly granteePrn: string };
+
+const idOf = (prn: string): string => prn.slice(prn.lastIndexOf('/') + 1);
+
+function aadScope(prn: string): AadScope {
+  if (prn.includes(':team/')) return { kind: 'team', id: idOf(prn) };
+  if (prn.includes(':project/')) return { kind: 'project', id: idOf(prn) };
+  return { kind: 'organization' };
+}
+
 /**
- * The `models.getModelRoutes` handler: one org model `E2E_MODEL` with an `openai` credential that
- * holds `vendorKey`. The credential has no base URL, so the gateway uses its operator default
- * `upstream.openai.base_url` (the mock), and the AAD holds an empty base URL.
+ * The `models.getModelRoutes` handler over a model world, as IAM's `route_set` gives it: each record
+ * whose node is not archived, the project parents, and a sealed key for each ACTIVE credential only.
+ * `world` must be the handlers that modelWorldHandlers() returned, not ones that a test replaced:
+ * a test that denies a person's read must not change what the gateway reads.
  */
-export function modelRouteHandlers(gatewayPublicKey: Buffer, vendorKey: string): FakeIamHandlers {
-  const generation = 1n;
-  const blob = sealBlob(gatewayPublicKey, orgCredentialAad(ORG_ID, E2E_CREDENTIAL_ID, generation, 'openai', ''), vendorKey);
+export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: ReadonlyMap<string, string> }, nodes: RouteNodes, gatewayPublicKey: Buffer): FakeIamHandlers {
+  // The world's handlers are synchronous and take no context.
+  const call = <T>(method: FakeIamMethod, request: unknown): T => (world[method] as unknown as (request: unknown) => T)(request);
+  const orgId = idOf(nodes.orgPrn);
+
   return {
-    'models.getModelRoutes': () => ({
-      credentials: [{ id: E2E_CREDENTIAL_ID, scopePrn: ORG_PRN, provider: PROVIDER_OPENAI, state: STATE_ACTIVE, generation, source: { case: 'sealed', value: { blob } } }],
-      models: [
-        {
-          id: E2E_MODEL_ID,
-          scopePrn: ORG_PRN,
-          name: E2E_MODEL,
-          vendorModel: E2E_MODEL,
-          credentialId: E2E_CREDENTIAL_ID,
-          state: STATE_ACTIVE,
-          createdAt: { seconds: 1_788_000_000n, nanos: 0 },
-          maxOutputTokens: 4096,
-          contextWindowTokens: 128_000,
-        },
-      ],
-      grants: [],
-      projectParents: [],
-    }),
+    'models.getModelRoutes': () => {
+      const teams = nodes.teams.filter((team) => team.archived !== true);
+      const projects = nodes.projects.filter((project) => project.archived !== true && teams.some((team) => team.prn === project.teamPrn));
+      const scopes = [nodes.orgPrn, ...teams.map((team) => team.prn), ...projects.map((project) => project.prn)];
+      const grantees = new Set(scopes.slice(1));
+      const credentials = scopes.flatMap((scopePrn) => call<{ credentials: ListedCredential[] }>('models.listModelCredentials', { scopePrn }).credentials);
+      const models = scopes.flatMap((scopePrn) => call<{ models: ListedModel[] }>('models.listModels', { scopePrn }).models);
+      // A project owns no grants.
+      const grants = [nodes.orgPrn, ...teams.map((team) => team.prn)]
+        .flatMap((value) => call<{ grants: ListedGrant[] }>('models.listModelGrants', { subject: { case: 'ownerScopePrn', value } }).grants)
+        .filter((grant) => grantees.has(grant.granteePrn));
+
+      return {
+        credentials: credentials.map((credential) => {
+          const route = {
+            id: credential.id,
+            scopePrn: credential.scopePrn,
+            provider: credential.provider,
+            ...(credential.baseUrl !== undefined && { baseUrl: credential.baseUrl }),
+            state: credential.state,
+            generation: credential.generation,
+          };
+          if (credential.state !== ModelState.ACTIVE) return route;
+          const secret = world.secrets.get(credential.id);
+          const provider = PROVIDER_TEXT[credential.provider];
+          if (secret === undefined || provider === undefined) throw new Error(`the model world has no key or no provider for the credential ${credential.id}`);
+          const aad = credentialAad({
+            org: orgId,
+            scope: aadScope(credential.scopePrn),
+            credentialId: credential.id,
+            generation: credential.generation,
+            provider,
+            baseUrl: credential.baseUrl ?? '',
+          });
+          return { ...route, source: { case: 'sealed' as const, value: { blob: sealBlob(gatewayPublicKey, aad, secret) } } };
+        }),
+        models: models.map((model) => ({
+          id: model.id,
+          scopePrn: model.scopePrn,
+          name: model.name,
+          vendorModel: model.vendorModel,
+          credentialId: model.credentialId,
+          state: model.state,
+          prices: model.prices,
+          createdAt: model.createdAt,
+          maxOutputTokens: model.maxOutputTokens,
+          contextWindowTokens: model.contextWindowTokens,
+        })),
+        grants: grants.map((grant) => ({ modelId: grant.modelId, granteePrn: grant.granteePrn })),
+        projectParents: projects.map((project) => ({ projectId: idOf(project.prn), teamId: idOf(project.teamPrn) })),
+      };
+    },
   };
 }

@@ -145,13 +145,13 @@ const DEV_SERVICE_ACCOUNTS = [
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
 ];
 
-/** Same shape as the e2e world's `notFound()` (tests/e2e/support/world.ts): a PermissionDenied-style IAM error. */
 /** The parent PRN of a list call. */
 function parentPrn(prn: string): string {
   if (prn === '') throw denial({ code: Code.InvalidArgument, reason: 'invalid-prn' });
   return prn;
 }
 
+/** Same shape as the e2e world's `notFound()` (tests/e2e/support/world.ts): a PermissionDenied-style IAM error. */
 const notFound = (): Error => denial({ code: Code.NotFound, reason: 'not-found' });
 
 /** The resource id a tenancy PRN carries after its last `/` — used to keep a generated team or project PRN inside its org. */

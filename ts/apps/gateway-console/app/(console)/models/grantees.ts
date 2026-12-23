@@ -6,9 +6,10 @@
 // THE CHOICES: an organization gives its teams and their projects, a team only its projects. IAM
 // lists projects for one team only, so an organization needs one call or more for each team. The
 // loader has bounds on the nodes, the calls, the calls at one time and the total time, because Next
-// runs the Server Actions of a tab one at a time. Above a bound, or after a failed call, the list
-// is NOT complete, and the result says so. The bounds are for the calls of this loader only: the one
-// ListModelGrants call of the panel is not in the counts.
+// runs the Server Actions of a tab one at a time. Above a bound, or after a failed list call, the
+// list is NOT complete, and the result says so. A failed `getTeam` of a team scope is different: the
+// list stays complete, and only the team name is missing from the labels. The bounds are for the
+// calls of this loader only: the one ListModelGrants call of the panel is not in the counts.
 //
 // Archived nodes are not choices. A team that is archived has no active project, so its projects are
 // not listed.
