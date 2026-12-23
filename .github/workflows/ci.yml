@@ -181,18 +181,18 @@ jobs:
           # start with no Rust cache, until a green push to main saves the first `deps-only` entry.
           # SMA-1018 adds `sharded` to the primary key only: an exact hit on an entry of the old
           # single job would skip the save.
-          key: rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-sharded-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
+          key: coldrust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-sharded-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
           restore-keys: |
-            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-
+            coldrust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-
 
       - name: Cache Moon task cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .moon/cache
           # No fallback to a key without the shard: each shard would copy the same large entry.
-          key: moon-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
+          key: coldmoon-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            moon-${{ runner.os }}-${{ matrix.shard }}-
+            coldmoon-${{ runner.os }}-${{ matrix.shard }}-
 
       - name: Install Moon-managed toolchains (node, pnpm, rust, python and the Python package manager)
         run: moon setup

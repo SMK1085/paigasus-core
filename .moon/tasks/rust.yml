@@ -147,3 +147,5 @@ tasks:
     # so it cannot be broken by an upstream crate edit (SMA-526 rejected that propagation, and
     # that rejection was correct). This is a CONFIG-edit hole, which is a different defect.
     inputs: ['@group(sources)', '@group(tests)', 'Cargo.toml', '/rs/rustfmt.toml', '/rs/rust-toolchain.toml']
+
+# Scratch change to measure a full run. Do not merge.
