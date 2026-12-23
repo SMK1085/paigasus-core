@@ -45,6 +45,8 @@ const NON_DOCKER: &[&str] = &[
     "trace_log_stack",
     // The `.enter()` ban reads the source files of `src/`.
     "no_span_enter",
+    // It reads the test files as text.
+    "server_wide_sql",
     // The scanner proof runs in memory.
     "leak_scan",
     // This file.

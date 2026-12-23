@@ -84,7 +84,7 @@ const DAY_SECS: i64 = 86_400;
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Rig {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     db: DatabaseConnection,
     inbox: Uuid,
