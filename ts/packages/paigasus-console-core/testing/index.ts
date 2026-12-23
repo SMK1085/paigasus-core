@@ -34,6 +34,7 @@ export { agentsError, startFakeAgents, type Answer, type FakeAgents, type FakeAg
 export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
 export { createFakeTimers, timerFor, type FakeTimers, type FakeTimerSeed } from './fake-timers';
 export { startFakeIdp, type FakeIdp } from './fake-idp';
+export { modelWorldHandlers, type ModelWorldNodes, type ModelWorldSeed, type SeedCredential, type SeedGrant, type SeedModel } from './model-world';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
 export { describeUnread, errorNameOf, type UnreadFacts } from './unread';

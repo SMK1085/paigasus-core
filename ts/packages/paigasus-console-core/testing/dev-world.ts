@@ -17,13 +17,14 @@
 // through rather than a database.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
-import { InvitationFailure, InvitationState, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
+import { InvitationFailure, InvitationState, ModelProvider, NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerListFilter } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
 import { createFakeMemory } from './fake-memory';
 import { createFakeTimers, timerFor, type FakeTimers } from './fake-timers';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
+import { modelWorldHandlers } from './model-world';
 
 const PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
 const ORG_ID = '0190a100-0000-7000-8000-00000000d002';
@@ -41,6 +42,11 @@ const ORGANIZATION = { prn: ORG_PRN, slug: 'dev', name: 'Dev Organization', ...A
 const TEAM = { prn: TEAM_PRN, orgPrn: ORG_PRN, slug: 'platform', name: 'Platform Team', ...ACTIVE };
 const PROJECT = { prn: PROJECT_PRN, teamPrn: TEAM_PRN, orgPrn: ORG_PRN, slug: 'gateway', name: 'Inference Gateway', ...ACTIVE };
 
+// SMA-1019: one vendor key, one model and one grant of the model to the project. The key is not a
+// vendor key: it only has the form that IAM accepts.
+const DEV_CREDENTIAL_ID = '0190a1e7-0000-7000-8000-00000000d401';
+const DEV_MODEL_ID = '0190a1e8-0000-7000-8000-00000000d402';
+
 type OrganizationNode = typeof ORGANIZATION;
 type TeamNode = typeof TEAM;
 type ProjectNode = typeof PROJECT;
@@ -50,11 +56,12 @@ type ProjectNode = typeof PROJECT;
  * iam.deadletters gates the dead-letters page (SMA-629 D2); iam.authn.grants means WhoAmI
  * populates role_grants (SMA-633 D9); iam.invitations means IAM takes invites (SMA-930); iam.invitation.links means
  * an invite has a link and an accept page (SMA-974). A current IAM always reports the last four.
+ * iam.models means that IAM holds vendor keys, models and model grants (SMA-986, SMA-1019).
  */
 export const DEV_IAM_DESCRIPTOR: ServiceDescriptorBody = {
   service: 'iam',
   version: '0.0.0-dev',
-  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links'],
+  capabilities: ['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links', 'iam.models'],
 };
 
 export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway', version: '0.0.0-dev', capabilities: ['gateway.chat.stream'] };
@@ -237,7 +244,24 @@ export function devWorld(): FakeIamHandlers {
     ],
   });
 
+  // SMA-1019: the model registry. It reads the live tenancy maps, so it also knows a node that a
+  // person creates in this session.
+  const archivedNode = (node: { status: NodeStatus }): boolean => node.status === NodeStatus.ARCHIVED;
+  // `secrets` is not an RPC, so it does not go into the handler map.
+  const { secrets, ...models } = modelWorldHandlers({
+    nodes: () => ({
+      organizations: [...organizations.values()].map((node) => ({ prn: node.prn, archived: archivedNode(node) })),
+      teams: [...teams.values()].map((node) => ({ prn: node.prn, archived: archivedNode(node) })),
+      projects: [...projects.values()].map((node) => ({ prn: node.prn, teamPrn: node.teamPrn, archived: archivedNode(node) })),
+    }),
+    credentials: [{ id: DEV_CREDENTIAL_ID, scopePrn: ORG_PRN, name: 'anthropic', provider: ModelProvider.ANTHROPIC, secret: 'dev-placeholder-value' }],
+    models: [{ id: DEV_MODEL_ID, scopePrn: ORG_PRN, name: 'claude-sonnet-5-5', credentialId: DEV_CREDENTIAL_ID, vendorModel: 'claude-sonnet-5-5', prices: { input: '3', output: '15' } }],
+    grants: [{ modelId: DEV_MODEL_ID, granteePrn: PROJECT_PRN }],
+  });
+  void secrets;
+
   return {
+    ...models,
     // Both authn reads answer the SAME dev principal. The console calls whoAmI; introspect stays
     // scripted because IAM still serves it and a test may drive it directly.
     'authn.introspect': devPrincipal,

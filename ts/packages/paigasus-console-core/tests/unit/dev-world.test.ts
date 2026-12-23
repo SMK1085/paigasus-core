@@ -39,12 +39,47 @@ const REQUIRED = [
   'outbox.listDeadLetters',
   'outbox.replayDeadLetter',
   'outbox.discardDeadLetter',
+  'models.putModelCredential',
+  'models.replaceModelCredentialSecret',
+  'models.deleteModelCredential',
+  'models.listModelCredentials',
+  'models.putModel',
+  'models.deleteModel',
+  'models.listModels',
+  'models.putModelGrant',
+  'models.deleteModelGrant',
+  'models.listModelGrants',
+  'models.listAvailableModels',
 ] as const;
 
 describe('devWorld', () => {
   it('scripts every method the consoles reach', () => {
     const handlers = devWorld();
     for (const method of REQUIRED) expect(Object.keys(handlers)).toContain(method);
+  });
+
+  // SMA-1019. One key, one model and one grant, so the Models page shows a row in each section.
+  it('seeds one vendor key, one model and one grant, and reports iam.models', async () => {
+    const handlers = devWorld();
+    const org = (handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] }).organizations[0]!.prn;
+    const keys = (await handlers['models.listModelCredentials']?.({ scopePrn: org } as never, {} as never)) as { credentials: unknown[] };
+    const models = (await handlers['models.listModels']?.({ scopePrn: org } as never, {} as never)) as { models: unknown[] };
+    const grants = (await handlers['models.listModelGrants']?.({ subject: { case: 'ownerScopePrn', value: org } } as never, {} as never)) as { grants: unknown[] };
+    expect(keys.credentials).toHaveLength(1);
+    expect(models.models).toHaveLength(1);
+    expect(grants.grants).toHaveLength(1);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toContain('iam.models');
+  });
+
+  it('has no key that is not an RPC in the handler map', () => {
+    expect(Object.keys(devWorld())).not.toContain('secrets');
+  });
+
+  it('knows the nodes that a person creates in the dev stack', async () => {
+    const handlers = devWorld();
+    const org = (handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] }).organizations[0]!.prn;
+    const made = handlers['tenancy.createTeam']?.({ orgPrn: org, slug: 'new', name: 'New' } as never, {} as never) as { team: { prn: string } };
+    expect(await handlers['models.listModels']?.({ scopePrn: made.team.prn } as never, {} as never)).toEqual({ models: [] });
   });
 
   it('leaves serviceInfo.getServiceInfo unscripted, so the gRPC answer stays tied to setServiceInfo()', () => {
@@ -162,7 +197,7 @@ describe('devWorld', () => {
     // (src/scopes.ts:116-118), the audit page needs iam.audit, and the dead-letters page needs
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
-    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links']);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links', 'iam.models']);
     expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
   });
 

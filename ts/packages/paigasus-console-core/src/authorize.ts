@@ -87,6 +87,10 @@ export const IAM_ACTIONS = [
   'ReadToolGrants',
   // SMA-1001: the agents console asks it at the organization, for Create agent and Bind inbox.
   'ManageAgents',
+  // SMA-1019: the Models page of the gateway console asks them at the owner scope.
+  'ReadModels',
+  'ManageModels',
+  'ManageModelGrants',
 ] as const;
 
 export type IamAction = (typeof IAM_ACTIONS)[number];
