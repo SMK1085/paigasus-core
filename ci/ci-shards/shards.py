@@ -49,6 +49,22 @@ SHARD_IF_STEPS = {
     "Codegen drift gate (committed generated code matches protos)": "matrix.shard == 'rest'",
     "CODEOWNERS up-to-date (drift gate)": "matrix.shard == 'rest'",
 }
+# The exact `env:` of these steps. A step that is not here has none.
+SHARD_IF_ENV = {
+    "Validate commit messages (commitlint parity gate)": {
+        "BASE": "${{ github.event.pull_request.base.sha }}",
+        "HEAD": "${{ github.event.pull_request.head.sha }}",
+    },
+}
+# The names that the `env:` of the job `shard` can have. Add a name only if it cannot make a step
+# pass without its work: `SHELLOPTS`, `BASH_ENV`, `PATH`, `MOON_*` and `CARGO_TARGET_*_RUNNER` can.
+SHARD_ENV_NAMES = (
+    "CARGO_PROFILE_DEV_DEBUG",
+    "CARGO_PROFILE_TEST_DEBUG",
+    "CARGO_PROFILE_DEV_STRIP",
+    "CARGO_PROFILE_TEST_STRIP",
+    "CARGO_INCREMENTAL",
+)
 # A string literal compared with matrix.shard, on either side.
 SHARD_LITERAL_RE = re.compile(r"matrix\.shard\s*[=!]=\s*'([^']*)'|'([^']*)'\s*[=!]=\s*matrix\.shard")
 # The affected tasks and their direct dependents: the set that `moon ci --include-relations` selects.
@@ -253,6 +269,9 @@ jobs:
 @BLOCK@
       - name: Validate commit messages (commitlint parity gate)
         if: matrix.shard == 'rest' && github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: moon run ts:commitlint
       - name: Config-only TS guard (no tsconfig.json ⇒ must exclude build/typecheck)
         if: matrix.shard == 'rest'
@@ -343,7 +362,7 @@ WORKFLOW_MUTATIONS = (
     ("final continue-on-error", "jobs.ci.continue-on-error", ("jobs", "ci", "continue-on-error"), False),
     ("final steps not a list", "jobs.ci.steps", ("jobs", "ci", "steps"), "x"),
     ("final second step", "exactly one step", ("jobs", "ci", "steps"), [{"run": "true"}, {"run": "true"}]),
-    ("final RESULT", "final step.env.RESULT", (*FINAL_STEP, "env", "RESULT"), "success"),
+    ("final RESULT", "final step.env must be", (*FINAL_STEP, "env", "RESULT"), "success"),
     ("final run true", "final step.run", (*FINAL_STEP, "run"), "true"),
     ("final run with more", "final step.run", (*FINAL_STEP, "run"), '[ "$RESULT" = success ] || true'),
     ("final step if", "final step.if", (*FINAL_STEP, "if"), False),
@@ -395,6 +414,14 @@ WORKFLOW_MUTATIONS = (
     ("shard MOON_BASE", "jobs.shard.env.MOON_BASE", ("jobs", "shard", "env", "MOON_BASE"), "HEAD"),
     ("shard env expression", "jobs.shard.env must be a mapping", ("jobs", "shard", "env"), "${{ fromJSON(vars.X) }}"),
     ("shard container", "jobs.shard.container", ("jobs", "shard", "container"), "x"),
+    ("final step SHELLOPTS", "final step.env must be", (*FINAL_STEP, "env", "SHELLOPTS"), "noexec"),
+    ("shard test runner", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER is unknown: add it to SHARD_ENV_NAMES",
+     ("jobs", "shard", "env", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"), "true"),
+    ("commit step SHELLOPTS", "step.env must be", (*COMMIT_STEP, "env", "SHELLOPTS"), "noexec"),
+    ("commit step BASE", "step.env must be", (*COMMIT_STEP, "env", "BASE"), "HEAD"),
+    ("guard step env", "step.env must be absent", (*GUARD_STEP, "env"), {"SHELLOPTS": "noexec"}),
+    ("codegen step shell", "step.shell must be absent", (*CODEGEN_STEP, "shell"), "true {0}"),
+    ("owners step directory", "step.working-directory must be absent", (*OWNERS_STEP, "working-directory"), "x"),
     ("final job env", "jobs.ci.env", ("jobs", "ci", "env"), {"SHELLOPTS": "noexec"}),
     ("final job container", "jobs.ci.container", ("jobs", "ci", "container"), "x"),
     ("workflow env", "ci.yml.env", ("env",), {"SHELLOPTS": "noexec"}),
@@ -838,8 +865,12 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
         absent("jobs.shard", shard, "if", "needs", "continue-on-error", "defaults", "container")
         env = shard.get("env", {})
         if isinstance(env, dict):
-            # Not `SHELLOPTS`, `BASH_ENV`, `PATH` or `MOON_*`: they can change what a step does.
-            absent("jobs.shard.env", env, *sorted(str(key) for key in env if not str(key).startswith("CARGO_")))
+            rows.extend(
+                f"jobs.shard.env.{key} is unknown: add it to SHARD_ENV_NAMES in ci/ci-shards/shards.py, "
+                "only if it cannot make a step pass without its work"
+                for key in sorted(str(key) for key in env)
+                if key not in SHARD_ENV_NAMES
+            )
         else:
             rows.append(f"jobs.shard.env must be a mapping, got {env!r}")
         steps = steps_of("shard", shard)
@@ -868,7 +899,11 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
                     rows.append(f"step {name!r} must exist once in jobs.shard, found {len(found)}")
                     continue
                 exact(f"step {name!r} step", found[0], "if", condition)
-                absent(f"step {name!r} step", found[0], "continue-on-error")
+                known = {"name", "if", "run"}
+                if name in SHARD_IF_ENV:
+                    known.add("env")
+                    exact(f"step {name!r} step", found[0], "env", SHARD_IF_ENV[name])
+                absent(f"step {name!r} step", found[0], *sorted(str(key) for key in found[0].keys() - known))
 
     for job_id, value in jobs.items():
         if job_id != "ci" and isinstance(value, dict) and value.get("name") == "moon ci":
@@ -887,7 +922,7 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
             rows.append(f"jobs.ci.steps must have exactly one step, found {len(steps)}")
         elif steps is not None:
             step = steps[0]
-            exact("final step.env", step.get("env"), "RESULT", "${{ needs.shard.result }}")
+            exact("final step", step, "env", {"RESULT": "${{ needs.shard.result }}"})
             run = step.get("run")
             exact("final step", {"run": run.strip() if isinstance(run, str) else run}, "run", '[ "$RESULT" = success ]')
             absent("final step", step, *sorted(str(key) for key in step.keys() - {"name", "env", "run"}))

@@ -182,7 +182,7 @@ Each of these must raise `PlanError`, and the message must name the item: an unk
 ### Task 5: Proof in CI (coordinator)
 
 - [ ] **Step 1: Push and open the PR** after PR 696 is merged and `main` is merged into this branch. The heavy shards run no task on this PR. They must be green, with no `moon-diagnostics` artifact.
-- [ ] **Step 2: Task lists.** On a scratch branch `feature/sma-1018-shards-scratch`, change one kernel source file and one `images/agent-sandbox` file. Compare the union of the five `ciReport.json` task lists with `moon ci` on the unsplit `T`. Repeat with a change to only one `.proto` file. Every heavy shard must be non-empty on the first change.
+- [ ] **Step 2: Task lists.** On a scratch branch `feature/sma-1018-shards-scratch`, change one kernel source file and one `images/agent-sandbox` file. Compare the union of the five `runReport.json` task lists with `moon ci` on the unsplit `T`. Repeat with a change to only one `.proto` file. Every heavy shard must be non-empty on the first change.
 - [ ] **Step 3: Red and cancelled.** On the scratch branch, a failing test in `paigasus-egress-proxy` must make `moon ci` red. Cancel one shard of another run: `moon ci` must be red.
 - [ ] **Step 4: Measure** one full run without a Rust cache on the scratch PR: wall time, time of each shard, disk use, Moon cache sizes. Put the numbers in the PR body, also when they are worse than the estimate. Close the scratch PR and delete its branch.
 - [ ] **Step 5: After the merge:** measure the first `sharded` Rust entry, the next warm run, and the compile time of the heavy shards (risk R2). Then propose the final timeout.

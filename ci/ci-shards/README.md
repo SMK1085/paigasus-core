@@ -75,8 +75,11 @@ with tasks and 2 for an error.
 - The check of `ci.yml` compares the full text, the keys and the `env:` of the shard check step and
   of the Moon step. The text of the Moon step is `MOON_CI_BRANCH_BLOCK` in `ci_targets.py`. The
   check does not parse the shell. Check 8d of `repo:actionlint` runs the step with stubs.
-- The `env:` of the job `shard` takes only names that start with `CARGO_`. A name such as
-  `SHELLOPTS` or `BASH_ENV` can make a step pass without a run.
+- The `env:` of the job `shard` takes only the names in `SHARD_ENV_NAMES`. A name such as
+  `SHELLOPTS` or `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER` can make a step pass without its
+  work. The check does not compare the values.
+- For the steps in `SHARD_IF_STEPS` the check compares the keys, the `if:` and the `env:`. It does
+  not compare the `run:` text.
 - `--check-run` compares the run with the plan. It cannot see a plan that was wrong before Moon
   started. The self-test of the filter and the pins of the query cover that. The guard of
   `--write-plan` finds an empty answer, but not an answer that only lacks some tasks.
