@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01XcdGRTLKWdnz6wAaQiWDk8",
+  "agent_id": "aa72b4af9e2d39679",
+  "subagent_type": "Explore",
+  "task_description": "Map gateway OpenAI routes and agent host provider gates",
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 151553,
+    "cache_read_tokens": 950666,
+    "output_tokens": 11546,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-23T19:35:45.626803+01:00",
+  "completed_at": "2026-12-23T19:37:01.360484+01:00"
+}
