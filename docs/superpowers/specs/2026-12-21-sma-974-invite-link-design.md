@@ -38,8 +38,9 @@ the role, and accepts.
   `LookupUserForMembership` (SMA-928) too, since the sweep after SMA-974 (Sven chose option B). That
   call needs `AttachMembership` on the node, and it writes one audit record. It answers only for a user
   in the organization that holds the node. For a user of another organization, the call answers as for an
-  email with no account: `NOT_FOUND`, the same body, and an audit record with no user PRN. It runs the
-  same queries in both cases. A platform admin has no global lookup. The org limit applies to every
+  email with no account: `NOT_FOUND`, the same body, and an audit record with no user PRN. One query
+  reads only users of the organization, so an account of another organization cannot change the
+  answer. A small difference in database time remains. A platform admin has no global lookup. The org limit applies to every
   caller. A person with `AttachMembership` on one node can no longer learn whether an email has an
   account in another organization. The member picker names `Invite by email` for a person outside the
   organization.
