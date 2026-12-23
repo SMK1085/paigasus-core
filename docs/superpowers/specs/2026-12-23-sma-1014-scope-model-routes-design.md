@@ -2,7 +2,7 @@
 
 - **Issue:** SMA-1014, "Bound or page the model route set of one org (GetModelRoutes)"
 - **Date:** 2026-12-23
-- **Status:** draft after the adversarial challenge, waits for approval (gate 1)
+- **Status:** approved by Sven on 2026-12-23, with an HTTP path for the new RPC
 - **Follows:** SMA-986 (`2026-12-21-sma-986-byok-org-models-design.md`), PR 691
 
 Labels in this document: **[Sven]** is a decision by Sven. **[Call]** is a decision by the author,
@@ -48,7 +48,6 @@ have no use for the request. `resolve()` is in `paigasus-iam-core`, and IAM alre
 - No change to the cache timings.
 - No limit on the number of entries in the gateway cache (section 9 gives the memory numbers).
 - No removal of `GetModelRoutes` in this issue (section 5.6).
-- No HTTP path for the new RPC (section 5.4).
 
 ## 4. Approaches
 
@@ -157,10 +156,18 @@ An unknown scope gives an empty answer, not an error. Today the gateway gives 40
 **`list_available`** uses `scope_route_set` with `Omit`. Its result does not change. It no longer
 loads the full org set and its blobs.
 
-**No HTTP path [Call].** `GetModelRoutes` has an HTTP twin,
-`GET /v1/organizations/{id}/model-routes`. Only IAM tests call it. The new RPC gets no twin. A twin
-would return sealed blobs with no consumer. The existing path does not change. This is an exception
-to rule C18 of the SMA-986 spec, which gives each IAM service an HTTP twin.
+**HTTP [Sven].** The new RPC gets the HTTP twin `GET /v1/{level}/{id}/scope-model-routes`, where
+`{level}` is `organizations`, `teams` or `projects`. This follows rule C18 of the SMA-986 spec. The
+name is not `model-routes`, because `GET /v1/organizations/{id}/model-routes` exists with another
+shape. That path does not change.
+
+- The JSON answer has `models` and `credentials`, with the same field names as the existing path. A
+  sealed blob is base64 text.
+- The path holds an id, not a PRN. So a team or project path loads the record first, as all level
+  routes do. An unknown team or project gives 404, and gRPC gives an empty answer. This 404 comes
+  before the `ReadModelRoutes` check, as on the other level routes.
+- An unknown org gives the result of the `ReadModelRoutes` check, as on the existing path.
+- With the capability `iam.models` off, the answer is `capability-disabled`.
 
 ### 5.5 Gateway
 
@@ -271,6 +278,8 @@ archived scope and a scope of another org.
 - `Omit` returns no blobs.
 - gRPC: the gateway role can call the new RPC. An org admin gets a denial. Each bad PRN of section
   5.4 gets `invalid-prn`.
+- HTTP: the three levels give the same models, credentials and blobs as gRPC. An org admin gets 403.
+  An unknown team and an unknown project get 404. The capability test covers the new path.
 - The A1 test for response types permits a sealed blob in `GetModelRoutes` and
   `GetScopeModelRoutes` only. Its method count changes from 12 to 13.
 - Size: three owner scopes at the ceilings, all fields at the longest size and all names distinct,
