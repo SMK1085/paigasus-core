@@ -12,8 +12,10 @@
 //! **A1: no secret on the wire.** The clear key arrives in `ModelCredentialSecret.value` and goes
 //! into a `Zeroizing<String>` at once. This file logs no request and takes no `Debug` of one. No
 //! response holds a secret or a sealed blob, except `GetScopeModelRoutes`, `GetRouteCredential`
-//! and the deprecated `GetModelRoutes` (all for the gateway only). The service returns a `CredentialRow` WITH its sealed blob, so
-//! [`credential_to_pb`] maps it to the proto `ModelCredential`, which has no blob field.
+//! and the deprecated `GetModelRoutes`. The gateway reads them. They need `ReadModelRoutes`: the
+//! role `tool_policy_reader` and `platform_admin` have it. The service returns a `CredentialRow`
+//! WITH its sealed blob, so [`credential_to_pb`] maps it to the proto `ModelCredential`, which has
+//! no blob field.
 
 use std::time::Instant;
 

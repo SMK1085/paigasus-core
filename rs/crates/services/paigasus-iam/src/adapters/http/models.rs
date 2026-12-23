@@ -20,7 +20,8 @@
 //! in `Debug`. No handler logs a request body. Credentials are served through
 //! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes`,
 //! `GET .../route-credentials/{credential_id}` and the deprecated `GET .../model-routes` carry a
-//! sealed blob (base64), for the gateway only. A name and a model list in
+//! sealed blob (base64). The gateway reads them, and `ReadModelRoutes` guards them: the role
+//! `tool_policy_reader` and `platform_admin` have it. A name and a model list in
 //! `model-credential-in-use` ride in the error object (`models`), not in the message.
 //!
 //! **Names.** A model name can hold `/` and `:`. A client sends it percent-encoded

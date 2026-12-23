@@ -41,10 +41,19 @@ not in the cache gets 503 `model-registry-unavailable`.
 of them. The other loads wait in a queue. A load has 1000 ms after it starts. A request waits at
 most 1000 ms in total.
 
+**The IAM database pool.** Each load holds one connection of the IAM database pool for its full
+transaction. The pool has the sqlx default of 10 connections, and IAM has no setting for it. After
+a flush, one gateway can use 8 of them. Two gateways can use all of them. Other IAM calls then wait
+for a connection.
+
 **The capacity.** The target is 300 active scopes for each gateway at the default `[models]` limits.
 Above that number, a load after a flush can take more than 1000 ms in total. Then a request uses the
 old entry, if that entry is less than 300 s old. With no usable entry, for example after a restart,
 the request gets 503. A later request tries again.
+
+All organizations share the 8 loads of a gateway. One organization with many active scopes, or with
+scopes at the ceilings, can make the scopes of other organizations wait. Those scopes can then get
+503. You control this with the `[models]` limits of IAM.
 
 **Scopes at the ceilings.** Parallel loads of scopes at the `[models]` ceilings can take more than
 the 1000 ms. The log line then has the kind `timeout`. Delete unused vendor keys and models.
@@ -271,6 +280,47 @@ migration that it does not know. The error is `Migration file of version
 
 4. Start the old IAM.
 
+**The Helm chart.** The chart `charts/paigasus` deploys IAM. It does not deploy the gateway backend
+(it refuses `zones.gateway.backend.deploy=true`). So a `helm upgrade` or a `helm rollback` of the
+chart does not change the gateway. Change the gateway in the deployment that runs it.
+
+For the upgrade, run `helm upgrade` for IAM first. Wait until the new IAM pod is ready. Then deploy
+the new gateway. The gateway readiness check does not protect this order. It checks only the IAM
+health service, and an old IAM also answers `SERVING`.
+
+Do not use `helm rollback` to go back to an IAM without this migration. The old IAM does not start.
+The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in service. Do these steps:
+
+1. Set the image tag of the gateway back, in the deployment that runs the gateway.
+2. Find the IAM Deployment. Its name ends in `-iam-backend`, for example
+   `<release>-paigasus-iam-backend`. A long release name makes the first part shorter.
+
+   ```bash
+   kubectl -n <namespace> get deployments
+   ```
+
+3. Stop IAM, and wait until the pod is gone:
+
+   ```bash
+   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=0
+   kubectl -n <namespace> wait --for=delete pod --timeout=120s \
+     -l app.kubernetes.io/name=iam-backend,app.kubernetes.io/instance=<release>
+   ```
+
+4. Run the SQL above on the IAM database.
+5. Deploy the old IAM tag, and set the replica count to 1:
+
+   ```bash
+   helm upgrade <release> <chart> -n <namespace> --reuse-values \
+     --set zones.iam.backend.image.tag=<old-iam-tag>
+   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
+   ```
+
+   If `helm upgrade` reports a conflict on `.spec.replicas`, run it again with `--force-conflicts`.
+
+**You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
+Then run the SQL above. The old IAM starts at its next restart.
+
 ---
 
 ## 5. Rotate the gateway key
@@ -468,9 +518,15 @@ A person with `ReadModels` at a scope can read these items of the scope:
 - the metadata of the vendor keys (name, provider, base URL and last 4 characters),
 - the grants.
 
-No IAM response contains a clear key. Only the gateway can call `GetScopeModelRoutes`,
-`GetRouteCredential` and the deprecated `GetModelRoutes`. Their answers hold the sealed key of an
-active vendor key.
+No IAM response contains a clear key. The calls `GetScopeModelRoutes`, `GetRouteCredential` and
+the deprecated `GetModelRoutes` need the action `ReadModelRoutes` on the organization. These callers
+have it:
+
+- each principal with the role `tool_policy_reader`, for example the service account of a gateway,
+- a platform administrator (`platform_admin`), because that role permits every action.
+
+A custom Cedar policy can also give the action to a caller. The answers hold a vendor key only as a
+sealed blob. Only a holder of the private key of a gateway can open it.
 
 The role `org_member` has `ReadModels`. So an organization member can read the models and the key
 metadata of the organization. The member can also read them for each team and each project of the

@@ -6589,8 +6589,9 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
 
     `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
     sealed before it is stored. No response carries a secret or a sealed blob, except
-    `GetScopeModelRoutes`, `GetRouteCredential` and the deprecated `GetModelRoutes`, which are for
-    the gateway only.
+    `GetScopeModelRoutes`, `GetRouteCredential` and the deprecated `GetModelRoutes`. The gateway
+    reads them. They need `ReadModelRoutes`: the role `tool_policy_reader` and `platform_admin` have
+    it.
     """
 
     async def put_model_credential(
