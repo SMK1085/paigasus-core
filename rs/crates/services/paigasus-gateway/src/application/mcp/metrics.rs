@@ -116,8 +116,8 @@ mod tests {
             _ => None,
         });
         assert_eq!(gauge, Some(0.0));
-        // 2 directions x 14 classes x 7 outcomes, 4 reasons, 6 hidden pairs, 5 exports and 1 gauge.
-        assert_eq!(series.len(), 2 * 14 * 7 + 4 + 6 + 5 + 1);
+        // 2 directions x 17 classes x 7 outcomes, 4 reasons, 6 hidden pairs, 5 exports and 1 gauge.
+        assert_eq!(series.len(), 2 * 17 * 7 + 4 + 6 + 5 + 1);
     }
 
     /// The label values that the code emits are all in the primer: a value that the primer lacks would

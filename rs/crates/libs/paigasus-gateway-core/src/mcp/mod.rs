@@ -12,7 +12,7 @@ mod result;
 mod tools;
 
 pub use answer::{JsonRpcError, error_response, ping_result};
-pub use classify::{Class, Direction, Route, classify};
+pub use classify::{Class, Direction, Route, classify, classify_in};
 pub use decide::{ListDecision, ResultPair, call_hold, call_reported, decide_list, decide_result};
 pub use era::{Era, RequestEra, check_legacy_meta, request_era};
 pub use header::{HeaderSlot, HeaderValueError, decode_header_value, encode_header_value};

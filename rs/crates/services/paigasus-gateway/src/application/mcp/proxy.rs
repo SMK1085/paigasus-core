@@ -295,8 +295,9 @@ impl McpProxy {
                 count(Direction::ToServer, class.as_str(), "accepted");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
-            // The routes of a server message never come back for a client message; fail closed.
-            Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop => {
+            // The routes of a server message, and of the modern table, never come back for a legacy client
+            // message; fail closed.
+            Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop | Route::AnswerInvalidRequest | Route::EndCall => {
                 count(Direction::ToServer, class.as_str(), "dropped");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
