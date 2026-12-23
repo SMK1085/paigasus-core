@@ -469,8 +469,7 @@ It also runs several checks that the per-case project sets structurally **cannot
   to pin, since a single command's status IS the script's status); `repo:actionlint`'s own
   self-test and mutation-battery calls inside `ci/actionlint/run.sh`, and — as of SMA-572/
   SMA-573 — check 8e's own production call site AND its two tables' `-ge` arity floors
-  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572, now nine
-  entries); and
+  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572); and
   `ci/release-parity/run.sh`'s own `--negative-control` logic — the flag parse, the guard,
   the assertion and the two report arms, plus the SMA-716 hook guards, calls and verdict arms
   (`RELEASE_PARITY_SH_CALL_SITES`, whole-line-matched — SMA-530, SMA-716); **C6** (SMA-592)
@@ -487,22 +486,23 @@ It also runs several checks that the per-case project sets structurally **cannot
   startup, not CPU) — cheap enough to run inline inside `repo:affected-smoke` rather than justify a
   dedicated Moon task.
 
-  > **C5** the `moon ci` branch block in `ci.yml` matches `MOON_CI_BRANCH_BLOCK` verbatim — eight
-  > lines, indentation included — beginning immediately after the sole `T=(…)` line, and the file
-  > carries exactly two command-position `moon ci` lines. Exact literals replaced a regex-based
-  > shape rule in SMA-554, after that rule was bypassed four times during SMA-541's own review;
-  > an exact comparison has no tail to enumerate. The anchor closes the decoy case: a verbatim copy
-  > pasted elsewhere cannot bring its own `T=` line, because `parse_t` rejects a second one.
+  > **C5** the `moon ci` branch block in `ci.yml` matches `MOON_CI_BRANCH_BLOCK` verbatim,
+  > indentation included, beginning immediately after the sole `T=(…)` line, and the file
+  > carries exactly one command-position `moon ci` or `moon exec` line. Exact literals replaced a
+  > regex-based shape rule in SMA-554, after that rule was bypassed four times during SMA-541's own
+  > review; an exact comparison has no tail to enumerate. The anchor closes the decoy case: a
+  > verbatim copy pasted elsewhere cannot bring its own `T=` line, because `parse_t` rejects a
+  > second one.
   >
   > C5 is a **second opinion, not the primary guard**. `ci/actionlint/run.sh`'s check 8b already
-  > pins the same three invocation lines as exact literals, and check 8d **executes** the block
-  > against a stubbed `moon` on four GitHub event paths — which closes an in-bash
+  > pins the same invocation lines as exact literals, and check 8d **executes** the block
+  > against a stubbed `python3` and `moon` on four GitHub event paths — which closes an in-bash
   > `if false; then … fi` wrap of the block, since that leaves every line byte-identical. It does
   > **not** see a step-level `if: ${{ false }}` on the step itself: 8d's block extractor skips every step
   > key that is not `run:` while seeking the block, so a step-level `if:` leaves the extracted text
-  > unchanged and 8d reports clean regardless — nothing in this repo closes that case today. C5's
-  > value is that it is scheduled independently of `repo:actionlint`. Editing those eight lines
-  > therefore has **four** co-update sites; C5's failure message lists them all.
+  > unchanged and 8d reports clean regardless. `ci/ci-shards/shards.py` closes that case. C5's
+  > value is that it is scheduled independently of `repo:actionlint`. Editing those lines
+  > therefore has several co-update sites; C5's failure message lists them all.
 
   Maintenance: adding a `repo:*` task means adding `:<name>` to `T` **and** to the command between
   `<!-- ci-targets:begin -->` / `<!-- ci-targets:end -->` in CLAUDE.md. A task that must stay out of
@@ -588,12 +588,11 @@ It also runs several checks that the per-case project sets structurally **cannot
   every PR, which is why this lives in its own task rather than folded into `run.sh` (design
   doc D2).
 
-It also asserts every `moon ci` invocation in `.github/workflows/ci.yml` carries
-`--include-relations`. NOTE (SMA-528): the flag was measured to change NOTHING in every probe run,
-including the full 24-target `ci.yml` shape — do not read this assertion as evidence the cascade
-works. It is kept because removing it on that evidence is an unforced risk and it remains the
-documented mechanism should moonrepo fix the dependent traversal upstream. What actually carries the
-cascade is `@group(upstreams)`, asserted by the `_ci` task cases above and by A6.
+It also asserts that CI selects the direct dependents of an affected task (`ci-affected-query`,
+SMA-1018). `ci.yml` had `--include-relations` for this. Now `ci/ci-shards/shards.py` asks Moon with
+`--affected --downstream direct`, so the gate pins that line and runs the same query for a kernel
+edit: `paigasus-kernel-py:build` must be in the answer. What carries the wider cascade is
+`@group(upstreams)`, asserted by the `_ci` task cases above and by A6.
 
 Run locally: `moon run repo:affected-smoke` (or `ci/affected-graph/run.sh`).
 `repo:affected-smoke` runs `--negative-control` first and then the real suite, so the proof that

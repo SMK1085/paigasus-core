@@ -179,8 +179,8 @@ outside its scope, by decision, not by oversight:
   workflow using it. The precedent to draw: this list is a to-do, not a boundary — when
   a workflow starts using one of these triggers, cover it in the same change.
 - **`${{ github.token }}` itself.** R5 does not look at token reads. A workflow may read
-  `${{ github.token }}` freely — `.github/workflows/ci.yml:58` does so deliberately, and
-  that use is correct. What R5 forbids is the WRITE SCOPE that would make such a read
+  `${{ github.token }}` freely — the step "Materialize main ref" of
+  `.github/workflows/ci.yml` does so deliberately, and that use is correct. What R5 forbids is the WRITE SCOPE that would make such a read
   dangerous. A read under `permissions: contents: read` obtains nothing a pull request
   could abuse.
 
