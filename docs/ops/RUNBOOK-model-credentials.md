@@ -308,7 +308,10 @@ The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in servic
    ```
 
 4. Run the SQL above on the IAM database.
-5. Deploy the old IAM tag, and set the replica count to 1:
+5. Deploy the old IAM tag, and set the replica count to 1. `<chart>` is the chart that the release
+   uses now. If it comes from a chart repository, add `--version <chart-version>`. Without it, Helm
+   takes the latest chart. `helm list -n <namespace>` shows the version. If `<chart>` is a local
+   directory, use the revision of the repository that you deployed.
 
    ```bash
    helm upgrade <release> <chart> -n <namespace> --reuse-values \
@@ -317,6 +320,9 @@ The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in servic
    ```
 
    If `helm upgrade` reports a conflict on `.spec.replicas`, run it again with `--force-conflicts`.
+
+   The old tag stays in the values of the release. A later `helm upgrade --reuse-values` keeps the
+   old IAM. At the next upgrade, set `zones.iam.backend.image.tag` to the new version.
 
 **You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
 Then run the SQL above. The old IAM starts at its next restart.
