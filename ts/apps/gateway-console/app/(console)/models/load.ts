@@ -4,7 +4,7 @@
 // iam.models, or with a degraded IAM, it makes no ModelService call. Else it reads in parallel:
 //
 //   - the vendor keys of the scope, ONLY for a person with ManageModels (C10), or, on an archived
-//     node, with the restore action of its level (see RESTORE_ACTION);
+//     node, with the restore action of its level (see RESTORE_ACTION). This read fails CLOSED;
 //   - the models of the scope;
 //   - the grants of the models of the scope (owner_scope_prn), except for a project, which owns none;
 //   - the grants to the scope (grantee_prn), except for an organization, which gets none;
@@ -12,13 +12,15 @@
 //
 // No ModelService list has pages: each answer is the whole list (models.proto has no page field).
 //
-// Each section fails by itself. mayI is cosmetic: IAM is the gate. Nothing here writes a log, so no
-// key name, key hint or base URL gets into one.
+// Each section fails by itself. For the controls, mayI is cosmetic: it fails open, and IAM decides
+// each write. For the key read, IAM is NOT the gate of C10: ListModelCredentials needs only
+// ReadModels, which each member has. So that read uses `mayI.answer` and happens only on a clear yes.
+// Nothing here writes a log, so no key name, key hint or base URL gets into one.
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
-import { callIam, type IamAction, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
+import { callIam, type AnsweringMayI, type IamAction, type IamClients, type IamResult } from '@paigasus/console-core';
 import { gatewayView } from '../../_components/gateway-state';
 import {
   notUsableReason,
@@ -50,7 +52,7 @@ const RESTORE_ACTION: Readonly<Record<ModelScope['kind'], IamAction>> = { organi
 
 export type ModelsDeps = {
   readonly models: Pick<Models, 'listModelCredentials' | 'listModels' | 'listModelGrants' | 'listAvailableModels'>;
-  readonly mayI: MayI;
+  readonly mayI: AnsweringMayI;
   readonly iam: ServiceState;
   readonly gateway: ServiceState;
   /** The names of the nodes that the page knows, by PRN. They name the owner of a model. */
@@ -90,7 +92,10 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
   const isProject = scope.kind === 'project';
 
   const mayManage = deps.mayI('ManageModels', scopePrn);
-  const mayReadKeys = mayManage.then((may) => (may || !scope.archived ? may : deps.mayI(RESTORE_ACTION[scope.kind], scopePrn)));
+  // The same question as mayManage, with no second IAM call. null (no answer) reads no key.
+  const mayReadKeys = deps.mayI
+    .answer('ManageModels', scopePrn)
+    .then(async (may) => may === true || (may === false && scope.archived && (await deps.mayI.answer(RESTORE_ACTION[scope.kind], scopePrn)) === true));
   const [manages, grants, keyList, modelList, ownGrants, granted, available] = await Promise.all([
     mayManage,
     isProject || !scope.writable ? Promise.resolve(false) : deps.mayI('ManageModelGrants', scopePrn),

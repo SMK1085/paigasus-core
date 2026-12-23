@@ -617,6 +617,7 @@ A normal member sees the models, their vendor model names, their prices and thei
 console does not show the member the vendor keys, and does not read them. This is a rule of the
 console only. IAM lets each person with `ReadModels` read the name, the provider, the base URL and
 the last 4 characters of a key with the API (section 10). No person can read the clear key.
+If IAM does not answer the question about the rights, the page does not show the keys.
 
 On an archived level, or below one, the page shows the lists with no controls. A person with the
 restore right of that level still sees the list of keys.

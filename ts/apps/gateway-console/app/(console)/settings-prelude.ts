@@ -7,12 +7,12 @@
 // from drifting apart by accident.
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
-import type { IamClients, MayI } from '@paigasus/console-core';
+import type { AnsweringMayI, IamClients } from '@paigasus/console-core';
 import { currentPrincipal, currentSession, discovery, iamClients, mayI } from '../../lib/console';
 
 export type SettingsPrelude = {
   readonly clients: IamClients;
-  readonly may: MayI;
+  readonly may: AnsweringMayI;
   readonly iam: ServiceState;
   readonly gateway: ServiceState;
   /** The PRN of the signed-in principal, from the server session. null when it is not known. */

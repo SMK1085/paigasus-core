@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Code } from '@connectrpc/connect';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
+import { createMayI, organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeIamMethod, type ModelWorldSeed } from '@paigasus/console-core/testing';
 import type { ServiceState } from '@paigasus/discovery/types';
@@ -325,6 +325,75 @@ describe('loadModels: the keys of an archived level', () => {
   });
 });
 
+// C10: the key read fails CLOSED. These tests use the real createMayI, which answers true to a control
+// question that it cannot ask.
+describe('loadModels: the keys when the permission question has no answer', () => {
+  const ME = 'prn:pgs:iam:::principal/0190a1f9-0000-7000-8000-000000000001';
+  const realMayI = (principalPrn: string | null) => createMayI({ authz: clientsFor(env.iam).authz, principalPrn, logger: { appEvent: vi.fn() } });
+  const failedQuestion = fail(denial({ code: Code.Internal, reason: 'internal' }));
+  const KEY_DATA = ['anthropic-main', 'x4Qz', 'llm.example.test', 'project-key'];
+
+  it.each([
+    ['an active organization', ORG_SCOPE],
+    ['an active team', TEAM_SCOPE],
+    ['an archived organization', archivedScope(ORG_SCOPE)],
+    ['an archived team', archivedScope(TEAM_SCOPE)],
+  ])('reads no key at %s when IsAuthorized fails', async (_label, scope) => {
+    env.iam.setHandlers(world({ 'authz.isAuthorized': failedQuestion }));
+    const since = callsSince(env.iam);
+    const view = ok(await loadModels(deps({ mayI: realMayI(ME) }), scope));
+
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+    expect(view.keys).toBeNull();
+    for (const text of KEY_DATA) expect(JSON.stringify(view)).not.toContain(text);
+    // The control rule does not change: it fails open, and IAM decides each write.
+    expect(view.canManage).toBe(scope.writable);
+    // One question for the controls and for the read, not two.
+    expect(since('authz.isAuthorized').filter((call) => (call.request as { action: string }).action === 'ManageModels')).toHaveLength(1);
+  });
+
+  it.each([
+    ['an active team', TEAM_SCOPE],
+    ['an archived team', archivedScope(TEAM_SCOPE)],
+  ])('reads no key at %s when the principal is not known', async (_label, scope) => {
+    env.iam.setHandlers(world());
+    const since = callsSince(env.iam);
+    const view = ok(await loadModels(deps({ mayI: realMayI(null) }), scope));
+
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+    expect(view.keys).toBeNull();
+    for (const text of KEY_DATA) expect(JSON.stringify(view)).not.toContain(text);
+  });
+
+  it('reads no key at an archived team when only the restore question fails', async () => {
+    env.iam.setHandlers(
+      world({
+        'authz.isAuthorized': (req) => {
+          if (req.action === 'RestoreTeam') throw denial({ code: Code.Internal, reason: 'internal' });
+          return { allowed: false, determiningPolicies: [], reason: '' };
+        },
+      }),
+    );
+    const since = callsSince(env.iam);
+    const view = ok(await loadModels(deps({ mayI: realMayI(ME) }), archivedScope(TEAM_SCOPE)));
+
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+    expect(view.keys).toBeNull();
+  });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('keeps the rule for a clear answer: allowed %s gives %s key call', async (allowed, calls) => {
+    env.iam.setHandlers(world({ 'authz.isAuthorized': () => ({ allowed, determiningPolicies: [], reason: '' }) }));
+    const since = callsSince(env.iam);
+    const view = ok(await loadModels(deps({ mayI: realMayI(ME) }), TEAM_SCOPE));
+
+    expect(since('models.listModelCredentials')).toHaveLength(calls);
+    expect(view.keys === null).toBe(!allowed);
+  });
+});
+
 describe('loadModels: parallel reads', () => {
   it('has each list call in flight before one of them answers', async () => {
     const stateful = modelWorldHandlers(SEED);
@@ -514,6 +583,21 @@ describe('the Models pages', () => {
     const html = render(await PAGES.team());
     expect(html).not.toContain('data-testid="model-keys"');
     expect(html).toContain('data-testid="models"');
+  });
+
+  it('shows no key and a true text when IAM does not answer the question about the rights', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld(ACTIVE, { 'authz.isAuthorized': fail(denial({ code: Code.Internal, reason: 'internal' })) }));
+    const since = callsSince(env.iam);
+
+    const html = render(await PAGES.team());
+
+    expect(since('models.listModelCredentials')).toHaveLength(0);
+    expect(html).not.toContain('data-testid="model-keys"');
+    expect(html).not.toContain('llm.example.test');
+    expect(html).not.toContain('No vendor key here.');
+    expect(html).not.toContain('Add a key first.');
+    expect(html).toContain('The keys did not load, so you cannot add or edit a model. Reload the page.');
   });
 
   it('shows only the off text for an IAM without iam.models', async () => {
