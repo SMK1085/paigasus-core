@@ -78,12 +78,14 @@ It also runs several checks that the per-case project sets structurally **cannot
   it reuses A5's `command`/`args`/`script` derivation and reads both the `inputFiles` and
   `inputGlobs` buckets the way A4 does.
 - **`lockfile->all-lint`** asserts that a `rs/Cargo.lock` touch schedules **every** crate's `lint`
-  **and** the three tasks that compile the FFI cdylibs (`paigasus-kernel-ts:{build,test}`,
+  and `test` **and** the three tasks that compile the FFI cdylibs (`paigasus-kernel-ts:{build,test}`,
   `paigasus-kernel-py:test`). `rs/` has no Moon project, so the workspace files belong to `repo`
   and affectedness reaches both sets through task **inputs**, not through `dependsOn` — which is
   why no *project* case changes and this one is needed at all. Before SMA-534 that touch scheduled
   no crate task whatsoever, so every Dependabot Cargo PR was unlinted; before SMA-546 it still
-  scheduled nothing that LINKS a cdylib or compiles `wasm32`, which clippy never does. The name is
+  scheduled nothing that LINKS a cdylib or compiles `wasm32`, which clippy never does. The `test`
+  rows are from 2026-12-23. Before, such a PR could be green without the Rust suites, and a later
+  unrelated change was red. The cost is a run of every suite on each Dependabot Cargo PR. The name is
   a deliberate misnomer — renaming it would break the `CLAUDE.md` procedure that greps for it.
   Its `_ci` twin, **`lockfile->all-lint-ci`**, asserts the same expected set under the no-flags
   traversal `moon ci` actually uses — expected to equal the `deep` set, since a `rs/Cargo.lock`
@@ -95,11 +97,14 @@ It also runs several checks that the per-case project sets structurally **cannot
   case — which is how SMA-524's bug survived a full review cycle. Edges intentionally declared without
   Cargo backing live in its `ALLOW_NO_CARGO_BACKING` table with a required reason string.
 - **A4** (in `cargo_moon_parity.py`) is the generic twin of `lockfile->all-lint`: for every crate,
-  moon's **resolved** `lint` `inputFiles` must contain `rs/Cargo.lock`, `rs/Cargo.toml`,
+  moon's **resolved** `inputFiles` of `lint` and of `test` must contain `rs/Cargo.lock`, `rs/Cargo.toml`,
   `rs/rust-toolchain.toml` and `rs/.cargo/config.toml` (the fourth added by SMA-594 — cargo reads
   it by walking up from a cwd inside `rs/`, so it influences every compile and link). The behavioural case proves the inputs take effect; A4 proves they are
   declared for crates no case names. It iterates every crate unconditionally — unlike A1-A3, which
   are guarded by `if want:` and so never reach the four crates with no in-tree dependencies.
+  The `test` half also compares `test-build` with `test` in each project that has both (today
+  `paigasus-iam-rs`): the two input lists must be equal, without the `.moon/` files that Moon adds.
+  `PREBUILD_FLOOR` makes it red if `paigasus-iam-rs:test-build` is not in the graph.
 - **A5** (in `cargo_moon_parity.py`) is A4's cross-stack twin (SMA-546): the tasks that COMPILE the
   FFI cdylibs live in the ts/py stacks, where A4's per-crate loop cannot reach them. A5 **derives**
   its targets — any task whose resolved `command` + `args` + `script` mentions `napi build`,
@@ -617,9 +622,9 @@ implicitly: any project that appears but isn't in the expected set fails the cas
   the new rows are intended, then add them to the case's expected set.
 - `lockfile->all-lint` lists **every** Rust crate, so **adding a Rust crate always changes it** —
   unlike the project cases, which only change when the new crate joins a specific dependency chain.
-  A4 needs no update in that situation: the new crate inherits `lint`'s inputs from
+  A4 needs no update in that situation: the new crate inherits the `lint` and `test` inputs from
   `.moon/tasks/rust.yml`, which is the point of declaring them there. The case's three
-  `build`/`test` rows are the FFI tasks (SMA-546) and are unaffected by adding a Rust crate; A5
+  py/ts `build`/`test` rows are the FFI tasks (SMA-546) and are unaffected by adding a Rust crate; A5
   covers them, and likewise needs no update unless a *new* FFI-compiling task appears.
 - A new Rust crate (SMA-528) must declare `fileGroups.upstreams` in its own `moon.yml` — a missing
   group is a hard graph-load error for every moon command, not a silent gap, so this cannot ship
