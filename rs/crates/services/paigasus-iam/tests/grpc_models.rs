@@ -885,3 +885,109 @@ async fn list_model_grants_by_owner_names_the_models_and_no_key_detail() {
     let empty = c.list_model_grants(authed(grants_by_owner(&team_prn), &env.admin)).await.expect("team owner").into_inner();
     assert!(empty.grants.is_empty() && empty.models.is_empty());
 }
+
+// --- api_support (SMA-1029) ----------------------------------------------------------------------
+
+/// A credential of `provider` at the organization. Returns its id.
+async fn credential_of(env: &Env, name: &str, provider: pb::ModelProvider) -> String {
+    let request = pb::PutModelCredentialRequest {
+        provider: provider as i32,
+        ..put_cred(&env.org_prn, name)
+    };
+    env.client()
+        .put_model_credential(authed(request, &env.admin))
+        .await
+        .expect("the credential")
+        .into_inner()
+        .credential
+        .unwrap()
+        .id
+}
+
+/// Puts `name` with `api_support` and returns the value of the answer.
+async fn put_with_support(env: &Env, name: &str, credential_id: &str, api_support: Option<i32>) -> Result<i32, Status> {
+    let request = pb::PutModelRequest {
+        api_support,
+        ..put_model(&env.org_prn, name, credential_id)
+    };
+    Ok(env.client().put_model(authed(request, &env.admin)).await?.into_inner().model.unwrap().api_support)
+}
+
+/// The value of model `name` in `ListModels`, `ListAvailableModels`, `GetModelRoutes` and
+/// `GetScopeModelRoutes`.
+async fn support_in_the_reads(env: &Env, name: &str) -> [i32; 4] {
+    let mut c = env.client();
+    let org = env.org_prn.clone();
+    let listed = c.list_models(authed(pb::ListModelsRequest { scope_prn: org.clone() }, &env.admin)).await.unwrap().into_inner();
+    let available = c
+        .list_available_models(authed(pb::ListAvailableModelsRequest { scope_prn: org.clone() }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    let routes = c.get_model_routes(authed(pb::GetModelRoutesRequest { org_prn: org.clone() }, &env.admin)).await.unwrap().into_inner();
+    let scoped = c
+        .get_scope_model_routes(authed(pb::GetScopeModelRoutesRequest { scope_prn: org }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    [
+        listed.models.iter().find(|m| m.name == name).expect("listed").api_support,
+        available.models.iter().find(|m| m.name == name).expect("available").api_support,
+        routes.models.iter().find(|m| m.name == name).expect("routed").api_support,
+        scoped.models.iter().find(|m| m.name == name).expect("routed for the scope").api_support,
+    ]
+}
+
+#[tokio::test]
+async fn put_model_api_support_absent_unspecified_and_set() {
+    use pb::ModelApiSupport as S;
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Openai).await;
+    let put = |value: Option<S>| put_with_support(&env, "gpt", &cred, value.map(|v| v as i32));
+    assert_eq!(put(None).await.unwrap(), S::Both as i32, "a create with no value");
+    assert_eq!(put(Some(S::Responses)).await.unwrap(), S::Responses as i32);
+    assert_eq!(put(None).await.unwrap(), S::Responses as i32, "an update with no value keeps it");
+    assert_eq!(put(Some(S::ChatCompletions)).await.unwrap(), S::ChatCompletions as i32);
+    assert_eq!(put(Some(S::Both)).await.unwrap(), S::Both as i32);
+    assert_eq!(put(Some(S::Responses)).await.unwrap(), S::Responses as i32);
+    assert_eq!(put(Some(S::Unspecified)).await.unwrap(), S::Both as i32, "UNSPECIFIED stores no value");
+}
+
+#[tokio::test]
+async fn put_model_unknown_api_support_is_model_field_invalid() {
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Openai).await;
+    let status = put_with_support(&env, "gpt", &cred, Some(99)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "model-field-invalid");
+    let details = tonic_types::StatusExt::get_error_details(&status);
+    assert_eq!(details.error_info().and_then(|i| i.metadata.get("field")).map(String::as_str), Some("api_support"));
+    let listed = env
+        .client()
+        .list_models(authed(pb::ListModelsRequest { scope_prn: env.org_prn.clone() }, &env.admin))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(listed.models.is_empty(), "nothing was stored");
+}
+
+#[tokio::test]
+async fn an_anthropic_model_reads_unspecified_in_all_four_reads() {
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Anthropic).await;
+    assert_eq!(put_with_support(&env, "claude", &cred, None).await.unwrap(), 0, "PutModel");
+    assert_eq!(support_in_the_reads(&env, "claude").await, [0; 4]);
+}
+
+#[tokio::test]
+async fn an_openai_model_reads_its_value_in_all_four_reads() {
+    use pb::ModelApiSupport as S;
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Openai).await;
+    // No stored value.
+    assert_eq!(put_with_support(&env, "unset", &cred, None).await.unwrap(), S::Both as i32, "PutModel");
+    assert_eq!(support_in_the_reads(&env, "unset").await, [S::Both as i32; 4]);
+    // A stored value.
+    let chat = S::ChatCompletions as i32;
+    assert_eq!(put_with_support(&env, "chat", &cred, Some(chat)).await.unwrap(), chat, "PutModel");
+    assert_eq!(support_in_the_reads(&env, "chat").await, [chat; 4]);
+}

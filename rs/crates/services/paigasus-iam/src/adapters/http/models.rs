@@ -37,7 +37,7 @@ use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use paigasus_iam_core::model_registry::{ModelProvider, RecordState};
+use paigasus_iam_core::model_registry::{ApiSupport, ModelProvider, RecordState, WireApiSupport, api_support_from_wire};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -172,6 +172,14 @@ fn state_from_text(text: &str) -> Result<RecordState, TenancyError> {
     RecordState::parse(text).ok_or(TenancyError::ModelFieldInvalid { field: "state" })
 }
 
+/// The `api_support` of a body (D13). An absent field and `null` keep the stored value.
+fn api_support_from_text(text: Option<&str>) -> Result<ApiSupportInput, TenancyError> {
+    match text {
+        None => Ok(ApiSupportInput::Absent),
+        Some(text) => ApiSupport::parse(text).map(ApiSupportInput::Set).ok_or(TenancyError::ModelFieldInvalid { field: "api_support" }),
+    }
+}
+
 fn uuid_from_text(text: &str, field: &'static str) -> Result<Uuid, TenancyError> {
     Uuid::parse_str(text).map_err(|_| TenancyError::InvalidUuid(field))
 }
@@ -210,6 +218,14 @@ fn time(t: &Option<prost_types::Timestamp>) -> Option<String> {
         .map(|t| t.to_rfc3339())
 }
 
+/// Adds `api_support` to the JSON of a model. A model that has no such setting has no key.
+fn with_api_support(mut object: Value, raw: i32) -> Value {
+    if let WireApiSupport::Value(value) = api_support_from_wire(raw) {
+        object["api_support"] = json!(value.as_str());
+    }
+    object
+}
+
 fn credential_json(c: &pb::ModelCredential) -> Value {
     json!({
         "id": c.id,
@@ -235,7 +251,7 @@ fn prices_json(p: Option<&pb::ModelPrices>) -> Value {
 }
 
 fn model_json(m: &pb::Model) -> Value {
-    json!({
+    let object = json!({
         "id": m.id,
         "scope_prn": m.scope_prn,
         "name": m.name,
@@ -247,7 +263,8 @@ fn model_json(m: &pb::Model) -> Value {
         "prices": prices_json(m.prices.as_ref()),
         "created_at": time(&m.created_at),
         "updated_at": time(&m.updated_at),
-    })
+    });
+    with_api_support(object, m.api_support)
 }
 
 fn grant_json(g: &pb::ModelGrant) -> Value {
@@ -266,13 +283,14 @@ fn granted_model_json(m: &pb::GrantedModel) -> Value {
 }
 
 fn available_json(m: &pb::AvailableModel) -> Value {
-    json!({
+    let object = json!({
         "name": m.name,
         "provider": provider_name(m.provider),
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "owner_scope_prn": m.owner_scope_prn,
-    })
+    });
+    with_api_support(object, m.api_support)
 }
 
 /// A route credential. The sealed blob of an active credential is base64 text.
@@ -289,7 +307,7 @@ fn route_credential_json(c: &pb::RouteCredential) -> Value {
 }
 
 fn route_model_json(m: &pb::RouteModel) -> Value {
-    json!({
+    let object = json!({
         "id": m.id,
         "scope_prn": m.scope_prn,
         "name": m.name,
@@ -300,7 +318,8 @@ fn route_model_json(m: &pb::RouteModel) -> Value {
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "state": state_name(m.state),
-    })
+    });
+    with_api_support(object, m.api_support)
 }
 
 /// The routes of one caller scope.
@@ -387,7 +406,7 @@ async fn list_models<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): E
     let svc = svc(&s)?;
     let scope = L::scope_prn(&s, path.id).await?;
     let rows = svc.list_models(&actor_prn(&ctx), &scope).await?;
-    Ok(Json(json!({"models": rows.iter().map(|r| model_json(&model_to_pb(&r.row))).collect::<Vec<_>>()})))
+    Ok(Json(json!({"models": rows.iter().map(|r| model_json(&model_to_pb(r))).collect::<Vec<_>>()})))
 }
 
 async fn put_model<L: ScopeLevel>(
@@ -406,10 +425,10 @@ async fn put_model<L: ScopeLevel>(
         max_output_tokens: b.max_output_tokens,
         context_window_tokens: b.context_window_tokens,
         prices: prices_from_body(b.prices),
-        api_support: ApiSupportInput::Absent,
+        api_support: api_support_from_text(b.api_support.as_deref())?,
     };
     let out = svc.put_model(&actor_prn(&ctx), &scope, input).await?;
-    Ok(Json(json!({"model": model_json(&model_to_pb(&out.record.row)), "created": out.created})))
+    Ok(Json(json!({"model": model_json(&model_to_pb(&out.record)), "created": out.created})))
 }
 
 async fn delete_model<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidAndSegmentPath<L, ModelNameSegment>) -> Reply {

@@ -1451,4 +1451,7 @@ pub struct PutModelBody {
     pub context_window_tokens: u32,
     #[serde(default)]
     pub prices: Option<ModelPricesBody>,
+    /// `chat_completions`, `responses` or `both`. Absent or `null` keeps the stored value.
+    #[serde(default)]
+    pub api_support: Option<String>,
 }

@@ -679,3 +679,75 @@ async fn grants_by_owner_name_the_models_and_no_key_detail() {
     let (status, denied) = send(&env.app, "GET", &format!("{base}/model-grants/given"), None, Some(&outsider)).await;
     assert_eq!((status, denied["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{denied}");
 }
+
+// --- api_support (SMA-1029) ----------------------------------------------------------------------
+
+/// The object of model `name` in the list, the available list, the route set and the scope routes.
+async fn model_in_the_reads(env: &Env, name: &str) -> Vec<Value> {
+    let base = format!("/v1/organizations/{}", env.org);
+    let mut found = Vec::new();
+    for path in ["models", "available-models", "model-routes", "scope-model-routes"] {
+        let (status, body) = env.call("GET", &format!("{base}/{path}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let model = body["models"].as_array().unwrap().iter().find(|m| m["name"] == name);
+        found.push(model.unwrap_or_else(|| panic!("{path} has no {name}: {body}")).clone());
+    }
+    found
+}
+
+#[tokio::test]
+async fn put_model_accepts_the_three_strings_and_refuses_others() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let mut cred = cred_body(Some(SECRET));
+    cred["provider"] = json!("openai");
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let uri = format!("{base}/models/gpt");
+    let body = |value: Value| {
+        let mut body = model_body(&cred_id);
+        body["api_support"] = value;
+        body
+    };
+
+    for value in ["chat_completions", "responses", "both", "responses"] {
+        let (status, model) = env.call("PUT", &uri, Some(body(json!(value)))).await;
+        assert_eq!((status, model["model"]["api_support"].as_str()), (StatusCode::OK, Some(value)), "{model}");
+        for read in model_in_the_reads(&env, "gpt").await {
+            assert_eq!(read["api_support"].as_str(), Some(value), "{read}");
+        }
+    }
+    // An absent field and `null` keep the stored value.
+    for keep in [model_body(&cred_id), body(Value::Null)] {
+        let (status, model) = env.call("PUT", &uri, Some(keep)).await;
+        assert_eq!((status, model["model"]["api_support"].as_str()), (StatusCode::OK, Some("responses")), "{model}");
+    }
+    for bad in ["chat", "", "BOTH"] {
+        let (status, answer) = env.call("PUT", &uri, Some(body(json!(bad)))).await;
+        // The REST error object has no `field` key. The message names the field.
+        assert_eq!(
+            (status, answer["error"]["code"].as_str(), answer["error"]["message"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("model-field-invalid"), Some("the field api_support is not valid")),
+            "{bad:?}: {answer}"
+        );
+    }
+    for read in model_in_the_reads(&env, "gpt").await {
+        assert_eq!(read["api_support"].as_str(), Some("responses"), "a refused put changes nothing: {read}");
+    }
+}
+
+#[tokio::test]
+async fn the_api_support_key_is_absent_for_anthropic() {
+    let Some(env) = setup(true).await else { return };
+    let base = format!("/v1/organizations/{}", env.org);
+    let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+    let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, model) = env.call("PUT", &format!("{base}/models/claude"), Some(model_body(&cred_id))).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let mut reads = model_in_the_reads(&env, "claude").await;
+    reads.push(model["model"].clone());
+    for read in reads {
+        assert!(!read.as_object().unwrap().contains_key("api_support"), "{read}");
+    }
+}

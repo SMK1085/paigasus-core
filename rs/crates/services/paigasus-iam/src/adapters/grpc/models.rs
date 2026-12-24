@@ -17,10 +17,12 @@
 //! WITH its sealed blob, so [`credential_to_pb`] maps it to the proto `ModelCredential`, which has
 //! no blob field.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use paigasus_iam_core::model_registry::{
-    CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRow, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet, SourceKind,
+    ApiSupport, CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelView, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet, SourceKind, WireApiSupport,
+    api_support_from_wire, api_support_to_wire, effective_api_support,
 };
 use paigasus_iam_core::{OrganizationId, ProjectId, TeamId};
 use paigasus_kernel::Prn;
@@ -124,6 +126,17 @@ fn state_to_pb(s: RecordState) -> i32 {
     }) as i32
 }
 
+/// The `api_support` of a write (D12, D13). No field keeps the stored value, `UNSPECIFIED` stores
+/// no value, and an unknown number is refused.
+fn api_support_input(raw: Option<i32>) -> Result<ApiSupportInput, Status> {
+    match raw.map(api_support_from_wire) {
+        None => Ok(ApiSupportInput::Absent),
+        Some(WireApiSupport::NotStored) => Ok(ApiSupportInput::Unset),
+        Some(WireApiSupport::Value(value)) => Ok(ApiSupportInput::Set(value)),
+        Some(WireApiSupport::Unknown(_)) => Err(invalid(TenancyError::ModelFieldInvalid { field: "api_support" })),
+    }
+}
+
 /// The PRN of an owner scope in `org`.
 pub(crate) fn owner_prn(org: Uuid, owner: OwnerScope) -> String {
     match owner {
@@ -188,7 +201,9 @@ fn prices_from_wire(p: Option<pb::ModelPrices>) -> PriceInput {
     })
 }
 
-pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
+/// The wire form of a model. `api_support` is the value that applies, not the stored value.
+pub(crate) fn model_to_pb(view: &ModelView) -> pb::Model {
+    let m = &view.row;
     pb::Model {
         id: m.id.to_string(),
         scope_prn: owner_prn(m.org, m.owner),
@@ -201,7 +216,7 @@ pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
         prices: Some(prices_to_pb(&m.prices)),
         created_at: Some(convert::ts(m.created_at)),
         updated_at: Some(convert::ts(m.updated_at)),
-        api_support: 0,
+        api_support: api_support_to_wire(view.api_support()),
     }
 }
 
@@ -231,7 +246,7 @@ pub(crate) fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         owner_scope_prn: owner_prn(m.org, m.owner),
-        api_support: 0,
+        api_support: api_support_to_wire(m.api_support),
     }
 }
 
@@ -248,8 +263,21 @@ fn route_credential_to_pb(org: Uuid, c: &RouteCredential, blob: Option<Vec<u8>>)
     }
 }
 
+/// The wire form of the route models of organization `org`. The provider of the credential of a
+/// model gives the `api_support` that applies to it.
+fn route_models_to_pb(org: Uuid, models: &[RouteModel], credentials: &[RouteCredential]) -> Vec<pb::RouteModel> {
+    let providers: HashMap<Uuid, ModelProvider> = credentials.iter().map(|c| (c.id, c.provider)).collect();
+    models
+        .iter()
+        .map(|m| {
+            let api_support = providers.get(&m.credential_id).and_then(|&provider| effective_api_support(provider, m.api_support));
+            route_model_to_pb(org, m, api_support)
+        })
+        .collect()
+}
+
 /// The wire form of a route model of organization `org`.
-fn route_model_to_pb(org: Uuid, m: &RouteModel) -> pb::RouteModel {
+fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>) -> pb::RouteModel {
     pb::RouteModel {
         id: m.id.to_string(),
         scope_prn: owner_prn(org, m.owner),
@@ -261,7 +289,7 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel) -> pb::RouteModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         state: state_to_pb(m.state),
-        api_support: 0,
+        api_support: api_support_to_wire(api_support),
     }
 }
 
@@ -270,7 +298,7 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel) -> pb::RouteModel {
 pub(crate) fn scope_routes_to_pb(routes: ScopeModelRoutes) -> pb::GetScopeModelRoutesResponse {
     let ScopeModelRoutes { org, models, credentials, mut blobs } = routes;
     pb::GetScopeModelRoutesResponse {
-        models: models.iter().map(|m| route_model_to_pb(org, m)).collect(),
+        models: route_models_to_pb(org, &models, &credentials),
         credentials: credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
     }
 }
@@ -285,7 +313,7 @@ pub(crate) fn stored_credential_to_pb(stored: StoredRouteCredential) -> pb::GetR
 
 /// The route set of `GetModelRoutes`. A credential carries its sealed blob when it has one: only
 /// an active credential has one in `blobs`.
-pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
+pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
     let org = set.org;
     let mut project_parents: Vec<pb::ProjectParent> = set
         .project_teams
@@ -298,7 +326,7 @@ pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<
     project_parents.sort_by(|a, b| a.project_id.cmp(&b.project_id));
     pb::GetModelRoutesResponse {
         credentials: set.credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
-        models: set.models.iter().map(|m| route_model_to_pb(org, m)).collect(),
+        models: route_models_to_pb(org, &set.models, &set.credentials),
         grants: set
             .grants
             .iter()
@@ -410,11 +438,11 @@ impl ModelService for ModelGrpc {
                 max_output_tokens: req.max_output_tokens,
                 context_window_tokens: req.context_window_tokens,
                 prices: prices_from_wire(req.prices),
-                api_support: ApiSupportInput::Absent,
+                api_support: api_support_input(req.api_support)?,
             };
             let out = svc.put_model(&actor, &scope, input).await.map_err(invalid)?;
             Ok(Response::new(pb::PutModelResponse {
-                model: Some(model_to_pb(&out.record.row)),
+                model: Some(model_to_pb(&out.record)),
                 created: out.created,
             }))
         }
@@ -446,7 +474,7 @@ impl ModelService for ModelGrpc {
             let scope = prn_from_wire(&request.get_ref().scope_prn, "scope_prn")?;
             let rows = svc.list_models(&actor, &scope).await.map_err(invalid)?;
             Ok(Response::new(pb::ListModelsResponse {
-                models: rows.iter().map(|r| model_to_pb(&r.row)).collect(),
+                models: rows.iter().map(model_to_pb).collect(),
             }))
         }
         .await;
@@ -580,8 +608,6 @@ impl ModelService for ModelGrpc {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use chrono::{DateTime, Utc};
     use paigasus_iam_core::model_registry::validate::{MAX_CONTEXT_WINDOW_TOKENS, MAX_OUTPUT_TOKENS};
     use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, parse_price, validate_model_name, validate_vendor_model};
@@ -704,7 +730,7 @@ mod tests {
                 max_output_tokens: MAX_OUTPUT_TOKENS,
                 context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                 prices: prices.clone(),
-                api_support: None,
+                api_support: Some(ApiSupport::Both),
                 created_at: at,
             })
             .collect::<Vec<_>>();
@@ -764,7 +790,7 @@ mod tests {
                     max_output_tokens: MAX_OUTPUT_TOKENS,
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     prices: prices.clone(),
-                    api_support: None,
+                    api_support: Some(ApiSupport::Both),
                     created_at: at,
                 });
             }
@@ -913,7 +939,7 @@ mod tests {
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     owner,
                     org,
-                    api_support: None,
+                    api_support: Some(ApiSupport::Both),
                 })
             })
             .collect();
