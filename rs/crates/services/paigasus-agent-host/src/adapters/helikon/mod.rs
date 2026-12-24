@@ -272,18 +272,48 @@ mod tests {
         }
     }
 
+    /// Whether a model can send `null` for the value of this schema.
+    fn permits_null(node: &serde_json::Value) -> bool {
+        let type_has_null = node["type"] == "null" || node["type"].as_array().is_some_and(|t| t.contains(&json!("null")));
+        let enum_has_null = node.get("enum").is_none_or(|e| e.as_array().is_some_and(|e| e.contains(&serde_json::Value::Null)));
+        (type_has_null && enum_has_null) || node["anyOf"].as_array().is_some_and(|branches| branches.iter().any(permits_null))
+    }
+
+    /// Add to `found` the path of each property that `original` does not require and that does
+    /// not permit `null` in `strict`.
+    fn optional_without_null(original: &serde_json::Value, strict: &serde_json::Value, path: &str, found: &mut Vec<String>) {
+        let required = original["required"].as_array().cloned().unwrap_or_default();
+        for (name, child) in original["properties"].as_object().into_iter().flatten() {
+            let child_path = format!("{path}.{name}");
+            let converted = &strict["properties"][name];
+            if !required.contains(&json!(name)) && !permits_null(converted) {
+                found.push(child_path.clone());
+            }
+            optional_without_null(child, converted, &child_path, found);
+        }
+        if original.get("items").is_some() {
+            optional_without_null(&original["items"], &strict["items"], &format!("{path}[]"), found);
+        }
+    }
+
     /// The OpenAI provider sends every tool with `strict: true` and the schema of
     /// `schema::strict` (spec § 5.4.4). Each host tool schema must pass the strict rules after that
     /// conversion. `strict: true` in a request body proves nothing about the schema.
+    ///
+    /// The conversion requires every property. So a property that the tool does not require must
+    /// permit `null`, or a model cannot leave it out.
     #[test]
     fn every_host_tool_schema_passes_the_strict_rules() {
         let (_, tiers) = build_agent(&def(KNOWN_TOOLS), model(), None, 0, workspace(), outbox(), timers(), None).expect("the tools have distinct names");
         assert_eq!(tiers.len(), KNOWN_TOOLS.len(), "every known tool is checked");
+        let mut not_nullable = Vec::new();
         for name in KNOWN_TOOLS {
             let strict = paigasus_helikon::schema::strict(&tiers[*name].schema);
             assert_eq!(strict["type"], "object", "{name}: the root of a strict schema is an object");
             assert_strict(&strict, name);
+            optional_without_null(&tiers[*name].schema, &strict, name, &mut not_nullable);
         }
+        assert_eq!(not_nullable, Vec::<String>::new(), "these optional arguments do not permit null");
     }
 
     #[test]
