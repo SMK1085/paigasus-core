@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 use paigasus_gateway::adapters::http::anthropic_error;
 use paigasus_gateway::adapters::http::chat::TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::error::{GatewayError, ModelLabel};
+use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
 use paigasus_iam_core::model_registry::ApiSupport;
 
 /// `(file stem, error, HTTP status)`.
@@ -60,5 +61,12 @@ async fn the_error_fixtures_match_the_renderer() {
         compare(&format!("{stem}.anthropic.json"), &anthropic_error::render(err, None), &mut mismatches);
     }
     compare("chat_terminal.sse", TERMINAL_SSE_ERROR.as_bytes(), &mut mismatches);
+    compare("messages_terminal.sse", MESSAGES_TERMINAL_SSE_ERROR.as_bytes(), &mut mismatches);
+
+    // `[messages] enabled = false`: the 404 of `/v1/messages`. The chat route is always mounted.
+    let response = anthropic_error::not_found().await;
+    assert_eq!(response.status().as_u16(), 404, "route_off");
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body of the route-off 404");
+    compare("route_off.anthropic.json", &body, &mut mismatches);
     assert!(mismatches.is_empty(), "fixtures differ from the renderer:\n{}", mismatches.join("\n"));
 }
